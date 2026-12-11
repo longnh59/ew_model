@@ -64,7 +64,7 @@ Môi trường chạy lại: Python 3.13, SQLite 3.53, chỉ dùng thư viện c
 | Elementary (dbt, Apache 2.0) | Test bất thường chạy như test dbt; CLI sinh báo cáo HTML tĩnh tự host; gửi cảnh báo Slack/Teams | Giống hướng `dashboard.html` tĩnh hiện có: giữ được mô hình tự host, không cần dịch vụ ngoài |
 | Great Expectations (Data Docs), Soda | Khai báo kiểm tra trong file cấu hình và kiểm soát phiên bản; báo cáo HTML sinh từ kết quả kiểm tra | Giống `monitors.csv` và `runs/<thời điểm>/config/`. Bổ sung kiểm tra schema cho file cấu hình trong CI |
 
-Mô tả về D3 và UDQ lấy từ bài viết Uber Engineering ngày 23/02/2023. Mô tả về OpenMetadata, Great Expectations và Soda lấy theo tài liệu công khai của các dự án, chưa đối chiếu lại phiên bản mới nhất.
+Mô tả về D3 và UDQ lấy từ bài viết Uber Engineering ngày 23/02/2023. Mô tả về Elementary, OpenMetadata, Great Expectations, Soda, Deequ, Monte Carlo, Apache Griffin và Open Data Contract Standard (tại mục 3 và mục 6) lấy theo tài liệu công khai của các dự án; tên tham số và tính năng chưa đối chiếu lại với phiên bản mới nhất.
 
 ## 4. Kế hoạch kiểm thử
 
@@ -123,7 +123,43 @@ Lệnh chạy cục bộ thống nhất: thêm `Makefile` (hoặc `tasks.py` cho
 - GAP-06: khi không có ground truth, ẩn precision, recall và FAIL sai; thay bằng "số cảnh báo / số lượt đánh giá" và "tỷ lệ sự cố đóng với nhãn báo động giả".
 - GAP-07: chặn trục Y ≥ 0 cho metric dạng tỷ lệ và số đếm.
 
-## 6. Lộ trình
+## 6. Bổ sung cho model và Bộ quy tắc từ các công cụ khác
+
+Phạm vi metric hiện có (MET-01 đến MET-31) đã phủ các nhóm freshness, volume, schema, distribution, lineage và governance. Các bổ sung dưới đây tập trung vào ba việc: giảm báo động giả, tự sinh rule, và nối kiểm tra thiết kế của Bộ quy tắc với kiểm tra khi vận hành của engine.
+
+### 6.1 Model phát hiện
+
+| ID | Công cụ tham chiếu | Hiện trạng | Bổ sung | Ưu tiên |
+|---|---|---|---|---|
+| ENH-M1 | Elementary (`anomaly_direction`) | MAD và CUSUM báo theo cả hai chiều | Thêm khóa `direction` (`up` / `down` / `both`) trong `params` của monitor. `null_rate`, `job_runtime`, `failure_count` giảm thì không báo | Cao |
+| ENH-M2 | Elementary (`ignore_small_changes`), Monte Carlo | Chỉ có DEC-06 (mẫu số tối thiểu) | Thêm ngưỡng thay đổi tối thiểu theo tỷ lệ % hoặc giá trị tuyệt đối; chỉ báo khi vượt cả ngưỡng z và ngưỡng này | Cao |
+| ENH-M3 | Uber D3 (giám sát theo chiều phân đoạn) | `k_fail = 4.8` tự đặt cho monitor 34 tỉnh và monitor user × giờ (GAP-01) | Áp dụng kiểm soát đa kiểm định Benjamini–Hochberg (FDR) trên các phân đoạn của cùng monitor, cùng kỳ; tham số là mức FDR | Cao |
+| ENH-M4 | Uber D3 (tự dò chiều, tự chọn cột) | `segment_sets` cố định trong `defaults.json` | Tự lấy top-k giá trị của cột phân loại làm phân đoạn; giá trị còn lại gộp vào nhóm "Khác" theo cơ chế của DEC-08 | Trung bình |
+| ENH-M5 | Deequ (constraint suggestion), Great Expectations (profiling), Uber D3 (onboarding) | `catalog.suggest` gợi ý monitor theo Tier, chưa gợi ý ngưỡng | Profile 30–90 ngày để đề xuất ngưỡng RULE (min/max, tập giá trị hợp lệ, regex, độ dài); monitor đề xuất ở trạng thái SHADOW, chủ sở hữu bảng xác nhận trước khi bật | Trung bình |
+| ENH-M6 | Monte Carlo (circuit breaker) | Kênh P1 khai báo `block_downstream`; engine chỉ ghi bảng `notification` | Cung cấp exit code hoặc endpoint `gate?table=` để scheduler dừng job hạ nguồn khi bảng có sự cố P1 đang mở | Trung bình |
+| ENH-M7 | Soda (failed rows), Great Expectations (`unexpected_index`) | RULE chỉ trả tỷ lệ lỗi | Lưu mẫu khóa dòng lỗi phục vụ điều tra, giới hạn ở `id_banghi` hoặc giá trị băm; không lưu giá trị trường chứa dữ liệu cá nhân | Trung bình |
+| ENH-M8 | Monte Carlo (mức nhạy) | Hiệu chỉnh trực tiếp `k_fail` | Mức nhạy thấp / vừa / cao trên UI-04, ánh xạ sang `k_fail` và `consecutive_n` | Thấp |
+
+### 6.2 Bộ quy tắc và monitor RULE
+
+| ID | Công cụ tham chiếu | Khoảng trống | Bổ sung | Ưu tiên |
+|---|---|---|---|---|
+| ENH-R1 | Elementary (`schema_changes_from_baseline`), data contract | Validator kiểm từ điển; STATE_DIFF chỉ so schema với lần thu trước | Monitor so cột, kiểu dữ liệu, độ dài thực tế trên SingleStore với từ điển đã khai báo (sheet 2, 3 của Bộ quy tắc) | Cao |
+| ENH-R2 | Open Data Contract Standard, datacontract-cli | RULE-02 yêu cầu từ điển máy đọc được; từ điển hiện ở dạng Excel | Biểu diễn từ điển và quy tắc chất lượng của từng bảng thành một file contract YAML; `rules_validator.py` và `monitors.csv` cùng sinh từ file này | Trung bình |
+| ENH-R3 | Soda (cross check), OpenMetadata (`tableDiff`), Apache Griffin (accuracy), Uber UDQ (cross-datacenter consistency) | MET-17 mới đối soát `so_tien` ở mart | Đối soát nguồn BNĐP với kho theo nhóm trường đồng bộ (sheet 4): số bản ghi theo `sukien` (NEW, UPDATE, CANCEL), `phienban` không giảm, `id_banghi` khớp hai phía | Cao |
+| ENH-R4 | Great Expectations, dbt-expectations | Đã có rule CCCD 12 số, DVHC, unicode, trùng lặp, orphan | Bổ sung: (1) quan hệ hai cột (ngày cấp ≤ ngày hết hạn; ngày sinh ≤ ngày hiện tại; `ngay_capnhat` khớp ngày của `thoigian_capnhat`); (2) khóa ghép duy nhất (`id_banghi`, `phienban`); (3) định dạng mã số thuế 10/13 số, số điện thoại; (4) giá trị thuộc danh mục dùng chung (sheet 6) | Cao |
+| ENH-R5 | OpenMetadata (auto-classification) | RULE-01 kiểm thủ công; MET-27 đếm cột PII chưa gắn tag | So kết quả engine phát hiện PII với phân loại khai báo trong từ điển; cột khai báo không chứa dữ liệu cá nhân mà engine phát hiện mẫu CCCD thì ghi FAIL. RULE-01 chuyển sang bán tự động | Cao |
+| ENH-R6 | Soda, OpenMetadata (chiều chất lượng của test) | Monitor và RULE chưa gắn chiều chất lượng | Thêm cột `dq_dimension` (đầy đủ, hợp lệ, duy nhất, nhất quán, kịp thời, chính xác) để tổng hợp điểm theo bảng và theo chiều cho UI-01 | Trung bình |
+
+### 6.3 Không áp dụng
+
+| Nội dung | Lý do |
+|---|---|
+| PCA kết hợp Holt-Winters trên nhiều metric (Uber DQM), Prophet | Cần thư viện ngoài, trái ràng buộc pha 1 chỉ dùng thư viện chuẩn; `MultivariateDetector` hiện có đáp ứng Tier 1 |
+| Dịch vụ SaaS (Monte Carlo và tương tự) | Metadata và mẫu dữ liệu rời khỏi hạ tầng nội bộ, không phù hợp yêu cầu bảo vệ dữ liệu cá nhân |
+| Mở rộng lớp ML | Phụ thuộc Q-08 |
+
+## 7. Lộ trình
 
 | Bước | Nội dung | Đầu ra | Điều kiện hoàn thành |
 |---|---|---|---|
@@ -132,11 +168,14 @@ Lệnh chạy cục bộ thống nhất: thêm `Makefile` (hoặc `tasks.py` cho
 | B3 | Minh bạch số liệu | TST-04, TST-05; đưa `k_fail = 4.8` và `ml.enabled` vào bảng DEC/Q; quyết định ML bật hay tắt mặc định (Q-08) | `matrix.csv` tách được tác động của từng yếu tố |
 | B4 | Bộ quy tắc | Nạp từ điển viết tắt và danh mục Q từ Excel; bổ sung hoặc đánh dấu "chưa hỗ trợ" cho 22 quy tắc còn thiếu; TST-08 | 74/74 quy tắc kiểm tự động được có trạng thái |
 | B5 | Giao diện | UI-03, UI-04 trước (giá trị vận hành cao nhất), sau đó UI-01, UI-02, UI-05, UI-06; TST-09 | Luồng xử lý sự cố và hiệu chỉnh chạy trọn trên UI |
-| B6 | Pha 2 | TST-10 sau khi có Q-06 | Số liệu thu từ SingleStore khớp truy vấn kiểm chứng |
+| B3b | Giảm báo động giả | ENH-M1, ENH-M2, ENH-M3; chạy lại TST-04 | Báo động giả trên dữ liệu sạch giảm so với cấu hình hiện tại, recall_episode giữ 1,0; bỏ được `k_fail = 4.8` |
+| B4b | Nối Bộ quy tắc với engine | ENH-R1, ENH-R3, ENH-R4, ENH-R5 | Mỗi rule mới có test với ví dụ đúng/sai |
+| B6 | Pha 2 | TST-10 sau khi có Q-06; ENH-M6 | Số liệu thu từ SingleStore khớp truy vấn kiểm chứng |
+| B7 | Mở rộng | ENH-M4, ENH-M5, ENH-M7, ENH-M8, ENH-R2, ENH-R6 | Theo kết quả Q-12 đến Q-14 |
 
 Thời lượng từng bước: Chưa xác định.
 
-## 7. Cần xác nhận
+## 8. Cần xác nhận
 
 Bổ sung vào bảng §7 của plan (Q-01 đến Q-06 giữ nguyên):
 
@@ -147,3 +186,6 @@ Bổ sung vào bảng §7 của plan (Q-01 đến Q-06 giữ nguyên):
 | Q-09 | Có chấp nhận `k_fail = 4.8` cho 2 monitor phân đoạn (cần ID DEC-22) hay chuyển sang hiệu chỉnh đa kiểm định có công thức |
 | Q-10 | Bộ quy tắc đang ở bản 0.1 Dự thảo: validator bám theo bản này hay chờ bản phê duyệt |
 | Q-11 | Có chấp nhận Playwright (Node) là phụ thuộc của CI cho TST-09 không |
+| Q-12 | Phạm vi lưu mẫu khóa dòng lỗi (ENH-M7): trường nào được lưu, dạng gốc hay băm, thời hạn lưu |
+| Q-13 | Đơn vị vận hành pipeline có chấp nhận cơ chế dừng job hạ nguồn khi có sự cố P1 (ENH-M6) không |
+| Q-14 | Định dạng contract máy đọc được (ENH-R2): dùng Open Data Contract Standard hay theo mẫu từ điển do TTDLQG ban hành |
