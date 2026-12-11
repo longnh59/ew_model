@@ -1,0 +1,308 @@
+"""CSDL lưu trữ cấu hình (config.db - SQLite WAL) kèm audit log và đồng bộ sang thư mục config/.
+
+Bảng trong config.db:
+- cfg_defaults  : tham số chung DEC-xx (k_fail, sigma_mode, cusum, psi, eta, ml, ...)
+- cfg_tables    : danh mục bảng, tiêu chí tính Tier, lineage upstream, owner, deadline
+- cfg_monitors  : danh mục monitor, method, params, bật/tắt
+- cfg_holidays  : lịch nghỉ lễ / nghỉ bù Việt Nam
+- cfg_schedules : lịch chạy K-01/K-02, K-03, K-04
+- cfg_audit_log : lịch sử mọi thay đổi cấu hình (ai sửa, lúc nào, trước/sau)
+"""
+import csv
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+CONFIG_SCHEMA = """
+PRAGMA journal_mode=WAL;
+
+CREATE TABLE IF NOT EXISTS cfg_defaults (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_tables (
+  table_name TEXT PRIMARY KEY,
+  tier_override TEXT DEFAULT '',
+  c_downstream_user INTEGER DEFAULT 0,
+  c_data_type INTEGER DEFAULT 0,
+  c_deadline INTEGER DEFAULT 0,
+  c_downstream_count INTEGER DEFAULT 0,
+  c_usage INTEGER DEFAULT 0,
+  regulator INTEGER DEFAULT 0,
+  core INTEGER DEFAULT 0,
+  upstream TEXT DEFAULT '',
+  owner TEXT DEFAULT '',
+  deadline TEXT DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_monitors (
+  monitor_id TEXT PRIMARY KEY,
+  met_id TEXT DEFAULT '',
+  alert_codes TEXT DEFAULT '',
+  table_name TEXT NOT NULL,
+  column_name TEXT DEFAULT '',
+  metric TEXT NOT NULL,
+  segment_key TEXT DEFAULT '',
+  method TEXT NOT NULL,
+  seasonality TEXT DEFAULT 'dow',
+  severity TEXT DEFAULT 'Trung bình',
+  tiers TEXT DEFAULT '1|2',
+  consecutive_n TEXT DEFAULT '',
+  params_json TEXT DEFAULT '{}',
+  enabled INTEGER DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_holidays (
+  date TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_schedules (
+  job_name TEXT PRIMARY KEY,
+  mode TEXT NOT NULL,
+  schedule_type TEXT NOT NULL,
+  run_time TEXT NOT NULL,
+  interval_hours INTEGER DEFAULT 24,
+  enabled INTEGER DEFAULT 1,
+  description TEXT DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  entity TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT DEFAULT 'web_ui',
+  before_json TEXT,
+  after_json TEXT
+);
+"""
+
+TABLE_FIELDS = [
+    "table_name", "tier_override", "c_downstream_user", "c_data_type", "c_deadline",
+    "c_downstream_count", "c_usage", "regulator", "core", "upstream", "owner", "deadline",
+]
+MONITOR_FIELDS = [
+    "monitor_id", "met_id", "alert_codes", "table_name", "column_name", "metric",
+    "segment_key", "method", "seasonality", "severity", "tiers", "consecutive_n", "params",
+]
+
+
+def _now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class ConfigStore:
+    def __init__(self, db_path, cfg_dir):
+        self.db_path = Path(db_path)
+        self.cfg_dir = Path(cfg_dir)
+        self.con = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(CONFIG_SCHEMA)
+        self._seed_if_empty()
+
+    def _audit(self, entity, entity_id, action, before=None, after=None, actor="web_ui"):
+        self.con.execute(
+            "INSERT INTO cfg_audit_log(at,entity,entity_id,action,actor,before_json,after_json) VALUES(?,?,?,?,?,?,?)",
+            (_now(), entity, str(entity_id), action, actor,
+             None if before is None else json.dumps(before, ensure_ascii=False),
+             None if after is None else json.dumps(after, ensure_ascii=False)),
+        )
+
+    def _seed_if_empty(self):
+        now = _now()
+        if self.con.execute("SELECT COUNT(*) FROM cfg_defaults").fetchone()[0] == 0:
+            d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
+            for k, v in d.items():
+                self.con.execute("INSERT INTO cfg_defaults VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_tables").fetchone()[0] == 0:
+            with open(self.cfg_dir / "tables.csv", encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    self.con.execute(
+                        "INSERT INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (r["table_name"], r["tier_override"], int(r["c_downstream_user"] or 0),
+                         int(r["c_data_type"] or 0), int(r["c_deadline"] or 0),
+                         int(r["c_downstream_count"] or 0), int(r["c_usage"] or 0),
+                         int(r["regulator"] or 0), int(r["core"] or 0),
+                         r["upstream"], r["owner"], r["deadline"], now),
+                    )
+        if self.con.execute("SELECT COUNT(*) FROM cfg_monitors").fetchone()[0] == 0:
+            with open(self.cfg_dir / "monitors.csv", encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    self.con.execute(
+                        "INSERT INTO cfg_monitors VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (r["monitor_id"], r["met_id"], r["alert_codes"], r["table_name"], r["column_name"],
+                         r["metric"], r["segment_key"], r["method"], r["seasonality"], r["severity"],
+                         r["tiers"], r["consecutive_n"], r["params"] or "{}", 1, now),
+                    )
+        if self.con.execute("SELECT COUNT(*) FROM cfg_holidays").fetchone()[0] == 0:
+            with open(self.cfg_dir / "holidays.csv", encoding="utf-8", newline="") as f:
+                for r in csv.DictReader(f):
+                    self.con.execute("INSERT INTO cfg_holidays VALUES(?,?,?)", (r["date"], r["label"], now))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_schedules").fetchone()[0] == 0:
+            defaults_sched = [
+                ("DQ_EW_Daily_Batch_K01_K02", "daily", "DAILY", "05:00", 24, 1, "ETL 6 tầng + thu metric K-01/K-02 sau batch"),
+                ("DQ_EW_Metadata_K03", "k03", "HOURLY", "00:05", 1, 1, "Thu metadata & heartbeat collector định kỳ mỗi giờ"),
+                ("DQ_EW_Governance_K04", "k04", "DAILY", "06:00", 24, 1, "Kiểm tra quản trị & tuân thủ Bộ quy tắc hằng ngày"),
+            ]
+            for s in defaults_sched:
+                self.con.execute("INSERT INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)", (*s, now))
+        self.con.commit()
+
+    def export_to_cfg_dir(self):
+        """Đồng bộ toàn bộ cấu hình đang bật từ config.db ra thư mục config/ cho Engine và Scheduler."""
+        self.cfg_dir.mkdir(parents=True, exist_ok=True)
+        # 1. defaults.json
+        d = {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
+        (self.cfg_dir / "defaults.json").write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
+
+        # 2. tables.csv
+        with open(self.cfg_dir / "tables.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=TABLE_FIELDS)
+            w.writeheader()
+            for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid"):
+                w.writerow({k: r[k] for k in TABLE_FIELDS})
+
+        # 3. monitors.csv (chỉ xuất monitor đang enabled=1)
+        with open(self.cfg_dir / "monitors.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
+            w.writeheader()
+            for r in self.con.execute("SELECT * FROM cfg_monitors WHERE enabled=1 ORDER BY rowid"):
+                row = dict(r)
+                row["params"] = row["params_json"]
+                w.writerow({k: row[k] for k in MONITOR_FIELDS})
+
+        # 4. holidays.csv
+        with open(self.cfg_dir / "holidays.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["date", "label"])
+            for r in self.con.execute("SELECT date, label FROM cfg_holidays ORDER BY date"):
+                w.writerow([r["date"], r["label"]])
+
+    # ---------- CRUD APIs ----------
+    def get_defaults(self):
+        return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
+
+    def set_default(self, key, value, actor="web_ui"):
+        old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (key,)).fetchone()
+        before = json.loads(old["value_json"]) if old else None
+        self.con.execute("INSERT OR REPLACE INTO cfg_defaults VALUES(?,?,?)",
+                         (key, json.dumps(value, ensure_ascii=False), _now()))
+        self._audit("default", key, "update" if old else "create", before, value, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+
+    def list_tables(self):
+        rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
+        th = self.get_defaults().get("tier_thresholds", {"1": 11, "2": 7, "3": 3})
+        for r in rows:
+            if r["tier_override"]:
+                r["computed_tier"] = int(r["tier_override"])
+            elif r["regulator"] == 1 or r["core"] == 1:
+                r["computed_tier"] = 1
+            else:
+                sc = sum(int(r[c] or 0) for c in ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage"))
+                r["computed_tier"] = 1 if sc >= th["1"] else 2 if sc >= th["2"] else 3 if sc >= th["3"] else 4
+        return rows
+
+    def upsert_table(self, data, actor="web_ui"):
+        name = data["table_name"].strip()
+        old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
+        before = dict(old) if old else None
+        vals = (
+            name, str(data.get("tier_override", "")),
+            int(data.get("c_downstream_user", 0) or 0), int(data.get("c_data_type", 0) or 0),
+            int(data.get("c_deadline", 0) or 0), int(data.get("c_downstream_count", 0) or 0),
+            int(data.get("c_usage", 0) or 0), int(data.get("regulator", 0) or 0),
+            int(data.get("core", 0) or 0), str(data.get("upstream", "")),
+            str(data.get("owner", "")), str(data.get("deadline", "")), _now(),
+        )
+        self.con.execute("INSERT OR REPLACE INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
+        self._audit("table", name, "update" if old else "create", before, data, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+
+    def delete_table(self, name, actor="web_ui"):
+        old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
+        if not old:
+            return False
+        self.con.execute("DELETE FROM cfg_tables WHERE table_name=?", (name,))
+        self._audit("table", name, "delete", dict(old), None, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+        return True
+
+    def list_monitors(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors ORDER BY table_name, monitor_id")]
+
+    def upsert_monitor(self, data, actor="web_ui"):
+        mid = data["monitor_id"].strip()
+        old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
+        before = dict(old) if old else None
+        prm = data.get("params_json", data.get("params", "{}"))
+        if isinstance(prm, dict):
+            prm = json.dumps(prm, ensure_ascii=False)
+        else:
+            json.loads(prm or "{}")  # validate JSON
+        vals = (
+            mid, str(data.get("met_id", "")), str(data.get("alert_codes", "")),
+            str(data["table_name"]), str(data.get("column_name", "")), str(data["metric"]),
+            str(data.get("segment_key", "")), str(data["method"]), str(data.get("seasonality", "dow")),
+            str(data.get("severity", "Trung bình")), str(data.get("tiers", "1|2")),
+            str(data.get("consecutive_n", "")), prm or "{}", int(data.get("enabled", 1)), _now(),
+        )
+        self.con.execute("INSERT OR REPLACE INTO cfg_monitors VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
+        self._audit("monitor", mid, "update" if old else "create", before, data, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+
+    def delete_monitor(self, mid, actor="web_ui"):
+        old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
+        if not old:
+            return False
+        self.con.execute("DELETE FROM cfg_monitors WHERE monitor_id=?", (mid,))
+        self._audit("monitor", mid, "delete", dict(old), None, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+        return True
+
+    def list_holidays(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_holidays ORDER BY date")]
+
+    def upsert_holiday(self, day, label, actor="web_ui"):
+        self.con.execute("INSERT OR REPLACE INTO cfg_holidays VALUES(?,?,?)", (day, label, _now()))
+        self._audit("holiday", day, "upsert", None, {"date": day, "label": label}, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+
+    def delete_holiday(self, day, actor="web_ui"):
+        self.con.execute("DELETE FROM cfg_holidays WHERE date=?", (day,))
+        self._audit("holiday", day, "delete", {"date": day}, None, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+
+    def list_schedules(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_schedules ORDER BY job_name")]
+
+    def upsert_schedule(self, data, actor="web_ui"):
+        name = data["job_name"]
+        old = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (name,)).fetchone()
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)",
+            (name, data["mode"], data["schedule_type"], data["run_time"],
+             int(data.get("interval_hours", 24)), int(data.get("enabled", 1)),
+             data.get("description", ""), _now()),
+        )
+        self._audit("schedule", name, "update" if old else "create", dict(old) if old else None, data, actor)
+        self.con.commit()
+
+    def list_audit(self, limit=50):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]

@@ -1,0 +1,693 @@
+"""Engine cảnh báo sớm: kho chỉ số (SQLite), cấu hình, Tier, đánh giá monitor, sự cố, báo cáo."""
+import csv
+import difflib
+import json
+import math
+import shutil
+import sqlite3
+import statistics as st
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import detect
+import dashboard
+import ml_layer
+
+HERE = Path(__file__).parent
+CRITERIA = ["c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage"]
+POSITIVE = ("WARN", "FAIL")
+CLOSED = "đã xử lý"
+CLOSE_REASONS = ("đã sửa", "báo động giả", "thay đổi có chủ đích", "không xử lý")
+CONFIG_FILES = ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS metric_point(
+  table_name TEXT, column_name TEXT DEFAULT '', metric TEXT, segment_key TEXT DEFAULT '',
+  observed_for TEXT, collected_at TEXT, value REAL, numerator REAL, denominator REAL, payload TEXT,
+  excluded INTEGER DEFAULT 0, is_final INTEGER DEFAULT 0, injected INTEGER DEFAULT 0, evaluated INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ix_mp_key ON metric_point(table_name, column_name, metric, segment_key, observed_for);
+CREATE INDEX IF NOT EXISTS ix_mp_col ON metric_point(evaluated, collected_at);
+CREATE TABLE IF NOT EXISTS monitor_state(monitor_id TEXT PRIMARY KEY, mode TEXT DEFAULT 'ACTIVE', baseline_reset_at TEXT);
+CREATE TABLE IF NOT EXISTS result(
+  monitor_id TEXT, point_id INTEGER, table_name TEXT, column_name TEXT, metric TEXT, segment_key TEXT,
+  observed_for TEXT, collected_at TEXT, status TEXT, mode TEXT, value REAL, lo REAL, hi REAL, score REAL,
+  detail TEXT, injected INTEGER, incident_id INTEGER);
+CREATE INDEX IF NOT EXISTS ix_res ON result(monitor_id, segment_key, collected_at);
+CREATE TABLE IF NOT EXISTS incident(
+  id INTEGER PRIMARY KEY, table_name TEXT, monitor_ids TEXT, parent_id INTEGER, severity TEXT, priority TEXT,
+  status TEXT, opened_at TEXT, first_anomaly_at TEXT, last_anomaly_for TEXT,
+  closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT);
+CREATE TABLE IF NOT EXISTS incident_event(
+  incident_id INTEGER, at TEXT, action TEXT, actor TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS notification(incident_id INTEGER, at TEXT, priority TEXT, channel TEXT, owner TEXT, message TEXT);
+CREATE TABLE IF NOT EXISTS ground_truth(episode INTEGER PRIMARY KEY, label TEXT, start TEXT, end TEXT);
+"""
+
+
+def read_csv(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def dt(s):
+    return datetime.fromisoformat(s)
+
+
+class Engine:
+    def __init__(self, db=":memory:", cfg_dir=HERE):
+        self.con = sqlite3.connect(db)
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(SCHEMA)
+        self.cfg_dir = Path(cfg_dir)
+        self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
+        self.tables = {r["table_name"]: r for r in read_csv(self.cfg_dir / "tables.csv")}
+        for name in self.tables:
+            self.tables[name]["tier"] = self.tier(name)
+        self.holidays = {r["date"] for r in read_csv(self.cfg_dir / "holidays.csv")}
+        self.monitors, self.inactive = [], []
+        for m in read_csv(self.cfg_dir / "monitors.csv"):
+            m["params"] = json.loads(m["params"] or "{}")
+            tier = self.tables[m["table_name"]]["tier"]
+            (self.monitors if str(tier) in m["tiers"].split("|") else self.inactive).append(m)
+        self.by_key = defaultdict(list)
+        for m in self.monitors:
+            self.by_key[(m["table_name"], m["column_name"], m["metric"])].append(m)
+        self.mon_by_id = {m["monitor_id"]: m for m in self.monitors}
+        self._sigma_cache = {}
+
+    # ---------- Tier (DEC-16) ----------
+    def tier(self, name):
+        r = self.tables[name]
+        if r["tier_override"]:
+            return int(r["tier_override"])
+        if r["regulator"] == "1" or r["core"] == "1":
+            t = 1
+        else:
+            score = sum(int(r[c] or 0) for c in CRITERIA)
+            th = self.d["tier_thresholds"]
+            t = 1 if score >= th["1"] else 2 if score >= th["2"] else 3 if score >= th["3"] else 4
+        for other, row in self.tables.items():  # bảng upstream của bảng Tier 1 không thấp hơn Tier 2
+            if name in row["upstream"].split("|") and self.tier(other) == 1:
+                t = min(t, 2)
+        return t
+
+    def upstream(self, name):
+        seen, todo = [], [u for u in self.tables[name]["upstream"].split("|") if u]
+        while todo:
+            u = todo.pop()
+            if u not in seen and u in self.tables:
+                seen.append(u)
+                todo += [x for x in self.tables[u]["upstream"].split("|") if x]
+        return seen
+
+    # ---------- Kho chỉ số ----------
+    def ingest(self, p):
+        p = {"column_name": "", "segment_key": "", "numerator": None, "denominator": None,
+             "payload": None, "injected": 0, **p}
+        excluded = 1 if p["observed_for"][:10] in self.holidays else p.get("excluded", 0)
+        payload = p["payload"] if p["payload"] is None or isinstance(p["payload"], str) else json.dumps(p["payload"], ensure_ascii=False)
+        cur = self.con.execute(
+            "INSERT INTO metric_point(table_name,column_name,metric,segment_key,observed_for,collected_at,value,"
+            "numerator,denominator,payload,excluded,injected) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"], p["collected_at"],
+             p.get("value"), p["numerator"], p["denominator"], payload, excluded, p["injected"]))
+        return cur.lastrowid
+
+    def ingest_segments(self, base, counts, segment_set, injected=None):
+        """Ghi 1 điểm cho mỗi phân đoạn kỳ vọng; phân đoạn không có dòng ghi 0 (LW-02). injected: {segment: episode}."""
+        injected = injected or {}
+        for seg in list(self.d["segment_sets"][segment_set]) + [s for s in counts if s not in self.d["segment_sets"][segment_set]]:
+            self.ingest({**base, "segment_key": seg, "value": counts.get(seg, 0), "injected": injected.get(seg, 0)})
+
+    def finalize(self, now=None):
+        """Lần thu cuối của mỗi kỳ, đã qua settle window → is_final=1. load_progress không bao giờ dùng để học."""
+        cutoff = "9999" if now is None else (dt(now) - timedelta(minutes=self.d["settle_minutes"])).isoformat()
+        self.con.execute(
+            "UPDATE metric_point SET is_final = (r.rn = 1 AND metric_point.collected_at <= ?) "
+            "FROM (SELECT rowid AS id, ROW_NUMBER() OVER (PARTITION BY table_name,column_name,metric,segment_key,observed_for "
+            "ORDER BY collected_at DESC, rowid DESC) AS rn FROM metric_point WHERE metric != 'load_progress') r "
+            "WHERE r.id = metric_point.rowid", (cutoff,))
+
+    def state(self, mid):
+        r = self.con.execute("SELECT mode, baseline_reset_at FROM monitor_state WHERE monitor_id=?", (mid,)).fetchone()
+        return (r["mode"], r["baseline_reset_at"]) if r else ("ACTIVE", None)
+
+    def set_state(self, mid, mode=None, reset=None):
+        self._sigma_cache.clear()
+        old_mode, old_reset = self.state(mid)
+        self.con.execute("INSERT OR REPLACE INTO monitor_state VALUES(?,?,?)", (mid, mode or old_mode, reset or old_reset))
+
+    def _final_series(self, table, column, metric, segment, before):
+        return self.con.execute(
+            "SELECT rowid, observed_for, value, payload, excluded FROM metric_point WHERE table_name=? AND column_name=? "
+            "AND metric=? AND segment_key=? AND is_final=1 AND observed_for<? ORDER BY observed_for",
+            (table, column, metric, segment, before)).fetchall()
+
+    @staticmethod
+    def season_key(o, season):
+        x = dt(o)
+        return x.weekday() if season == "dow" else (x.weekday(), x.hour) if season == "how" else 0
+
+    def same_season(self, a, b, season):
+        return self.season_key(a, season) == self.season_key(b, season)
+
+    def learn_rows(self, mon, p, metric=None, value_of=lambda r: r["value"]):
+        """Điểm dùng để học: đã chốt, không loại trừ, sau baseline reset (mọi mùa vụ). Trả ([(observed_for, value)], current)."""
+        _, reset = self.state(mon["monitor_id"])
+        rows = self._final_series(p["table_name"], p["column_name"], metric or p["metric"], p["segment_key"], p["observed_for"])
+        cur = value_of(p)
+        if mon["params"].get("transform") == "delta":  # ponytail: delta theo điểm chốt liền trước, kể cả điểm bị loại trừ
+            vals = [r["value"] for r in rows]
+            if not vals:
+                return [], None
+            cur = p["value"] - vals[-1]
+            rows = [(r, r["value"] - vals[i - 1]) for i, r in enumerate(rows) if i > 0]
+        else:
+            rows = [(r, value_of(r)) for r in rows]
+        return [(r["observed_for"], v) for r, v in rows if not r["excluded"] and (not reset or r["observed_for"] >= reset)], cur
+
+    def history(self, mon, p, season=None, **kw):
+        """Lịch sử cùng mùa vụ, tối đa max_points. Trả (values, current)."""
+        season = season or mon["seasonality"]
+        rows, cur = self.learn_rows(mon, p, **kw)
+        return [v for o, v in rows if self.same_season(o, p["observed_for"], season)][-self.d["max_points"]:], cur
+
+    def pooled_sigma(self, mon, p):
+        """DEC-21: σ từ MAD của phần dư leave-one-out (mỗi điểm trừ trung vị các điểm khác cùng mùa vụ), gộp mọi mùa vụ
+        trong cửa sổ max_points tuần. Ổn định hơn σ tính từ 5–12 điểm cùng thứ. None nếu không đủ phần dư."""
+        key = (mon["monitor_id"], p["segment_key"], p["observed_for"][:10])
+        if key in self._sigma_cache:  # ponytail: cache theo ngày; với season 'how' bỏ qua các điểm mới trong cùng ngày
+            return self._sigma_cache[key]
+        rows, _ = self.learn_rows(mon, p)
+        start = (dt(p["observed_for"][:10]) - timedelta(weeks=self.d["max_points"])).date().isoformat()
+        groups = defaultdict(list)
+        for o, v in rows:
+            if o >= start:
+                groups[self.season_key(o, mon["seasonality"])].append(v)
+        pairs = []  # (phần dư, trung vị các điểm khác)
+        for g in groups.values():
+            g = g[-self.d["max_points"]:]
+            for i, x in enumerate(g):
+                others = g[:i] + g[i + 1:]
+                if len(others) >= self.d["min_points"] - 1:
+                    m = st.median(others)
+                    pairs.append((x - m, m))
+        if len(pairs) < self.d["min_points"]:
+            s = None
+        elif all(m > 0 for _, m in pairs):  # nhiễu tỷ lệ với mức (ngày thường / CN / theo giờ khác nhau) → σ tương đối
+            rel = [r / m for r, m in pairs]
+            s = ("rel", detect.robust_sigma(rel, st.median(rel)))
+        else:
+            res = [r for r, _ in pairs]
+            s = ("abs", detect.robust_sigma(res, st.median(res)))
+        self._sigma_cache[key] = s
+        return s
+
+    # ---------- Đánh giá ----------
+    def k_fail(self, mon):
+        return mon["params"].get("k_fail", self.d["k_fail"][str(self.tables[mon["table_name"]]["tier"])])
+
+    def _eval(self, mon, p):
+        method, prm, d = mon["method"], mon["params"], self.d
+        r = {"status": "PASS", "value": p["value"], "lo": None, "hi": None, "score": None, "detail": "", "bump": False}
+        if method in ("MAD", "CUSUM", "PSI") and p["excluded"]:
+            return {**r, "status": "SKIP", "detail": "ngày lễ / điểm loại trừ"}
+        if p["denominator"] is not None and p["denominator"] < prm.get("min_denominator", d["min_denominator"]):
+            return {**r, "status": "SKIP", "detail": f"mẫu số {p['denominator']:.0f} < tối thiểu"}
+
+        if method == "MAD":
+            hist, cur = self.history(mon, p)
+            kf = self.k_fail(mon)
+            if cur is None or len(hist) < prm.get("min_points", d["min_points"]):
+                # ML thành phần 3: dự báo chung nhiều chuỗi (cold-start) nếu bật
+                if cur is not None and prm.get("cross_series") and p["segment_key"]:
+                    own_rows, _ = self.learn_rows(mon, p)
+                    own_vals = [v for _, v in own_rows][-d["max_points"]:]
+                    peers = self._peer_series(mon, p)
+                    cs = ml_layer.CrossSeriesForecaster(
+                        min_own=d.get("ml", {}).get("cross_series_min_own", 2)
+                    )
+                    band = cs.forecast_band(own_vals, peers, cur, kf, kf - d["k_warn_offset"])
+                    if band:
+                        status, m, s, lo, hi, z = band
+                        return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
+                                "detail": f"cross_series m={m:.6g} σ={s:.4g} z={z:.2f}",
+                                "bump": abs(z) >= d["big_deviation_factor"] * kf}
+                return {**r, "status": "SKIP", "detail": f"chưa đủ lịch sử ({len(hist)} điểm)"}
+            pooled = self.pooled_sigma(mon, p) if prm.get("sigma_mode", d["sigma_mode"]) == "pooled" else None
+            sigma = None
+            if pooled:
+                sigma = pooled[1] * abs(st.median(hist)) if pooled[0] == "rel" else pooled[1]
+            status, m, s, lo, hi, z = detect.mad_band(hist, cur, kf, kf - d["k_warn_offset"], sigma)
+            return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
+                    "detail": f"m={m:.6g} σ={s:.4g} z={z:.2f}", "bump": abs(z) >= d["big_deviation_factor"] * kf}
+
+        if method in ("HOLT_WINTERS", "STL"):
+            cfg = {**d.get("holt_winters" if method == "HOLT_WINTERS" else "stl", {}), **prm}
+            mlen = int(cfg.get("season_len", 7))
+            rows, cur = self.learn_rows(mon, p)
+            series = [v for _, v in rows][-(d["max_points"] * mlen):]
+            if cur is None or len(series) < 2 * mlen:
+                return {**r, "status": "SKIP", "detail": f"{method} chưa đủ {2 * mlen} điểm ({len(series)})"}
+            kf = self.k_fail(mon)
+            if method == "HOLT_WINTERS":
+                status, m, s, lo, hi, z = detect.holt_winters_band(
+                    series, cur, kf, kf - d["k_warn_offset"],
+                    season_len=mlen, alpha=cfg.get("alpha", 0.3), beta=cfg.get("beta", 0.1),
+                    gamma=cfg.get("gamma", 0.2), seasonal=cfg.get("seasonal", "add"),
+                )
+            else:
+                status, m, s, lo, hi, z = detect.stl_band(series, cur, kf, kf - d["k_warn_offset"], season_len=mlen)
+            return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
+                    "detail": f"{method} m={m:.6g} σ={s:.4g} z={z:.2f}",
+                    "bump": abs(z) >= d["big_deviation_factor"] * kf}
+
+        if method == "CUSUM":
+            c = {**d["cusum"], **prm}
+            _, reset = self.state(mon["monitor_id"])
+            rows = [(x["observed_for"], x["value"], x["excluded"]) for x in
+                    self._final_series(p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"])
+                    if not reset or x["observed_for"] >= reset] + [(p["observed_for"], p["value"], 0)]
+            start = (dt(p["observed_for"][:10]) - timedelta(days=c["window_days"])).date().isoformat()
+            res = []
+            for i, (o, v, ex) in enumerate(rows):
+                if o < start or ex:
+                    continue
+                prev = [pv for po, pv, pe in rows[:i] if not pe and self.same_season(po, o, mon["seasonality"])][-d["max_points"]:]
+                if len(prev) >= d["min_points"]:
+                    res.append(v - st.median(prev))
+            if len(res) < d["min_points"]:
+                return {**r, "status": "SKIP", "detail": f"chưa đủ phần dư ({len(res)})"}
+            sigma = detect.robust_sigma(res, st.median(res))
+            score, breached = detect.cusum(res, sigma, c["k"], c["h"], c["clip"])
+            return {**r, "status": "WARN" if breached else "PASS", "score": score, "hi": c["h"],
+                    "detail": f"CUSUM={score:.2f} h={c['h']} n={len(res)}"}
+
+        if method == "PSI":
+            c = {**d["psi"], **prm}
+            hist, cur = self.history(mon, p, value_of=lambda x: json.loads(x["payload"]))
+            hist = hist[-c["ref_points"]:]
+            if len(hist) < c["ref_points"]:
+                return {**r, "status": "SKIP", "detail": f"chưa đủ {c['ref_points']} kỳ tham chiếu"}
+            expected = defaultdict(float)
+            for h in hist:
+                for k, v in h.items():
+                    expected[k] += v
+            val = detect.psi(cur, expected, c["merge_below"])
+            status = "FAIL" if val >= c["fail"] else "WARN" if val >= c["warn"] else "PASS"
+            return {**r, "status": status, "value": val, "score": val, "hi": c["fail"], "detail": f"PSI={val:.3f}"}
+
+        if method == "ETA":
+            c = {**d["eta"], **prm}
+            pl = json.loads(p["payload"] or "{}")
+            rates = [json.loads(x["payload"])["rate"] for x in self.con.execute(
+                "SELECT payload FROM metric_point WHERE table_name=? AND metric=? AND observed_for=? AND collected_at<? "
+                "ORDER BY collected_at", (p["table_name"], p["metric"], p["observed_for"], p["collected_at"]))] + [pl["rate"]]
+            expected = pl.get("expected_total")
+            if expected is None:
+                vol = {"monitor_id": mon["monitor_id"], "seasonality": "dow", "params": {}}
+                hist, _ = self.history(vol, {**p, "column_name": "", "segment_key": ""}, metric=c["expected_metric"])
+                expected = st.median(hist) if hist else None
+            deadline_hm = self.tables[p["table_name"]]["deadline"]
+            if expected is None or not deadline_hm:
+                return {**r, "status": "SKIP", "detail": "thiếu khối lượng dự kiến hoặc hạn"}
+            now = dt(p["collected_at"])
+            hh, mm = map(int, deadline_hm.split(":"))
+            deadline = (dt(p["observed_for"][:10]) + timedelta(days=c["deadline_day_offset"])).replace(
+                hour=hh, minute=mm, tzinfo=now.tzinfo)
+            e = detect.eta(now, expected, p["value"], detect.smoothed_rate(rates, c["alpha"], c["cv_trigger"]))
+            late = math.inf if e is None else (e - deadline).total_seconds() / 60
+            return {**r, "status": "WARN" if late > 0 else "PASS", "score": late, "value": p["value"] / expected,
+                    "detail": ("ETA không xác định" if e is None else f"ETA {e:%H:%M}") + f", so hạn {late:+.0f} phút"}
+
+        if method == "DAYS_LEFT":
+            c = {**d["days_left"], **prm}
+            start = (dt(p["observed_for"][:10]) - timedelta(days=max(c["windows"]))).date().isoformat()
+            rows = [x for x in self._final_series(p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"])
+                    if x["observed_for"] >= start]
+            series = [(dt(x["observed_for"][:10]).toordinal(), x["value"]) for x in rows] + [(dt(p["observed_for"][:10]).toordinal(), p["value"])]
+            left = detect.days_left(series, c["limit"], c["windows"])
+            status = "FAIL" if left < c["fail"] else "WARN" if left < c["warn"] else "PASS"
+            return {**r, "status": status, "score": left, "detail": f"còn {left:.1f} ngày", "bump": left < c["fail"]}
+
+        if method == "RULE":
+            v = abs(p["value"]) if prm.get("abs") else p["value"]
+            return {**r, "status": detect.rule(v, prm["op"], prm.get("fail"), prm.get("warn")), "score": v,
+                    "hi": prm.get("fail"), "detail": f"{v:.6g} {prm['op']} {prm.get('fail')}?"}
+
+        if method == "STATE_DIFF":
+            prev = self.con.execute(
+                "SELECT payload FROM metric_point WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? "
+                "AND collected_at<? ORDER BY collected_at DESC LIMIT 1",
+                (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["collected_at"])).fetchone()
+            if prev is None:
+                return {**r, "detail": "snapshot đầu tiên"}
+            changed, diff = detect.state_diff(json.loads(prev["payload"]), json.loads(p["payload"]))
+            if changed and prm.get("reset_columns"):  # schema đổi → học lại từ đầu cho cột bị đổi/xóa
+                cols = set(diff["removed"]) | set(diff["changed"])
+                for m in self.monitors:
+                    if m["table_name"] == p["table_name"] and m["column_name"] in cols:
+                        self.set_state(m["monitor_id"], reset=p["observed_for"])
+            return {**r, "status": "FAIL" if changed else "PASS", "detail": json.dumps(diff, ensure_ascii=False)}
+
+        raise ValueError(f"method không hỗ trợ: {method}")
+
+    def evaluate(self, p):
+        p = dict(p)
+        out = []
+        for mon in self.by_key.get((p["table_name"], p["column_name"], p["metric"]), []):
+            if mon["segment_key"] not in ("*", p["segment_key"]):
+                continue
+            res = self._eval(mon, p)
+            mode, _ = self.state(mon["monitor_id"])
+            res["mode"] = "SHADOW" if res["status"] == "SKIP" else mode
+            rid = self.con.execute(
+                "INSERT INTO result(monitor_id,point_id,table_name,column_name,metric,segment_key,observed_for,collected_at,"
+                "status,mode,value,lo,hi,score,detail,injected) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (mon["monitor_id"], p.get("rowid"), p["table_name"], p["column_name"], p["metric"], p["segment_key"],
+                 p["observed_for"], p["collected_at"], res["status"], res["mode"], res["value"], res["lo"], res["hi"],
+                 None if res["score"] is None or math.isinf(res["score"]) else res["score"], res["detail"], p["injected"])).lastrowid
+            res["incident_id"] = self._handle(mon, res, p)
+            out.append({**res, "monitor_id": mon["monitor_id"], "rowid": rid})
+        if p.get("rowid"):
+            self.con.execute("UPDATE metric_point SET evaluated=1 WHERE rowid=?", (p["rowid"],))
+        return out
+
+    # ---------- Sự cố ----------
+    def _handle(self, mon, res, p):
+        if res["mode"] == "SHADOW" or res["status"] not in POSITIVE:
+            return None
+        d = self.d
+        n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"][res["status"]]
+        recent = self.con.execute(
+            "SELECT rowid, status, mode, collected_at FROM result WHERE monitor_id=? AND segment_key=? "
+            "ORDER BY collected_at DESC, rowid DESC LIMIT ?", (mon["monitor_id"], p["segment_key"], n)).fetchall()
+        if len(recent) < n or any(x["status"] not in POSITIVE or x["mode"] == "SHADOW" for x in recent):
+            return None
+        order = d["severity_order"]
+        sev = order[min(order.index(mon["severity"]) + res["bump"], len(order) - 1)]
+        tier = self.tables[mon["table_name"]]["tier"]
+        pri = d["priority"][sev][tier - 1]
+        ids = [x["rowid"] for x in recent]
+        table = mon["table_name"]
+
+        inc = self.con.execute(
+            "SELECT * FROM incident WHERE table_name=? AND status!=? AND julianday(?) - julianday(last_anomaly_for) <= ? "
+            "ORDER BY id DESC LIMIT 1", (table, CLOSED, p["observed_for"], d["attach_periods"])).fetchone()
+        if inc:  # DEC-12: gắn vào sự cố đang mở, không gửi thông báo mới
+            mids = sorted(set(json.loads(inc["monitor_ids"])) | {mon["monitor_id"]})
+            sev = max(sev, inc["severity"], key=order.index)
+            self.con.execute("UPDATE incident SET monitor_ids=?, severity=?, priority=?, last_anomaly_for=MAX(last_anomaly_for, ?) WHERE id=?",
+                             (json.dumps(mids), sev, min(pri, inc["priority"]), p["observed_for"], inc["id"]))
+            iid = inc["id"]
+        else:
+            up = self.upstream(table)
+            parent = None
+            if up:
+                row = self.con.execute(
+                    f"SELECT id, parent_id FROM incident WHERE status!=? AND table_name IN ({','.join('?' * len(up))}) "
+                    "ORDER BY id LIMIT 1", (CLOSED, *up)).fetchone()
+                parent = row and (row["parent_id"] or row["id"])
+            iid = self.con.execute(
+                "INSERT INTO incident(table_name,monitor_ids,parent_id,severity,priority,status,opened_at,first_anomaly_at,last_anomaly_for) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (table, json.dumps([mon["monitor_id"]]), parent, sev, pri, "mới", p["collected_at"],
+                 recent[-1]["collected_at"], p["observed_for"])).lastrowid
+            if parent is None and pri in d["channels"] and pri != "P4":
+                self.con.execute("INSERT INTO notification VALUES(?,?,?,?,?,?)",
+                                 (iid, p["collected_at"], pri, d["channels"][pri], self.tables[table]["owner"],
+                                  f"[{pri}] {table}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {res['detail']}"))
+        self.con.execute(f"UPDATE result SET incident_id=? WHERE rowid IN ({','.join('?' * len(ids))})", (iid, *ids))
+        return iid
+
+    def _peer_series(self, mon, p):
+        """Lấy chuỗi lịch sử các segment_key tương tự cùng monitor để phục vụ CrossSeriesForecaster."""
+        rows = self.con.execute(
+            "SELECT segment_key, value FROM metric_point WHERE table_name=? AND column_name=? AND metric=? "
+            "AND segment_key!=? AND is_final=1 AND excluded=0 AND observed_for<? ORDER BY observed_for",
+            (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"]),
+        ).fetchall()
+        by_seg = defaultdict(list)
+        for r in rows:
+            if r["value"] is not None:
+                by_seg[r["segment_key"]].append(float(r["value"]))
+        return list(by_seg.values())
+
+    def ack(self, iid, actor="", note="", at=None):
+        """Chuyển sự cố sang trạng thái 'đã tiếp nhận' (vòng đời 4 trạng thái)."""
+        ts_now = at or datetime.now().astimezone().isoformat()
+        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=? WHERE id=? AND status!=?",
+                         (ts_now, iid, CLOSED))
+        self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, "ack", actor, note))
+
+    def assign(self, iid, assignee, actor="", note="", at=None):
+        """Chuyển sự cố sang trạng thái 'đã giao' cho người xử lý."""
+        ts_now = at or datetime.now().astimezone().isoformat()
+        self.con.execute("UPDATE incident SET status='đã giao', assignee=? WHERE id=? AND status!=?",
+                         (assignee, iid, CLOSED))
+        self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)",
+                         (iid, ts_now, "assign", actor, f"assignee={assignee}" + (f"; {note}" if note else "")))
+
+    def close(self, iid, reason, root_cause="", at=None, actor=""):
+        if reason not in CLOSE_REASONS:
+            raise ValueError(f"lý do đóng phải thuộc {CLOSE_REASONS}")
+        ts_now = at or datetime.now().astimezone().isoformat()
+        self.con.execute("UPDATE incident SET status=?, close_reason=?, root_cause=?, closed_at=? WHERE id=?",
+                         (CLOSED, reason, root_cause, ts_now, iid))
+        self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, f"close:{reason}", actor, root_cause))
+        mids = json.loads(self.con.execute("SELECT monitor_ids FROM incident WHERE id=?", (iid,)).fetchone()[0])
+        self._sigma_cache.clear()
+        if reason == "đã sửa":  # điểm lỗi thật không được học ở lần sau
+            self.con.execute("UPDATE metric_point SET excluded=1 WHERE rowid IN (SELECT point_id FROM result WHERE incident_id=? AND status IN ('WARN','FAIL'))", (iid,))
+        elif reason == "thay đổi có chủ đích":  # học lại từ điểm thay đổi
+            for mid, first in self.con.execute("SELECT monitor_id, MIN(observed_for) FROM result WHERE incident_id=? GROUP BY monitor_id", (iid,)).fetchall():
+                self.set_state(mid, reset=first)
+        elif reason == "báo động giả":  # DEC-15
+            sb = self.d["shadow_back"]
+            for mid in mids:
+                n = self.con.execute(
+                    "SELECT COUNT(DISTINCT i.id) FROM (SELECT incident_id FROM result WHERE monitor_id=? ORDER BY collected_at DESC LIMIT ?) r "
+                    "JOIN incident i ON i.id=r.incident_id WHERE i.close_reason='báo động giả'", (mid, sb["window"])).fetchone()[0]
+                if n >= sb["false_alarms"]:
+                    self.set_state(mid, mode="SHADOW")
+
+    def auto_label(self, day):
+        """Chỉ dùng với dữ liệu giả lập: đóng sự cố theo ground truth như người xử lý thật."""
+        ends = {r["episode"]: r["end"] for r in self.con.execute("SELECT episode, end FROM ground_truth")}
+        for inc in self.con.execute("SELECT id FROM incident WHERE status!=?", (CLOSED,)).fetchall():
+            eps = {r[0] for r in self.con.execute("SELECT DISTINCT injected FROM result WHERE incident_id=? AND status IN ('WARN','FAIL')", (inc["id"],))}
+            if eps == {0}:
+                self.close(inc["id"], "báo động giả", at=day)
+            elif all(e == 0 or ends.get(e, "9999") < day for e in eps):
+                self.close(inc["id"], "đã sửa", at=day)
+
+    def replay(self, auto_label=False, now=None):
+        """Đánh giá mọi điểm chưa đánh giá theo thứ tự thu."""
+        self.finalize(now)
+        day = None
+        for row in self.con.execute("SELECT rowid, * FROM metric_point WHERE evaluated=0 ORDER BY collected_at, rowid").fetchall():
+            if auto_label and day and row["collected_at"][:10] != day:
+                self.auto_label(day)
+            day = row["collected_at"][:10]
+            self.evaluate(row)
+        if auto_label and day:
+            self.auto_label(day)
+        self.con.commit()
+
+    # ---------- Lớp học máy (tầng 2) ----------
+    def train_ml_classifier(self):
+        """Huấn luyện bộ phân loại cảnh báo (ML #1) từ các sự cố đã đóng."""
+        ml_cfg = self.d.get("ml", {})
+        clf = ml_layer.AlertClassifier(min_samples=ml_cfg.get("classifier_min_samples", 10))
+        rows = self.con.execute(
+            "SELECT id, table_name, monitor_ids, severity, opened_at, close_reason FROM incident "
+            "WHERE status=? AND close_reason IN ('đã sửa','báo động giả','thay đổi có chủ đích')",
+            (CLOSED,),
+        ).fetchall()
+        # Tính tỷ lệ báo động giả lịch sử theo monitor
+        mon_tot, mon_fp = defaultdict(int), defaultdict(int)
+        for r in rows:
+            for mid in json.loads(r["monitor_ids"] or "[]"):
+                mon_tot[mid] += 1
+                if r["close_reason"] == "báo động giả":
+                    mon_fp[mid] += 1
+        X, y = [], []
+        sev_ord = self.d["severity_order"]
+        for r in rows:
+            mids = json.loads(r["monitor_ids"] or "[]")
+            fp_rate = st.fmean(mon_fp[m] / max(mon_tot[m], 1) for m in mids) if mids else 0.0
+            res = self.con.execute(
+                "SELECT MAX(ABS(score)) z, MAX(status='FAIL') is_f, COUNT(*) cnt FROM result WHERE incident_id=?",
+                (r["id"],),
+            ).fetchone()
+            is_wknd = dt(r["opened_at"]).weekday() >= 5 if r["opened_at"] else False
+            sev_idx = sev_ord.index(r["severity"]) if r["severity"] in sev_ord else 1
+            X.append(clf.featurize(fp_rate, res["z"] or 0.0, bool(res["is_f"]), is_wknd, res["cnt"] or 1, sev_idx))
+            y.append(0 if r["close_reason"] == "báo động giả" else 1)
+        return clf.fit(X, y)
+
+    def check_multivariate(self, table_name, observed_for):
+        """Kiểm tra bất thường đa chiều (ML #2) cho bảng Tier 1 trên vector z-score cùng kỳ."""
+        if self.tables.get(table_name, {}).get("tier") != 1:
+            return {"status": "SKIP", "reason": "chỉ áp dụng cho bảng Tier 1"}
+        rows = self.con.execute(
+            "SELECT observed_for, monitor_id, score FROM result WHERE table_name=? AND mode='ACTIVE' "
+            "AND status!='SKIP' AND score IS NOT NULL AND segment_key='' AND observed_for<=? ORDER BY observed_for",
+            (table_name, observed_for),
+        ).fetchall()
+        by_day = defaultdict(dict)
+        for r in rows:
+            by_day[r["observed_for"]][r["monitor_id"]] = float(r["score"])
+        curr = by_day.pop(observed_for, {})
+        hist = [by_day[d] for d in sorted(by_day)]
+        det = ml_layer.MultivariateDetector(min_history=self.d.get("ml", {}).get("multivariate_min_history", 14))
+        return det.evaluate(hist, curr)
+
+    def train_ml_eta(self, table_name):
+        """Huấn luyện mô hình dự báo giờ xong batch (ML #4); chỉ bật nếu MAE < công thức tuyến tính."""
+        ml_cfg = self.d.get("ml", {})
+        pred = ml_layer.MLEtaPredictor(min_batches=ml_cfg.get("eta_min_batches", 10))
+        rows = self.con.execute(
+            "SELECT observed_for, collected_at, value, payload FROM metric_point "
+            "WHERE table_name=? AND metric='load_progress' ORDER BY observed_for, collected_at",
+            (table_name,),
+        ).fetchall()
+        by_day = defaultdict(list)
+        for r in rows:
+            by_day[r["observed_for"]].append(r)
+        samples = []
+        for day, pts in by_day.items():
+            if len(pts) < 3:
+                continue
+            t_start = dt(pts[0]["collected_at"])
+            t_end = dt(pts[-1]["collected_at"])
+            total_rows = float(pts[-1]["value"] or 0.0)
+            if total_rows <= 0:
+                continue
+            is_wknd = dt(day).weekday() >= 5
+            for p in pts[:-1]:
+                pl = json.loads(p["payload"] or "{}")
+                rate = float(pl.get("rate") or 0.0)
+                if rate <= 0:
+                    continue
+                t_cur = dt(p["collected_at"])
+                samples.append({
+                    "batch_id": day,
+                    "elapsed_min": (t_cur - t_start).total_seconds() / 60.0,
+                    "progress_pct": float(p["value"] or 0.0) / total_rows,
+                    "remaining_rows": max(0.0, total_rows - float(p["value"] or 0.0)),
+                    "rate_per_s": rate,
+                    "is_weekend": is_wknd,
+                    "actual_remaining_min": max(0.0, (t_end - t_cur).total_seconds() / 60.0),
+                })
+        return pred.fit(samples)
+
+    # ---------- Báo cáo ----------
+    def summary(self):
+        q = lambda sql, *a: self.con.execute(sql, a).fetchall()
+        active = "mode='ACTIVE' AND status!='SKIP'"
+        per_mon = []
+        pairs = defaultdict(set)  # (monitor) -> episodes có điểm khớp
+        for r in q("SELECT DISTINCT monitor_id, injected FROM result WHERE injected>0"):
+            pairs[r[0]].add(r[1])
+        for m in self.monitors:
+            mid = m["monitor_id"]
+            row = q(f"SELECT COUNT(*) n, SUM(status='WARN') w, SUM(status='FAIL') f, SUM(status IN ('WARN','FAIL') AND injected>0) tp, "
+                    f"SUM(status IN ('WARN','FAIL') AND injected=0) fp FROM result WHERE monitor_id=? AND {active}", mid)[0]
+            det = {r[0] for r in q(f"SELECT DISTINCT injected FROM result WHERE monitor_id=? AND injected>0 AND status IN ('WARN','FAIL') AND {active}", mid)}
+            skip = q("SELECT COUNT(*) FROM result WHERE monitor_id=? AND status='SKIP'", mid)[0][0]
+            n, tp, fp = row["n"] or 0, row["tp"] or 0, row["fp"] or 0
+            per_mon.append({"monitor_id": mid, "met_id": m["met_id"], "method": m["method"], "eval": n, "skip": skip,
+                            "warn": row["w"] or 0, "fail": row["f"] or 0, "tp": tp, "fp": fp,
+                            "precision": round(tp / (tp + fp), 3) if tp + fp else None,
+                            "episodes": len(pairs[mid]), "detected": len(det & pairs[mid]),
+                            "mode": self.state(mid)[0]})
+        episodes = []
+        for g in q("SELECT * FROM ground_truth ORDER BY episode"):
+            start = q("SELECT MIN(collected_at) FROM metric_point WHERE injected=?", g["episode"])[0][0]
+            first = q(f"SELECT MIN(collected_at), GROUP_CONCAT(DISTINCT monitor_id) FROM result WHERE injected=? AND status IN ('WARN','FAIL') AND {active}", g["episode"])[0]
+            ttd = (dt(first[0]) - dt(start)).total_seconds() / 3600 if first[0] and start else None
+            episodes.append({"episode": g["episode"], "label": g["label"], "start": start, "detected_at": first[0],
+                             "ttd_hours": None if ttd is None else round(ttd, 2), "by": first[1]})
+        tot = q(f"SELECT COUNT(*), SUM(status='FAIL' AND injected=0), SUM(status IN ('WARN','FAIL') AND injected>0), "
+                f"SUM(status IN ('WARN','FAIL') AND injected=0), SUM(injected=0) FROM result WHERE {active}")[0]
+        inc = q("SELECT COUNT(*), SUM(parent_id IS NULL), SUM(parent_id IS NOT NULL), SUM(close_reason='báo động giả') FROM incident")[0]
+        ttds = [e["ttd_hours"] for e in episodes if e["ttd_hours"] is not None]
+        n_clean = tot[4] or 0
+        return {
+            "evaluations_active": tot[0], "fail_on_clean": tot[1] or 0,
+            "fp_fail_rate": round((tot[1] or 0) / n_clean, 4) if n_clean else 0.0,
+            "tp": tot[2] or 0, "fp": tot[3] or 0,
+            "precision": round((tot[2] or 0) / ((tot[2] or 0) + (tot[3] or 0)), 3) if (tot[2] or tot[3]) else None,
+            "episodes": len(episodes), "episodes_detected": len(ttds),
+            "recall_episode": round(len(ttds) / len(episodes), 3) if episodes else None,
+            "median_ttd_hours": round(st.median(ttds), 2) if ttds else None,
+            "alerts": (tot[2] or 0) + (tot[3] or 0), "incidents": inc[0], "root_incidents": inc[1] or 0,
+            "child_incidents": inc[2] or 0, "false_alarm_incidents": inc[3] or 0,
+            "notifications": dict(q("SELECT priority, COUNT(*) FROM notification GROUP BY priority")),
+            "inactive_by_tier": [m["monitor_id"] for m in self.inactive],
+            "per_monitor": per_mon, "per_episode": episodes,
+        }
+
+    def write_run(self, runs_dir, label=""):
+        runs = Path(runs_dir)
+        runs.mkdir(exist_ok=True)
+        prev = sorted(p for p in runs.iterdir() if p.is_dir())
+        prev = prev[-1] if prev else None
+        out = runs / (datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{label}" if label else ""))
+        (out / "config").mkdir(parents=True)
+        for f in CONFIG_FILES:
+            shutil.copy(self.cfg_dir / f, out / "config" / f)
+        for t in ("result", "incident", "notification"):
+            cur = self.con.execute(f"SELECT * FROM {t}")
+            with open(out / f"{t}s.csv", "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow([c[0] for c in cur.description])
+                w.writerows(cur)
+        s = self.summary()
+        (out / "summary.json").write_text(json.dumps(s, ensure_ascii=False, indent=2), "utf-8")
+        (out / "report.md").write_text(self.report_md(s, prev, out), "utf-8")
+        dash_data = dashboard.build_dashboard_data(self, s)
+        (out / "dashboard.html").write_text(dashboard.render_dashboard_html(dash_data, f"DQ Early Warning — {out.name}"), "utf-8")
+        return out
+
+    def report_md(self, s, prev, out):
+        L = [f"# Báo cáo lần chạy {out.name}", "",
+             "## Tổng quan", "",
+             "| Chỉ số | Giá trị |", "|---|---|"]
+        keys = ["evaluations_active", "fail_on_clean", "fp_fail_rate", "tp", "fp", "precision", "episodes",
+                "episodes_detected", "recall_episode", "median_ttd_hours", "alerts", "incidents", "root_incidents",
+                "child_incidents", "false_alarm_incidents", "notifications"]
+        ps = json.loads((prev / "summary.json").read_text("utf-8")) if prev and (prev / "summary.json").exists() else None
+        for k in keys:
+            L.append(f"| {k} | {s[k]}" + (f" (lần trước: {ps.get(k)})" if ps and ps.get(k) != s[k] else "") + " |")
+        L += ["", f"Ngưỡng chấp nhận fp_fail_rate (DEC-20): ≤ {self.d['fp_tolerance']} → "
+              + ("ĐẠT" if s["fp_fail_rate"] <= self.d["fp_tolerance"] else "KHÔNG ĐẠT"), "",
+              "## Theo monitor", "",
+              "| monitor | MET | method | eval | skip | warn | fail | TP | FP | precision | episode phát hiện | mode |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for m in s["per_monitor"]:
+            L.append(f"| {m['monitor_id']} | {m['met_id']} | {m['method']} | {m['eval']} | {m['skip']} | {m['warn']} | "
+                     f"{m['fail']} | {m['tp']} | {m['fp']} | {m['precision']} | {m['detected']}/{m['episodes']} | {m['mode']} |")
+        L += ["", "## Theo episode lỗi bơm vào", "", "| # | loại | bắt đầu | phát hiện lúc | sau (giờ) | monitor |", "|---|---|---|---|---|---|"]
+        for e in s["per_episode"]:
+            L.append(f"| {e['episode']} | {e['label']} | {e['start']} | {e['detected_at'] or 'KHÔNG PHÁT HIỆN'} | {e['ttd_hours']} | {e['by'] or ''} |")
+        L += ["", "## Monitor không bật do Tier", "", ", ".join(s["inactive_by_tier"]) or "(không có)", "",
+              "## Thay đổi cấu hình so với lần trước", ""]
+        if prev:
+            diff = []
+            for f in CONFIG_FILES:
+                a, b = prev / "config" / f, out / "config" / f
+                if a.exists():
+                    diff += difflib.unified_diff(a.read_text("utf-8").splitlines(), b.read_text("utf-8").splitlines(),
+                                                 f"{prev.name}/{f}", f"{out.name}/{f}", lineterm="")
+            L += ["```diff", *diff, "```"] if diff else ["(không đổi)"]
+        else:
+            L.append("(lần chạy đầu tiên)")
+        L += ["", "## Gợi ý hiệu chỉnh", "",
+              "- FP cao ở một monitor: tăng `k_fail` (params) hoặc `consecutive_n` của monitor đó.",
+              "- Episode không phát hiện hoặc phát hiện muộn: giảm `k_fail`/`consecutive_n`; drift chậm thì thêm monitor CUSUM.",
+              "- FP dồn vào ngày lễ/cuối tuần: bổ sung holidays.csv, kiểm tra seasonality.",
+              "- Quá nhiều thông báo: kiểm tra cột upstream trong tables.csv."]
+        return "\n".join(L) + "\n"

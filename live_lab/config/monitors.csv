@@ -1,0 +1,33 @@
+monitor_id,met_id,alert_codes,table_name,column_name,metric,segment_key,method,seasonality,severity,tiers,consecutive_n,params
+LW01.src.rows_inserted,MET-01,VO-01|LW-01,src_hoso_trogiup,,rows_inserted,,MAD,dow,Cao,1|2,,{}
+LW02.src.segment_tinh,MET-04,VO-03|LW-02,src_hoso_trogiup,ma_tinh,segment_row_count,*,MAD,dow,Cao,1|2,,"{""segment_set"": ""tinh"", ""k_fail"": 4.8}"
+LW06.src.so_dinh_danh.null,MET-10,DI-01|LW-06,src_hoso_trogiup,so_dinh_danh,null_rate,,MAD,dow,Cao,1|2,,{}
+LW07.src.so_dien_thoai.null_cusum,MET-10,DI-01|LW-07,src_hoso_trogiup,so_dien_thoai,null_rate,,CUSUM,dow,Trung bình,1,,{}
+DQ03.src.duplicate,MET-15,DQ-03,src_hoso_trogiup,id_banghi,duplicate_count,,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+VN.src.cccd.rule,MET-14,DQ-02|VN-CCCD,src_hoso_trogiup,so_dinh_danh,rule_fail_rate,VN-CCCD,RULE,none,Trung bình,1|2|3,,"{""op"": ""gt"", ""fail"": 0.01, ""warn"": 0.003}"
+VN.src.dvhc.rule,MET-14,DQ-05|VN-DVHC,src_hoso_trogiup,ma_dvhc,rule_fail_rate,VN-DVHC,RULE,none,Trung bình,1|2|3,,"{""op"": ""gt"", ""fail"": 0.01, ""warn"": 0.002}"
+SYNC.src.id.rule,MET-14,RULE-48|SYNC-ID,src_hoso_trogiup,id_banghi,rule_fail_rate,SYNC-ID,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+SYNC.src.event.rule,MET-14,RULE-49|SYNC-EVENT,src_hoso_trogiup,sukien,rule_fail_rate,SYNC-EVENT,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+SYNC.src.ver.rule,MET-14,RULE-50|SYNC-VER,src_hoso_trogiup,phienban,rule_fail_rate,SYNC-VER,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+SYNC.src.ts.rule,MET-14,RULE-51|SYNC-TS,src_hoso_trogiup,thoigian_capnhat,rule_fail_rate,SYNC-TS,RULE,none,Trung bình,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+LW09.src.loai_giao_dich.psi,MET-13,DI-04|LW-09,src_hoso_trogiup,loai_giao_dich,category_distribution,,PSI,dow,Trung bình,1,,{}
+SC.raw.schema,MET-09,SC-01|SC-02,raw_giaodich_trogiup,,schema_snapshot,,STATE_DIFF,none,Cao,1|2|3|4,,"{""reset_columns"": true}"
+LW01.raw.rows_inserted,MET-01,VO-01|LW-01,raw_giaodich_trogiup,,rows_inserted,,MAD,dow,Cao,1|2,,{}
+LW02.raw.segment_tinh,MET-04,VO-03|LW-02,raw_giaodich_trogiup,ma_tinh,segment_row_count,*,MAD,dow,Cao,1|2,,"{""segment_set"": ""tinh"", ""k_fail"": 4.8}"
+LW06.raw.so_dinh_danh.null,MET-10,DI-01|LW-06,raw_giaodich_trogiup,so_dinh_danh,null_rate,,MAD,dow,Cao,1|2,,{}
+LW08.raw.so_tien.sum,MET-12,LW-08,raw_giaodich_trogiup,so_tien,numeric_profile,sum,MAD,dow,Cao,1,,{}
+LW04.raw.eta,LOAD_PROGRESS,LW-04,raw_giaodich_trogiup,,load_progress,,ETA,none,Cao,1|2,2,"{""expected_metric"": ""rows_inserted""}"
+LP01.raw.job_status,MET-20,LP-01,raw_giaodich_trogiup,,job_status,,RULE,none,Cao,1|2|3|4,,"{""op"": ""lt"", ""fail"": 1}"
+LW10.stg.join_ratio,MET-18,LP-03|LW-10,stg_giaodich_trogiup,,join_ratio,etl_stg,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 1.0}"
+DQ04.stg.orphan_dvhc,MET-16,DQ-04,stg_giaodich_trogiup,ma_dvhc,orphan_rate,,RULE,none,Trung bình,1|2,,"{""op"": ""gt"", ""fail"": 0.005}"
+LW06.stg.so_dinh_danh.null,MET-10,DI-01|LW-06,stg_giaodich_trogiup,so_dinh_danh,null_rate,,MAD,dow,Cao,1|2,,{}
+SC.stg.schema,MET-09,SC-01|SC-02,stg_giaodich_trogiup,,schema_snapshot,,STATE_DIFF,none,Cao,1|2|3|4,,"{""reset_columns"": true}"
+LW01.core.chitiet_rows,MET-01,VO-01|LW-01,core_chitiet_chitra,,rows_inserted,,MAD,dow,Cao,1|2,,{}
+LW01.fct.chitra_rows,MET-01,VO-01|LW-01,fct_chitra_ngay,,rows_inserted,,MAD,dow,Cao,1|2,,{}
+DQ06.fct.recon_so_tien,MET-17,DQ-06|LW-08,fct_chitra_ngay,so_tien,recon_diff,,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0.005, ""abs"": true}"
+LW02.rpt.segment_tinh,MET-04,VO-03|LW-02,rpt_tonghop_tinh_ngay,ma_tinh,segment_row_count,*,MAD,dow,Cao,1|2,,"{""segment_set"": ""tinh"", ""k_fail"": 4.8}"
+DQ06.rpt.recon_so_tien,MET-17,DQ-06|LW-08,rpt_tonghop_tinh_ngay,so_tien,recon_diff,,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0.005, ""abs"": true}"
+ML01.ml.loai_gd.psi,MET-13,ML-01,ml_feature_congdan,loai_giao_dich,category_distribution,,PSI,dow,Trung bình,1|2,,{}
+SC.dm.dvhc.schema,MET-09,SC-01,dm_dvhc,,schema_snapshot,,STATE_DIFF,none,Trung bình,1|2|3|4,,"{""reset_columns"": true}"
+GV01.sb.metadata,MET-26,GV-01,sandbox_phantich,,metadata_completeness,,RULE,none,Thấp,1|2|3|4,,"{""op"": ""gt"", ""fail"": 0}"
+OP06.engine.heartbeat,MET-25,OP-06,_engine,,heartbeat,collector,RULE,none,Thấp,1|2|3|4,,"{""op"": ""lt"", ""fail"": 1}"

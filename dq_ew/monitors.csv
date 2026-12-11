@@ -1,0 +1,56 @@
+monitor_id,met_id,alert_codes,table_name,column_name,metric,segment_key,method,seasonality,severity,tiers,consecutive_n,params
+LW01.raw.rows_inserted,MET-01,VO-01|VO-02|VO-04|LW-01,raw_giao_dich,,rows_inserted,,MAD,dow,Cao,1|2,,{}
+VO.raw.row_count_delta,MET-02,VO,raw_giao_dich,,row_count,,MAD,dow,Trung bình,1|2|3,,"{""transform"": ""delta""}"
+VO.log.row_count_delta,MET-02,VO,log_truy_cap,,row_count,,MAD,dow,Trung bình,1|2|3,,"{""transform"": ""delta""}"
+VO05.stg.rows_changed,MET-03,VO-05,stg_giao_dich,,rows_changed,,MAD,dow,Trung bình,1|2,,{}
+LW02.raw.segment_tinh,MET-04,VO-03|LW-02,raw_giao_dich,ma_tinh,segment_row_count,*,MAD,dow,Cao,1|2,,"{""segment_set"": ""tinh"", ""k_fail"": 4.8}"
+FR01.raw.hours_since_load.rule,MET-05,FR-01|LW-03,raw_giao_dich,,hours_since_last_load,,RULE,none,Cao,1|2|3|4,,"{""op"": ""gt"", ""fail"": 6, ""warn"": 3}"
+FR01.raw.hours_since_load.mad,MET-05,FR-01|LW-03,raw_giao_dich,,hours_since_last_load,,MAD,dow,Trung bình,1|2,,{}
+FR01.sandbox.hours_since_load.rule,MET-05,FR-01|LW-03,sandbox_phan_tich,,hours_since_last_load,,RULE,none,Trung bình,1|2|3|4,,"{""op"": ""gt"", ""fail"": 200}"
+FR02.raw.load_interval,MET-06,FR-02|LW-03,raw_giao_dich,,load_interval,,MAD,dow,Trung bình,1|2|3|4,,{}
+FR03.raw.event_lag,MET-07,FR-03|LW-03,raw_giao_dich,,event_lag,,MAD,dow,Trung bình,1|2,,{}
+FR04.raw.missing_periods,MET-08,FR-04,raw_giao_dich,,missing_periods,,RULE,none,Cao,1|2|3|4,,"{""op"": ""gt"", ""fail"": 0}"
+SC.raw.schema,MET-09,SC-01|SC-02,raw_giao_dich,,schema_snapshot,,STATE_DIFF,none,Cao,1|2|3|4,,"{""reset_columns"": true}"
+SC.stg.schema,MET-09,SC-01|SC-02,stg_giao_dich,,schema_snapshot,,STATE_DIFF,none,Cao,1|2|3|4,,"{""reset_columns"": true}"
+SC.dim.schema,MET-09,SC-01|SC-02,dim_dvhc,,schema_snapshot,,STATE_DIFF,none,Cao,1|2|3|4,,"{""reset_columns"": true}"
+SC.sandbox.schema,MET-09,SC-01|SC-02,sandbox_phan_tich,,schema_snapshot,,STATE_DIFF,none,Trung bình,1|2|3|4,,"{""reset_columns"": true}"
+LW06.raw.so_dinh_danh.null,MET-10,DI-01|DQ-01|LW-06,raw_giao_dich,so_dinh_danh,null_rate,,MAD,dow,Cao,1|2,,{}
+LW07.raw.so_dinh_danh.null_cusum,MET-10,DI-01|LW-07,raw_giao_dich,so_dinh_danh,null_rate,,CUSUM,dow,Trung bình,1,,{}
+LW06.raw.so_dien_thoai.null,MET-10,DI-01|DQ-01|LW-06,raw_giao_dich,so_dien_thoai,null_rate,,MAD,dow,Cao,1|2,,{}
+LW07.raw.so_dien_thoai.null_cusum,MET-10,DI-01|LW-07,raw_giao_dich,so_dien_thoai,null_rate,,CUSUM,dow,Trung bình,1,,{}
+LW06.stg.dia_chi.null,MET-10,DI-01|DQ-01|LW-06,stg_giao_dich,dia_chi,null_rate,,MAD,dow,Cao,1|2,,{}
+LW06.sandbox.so_dinh_danh.null,MET-10,DI-01|LW-06,sandbox_phan_tich,so_dinh_danh,null_rate,,MAD,dow,Cao,1|2,,{}
+DI02.raw.so_dinh_danh.distinct,MET-11,DI-02,raw_giao_dich,so_dinh_danh,distinct_approx,,MAD,dow,Trung bình,1,,{}
+DI03.raw.so_tien.mean,MET-12,DI-03|DI-05,raw_giao_dich,so_tien,numeric_profile,mean,MAD,dow,Cao,1,,{}
+DI03.raw.so_tien.p95,MET-12,DI-03|DI-05,raw_giao_dich,so_tien,numeric_profile,p95,MAD,dow,Cao,1,,{}
+DI05.raw.so_tien.max,MET-12,DI-05,raw_giao_dich,so_tien,numeric_profile,max,MAD,dow,Trung bình,1,,{}
+LW08.raw.so_tien.sum,MET-12,LW-08,raw_giao_dich,so_tien,numeric_profile,sum,MAD,dow,Cao,1,,{}
+LW09.raw.loai_giao_dich.psi,MET-13,DI-04|LW-09,raw_giao_dich,loai_giao_dich,category_distribution,,PSI,dow,Trung bình,1,,{}
+VN.raw.dvhc_het_hieu_luc.rule,MET-14,DQ-05|VN-DVHC,raw_giao_dich,ma_dvhc,rule_fail_rate,VN-DVHC,RULE,none,Trung bình,1|2|3,,"{""op"": ""gt"", ""fail"": 0.01, ""warn"": 0.002}"
+VN.raw.dvhc_het_hieu_luc.mad,MET-14,DQ-05|VN-DVHC,raw_giao_dich,ma_dvhc,rule_fail_rate,VN-DVHC,MAD,dow,Trung bình,1|2,,{}
+VN.raw.cccd_12_so.rule,MET-14,DQ-02|VN-CCCD,raw_giao_dich,so_dinh_danh,rule_fail_rate,VN-CCCD,RULE,none,Trung bình,1|2|3,,"{""op"": ""gt"", ""fail"": 0.01, ""warn"": 0.003}"
+VN.raw.unicode.rule,MET-14,DQ-08|VN-UNICODE,raw_giao_dich,ho_ten,rule_fail_rate,VN-UNICODE,RULE,none,Trung bình,1|2|3,,"{""op"": ""gt"", ""fail"": 0.01, ""warn"": 0.002}"
+DQ03.raw.duplicate,MET-15,DQ-03,raw_giao_dich,khoa,duplicate_count,,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+DQ04.stg.orphan_dvhc,MET-16,DQ-04,stg_giao_dich,ma_dvhc,orphan_rate,,RULE,none,Trung bình,1|2,,"{""op"": ""gt"", ""fail"": 0.001}"
+DQ06.mart.recon_so_tien,MET-17,DQ-06|DQ-07|LP-04|LW-08,mart_bao_cao_ngay,so_tien,recon_diff,,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 0.005, ""abs"": true}"
+LW10.stg.join_dvhc_1_1,MET-18,LP-03|LW-10,stg_giao_dich,,join_ratio,join_dvhc,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 1.0}"
+LW10.stg.filter_hop_le,MET-18,LP-05|LW-10,stg_giao_dich,,join_ratio,filter_hop_le,MAD,dow,Trung bình,1,,{}
+LP02.raw.job_runtime,MET-19,LP-02|LW-05,raw_giao_dich,,job_runtime,,MAD,dow,Trung bình,1|2,,{}
+LW05.raw.job_runtime_cusum,MET-19,LP-02|LW-05,raw_giao_dich,,job_runtime,,CUSUM,dow,Trung bình,1,,{}
+LP01.raw.job_status,MET-20,LP-01|OP-04,raw_giao_dich,,job_status,,RULE,none,Cao,1|2|3|4,,"{""op"": ""lt"", ""fail"": 1}"
+LP01.stg.job_status,MET-20,LP-01|OP-04,stg_giao_dich,,job_status,,RULE,none,Cao,1|2|3|4,,"{""op"": ""lt"", ""fail"": 1}"
+OP01.raw.failure_count,MET-21,OP-01,raw_giao_dich,,failure_count,,MAD,dow,Trung bình,1|2,,{}
+LW11.raw.storage,MET-22,OP-02|LW-11,raw_giao_dich,,storage_bytes,,DAYS_LEFT,none,Trung bình,1|2|3|4,,"{""limit"": 2000000000000.0}"
+OP03.raw.ingest_lag.mad,MET-23,OP-03,raw_giao_dich,,ingest_lag,,MAD,dow,Trung bình,1|2,,{}
+OP03.raw.ingest_lag.rule,MET-23,OP-03,raw_giao_dich,,ingest_lag,,RULE,none,Cao,1|2,,"{""op"": ""gt"", ""fail"": 3600, ""warn"": 1800}"
+OP05.raw.credential,MET-24,OP-05,raw_giao_dich,,credential_days_left,conn_nguon,RULE,none,Trung bình,1|2|3|4,,"{""op"": ""lt"", ""fail"": 3, ""warn"": 14}"
+OP06.engine.heartbeat,MET-25,OP-06,_engine,,heartbeat,collector,RULE,none,Thấp,1|2|3|4,,"{""op"": ""lt"", ""fail"": 1}"
+GV01.sandbox.metadata,MET-26,GV-01,sandbox_phan_tich,,metadata_completeness,,RULE,none,Thấp,1|2|3|4,,"{""op"": ""gt"", ""fail"": 0}"
+GV02.raw.pii_untagged,MET-27,GV-02|GV-03,raw_giao_dich,,pii_untagged_count,,RULE,none,Cao,1|2|3|4,,"{""op"": ""gt"", ""fail"": 0}"
+GV02.sandbox.pii_untagged,MET-27,GV-02|GV-03,sandbox_phan_tich,,pii_untagged_count,,RULE,none,Cao,1|2|3|4,,"{""op"": ""gt"", ""fail"": 0}"
+GV04.raw.access_volume,MET-28,GV-04,raw_giao_dich,,access_volume,*,MAD,how,Cao,1,,"{""k_fail"": 4.8}"
+GV05.raw.grant,MET-29,GV-05,raw_giao_dich,,grant_snapshot,,STATE_DIFF,none,Cao,1,,{}
+GV06.raw.retention,MET-30,GV-06,raw_giao_dich,,retention_violation_count,,RULE,none,Trung bình,1|2,,"{""op"": ""gt"", ""fail"": 0}"
+ML01.mart.nhom_tuoi.psi,MET-31,DI-06|ML-01|ML-02,mart_bao_cao_ngay,nhom_tuoi,feature_profile,dist,PSI,dow,Trung bình,1,,{}
+ML03.mart.so_tien_tb.mad,MET-31,ML-03,mart_bao_cao_ngay,so_tien_tb,feature_profile,mean,MAD,dow,Trung bình,1,,{}
+LW04.raw.eta,LOAD_PROGRESS,LW-04,raw_giao_dich,,load_progress,,ETA,none,Cao,1|2,2,"{""expected_metric"": ""rows_inserted""}"

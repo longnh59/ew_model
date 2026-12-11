@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Generated SQLite databases & WAL files
+*.db
+*.db-wal
+*.db-shm
+
+# Generated run outputs & logs
+runs/
+scheduler_log.jsonl
+ground_truth.csv
+.DS_Store
+Thumbs.db

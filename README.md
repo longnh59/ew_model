@@ -1,0 +1,39 @@
+# ew_model — Engine Cảnh Báo Sớm Chất Lượng Dữ Liệu (DQ Early Warning)
+
+PoC hoàn chỉnh cho **Engine cảnh báo sớm chất lượng dữ liệu** kèm **phòng lab cục bộ 6 tầng lineage**, **CSDL cấu hình (`config.db`)**, **Web UI quản trị cấu hình & vận hành**, và **lập lịch tự động trên Windows Task Scheduler**.
+
+## Cấu trúc thư mục
+
+- [`dq_ew/`](dq_ew/): Lõi engine cảnh báo sớm (thuần Python ≥ 3.11, không cần cài thư viện ngoài cho pha 1):
+  - `detect.py`: 9 phương pháp phát hiện (`MAD`, `HOLT_WINTERS`, `STL`, `CUSUM`, `PSI`, `ETA`, `DAYS_LEFT`, `RULE`, `STATE_DIFF`)
+  - `ml_layer.py`: Lớp học máy tầng 2 (`AlertClassifier` có khóa bảo vệ P1, `MultivariateDetector` Tier 1, `CrossSeriesForecaster`, `MLEtaPredictor`)
+  - `rules_validator.py`: Trình kiểm tra Bộ quy tắc tích hợp dữ liệu (`RULE-03`..`RULE-69`, Checklist `CHK-01`..`CHK-35`, nhóm trường đồng bộ `RULE-48`..`RULE-52`)
+  - `catalog.py`: Lớp tích hợp chung Catalog (CRUD monitor, tự gợi ý monitor theo Tier, hàng đợi tính lại)
+  - `dashboard.py`: Sinh giao diện phân tích HTML độc lập (`dashboard.html` — Hình 6 & Hình 7)
+  - `engine.py`, `run.py`, `simulate.py`, `collect_s2.py`, `test_doc.py` (T1–T12), `test_extensions.py` (T13–T21)
+- [`live_lab/`](live_lab/): Môi trường thử nghiệm thực tế trên máy cục bộ:
+  - `warehouse_etl.py`: Dựng kho dữ liệu SQLite 6 tầng lineage (`dm_*` → `src` → `raw` → `stg` → `core_*` → `fct` → `rpt`/`ml`/`sandbox`) với >600k bản ghi thật
+  - `collect_local.py`: Thu metric SQL push-down theo chu kỳ `K-01`..`K-06`
+  - `scheduler.py` & `register_windows_tasks.ps1`: Chạy thực tế & đăng ký lịch hằng ngày/hằng giờ trên Windows Task Scheduler
+  - `config_store.py` & `web_app.py`: CSDL cấu hình `config.db` (kèm `cfg_audit_log`) & Web UI tại `http://127.0.0.1:8765`
+
+## Chạy nhanh
+
+### 1. Chạy bộ kiểm thử lõi (21 test: T1–T21)
+```bash
+cd dq_ew
+python -m unittest test_doc test_extensions -v
+```
+
+### 2. Dựng kho dữ liệu 6 tầng & mở Web UI cấu hình cục bộ
+```bash
+cd live_lab
+python scheduler.py --mode backfill --days 60
+python web_app.py --port 8765
+# Mở trình duyệt: http://127.0.0.1:8765
+```
+
+### 3. Đăng ký lịch chạy tự động trên Windows (K-01/K-02, K-03, K-04)
+```powershell
+powershell -ExecutionPolicy Bypass -File live_lab\register_windows_tasks.ps1
+```

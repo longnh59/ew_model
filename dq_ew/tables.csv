@@ -1,0 +1,8 @@
+table_name,tier_override,c_downstream_user,c_data_type,c_deadline,c_downstream_count,c_usage,regulator,core,upstream,owner,deadline
+raw_giao_dich,,3,3,3,3,2,1,1,,owner_raw,05:00
+stg_giao_dich,,3,3,3,2,2,0,1,raw_giao_dich,owner_stg,05:00
+mart_bao_cao_ngay,,3,2,3,0,3,1,0,stg_giao_dich,owner_mart,05:00
+dim_dvhc,,2,2,1,3,2,0,0,,owner_dm,
+log_truy_cap,,1,2,0,1,1,0,0,,owner_ops,
+sandbox_phan_tich,,0,1,0,0,1,0,0,stg_giao_dich,owner_sb,
+_engine,1,0,0,0,0,0,0,0,,owner_dq,

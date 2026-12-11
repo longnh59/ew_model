@@ -1,0 +1,14 @@
+table_name,tier_override,c_downstream_user,c_data_type,c_deadline,c_downstream_count,c_usage,regulator,core,upstream,owner,deadline
+src_hoso_trogiup,,3,3,3,3,2,1,1,,owner_source,04:00
+raw_giaodich_trogiup,,3,3,3,3,2,1,1,src_hoso_trogiup,owner_raw,04:30
+stg_giaodich_trogiup,,3,3,3,3,2,0,1,raw_giaodich_trogiup|dm_dvhc|dm_loai_giaodich,owner_stg,04:45
+core_congdan_huong,,3,3,2,2,2,0,1,stg_giaodich_trogiup,owner_core,04:50
+core_chitiet_chitra,,3,3,3,2,2,0,1,stg_giaodich_trogiup|core_congdan_huong,owner_core,04:50
+fct_chitra_ngay,,3,2,3,2,3,1,0,core_chitiet_chitra|dm_tinh,owner_mart,04:55
+rpt_tonghop_tinh_ngay,,3,2,3,0,3,1,0,fct_chitra_ngay,owner_bi,05:00
+ml_feature_congdan,,2,2,1,1,2,0,0,core_congdan_huong|fct_chitra_ngay,owner_ml,06:00
+dm_tinh,,2,2,1,3,2,0,0,,owner_dm,
+dm_dvhc,,2,2,1,3,2,0,0,dm_tinh,owner_dm,
+dm_loai_giaodich,,2,1,0,2,2,0,0,,owner_dm,
+sandbox_phantich,,0,1,0,0,1,0,0,stg_giaodich_trogiup,owner_sb,
+_engine,1,0,0,0,0,0,0,0,,owner_dq,

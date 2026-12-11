@@ -1,0 +1,26 @@
+{
+  "_doc": "Khai báo nguồn cho collect_s2.py. Tên bảng phải trùng tables.csv; tên cột, metric phải khớp monitors.csv. Giá trị phân đoạn (ma_tinh) phải trùng danh sách segment_sets trong defaults.json. Mẫu dưới đây dùng tên giả lập, thay bằng bảng thật.",
+  "raw_giao_dich": {
+    "schema": "dwh",
+    "partition_column": "ngay_du_lieu",
+    "key_column": "khoa",
+    "segment_columns": {"ma_tinh": "tinh"},
+    "null_columns": ["so_dinh_danh", "so_dien_thoai"],
+    "distinct_columns": ["so_dinh_danh"],
+    "numeric_columns": ["so_tien"],
+    "category_columns": ["loai_giao_dich"],
+    "rules": {
+      "VN-CCCD": {"column": "so_dinh_danh",
+                  "sql": "SELECT SUM(CASE WHEN so_dinh_danh NOT RLIKE '^[0-9]{12}$' THEN 1 ELSE 0 END), COUNT(*) FROM dwh.raw_giao_dich WHERE ngay_du_lieu = %s"},
+      "VN-DVHC": {"column": "ma_dvhc",
+                  "sql": "SELECT SUM(CASE WHEN d.ma_dvhc IS NULL THEN 1 ELSE 0 END), COUNT(*) FROM dwh.raw_giao_dich r LEFT JOIN dwh.dim_dvhc d ON d.ma_dvhc = r.ma_dvhc AND d.con_hieu_luc = 1 WHERE r.ngay_du_lieu = %s"}
+    },
+    "sync_fields": {
+      "id_col": "id_banghi",
+      "event_col": "sukien",
+      "version_col": "phienban",
+      "ts_col": "thoigian_capnhat",
+      "date_col": "ngay_capnhat"
+    }
+  }
+}
