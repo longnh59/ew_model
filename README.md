@@ -16,6 +16,12 @@ PoC hoàn chỉnh cho **Engine cảnh báo sớm chất lượng dữ liệu** k
   - `collect_local.py`: Thu metric SQL push-down theo chu kỳ `K-01`..`K-06`
   - `scheduler.py` & `register_windows_tasks.ps1`: Chạy thực tế & đăng ký lịch hằng ngày/hằng giờ trên Windows Task Scheduler
   - `config_store.py` & `web_app.py`: CSDL cấu hình `config.db` (kèm `cfg_audit_log`) & Web UI tại `http://127.0.0.1:8765`
+- [`datamind_deploy/`](datamind_deploy/): Bộ triển khai production cho hạ tầng **Datamind DEV (K8s v1.35, PostgreSQL HA, OpenMetadata, Airflow, Kafka, Envoy Gateway)**:
+  - `pg_store.py`: DDL PostgreSQL (`config` + `metrics`) và tool migrate từ `config.db`
+  - `openmetadata_adapter.py`: Đồng bộ bảng, owner, Tier, PII untagged (`MET-27`) và lineage từ OpenMetadata
+  - `notifiers.py`: Webhook Chat (P1/P2), SMTP Email (P3), Kafka (`dq.alerts.out`) và cổng chặn P1 downstream
+  - `airflow_dags/`: 3 DAG chuẩn (`K-01/K-02`, `K-03`, `K-04`)
+  - `Dockerfile` & `k8s/`: Manifest K8s đầy đủ (Secret, Deployment, Service + Envoy `HTTPRoute`, `NetworkPolicy`)
 
 ## Chạy nhanh
 

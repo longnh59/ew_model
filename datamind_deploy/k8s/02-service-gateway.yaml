@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dq-ew-api
+  namespace: data-governance
+spec:
+  selector:
+    app: dq-ew-api
+  ports:
+    - name: http
+      port: 8765
+      targetPort: 8765
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: dq-ew-route
+  namespace: data-governance
+spec:
+  parentRefs:
+    - name: envoy-gateway
+      namespace: system-shared
+  hostnames:
+    - "dgna-dev-dq.aequitas.dev"
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: dq-ew-api
+          port: 8765

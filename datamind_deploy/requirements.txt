@@ -1,0 +1,6 @@
+# Driver kết nối hạ tầng Datamind (pha production trên K8s)
+psycopg[binary]>=3.2.0
+kafka-python-ng>=2.2.2
+redis>=5.0.0
+# Tùy chọn nếu thu từ SingleStore:
+# singlestoredb>=1.10.0

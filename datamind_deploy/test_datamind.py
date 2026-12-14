@@ -1,0 +1,155 @@
+"""Kiểm thử tự động bộ tích hợp Datamind (không cần cụm K8s/Postgres thật):
+- Kiểm tra cú pháp DDL PostgreSQL trong pg_store.py
+- Kiểm tra OpenMetadataAdapter với mock HTTP server cục bộ (đọc bảng, Tier, PII untagged, lineage, sync vào config.db)
+- Kiểm tra notifiers.py với mock Webhook HTTP server + cổng chặn P1 (check_table_blocked)
+- Kiểm tra cú pháp Python của cả 3 Airflow DAGs và sự tồn tại các file K8s YAML
+"""
+import ast
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "dq_ew"))
+sys.path.insert(0, str(ROOT / "live_lab"))
+sys.path.insert(0, str(ROOT / "datamind_deploy"))
+
+import config_store
+import engine
+import notifiers
+import openmetadata_adapter
+import pg_store
+
+
+class _MockServer(BaseHTTPRequestHandler):
+    received_webhooks = []
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path.startswith("/api/v1/tables"):
+            return self._json(200, {
+                "data": [{
+                    "id": "tbl-1",
+                    "name": "fct_chitra_ngay",
+                    "fullyQualifiedName": "dwh.public.fct_chitra_ngay",
+                    "owners": [{"name": "owner_mart"}],
+                    "tags": [{"tagFQN": "Tier.Tier1"}],
+                    "columns": [
+                        {"name": "so_dinh_danh", "dataType": "VARCHAR", "tags": []},  # PII chưa gắn nhãn!
+                        {"name": "ho_ten", "dataType": "VARCHAR", "tags": [{"tagFQN": "PII.Sensitive"}]},
+                        {"name": "so_tien", "dataType": "DECIMAL", "tags": []},
+                    ],
+                }]
+            })
+        if self.path.startswith("/api/v1/lineage/table/name/"):
+            return self._json(200, {
+                "entity": {"id": "tbl-1", "name": "fct_chitra_ngay"},
+                "nodes": [
+                    {"id": "tbl-0", "name": "core_chitiet_chitra"},
+                    {"id": "tbl-dm", "name": "dm_tinh"},
+                ],
+                "upstreamEdges": [
+                    {"fromEntity": "tbl-0", "toEntity": "tbl-1"},
+                    {"fromEntity": "tbl-dm", "toEntity": "tbl-1"},
+                ],
+            })
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        payload = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+        if self.path == "/webhook":
+            _MockServer.received_webhooks.append(payload)
+            return self._json(200, {"ok": True})
+        self._json(404, {"error": "not found"})
+
+
+class DatamindIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = HTTPServer(("127.0.0.1", 0), _MockServer)
+        cls.port = cls.srv.server_address[1]
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def test_pg_ddl_completeness(self):
+        ddl = pg_store.POSTGRES_DDL
+        for token in (
+            "CREATE SCHEMA IF NOT EXISTS config",
+            "CREATE SCHEMA IF NOT EXISTS metrics",
+            "config.cfg_defaults", "config.cfg_tables", "config.cfg_monitors",
+            "config.cfg_holidays", "config.cfg_schedules", "config.cfg_audit_log",
+            "metrics.metric_point", "metrics.result", "metrics.incident",
+            "metrics.incident_event", "metrics.notification",
+        ):
+            self.assertIn(token, ddl)
+
+    def test_openmetadata_adapter_sync(self):
+        adp = openmetadata_adapter.OpenMetadataAdapter(
+            base_url=f"http://127.0.0.1:{self.port}", jwt_token="mock-jwt"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "cfg"
+            cfg_dir.mkdir()
+            for fname in ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv"):
+                (cfg_dir / fname).write_text((ROOT / "live_lab" / "config" / fname).read_text("utf-8"), "utf-8")
+            store = config_store.ConfigStore(Path(td) / "config.db", cfg_dir)
+            res = adp.sync_to_config_store(store)
+            self.assertEqual(res["synced_tables"], 1)
+            t = res["tables"][0]
+            self.assertEqual(t["table_name"], "fct_chitra_ngay")
+            self.assertEqual(t["tier_override"], "1")
+            self.assertEqual(t["pii_untagged_count"], 1)  # so_dinh_danh chưa có tag PII.*
+            tbl_row = next(x for x in store.list_tables() if x["table_name"] == "fct_chitra_ngay")
+            self.assertEqual(tbl_row["upstream"], "core_chitiet_chitra|dm_tinh")
+            store.con.close()
+
+    def test_webhook_notifier_and_p1_gate(self):
+        _MockServer.received_webhooks.clear()
+        e = engine.Engine()
+        e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": "2026-12-01",
+                  "collected_at": "2026-12-02T05:00:00+07:00", "value": 0})
+        e.replay()
+        # Kiểm tra cổng chặn P1 lan truyền sang bảng downstream mart_bao_cao_ngay
+        gate = notifiers.check_table_blocked(e, "mart_bao_cao_ngay")
+        self.assertTrue(gate["blocked"])
+        self.assertEqual(gate["blocking_incidents"][0]["table_name"], "raw_giao_dich")
+        # Kiểm tra gửi webhook thật
+        sent = notifiers.dispatch_notifications(e, webhook_url=f"http://127.0.0.1:{self.port}/webhook")
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["sent"])
+        self.assertEqual(len(_MockServer.received_webhooks), 1)
+        self.assertIn("[P1]", _MockServer.received_webhooks[0]["text"])
+
+    def test_airflow_dags_syntax_and_k8s_files(self):
+        dags_dir = ROOT / "datamind_deploy" / "airflow_dags"
+        dags = list(dags_dir.glob("dag_*.py"))
+        self.assertEqual(len(dags), 3)
+        for p in dags:
+            ast.parse(p.read_text("utf-8"), filename=str(p))
+        k8s_files = list((ROOT / "datamind_deploy" / "k8s").glob("*.yaml"))
+        self.assertEqual(len(k8s_files), 4)
+        self.assertTrue((ROOT / "datamind_deploy" / "Dockerfile").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

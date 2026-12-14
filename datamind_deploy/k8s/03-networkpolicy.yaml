@@ -1,0 +1,59 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dq-ew-egress
+  namespace: data-governance
+spec:
+  podSelector:
+    matchLabels:
+      app: dq-ew-api
+  policyTypes:
+    - Egress
+  egress:
+    # DNS nội bộ cụm K8s
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # PostgreSQL HA (subnet 10.0.30.0/24)
+    - to:
+        - ipBlock:
+            cidr: 10.0.30.187/32
+        - ipBlock:
+            cidr: 10.0.30.188/32
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Kafka Cluster (10.0.10.184-186)
+    - to:
+        - ipBlock:
+            cidr: 10.0.10.184/32
+        - ipBlock:
+            cidr: 10.0.10.185/32
+        - ipBlock:
+            cidr: 10.0.10.186/32
+      ports:
+        - protocol: TCP
+          port: 9092
+    # OpenSearch Cluster (10.0.10.135-137)
+    - to:
+        - ipBlock:
+            cidr: 10.0.10.135/32
+        - ipBlock:
+            cidr: 10.0.10.136/32
+        - ipBlock:
+            cidr: 10.0.10.137/32
+      ports:
+        - protocol: TCP
+          port: 9200
+    # OpenMetadata & Redis trong cùng cụm K8s
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: data-governance
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: system-shared
