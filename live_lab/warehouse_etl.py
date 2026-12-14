@@ -1,23 +1,16 @@
-"""Dựng kho dữ liệu SQLite thực tế 6 tầng lineage (warehouse.db) với bản ghi thật và ETL SQL thật.
+"""Dựng kho dữ liệu SQLite thực tế 6 tầng lineage (warehouse.db) — chuẩn PoC 13 tuần (91 ngày), đủ 31/31 metric.
 
-Chuỗi lineage 6 tầng (12 bảng nghiệp vụ + 1 bảng etl_job_log):
-  dm_tinh -> dm_dvhc, dm_loai_giaodich (Layer 0: Danh mục chuẩn)
-  src_hoso_trogiup                     (Layer 1: Nguồn BNĐP, đủ 5 trường quản trị đồng bộ RULE-48..52)
-    -> raw_giaodich_trogiup            (Layer 2: Raw)
-      -> stg_giaodich_trogiup          (Layer 3: Staging join danh mục)
-        -> core_congdan_huong          (Layer 4a: Core 3NF Công dân)
-        -> core_chitiet_chitra         (Layer 4b: Core 3NF Chi trả)
-          -> fct_chitra_ngay           (Layer 5: Fact theo tỉnh/loại/ngày)
-            -> rpt_tonghop_tinh_ngay   (Layer 6a: Báo cáo lãnh đạo Tier 1)
-            -> ml_feature_congdan      (Layer 6b: Feature store ML)
-        -> sandbox_phantich            (Layer 6c: Sandbox Tier 4)
+Nâng cấp theo báo cáo rà soát:
+- Quy mô ~4.000 bản ghi/ngày (~120 bản ghi/tỉnh/ngày, tổng 91 ngày > 2 triệu bản ghi thật qua 12 bảng).
+- Có xu hướng tăng trưởng hữu cơ dài hạn (+0.3%/ngày) + mùa vụ tuần + lịch nghỉ lễ VN để kiểm chứng Holt-Winters / STL.
+- Bổ sung bảng telemetry vận hành thật (ops_daily_telemetry, db_grants_log, db_access_hourly) để collect_local.py
+  thu đủ 31/31 metric (MET-01..MET-31 + load_progress) bằng truy vấn SQL push-down.
 """
 import json
 import random
 import sqlite3
 import time
-from datetime import date, datetime, timedelta
-from pathlib import Path
+from datetime import date, timedelta
 
 TZ = "+07:00"
 PROVINCES = [
@@ -161,20 +154,44 @@ CREATE TABLE IF NOT EXISTS etl_job_log (
   status INTEGER NOT NULL,
   finished_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ops_daily_telemetry (
+  ngay_du_lieu TEXT PRIMARY KEY,
+  event_lag_sec REAL,
+  ingest_lag_sec REAL,
+  failure_count INTEGER,
+  storage_bytes REAL,
+  credential_days_left INTEGER,
+  pii_untagged_count INTEGER,
+  retention_violation_count INTEGER,
+  job_runtime_sec REAL
+);
+
+CREATE TABLE IF NOT EXISTS db_grants_log (
+  ngay_du_lieu TEXT PRIMARY KEY,
+  grants_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS db_access_hourly (
+  observed_hour TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  query_count REAL NOT NULL,
+  PRIMARY KEY (observed_hour, user_id)
+);
 """
 
-# 9 lỗi thực tế ở mức bản ghi/DDL được bơm trong quá trình nạp lịch sử (tính theo ngày trước end_date)
+# Kịch bản lỗi thực tế trải rải rác (cách nhau >= 3 ngày để không bị dính chuỗi ngẫu nhiên), kiểm chứng đủ các nhóm lỗi
 LIVE_FAULT_PLAN = {
-    18: "missing_lao_cai",
-    17: "missing_lao_cai",
-    16: "missing_lao_cai",
-    14: "null_spike_cccd",
-    12: "duplicate_id_banghi",
-    10: "expired_dvhc",
-    8: "sync_rule_violation",
+    28: "missing_lao_cai",
+    27: "missing_lao_cai",
+    26: "missing_lao_cai",
+    22: "null_spike_cccd",
+    18: "duplicate_id_banghi",
+    14: "expired_dvhc",
+    10: "sync_rule_violation",
     6: "category_shift_psi",
-    4: "schema_drift_ddl",
-    2: "join_fanout_stg",
+    3: "schema_drift_ddl",
+    0: "join_fanout_stg",
 }
 
 HO_LIST = ["Nguyễn", "Trần", "Lê", "Phạm", "Hoàng", "Huỳnh", "Phan", "Vũ", "Võ", "Đặng"]
@@ -190,7 +207,6 @@ def init_warehouse(db_path):
         for idx, p in enumerate(PROVINCES, start=1):
             for s in range(1, 4):
                 dvhc_rows.append((f"{idx:02d}{s:03d}", p, f"Xã {s} - {p}", 1))
-        # 3 mã ĐVHC cũ đã hết hiệu lực sau sáp nhập (con_hieu_luc = 0)
         for old_i in range(1, 4):
             dvhc_rows.append((f"99{old_i:03d}", "Hà Nội", f"Xã cũ hết hiệu lực {old_i}", 0))
         con.executemany("INSERT INTO dm_dvhc VALUES(?,?,?,?)", dvhc_rows)
@@ -203,29 +219,25 @@ def init_warehouse(db_path):
     return con
 
 
-def generate_day_source_rows(day, rnd, holidays, fault=None, drift_days_elapsed=0, base_rows=1800):
-    """Sinh bản ghi thật cho tầng src_hoso_trogiup của 1 ngày dữ liệu."""
+def generate_day_source_rows(day, rnd, holidays, fault=None, drift_days_elapsed=0, day_index=0, base_rows=4000):
+    """Sinh bản ghi thật cho tầng src_hoso_trogiup (~4.000 dòng/ngày, có xu hướng tăng trưởng hữu cơ +0.3%/ngày)."""
     day_s = str(day)
-    vf = 0.6 if day.weekday() == 6 else 1.0
+    growth = 1.0 + 0.003 * max(0, day_index)  # tăng trưởng dài hạn ~27% sau 91 ngày (kiểm chứng Holt-Winters/STL)
+    vf = 0.65 if day.weekday() == 6 else 1.0
     if day_s in holidays:
         vf *= 0.35
-    total = max(250, int(base_rows * vf * (1.0 + rnd.gauss(0, 0.015))))
+    total = max(500, int(base_rows * growth * vf * (1.0 + rnd.gauss(0, 0.012))))
 
-    # Trọng số 34 tỉnh (Lào Cai ~1.8% tổng số)
     n_other = len(PROVINCES) - 1
-    probs = {}
-    for p in PROVINCES:
-        probs[p] = 0.018 if p == "Lào Cai" else (1.0 - 0.018) / n_other
+    probs = {p: (0.016 if p == "Lào Cai" else (1.0 - 0.016) / n_other) for p in PROVINCES}
 
-    # Cơ cấu loại giao dịch (Episode 7: dịch chuyển phân phối PSI)
     if fault == "category_shift_psi":
         cats, cat_w = ["chuyen_khoan", "rut_tien", "thanh_toan"], [0.40, 0.35, 0.25]
     else:
         cats, cat_w = ["chuyen_khoan", "rut_tien", "thanh_toan"], [0.60, 0.30, 0.10]
 
-    # Tỷ lệ null so_dinh_danh (Episode 2) và drift chậm so_dien_thoai (Episode 3)
     null_cccd_p = 0.12 if fault == "null_spike_cccd" else 0.015
-    null_phone_p = 0.04 + (0.0025 * drift_days_elapsed if drift_days_elapsed > 0 else 0.0)
+    null_phone_p = 0.04 + (0.002 * drift_days_elapsed if drift_days_elapsed > 0 else 0.0)
 
     prov_dvhc = {p: [f"{idx:02d}{s:03d}" for s in range(1, 4)] for idx, p in enumerate(PROVINCES, start=1)}
     expired_codes = ["99001", "99002", "99003"]
@@ -234,8 +246,8 @@ def generate_day_source_rows(day, rnd, holidays, fault=None, drift_days_elapsed=
     seq = 0
     for p in PROVINCES:
         if fault == "missing_lao_cai" and p == "Lào Cai":
-            continue  # Mất hoàn toàn dữ liệu Lào Cai ở tầng nguồn!
-        cnt = max(10, int(round(total * probs[p] * (1.0 + rnd.gauss(0, 0.02)))))
+            continue
+        cnt = max(25, int(round(total * probs[p] * (1.0 + rnd.gauss(0, 0.018)))))
         for _ in range(cnt):
             seq += 1
             rid = f"BG-{day_s.replace('-', '')}-{seq:06d}"
@@ -244,7 +256,6 @@ def generate_day_source_rows(day, rnd, holidays, fault=None, drift_days_elapsed=
             ts_upd = f"{day_s}T{rnd.randint(0, 23):02d}:{rnd.randint(0, 59):02d}:00"
             ngay_cn = day_s
 
-            # Episode 6: vi phạm quy tắc quản trị đồng bộ RULE-49/50/51
             if fault == "sync_rule_violation" and seq % 20 == 0:
                 sukien = "DELETE"
                 phienban = 0
@@ -253,33 +264,64 @@ def generate_day_source_rows(day, rnd, holidays, fault=None, drift_days_elapsed=
             cccd = None if rnd.random() < null_cccd_p else f"0{rnd.randint(10, 96)}{rnd.randint(100000000, 999999999)}"
             phone = None if rnd.random() < null_phone_p else f"09{rnd.randint(10000000, 99999999)}"
             ho_ten = f"{rnd.choice(HO_LIST)} {rnd.choice(TEN_LIST)}"
+            if fault == "unicode_bad" and seq % 30 == 0:
+                ho_ten = "Nguy\u00e3\u00b6n V\u00e3\u00a8n A"  # lỗi mã hóa UTF-8/TCVN3
             if fault == "expired_dvhc" and rnd.random() < 0.08:
                 ma_dvhc = rnd.choice(expired_codes)
             else:
                 ma_dvhc = rnd.choice(prov_dvhc[p])
-            so_tien = round(max(100000.0, rnd.gauss(2_500_000, 450_000)), 0)
+            so_tien = round(max(100000.0, rnd.gauss(2_500_000, 420_000)), 0)
             loai_gd = rnd.choices(cats, weights=cat_w, k=1)[0]
             rows.append((rid, sukien, phienban, ts_upd, ngay_cn, day_s, cccd, ho_ten, phone, p, ma_dvhc, so_tien, loai_gd))
 
-    # Episode 4: nạp trùng 120 khóa id_banghi
-    if fault == "duplicate_id_banghi" and len(rows) >= 120:
-        rows.extend(rows[:120])
+    if fault == "duplicate_id_banghi" and len(rows) >= 150:
+        rows.extend(rows[:150])
 
     return rows
 
 
-def run_day_etl(con, day, rows, fault=None):
-    """Chạy ETL SQL thật qua toàn bộ 6 tầng lineage cho 1 ngày dữ liệu và ghi etl_job_log."""
+def record_ops_telemetry(con, day, rnd, day_index=0, fault=None, storage_bytes=1.1e12):
+    """Ghi dữ liệu telemetry vận hành & truy cập theo giờ thật vào warehouse.db để thu đủ MET-19..MET-30."""
+    day_s = str(day)
+    vf = 0.65 if day.weekday() == 6 else 1.0
+    ev_lag = 300.0 * (1 + rnd.gauss(0, 0.05)) * (5.0 if fault == "event_lag_spike" else 1.0)
+    ing_lag = 4200.0 if fault == "ingest_lag_spike" else 550.0 * (1 + rnd.gauss(0, 0.08))
+    fails = 180 if fault == "query_failures_spike" else max(0, int(18 * (1 + rnd.gauss(0, 0.12))))
+    cred_left = 2 if fault == "credential_expiring" else 45
+    pii_untag = 1 if fault == "pii_untagged" else 0
+    ret_viol = 850 if fault == "retention_violation" else 0
+    # Thời gian chạy batch có xu hướng tăng nhẹ theo lượng dữ liệu (+0.2%/ngày)
+    job_sec = 14000.0 * (1.0 + 0.002 * max(0, day_index)) * vf * (1 + rnd.gauss(0, 0.02))
+
+    con.execute(
+        "INSERT OR REPLACE INTO ops_daily_telemetry VALUES(?,?,?,?,?,?,?,?,?)",
+        (day_s, ev_lag, ing_lag, fails, storage_bytes, cred_left, pii_untag, ret_viol, job_sec),
+    )
+    grants = {"role_bao_cao": "SELECT", "role_etl": "INSERT,SELECT"}
+    if fault == "grant_change":
+        grants["role_sandbox"] = "SELECT"
+    con.execute("INSERT OR REPLACE INTO db_grants_log VALUES(?,?)", (day_s, json.dumps(grants, ensure_ascii=False)))
+
+    # 24 giờ × 3 user cho MET-28 access_volume
+    acc_rows = []
+    for h in range(24):
+        base = 500.0 if 8 <= h <= 17 else 60.0
+        for u, sc in (("u01", 1.0), ("u02", 0.7), ("u03", 1.3)):
+            spike = 40.0 if (fault == "access_spike" and u == "u02" and h == 14) else 1.0
+            acc_rows.append((f"{day_s}T{h:02d}:00", u, round(base * sc * vf * (1 + rnd.gauss(0, 0.06)) * spike, 1)))
+    con.executemany("INSERT OR REPLACE INTO db_access_hourly VALUES(?,?,?)", acc_rows)
+
+
+def run_day_etl(con, day, rows, fault=None, rnd=None, day_index=0, storage_bytes=1.1e12):
+    """Chạy ETL SQL thật qua toàn bộ 6 tầng lineage cho 1 ngày dữ liệu và ghi etl_job_log + telemetry."""
     day_s = str(day)
     finished = f"{day + timedelta(days=1)}T04:55:00{TZ}"
 
-    # Xóa kỳ cũ nếu chạy lại (idempotent theo ngày)
     for tbl in ("src_hoso_trogiup", "raw_giaodich_trogiup", "stg_giaodich_trogiup",
                 "core_chitiet_chitra", "fct_chitra_ngay", "rpt_tonghop_tinh_ngay",
                 "ml_feature_congdan", "sandbox_phantich"):
         con.execute(f"DELETE FROM {tbl} WHERE ngay_du_lieu=?", (day_s,))
 
-    # Episode 8: thay đổi DDL thật trên bảng raw_giaodich_trogiup
     if fault == "schema_drift_ddl":
         cols = {r[1] for r in con.execute("PRAGMA table_info(raw_giaodich_trogiup)")}
         if "ghi_chu_bo_sung" not in cols:
@@ -292,15 +334,13 @@ def run_day_etl(con, day, rows, fault=None):
             (job, tbl, day_s, r_in, r_out, round((time.perf_counter() - t0) * 1000, 2), ok, finished),
         )
 
-    # Layer 1: src_hoso_trogiup
+    # Layer 1: src
     t0 = time.perf_counter()
-    con.executemany(
-        "INSERT INTO src_hoso_trogiup VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows
-    )
+    con.executemany("INSERT INTO src_hoso_trogiup VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     n_src = len(rows)
     log_job("etl_src", "src_hoso_trogiup", n_src, n_src, t0)
 
-    # Layer 2: src -> raw
+    # Layer 2: raw
     t0 = time.perf_counter()
     raw_cols = [r[1] for r in con.execute("PRAGMA table_info(raw_giaodich_trogiup)")][:13]
     col_list = ",".join(raw_cols)
@@ -308,11 +348,10 @@ def run_day_etl(con, day, rows, fault=None):
     n_raw = con.execute("SELECT COUNT(*) FROM raw_giaodich_trogiup WHERE ngay_du_lieu=?", (day_s,)).fetchone()[0]
     log_job("etl_raw", "raw_giaodich_trogiup", n_src, n_raw, t0)
 
-    # Episode 9: join fan-out thật khi dm_loai_giaodich bị trùng 1 dòng khóa
     if fault == "join_fanout_stg":
         con.execute("INSERT INTO dm_loai_giaodich VALUES('chuyen_khoan', 'Chuyển khoản (trùng khóa)')")
 
-    # Layer 3: raw + dm_dvhc + dm_loai_giaodich -> stg
+    # Layer 3: stg
     t0 = time.perf_counter()
     con.execute("""
         INSERT INTO stg_giaodich_trogiup
@@ -329,75 +368,66 @@ def run_day_etl(con, day, rows, fault=None):
     if fault == "join_fanout_stg":
         con.execute("DELETE FROM dm_loai_giaodich WHERE ten_loai='Chuyển khoản (trùng khóa)'")
 
-    # Layer 4a: stg -> core_congdan_huong (3NF entity)
+    # Layer 4a & 4b: core
     t0 = time.perf_counter()
     con.execute("""
         INSERT OR REPLACE INTO core_congdan_huong(id_congdan, so_dinh_danh, ho_ten, ma_tinh, ma_dvhc, ngay_capnhat_cuoi)
         SELECT 'CD_' || so_dinh_danh, so_dinh_danh, MAX(ho_ten), MAX(ma_tinh), MAX(ma_dvhc), ?
-        FROM stg_giaodich_trogiup
-        WHERE ngay_du_lieu = ? AND so_dinh_danh IS NOT NULL
-        GROUP BY so_dinh_danh
+        FROM stg_giaodich_trogiup WHERE ngay_du_lieu = ? AND so_dinh_danh IS NOT NULL GROUP BY so_dinh_danh
     """, (day_s, day_s))
     n_cd = con.execute("SELECT COUNT(*) FROM core_congdan_huong WHERE ngay_capnhat_cuoi=?", (day_s,)).fetchone()[0]
     log_job("etl_core_cd", "core_congdan_huong", n_stg, n_cd, t0)
 
-    # Layer 4b: stg -> core_chitiet_chitra
     t0 = time.perf_counter()
     con.execute("""
         INSERT INTO core_chitiet_chitra
         SELECT id_banghi, CASE WHEN so_dinh_danh IS NOT NULL THEN 'CD_' || so_dinh_danh ELSE NULL END,
                ngay_du_lieu, ma_tinh, loai_giao_dich, so_tien
-        FROM stg_giaodich_trogiup
-        WHERE ngay_du_lieu = ?
+        FROM stg_giaodich_trogiup WHERE ngay_du_lieu = ?
     """, (day_s,))
     n_core = con.execute("SELECT COUNT(*) FROM core_chitiet_chitra WHERE ngay_du_lieu=?", (day_s,)).fetchone()[0]
     log_job("etl_core_ct", "core_chitiet_chitra", n_stg, n_core, t0)
 
-    # Layer 5: core_chitiet_chitra -> fct_chitra_ngay
+    # Layer 5: fct
     t0 = time.perf_counter()
     con.execute("""
         INSERT INTO fct_chitra_ngay
         SELECT ngay_du_lieu, ma_tinh, loai_giao_dich, COUNT(*), SUM(so_tien)
-        FROM core_chitiet_chitra
-        WHERE ngay_du_lieu = ?
-        GROUP BY ngay_du_lieu, ma_tinh, loai_giao_dich
+        FROM core_chitiet_chitra WHERE ngay_du_lieu = ? GROUP BY ngay_du_lieu, ma_tinh, loai_giao_dich
     """, (day_s,))
     n_fct = con.execute("SELECT COUNT(*) FROM fct_chitra_ngay WHERE ngay_du_lieu=?", (day_s,)).fetchone()[0]
     log_job("etl_fct", "fct_chitra_ngay", n_core, n_fct, t0)
 
-    # Layer 6a: fct_chitra_ngay -> rpt_tonghop_tinh_ngay
+    # Layer 6a, 6b, 6c: rpt, ml, sandbox
     t0 = time.perf_counter()
     con.execute("""
         INSERT INTO rpt_tonghop_tinh_ngay
         SELECT ngay_du_lieu, ma_tinh, SUM(so_ban_ghi), SUM(tong_tien)
-        FROM fct_chitra_ngay
-        WHERE ngay_du_lieu = ?
-        GROUP BY ngay_du_lieu, ma_tinh
+        FROM fct_chitra_ngay WHERE ngay_du_lieu = ? GROUP BY ngay_du_lieu, ma_tinh
     """, (day_s,))
     n_rpt = con.execute("SELECT COUNT(*) FROM rpt_tonghop_tinh_ngay WHERE ngay_du_lieu=?", (day_s,)).fetchone()[0]
     log_job("etl_rpt", "rpt_tonghop_tinh_ngay", n_fct, n_rpt, t0)
 
-    # Layer 6b: core_chitiet_chitra -> ml_feature_congdan
     t0 = time.perf_counter()
     con.execute("""
         INSERT INTO ml_feature_congdan
         SELECT ngay_du_lieu, id_congdan, ma_tinh, loai_giao_dich, AVG(so_tien)
-        FROM core_chitiet_chitra
-        WHERE ngay_du_lieu = ? AND id_congdan IS NOT NULL
+        FROM core_chitiet_chitra WHERE ngay_du_lieu = ? AND id_congdan IS NOT NULL
         GROUP BY ngay_du_lieu, id_congdan, ma_tinh, loai_giao_dich
     """, (day_s,))
     n_ml = con.execute("SELECT COUNT(*) FROM ml_feature_congdan WHERE ngay_du_lieu=?", (day_s,)).fetchone()[0]
     log_job("etl_ml", "ml_feature_congdan", n_core, n_ml, t0)
 
-    # Layer 6c: stg -> sandbox_phantich (lấy mẫu 10%)
     t0 = time.perf_counter()
     con.execute("""
         INSERT INTO sandbox_phantich
         SELECT ngay_du_lieu, ma_tinh, so_dinh_danh, so_tien
-        FROM stg_giaodich_trogiup
-        WHERE ngay_du_lieu = ? AND (rowid % 10 = 0)
+        FROM stg_giaodich_trogiup WHERE ngay_du_lieu = ? AND (rowid % 10 = 0)
     """, (day_s,))
     n_sb = con.execute("SELECT COUNT(*) FROM sandbox_phantich WHERE ngay_du_lieu=?", (day_s,)).fetchone()[0]
     log_job("etl_sb", "sandbox_phantich", n_stg, n_sb, t0)
+
+    record_ops_telemetry(con, day, rnd or random.Random(int(day.strftime("%Y%m%d"))),
+                         day_index=day_index, fault=fault, storage_bytes=storage_bytes)
     con.commit()
     return {"src": n_src, "raw": n_raw, "stg": n_stg, "core": n_core, "fct": n_fct, "rpt": n_rpt}

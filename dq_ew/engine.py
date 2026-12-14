@@ -20,6 +20,7 @@ POSITIVE = ("WARN", "FAIL")
 CLOSED = "đã xử lý"
 CLOSE_REASONS = ("đã sửa", "báo động giả", "thay đổi có chủ đích", "không xử lý")
 CONFIG_FILES = ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv")
+OPTIONAL_CONFIG_FILES = ("maintenance.csv",)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS metric_point(
@@ -65,6 +66,8 @@ class Engine:
         for name in self.tables:
             self.tables[name]["tier"] = self.tier(name)
         self.holidays = {r["date"] for r in read_csv(self.cfg_dir / "holidays.csv")}
+        maint_path = self.cfg_dir / "maintenance.csv"
+        self.maintenance = read_csv(maint_path) if maint_path.exists() else []
         self.monitors, self.inactive = [], []
         for m in read_csv(self.cfg_dir / "monitors.csv"):
             m["params"] = json.loads(m["params"] or "{}")
@@ -75,6 +78,8 @@ class Engine:
             self.by_key[(m["table_name"], m["column_name"], m["metric"])].append(m)
         self.mon_by_id = {m["monitor_id"]: m for m in self.monitors}
         self._sigma_cache = {}
+        self._ml_clf = None
+        self._ml_eta = {}
 
     # ---------- Tier (DEC-16) ----------
     def tier(self, name):
@@ -101,11 +106,21 @@ class Engine:
                 todo += [x for x in self.tables[u]["upstream"].split("|") if x]
         return seen
 
+    def is_in_maintenance(self, table_name, day_str):
+        """Kiểm tra kỳ dữ liệu có nằm trong cửa sổ bảo trì / nạp bù chủ động (14,2% nguyên nhân theo tài liệu)."""
+        d = day_str[:10]
+        for w in self.maintenance:
+            tbl = (w.get("table_name") or "*").strip()
+            if tbl in ("*", table_name) and w.get("start_date", "") <= d <= w.get("end_date", ""):
+                return True
+        return False
+
     # ---------- Kho chỉ số ----------
     def ingest(self, p):
         p = {"column_name": "", "segment_key": "", "numerator": None, "denominator": None,
              "payload": None, "injected": 0, **p}
-        excluded = 1 if p["observed_for"][:10] in self.holidays else p.get("excluded", 0)
+        d10 = p["observed_for"][:10]
+        excluded = 1 if (d10 in self.holidays or self.is_in_maintenance(p["table_name"], d10)) else p.get("excluded", 0)
         payload = p["payload"] if p["payload"] is None or isinstance(p["payload"], str) else json.dumps(p["payload"], ensure_ascii=False)
         cur = self.con.execute(
             "INSERT INTO metric_point(table_name,column_name,metric,segment_key,observed_for,collected_at,value,"
@@ -211,8 +226,10 @@ class Engine:
     def _eval(self, mon, p):
         method, prm, d = mon["method"], mon["params"], self.d
         r = {"status": "PASS", "value": p["value"], "lo": None, "hi": None, "score": None, "detail": "", "bump": False}
-        if method in ("MAD", "CUSUM", "PSI") and p["excluded"]:
-            return {**r, "status": "SKIP", "detail": "ngày lễ / điểm loại trừ"}
+        if method in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") and p["excluded"]:
+            return {**r, "status": "SKIP", "detail": "ngày lễ / bảo trì chủ động / điểm loại trừ"}
+        if method in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") and p.get("is_final") == 0 and p.get("_enforce_settle"):
+            return {**r, "status": "SKIP", "detail": "kỳ chưa đóng (chưa qua settle window), chỉ chạy quy tắc tĩnh"}
         if p["denominator"] is not None and p["denominator"] < prm.get("min_denominator", d["min_denominator"]):
             return {**r, "status": "SKIP", "detail": f"mẫu số {p['denominator']:.0f} < tối thiểu"}
 
@@ -316,10 +333,24 @@ class Engine:
             hh, mm = map(int, deadline_hm.split(":"))
             deadline = (dt(p["observed_for"][:10]) + timedelta(days=c["deadline_day_offset"])).replace(
                 hour=hh, minute=mm, tzinfo=now.tzinfo)
-            e = detect.eta(now, expected, p["value"], detect.smoothed_rate(rates, c["alpha"], c["cv_trigger"]))
+            rate_eff = detect.smoothed_rate(rates, c["alpha"], c["cv_trigger"])
+            # ML thành phần 4: dùng MLEtaPredictor nếu đã huấn luyện và MAE < công thức tuyến tính
+            ml_pred = self._ml_eta.get(p["table_name"])
+            used_ml = False
+            if ml_pred and ml_pred.active and rate_eff > 0:
+                first_row = self.con.execute(
+                    "SELECT MIN(collected_at) FROM metric_point WHERE table_name=? AND metric=? AND observed_for=?",
+                    (p["table_name"], p["metric"], p["observed_for"]),
+                ).fetchone()
+                elapsed = (now - dt(first_row[0])).total_seconds() / 60.0 if first_row and first_row[0] else 0.0
+                e = ml_pred.predict_eta(now, elapsed, expected, p["value"], rate_eff, dt(p["observed_for"][:10]).weekday() >= 5)
+                used_ml = e is not None
+            else:
+                e = detect.eta(now, expected, p["value"], rate_eff)
             late = math.inf if e is None else (e - deadline).total_seconds() / 60
+            tag = " [ML-ETA]" if used_ml else ""
             return {**r, "status": "WARN" if late > 0 else "PASS", "score": late, "value": p["value"] / expected,
-                    "detail": ("ETA không xác định" if e is None else f"ETA {e:%H:%M}") + f", so hạn {late:+.0f} phút"}
+                    "detail": ("ETA không xác định" if e is None else f"ETA {e:%H:%M}{tag}") + f", so hạn {late:+.0f} phút"}
 
         if method == "DAYS_LEFT":
             c = {**d["days_left"], **prm}
@@ -392,9 +423,18 @@ class Engine:
         ids = [x["rowid"] for x in recent]
         table = mon["table_name"]
 
-        inc = self.con.execute(
-            "SELECT * FROM incident WHERE table_name=? AND status!=? AND julianday(?) - julianday(last_anomaly_for) <= ? "
-            "ORDER BY id DESC LIMIT 1", (table, CLOSED, p["observed_for"], d["attach_periods"])).fetchone()
+        # Chỉ gộp vào sự cố đang mở cùng bảng nếu:
+        # (a) cùng kỳ dữ liệu (nhiều monitor lệch cùng 1 ngày), HOẶC
+        # (b) tiếp nối cùng monitor đã có trong sự cố trong vòng attach_periods (tránh xâu chuỗi 20 ngày nhiều lỗi khác nhau)
+        cands = self.con.execute(
+            "SELECT * FROM incident WHERE table_name=? AND status!=? AND ABS(julianday(?) - julianday(last_anomaly_for)) <= ? "
+            "ORDER BY id DESC", (table, CLOSED, p["observed_for"], d["attach_periods"])).fetchall()
+        inc = None
+        for c_inc in cands:
+            existing_mids = set(json.loads(c_inc["monitor_ids"]))
+            if p["observed_for"][:10] == (c_inc["last_anomaly_for"] or "")[:10] or mon["monitor_id"] in existing_mids:
+                inc = c_inc
+                break
         if inc:  # DEC-12: gắn vào sự cố đang mở, không gửi thông báo mới
             mids = sorted(set(json.loads(inc["monitor_ids"])) | {mon["monitor_id"]})
             sev = max(sev, inc["severity"], key=order.index)
@@ -405,9 +445,11 @@ class Engine:
             up = self.upstream(table)
             parent = None
             if up:
+                # Bắt buộc sự cố upstream cũng phải thuộc cùng cửa sổ kỳ (<= attach_periods) — sửa lỗi nuốt sự cố cũ nhiều tuần trước
                 row = self.con.execute(
                     f"SELECT id, parent_id FROM incident WHERE status!=? AND table_name IN ({','.join('?' * len(up))}) "
-                    "ORDER BY id LIMIT 1", (CLOSED, *up)).fetchone()
+                    "AND ABS(julianday(?) - julianday(last_anomaly_for)) <= ? ORDER BY id DESC LIMIT 1",
+                    (CLOSED, *up, p["observed_for"], d["attach_periods"])).fetchone()
                 parent = row and (row["parent_id"] or row["id"])
             iid = self.con.execute(
                 "INSERT INTO incident(table_name,monitor_ids,parent_id,severity,priority,status,opened_at,first_anomaly_at,last_anomaly_for) "
@@ -415,9 +457,21 @@ class Engine:
                 (table, json.dumps([mon["monitor_id"]]), parent, sev, pri, "mới", p["collected_at"],
                  recent[-1]["collected_at"], p["observed_for"])).lastrowid
             if parent is None and pri in d["channels"] and pri != "P4":
+                channel = d["channels"][pri]
+                ml_note = ""
+                # ML thành phần 1: chấm xác suất sự cố thật, hạ kênh cảnh báo xác suất thấp về daily_digest (KHÔNG áp dụng P1)
+                if self._ml_clf and self._ml_clf.active:
+                    x_feat = self._ml_clf.featurize(
+                        0.1, res.get("score") or 0.0, res["status"] == "FAIL",
+                        dt(p["collected_at"]).weekday() >= 5, len(ids), order.index(sev),
+                    )
+                    prob = self._ml_clf.predict_proba(x_feat)
+                    ml_note = f" [ML p_real={prob:.2f}]"
+                    if self._ml_clf.should_demote(pri, prob, d.get("ml", {}).get("demote_threshold", 0.35)):
+                        channel = "daily_digest"
                 self.con.execute("INSERT INTO notification VALUES(?,?,?,?,?,?)",
-                                 (iid, p["collected_at"], pri, d["channels"][pri], self.tables[table]["owner"],
-                                  f"[{pri}] {table}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {res['detail']}"))
+                                 (iid, p["collected_at"], pri, channel, self.tables[table]["owner"],
+                                  f"[{pri}] {table}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {res['detail']}{ml_note}"))
         self.con.execute(f"UPDATE result SET incident_id=? WHERE rowid IN ({','.join('?' * len(ids))})", (iid, *ids))
         return iid
 
@@ -485,15 +539,51 @@ class Engine:
     def replay(self, auto_label=False, now=None):
         """Đánh giá mọi điểm chưa đánh giá theo thứ tự thu."""
         self.finalize(now)
+        if self.d.get("ml", {}).get("enabled", True):
+            self.refresh_ml_models()
         day = None
+        enforce_settle = now is not None
         for row in self.con.execute("SELECT rowid, * FROM metric_point WHERE evaluated=0 ORDER BY collected_at, rowid").fetchall():
             if auto_label and day and row["collected_at"][:10] != day:
                 self.auto_label(day)
             day = row["collected_at"][:10]
-            self.evaluate(row)
+            p = dict(row)
+            p["_enforce_settle"] = enforce_settle
+            self.evaluate(p)
         if auto_label and day:
             self.auto_label(day)
         self.con.commit()
+
+    def refresh_ml_models(self):
+        """Cập nhật bộ phân loại cảnh báo (ML #1) và dự báo ETA (ML #4) từ lịch sử đã chốt."""
+        try:
+            self._ml_clf = self.train_ml_classifier()
+        except Exception:
+            self._ml_clf = None
+        for tbl in self.tables:
+            if self.tables[tbl].get("deadline"):
+                try:
+                    self._ml_eta[tbl] = self.train_ml_eta(tbl)
+                except Exception:
+                    pass
+
+    def run_multivariate_sweep(self, observed_for):
+        """Chạy phát hiện bất thường đa chiều (ML #2) cho tất cả bảng Tier 1 tại 1 kỳ."""
+        out = {}
+        for tbl, info in self.tables.items():
+            if info.get("tier") == 1 and tbl != "_engine":
+                res = self.check_multivariate(tbl, observed_for)
+                out[tbl] = res
+                if res.get("status") in ("WARN", "FAIL"):
+                    mid = f"ML02.{tbl}.multivariate"
+                    self.con.execute(
+                        "INSERT INTO result(monitor_id,point_id,table_name,column_name,metric,segment_key,observed_for,collected_at,"
+                        "status,mode,value,lo,hi,score,detail,injected) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (mid, None, tbl, "", "multivariate_z", "", observed_for, f"{observed_for}T23:59:00+07:00",
+                         res["status"], "ACTIVE", res["mahalanobis_sq"], None, res["fail_th"], res["mahalanobis_sq"],
+                         f"D²={res['mahalanobis_sq']} (df={res['df']}) top={res['top_contributors']}", 0),
+                    )
+        return out
 
     # ---------- Lớp học máy (tầng 2) ----------
     def train_ml_classifier(self):

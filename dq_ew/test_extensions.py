@@ -256,6 +256,64 @@ class Extensions(unittest.TestCase):
             self.assertIn("raw_giao_dich", dash)
             self.assertIn("seriesChart", dash)
 
+    def test_T22_lineage_period_window_and_incident_separation(self):
+        e = engine.Engine()
+        # Sự cố gốc trên raw ngày 01/11 (chưa đóng)
+        e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": "2026-11-01",
+                  "collected_at": "2026-11-02T05:00:00+07:00", "value": 0})
+        # Sự cố downstream trên stg sau 20 ngày (21/11) -> KHÔNG được gắn làm con của sự cố 01/11!
+        e.ingest({"table_name": "stg_giao_dich", "metric": "job_status", "observed_for": "2026-11-21",
+                  "collected_at": "2026-11-22T05:00:00+07:00", "value": 0})
+        e.replay()
+        incs = e.con.execute("SELECT id, parent_id, table_name FROM incident ORDER BY id").fetchall()
+        self.assertEqual(len(incs), 2)
+        self.assertIsNone(incs[0]["parent_id"])
+        self.assertIsNone(incs[1]["parent_id"], "Sự cố cách nhau 20 ngày không được gắn làm sự cố con")
+
+    def test_T23_settle_window_blocks_statistical_allows_static(self):
+        e = engine.Engine()
+        # Nạp đủ 6 thứ Hai cho null_rate
+        for w in range(6, 0, -1):
+            d = MON - timedelta(weeks=w)
+            e.ingest({"table_name": "raw_giao_dich", "column_name": "so_dinh_danh", "metric": "null_rate",
+                      "observed_for": str(d), "collected_at": f"{d + timedelta(days=1)}T05:52:00{TZ}",
+                      "value": 0.02, "numerator": 2e4, "denominator": 1e6})
+        # Điểm mới vừa thu lúc 05:52, giờ hiện tại là 06:00 (chỉ mới qua 8 phút < settle 120 phút)
+        e.ingest({"table_name": "raw_giao_dich", "column_name": "so_dinh_danh", "metric": "null_rate",
+                  "observed_for": str(MON), "collected_at": f"{MON + timedelta(days=1)}T05:52:00{TZ}",
+                  "value": 0.09, "numerator": 9e4, "denominator": 1e6})
+        e.ingest({"table_name": "raw_giao_dich", "metric": "job_status",
+                  "observed_for": str(MON), "collected_at": f"{MON + timedelta(days=1)}T05:52:00{TZ}",
+                  "value": 0})
+        e.replay(now=f"{MON + timedelta(days=1)}T06:00:00{TZ}")
+        r_mad = e.con.execute("SELECT status, detail FROM result WHERE monitor_id='LW06.raw.so_dinh_danh.null' AND observed_for=?", (str(MON),)).fetchone()
+        r_rule = e.con.execute("SELECT status FROM result WHERE monitor_id='LP01.raw.job_status' AND observed_for=?", (str(MON),)).fetchone()
+        self.assertEqual(r_mad["status"], "SKIP")
+        self.assertIn("settle window", r_mad["detail"])
+        self.assertEqual(r_rule["status"], "FAIL", "Quy tắc tĩnh phải chạy ngay dù chưa qua settle window")
+
+    def test_T24_maintenance_window_excludes_points(self):
+        with tempfile.TemporaryDirectory() as td:
+            for fname in ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv"):
+                (Path(td) / fname).write_text((Path(engine.HERE) / fname).read_text("utf-8"), "utf-8")
+            (Path(td) / "maintenance.csv").write_text(
+                "start_date,end_date,table_name,reason\n2026-11-30,2026-12-01,raw_giao_dich,Nạp bù chủ động\n",
+                encoding="utf-8",
+            )
+            e = engine.Engine(cfg_dir=td)
+            for w in range(6, 0, -1):
+                d = MON - timedelta(weeks=w)
+                e.ingest({"table_name": "raw_giao_dich", "column_name": "so_dinh_danh", "metric": "null_rate",
+                          "observed_for": str(d), "collected_at": f"{d + timedelta(days=1)}T05:52:00{TZ}",
+                          "value": 0.02, "numerator": 2e4, "denominator": 1e6})
+            e.ingest({"table_name": "raw_giao_dich", "column_name": "so_dinh_danh", "metric": "null_rate",
+                      "observed_for": str(MON), "collected_at": f"{MON + timedelta(days=1)}T05:52:00{TZ}",
+                      "value": 0.15, "numerator": 15e4, "denominator": 1e6})
+            e.replay()
+            r = e.con.execute("SELECT status, detail FROM result WHERE monitor_id='LW06.raw.so_dinh_danh.null' AND observed_for=?", (str(MON),)).fetchone()
+            self.assertEqual(r["status"], "SKIP")
+            self.assertIn("bảo trì", r["detail"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

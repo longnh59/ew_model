@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS cfg_holidays (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cfg_maintenance_windows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  table_name TEXT NOT NULL DEFAULT '*',
+  reason TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS cfg_schedules (
   job_name TEXT PRIMARY KEY,
   mode TEXT NOT NULL,
@@ -187,6 +196,13 @@ class ConfigStore:
             for r in self.con.execute("SELECT date, label FROM cfg_holidays ORDER BY date"):
                 w.writerow([r["date"], r["label"]])
 
+        # 5. maintenance.csv (khai báo bảo trì / nạp bù chủ động)
+        with open(self.cfg_dir / "maintenance.csv", "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["start_date", "end_date", "table_name", "reason"])
+            for r in self.con.execute("SELECT start_date, end_date, table_name, reason FROM cfg_maintenance_windows ORDER BY start_date"):
+                w.writerow([r["start_date"], r["end_date"], r["table_name"], r["reason"]])
+
     # ---------- CRUD APIs ----------
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
@@ -303,6 +319,26 @@ class ConfigStore:
         )
         self._audit("schedule", name, "update" if old else "create", dict(old) if old else None, data, actor)
         self.con.commit()
+
+    def list_maintenance(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_maintenance_windows ORDER BY start_date DESC")]
+
+    def add_maintenance(self, start_date, end_date, table_name, reason, actor="web_ui"):
+        cur = self.con.execute(
+            "INSERT INTO cfg_maintenance_windows(start_date,end_date,table_name,reason,updated_at) VALUES(?,?,?,?,?)",
+            (start_date, end_date, table_name or "*", reason, _now()),
+        )
+        self._audit("maintenance", cur.lastrowid, "create", None,
+                    {"start_date": start_date, "end_date": end_date, "table_name": table_name, "reason": reason}, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+        return cur.lastrowid
+
+    def delete_maintenance(self, mid, actor="web_ui"):
+        self.con.execute("DELETE FROM cfg_maintenance_windows WHERE id=?", (int(mid),))
+        self._audit("maintenance", mid, "delete", {"id": mid}, None, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
 
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]

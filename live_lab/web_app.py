@@ -1,8 +1,7 @@
-"""Web UI & REST API quản trị cấu hình (config.db) và vận hành engine cảnh báo sớm dq_ew.
+"""Web UI & REST API quản trị cấu hình (config.db) và giám sát Drill-Down 3 tầng cho dq_ew.
 
 Chạy: python web_app.py --port 8765
 Mở trình duyệt: http://127.0.0.1:8765
-Thuần Python stdlib (http.server + sqlite3), giao diện nạp từ ui_template.html (chuẩn Primer/Carbon/Grafana).
 """
 import argparse
 import json
@@ -34,6 +33,18 @@ UI_FILE = LAB_DIR / "ui_template.html"
 
 STORE = config_store.ConfigStore(CFG_DB, CFG_DIR)
 
+# Nhóm kiểm tra (7 cột Ma trận Sức khỏe Tầng 1)
+CATEGORIES = [
+    ("freshness", "Độ kịp thời (FR)", {"hours_since_last_load", "load_interval", "event_lag", "missing_periods", "load_progress"}),
+    ("volume", "Khối lượng (VO)", {"rows_inserted", "row_count", "rows_changed"}),
+    ("segment", "34 Đơn vị (LW-02)", {"segment_row_count"}),
+    ("dist", "Null / Phân phối", {"null_rate", "distinct_approx", "numeric_profile", "category_distribution", "feature_profile", "multivariate_z"}),
+    ("rules", "Quy tắc / Đồng bộ", {"rule_fail_rate", "duplicate_count", "orphan_rate"}),
+    ("pipeline", "Pipeline / Đối soát", {"join_ratio", "recon_diff", "job_runtime", "job_status", "failure_count", "storage_bytes", "ingest_lag"}),
+    ("gov", "Schema / Quản trị", {"schema_snapshot", "metadata_completeness", "pii_untagged_count", "access_volume", "grant_snapshot", "retention_violation_count", "credential_days_left", "heartbeat"}),
+]
+METRIC_TO_CAT = {m: cid for cid, _, mset in CATEGORIES for m in mset}
+
 
 def _latest_dashboard():
     if not RUNS_DIR.exists():
@@ -43,16 +54,19 @@ def _latest_dashboard():
 
 
 def _get_overview():
-    wh_rows = 0
+    wh_rows, wh_days, wh_max = 0, 0, ""
     if WH_DB.exists():
         c = sqlite3.connect(str(WH_DB))
         for (tbl,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
             wh_rows += c.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+        r = c.execute("SELECT COUNT(DISTINCT ngay_du_lieu), MAX(ngay_du_lieu) FROM src_hoso_trogiup").fetchone()
+        wh_days, wh_max = int(r[0] or 0), str(r[1] or "")
         c.close()
-    met_pts, open_inc, open_p1, total_inc, root_inc, child_inc = 0, 0, 0, 0, 0, 0
+    met_pts, open_inc, open_p1, total_inc, root_inc, child_inc, met_types = 0, 0, 0, 0, 0, 0, 0
     if MET_DB.exists():
         c = sqlite3.connect(str(MET_DB))
         met_pts = c.execute("SELECT COUNT(*) FROM metric_point").fetchone()[0]
+        met_types = c.execute("SELECT COUNT(DISTINCT metric) FROM metric_point").fetchone()[0]
         total_inc = c.execute("SELECT COUNT(*) FROM incident").fetchone()[0]
         open_inc = c.execute("SELECT COUNT(*) FROM incident WHERE status != ?", (engine.CLOSED,)).fetchone()[0]
         open_p1 = c.execute("SELECT COUNT(*) FROM incident WHERE status != ? AND priority='P1'", (engine.CLOSED,)).fetchone()[0]
@@ -65,37 +79,169 @@ def _get_overview():
         logs = [json.loads(ln) for ln in lines[-15:]][::-1]
     mons = STORE.list_monitors()
     return {
-        "warehouse_rows": wh_rows,
-        "metric_points": met_pts,
-        "open_incidents": open_inc,
-        "open_p1": open_p1,
-        "total_incidents": total_inc,
-        "root_incidents": root_inc,
-        "child_incidents": child_inc,
+        "warehouse_rows": wh_rows, "warehouse_days": wh_days, "warehouse_max_day": wh_max,
+        "metric_points": met_pts, "distinct_metrics": met_types,
+        "open_incidents": open_inc, "open_p1": open_p1, "total_incidents": total_inc,
+        "root_incidents": root_inc, "child_incidents": child_inc,
         "tables_count": len(STORE.list_tables()),
-        "monitors_count": len(mons),
-        "monitors_enabled": sum(1 for m in mons if m["enabled"]),
+        "monitors_count": len(mons), "monitors_enabled": sum(1 for m in mons if m["enabled"]),
         "latest_dashboard": str(_latest_dashboard()) if _latest_dashboard() else None,
         "logs": logs,
     }
 
 
+def _get_health_matrix(window_days=7):
+    """Tầng 1 Drill-Down: Ma trận (Bảng × 7 Nhóm kiểm tra) phản ánh ngay trạng thái trong N ngày gần nhất."""
+    tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine"]
+    if not MET_DB.exists():
+        return {"categories": [{"id": c[0], "label": c[1]} for c in CATEGORIES], "rows": [], "max_day": ""}
+    c = sqlite3.connect(str(MET_DB))
+    c.row_factory = sqlite3.Row
+    max_day = c.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
+    rows = c.execute("""
+        SELECT table_name, metric, monitor_id, segment_key, status, observed_for, value, lo, hi, score, detail
+        FROM result
+        WHERE mode='ACTIVE' AND status!='SKIP'
+          AND julianday(?) - julianday(substr(observed_for,1,10)) < ?
+        ORDER BY observed_for DESC, collected_at DESC
+    """, (max_day, window_days)).fetchall()
+    c.close()
+
+    # Gom theo (table_name, category_id)
+    grid = defaultdict(lambda: {"fail": 0, "warn": 0, "pass": 0, "top": None, "monitors": set()})
+    for r in rows:
+        cid = METRIC_TO_CAT.get(r["metric"], "gov")
+        cell = grid[(r["table_name"], cid)]
+        cell["monitors"].add(r["monitor_id"])
+        st = r["status"]
+        if st == "FAIL":
+            cell["fail"] += 1
+            if cell["top"] is None or cell["top"]["status"] != "FAIL":
+                cell["top"] = dict(r)
+        elif st == "WARN":
+            cell["warn"] += 1
+            if cell["top"] is None:
+                cell["top"] = dict(r)
+        else:
+            cell["pass"] += 1
+
+    out_rows = []
+    for t in tables:
+        tname = t["table_name"]
+        cells = {}
+        t_fail = t_warn = 0
+        for cid, _, _ in CATEGORIES:
+            g = grid.get((tname, cid))
+            if not g or (g["fail"] + g["warn"] + g["pass"]) == 0:
+                cells[cid] = {"status": "NONE", "fail": 0, "warn": 0, "pass": 0, "hint": ""}
+            else:
+                st = "FAIL" if g["fail"] > 0 else "WARN" if g["warn"] > 0 else "PASS"
+                t_fail += g["fail"]
+                t_warn += g["warn"]
+                top = g["top"]
+                hint = f"{top['segment_key'] or top['monitor_id']} ({top['observed_for'][:10]})" if top else ""
+                cells[cid] = {"status": st, "fail": g["fail"], "warn": g["warn"], "pass": g["pass"], "hint": hint}
+        out_rows.append({"table_name": tname, "tier": t["computed_tier"], "owner": t["owner"], "fail": t_fail, "warn": t_warn, "cells": cells})
+    # Sắp xếp bảng đang có FAIL/WARN lên đầu để nhận diện ngay (Exception-First)
+    out_rows.sort(key=lambda x: (-x["fail"], -x["warn"], x["tier"], x["table_name"]))
+    return {"categories": [{"id": c[0], "label": c[1]} for c in CATEGORIES], "rows": out_rows, "max_day": max_day, "window_days": window_days}
+
+
+def _get_unit_heatmap(table_name="src_hoso_trogiup", day=None):
+    """Tầng 2 Drill-Down: Lưới Heatmap 34 Đơn vị/Tỉnh (sắp xếp tỉnh lỗi lên đầu, hiện % lệch và z-score)."""
+    if not MET_DB.exists():
+        return {"table_name": table_name, "day": "", "available_days": [], "units": []}
+    c = sqlite3.connect(str(MET_DB))
+    c.row_factory = sqlite3.Row
+    avail = [r[0] for r in c.execute(
+        "SELECT DISTINCT observed_for FROM result WHERE table_name=? AND metric='segment_row_count' AND mode='ACTIVE' ORDER BY observed_for DESC LIMIT 30",
+        (table_name,),
+    )]
+    if not avail:
+        c.close()
+        return {"table_name": table_name, "day": "", "available_days": [], "units": []}
+    target_day = day if day in avail else avail[0]
+    rows = c.execute("""
+        SELECT monitor_id, segment_key, observed_for, status, value, lo, hi, score, detail
+        FROM result
+        WHERE table_name=? AND metric='segment_row_count' AND observed_for=? AND mode='ACTIVE'
+        ORDER BY collected_at DESC
+    """, (table_name, target_day)).fetchall()
+    c.close()
+
+    # Lấy điểm chốt cuối cho mỗi tỉnh
+    by_seg = {}
+    for r in rows:
+        if r["segment_key"] not in by_seg:
+            d = dict(r)
+            mid_val = (d["lo"] + d["hi"]) / 2.0 if (d["lo"] is not None and d["hi"] is not None) else None
+            pct = ((d["value"] - mid_val) / mid_val * 100.0) if (mid_val and mid_val > 0 and d["value"] is not None) else None
+            d["expected"] = round(mid_val, 1) if mid_val is not None else None
+            d["pct_diff"] = round(pct, 1) if pct is not None else None
+            by_seg[r["segment_key"]] = d
+
+    order_map = {"FAIL": 0, "WARN": 1, "PASS": 2, "SKIP": 3}
+    units = sorted(by_seg.values(), key=lambda x: (order_map.get(x["status"], 9), -(x["score"] or 0), x["segment_key"]))
+    return {"table_name": table_name, "day": target_day, "available_days": avail, "units": units}
+
+
+def _get_table_drilldown(table_name, category=None, window_days=7):
+    """Tầng 2 Drill-Down: Danh sách tất cả monitor/metric của 1 bảng (lọc theo category) xếp FAIL/WARN lên đầu."""
+    if not MET_DB.exists():
+        return []
+    c = sqlite3.connect(str(MET_DB))
+    c.row_factory = sqlite3.Row
+    max_day = c.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
+    rows = c.execute("""
+        SELECT monitor_id, table_name, column_name, metric, segment_key, observed_for, status, value, lo, hi, score, detail, incident_id
+        FROM result
+        WHERE table_name=? AND mode='ACTIVE' AND status!='SKIP'
+          AND julianday(?) - julianday(substr(observed_for,1,10)) < ?
+        ORDER BY observed_for DESC, collected_at DESC
+    """, (table_name, max_day, window_days)).fetchall()
+    c.close()
+
+    agg = {}
+    for r in rows:
+        if category and METRIC_TO_CAT.get(r["metric"], "gov") != category:
+            continue
+        k = (r["monitor_id"], r["segment_key"])
+        if k not in agg:
+            agg[k] = {
+                "monitor_id": r["monitor_id"], "table_name": r["table_name"], "column_name": r["column_name"],
+                "metric": r["metric"], "segment_key": r["segment_key"], "latest_day": r["observed_for"],
+                "latest_status": r["status"], "latest_value": r["value"], "lo": r["lo"], "hi": r["hi"],
+                "score": r["score"], "detail": r["detail"], "incident_id": r["incident_id"],
+                "fail_cnt": 0, "warn_cnt": 0, "worst": "PASS",
+            }
+        item = agg[k]
+        if r["status"] == "FAIL":
+            item["fail_cnt"] += 1
+            item["worst"] = "FAIL"
+            if item["latest_status"] != "FAIL":
+                item["latest_day"], item["latest_value"], item["score"], item["detail"] = r["observed_for"], r["value"], r["score"], r["detail"]
+        elif r["status"] == "WARN":
+            item["warn_cnt"] += 1
+            if item["worst"] != "FAIL":
+                item["worst"] = "WARN"
+
+    rank = {"FAIL": 0, "WARN": 1, "PASS": 2}
+    return sorted(agg.values(), key=lambda x: (rank.get(x["worst"], 9), -x["fail_cnt"], -x["warn_cnt"], -(x["score"] or 0)))
+
+
 def _get_lineage_health():
-    """Trả về danh sách node & cạnh lineage kèm số bản ghi thật, số monitor và trạng thái sự cố."""
     tables = STORE.list_tables()
     mons_by_tbl = defaultdict(int)
     for m in STORE.list_monitors():
         if m["enabled"]:
             mons_by_tbl[m["table_name"]] += 1
-
     wh_counts = {}
     if WH_DB.exists():
         c = sqlite3.connect(str(WH_DB))
         for (tbl,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
             wh_counts[tbl] = c.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
         c.close()
-
-    inc_state = {}  # table -> {open, root_p1, child}
+    inc_state = {}
     if MET_DB.exists():
         c = sqlite3.connect(str(MET_DB))
         c.row_factory = sqlite3.Row
@@ -107,7 +253,6 @@ def _get_lineage_health():
             elif r["parent_id"] is not None:
                 st["child"] += 1
         c.close()
-
     nodes, edges = [], []
     for t in tables:
         name = t["table_name"]
@@ -126,24 +271,25 @@ def _get_lineage_health():
     return {"nodes": nodes, "edges": edges}
 
 
-def _list_series_keys():
-    """Liệt kê các chuỗi (monitor_id, segment_key) có dữ liệu số trong metrics.db để vẽ Hình 6."""
+def _get_ml_status():
     if not MET_DB.exists():
-        return []
-    c = sqlite3.connect(str(MET_DB))
-    c.row_factory = sqlite3.Row
-    rows = c.execute(
-        "SELECT monitor_id, table_name, column_name, metric, segment_key, COUNT(*) n, "
-        "SUM(status='FAIL') fails, SUM(status='WARN') warns "
-        "FROM result WHERE value IS NOT NULL "
-        "GROUP BY monitor_id, table_name, column_name, metric, segment_key "
-        "ORDER BY fails DESC, warns DESC, table_name, monitor_id, segment_key"
-    ).fetchall()
-    c.close()
-    return [dict(r) for r in rows]
+        return {}
+    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+    clf = eng.train_ml_classifier()
+    eta = eng.train_ml_eta("raw_giaodich_trogiup")
+    max_d = eng.con.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
+    mv = eng.check_multivariate("src_hoso_trogiup", max_d) if max_d else {"status": "SKIP"}
+    eng.con.close()
+    return {
+        "alert_classifier": clf.metrics,
+        "multivariate_src": mv,
+        "ml_eta_raw": {"active": eta.active, "ml_mae": eta.ml_mae, "linear_mae": eta.linear_mae},
+        "cross_series_enabled": any(json.loads(m["params_json"] or "{}").get("cross_series") for m in STORE.list_monitors()),
+        "trend_methods_active": [m["monitor_id"] for m in STORE.list_monitors() if m["method"] in ("HOLT_WINTERS", "STL") and m["enabled"]],
+    }
 
 
-def _get_series(monitor_id, segment_key="", limit=90):
+def _get_series(monitor_id, segment_key="", limit=95):
     if not MET_DB.exists():
         return []
     c = sqlite3.connect(str(MET_DB))
@@ -195,19 +341,28 @@ class Handler(BaseHTTPRequestHandler):
             p = _latest_dashboard()
             if p and p.exists():
                 return self._send(200, p.read_text("utf-8"), "text/html; charset=utf-8")
-            return self._send(404, "Chưa có dashboard.html — hãy chạy Daily hoặc Replay trước.", "text/plain; charset=utf-8")
+            return self._send(404, "Chưa có dashboard.html", "text/plain; charset=utf-8")
+        if u.path == "/api/health-matrix":
+            return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0])))
+        if u.path == "/api/unit-heatmap":
+            return self._send(200, _get_unit_heatmap(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [None])[0]))
+        if u.path == "/api/table-drilldown":
+            return self._send(200, _get_table_drilldown(
+                qs.get("table", ["src_hoso_trogiup"])[0],
+                qs.get("category", [None])[0] or None,
+                int(qs.get("days", ["7"])[0]),
+            ))
         if u.path == "/api/series":
-            mid = qs.get("monitor_id", [""])[0]
-            seg = qs.get("segment_key", [""])[0]
-            return self._send(200, _get_series(mid, seg))
+            return self._send(200, _get_series(qs.get("monitor_id", [""])[0], qs.get("segment_key", [""])[0]))
         routes = {
             "/api/overview": _get_overview,
             "/api/lineage-health": _get_lineage_health,
-            "/api/series-list": _list_series_keys,
+            "/api/ml-status": _get_ml_status,
             "/api/tables": STORE.list_tables,
             "/api/monitors": STORE.list_monitors,
             "/api/defaults": STORE.get_defaults,
             "/api/holidays": STORE.list_holidays,
+            "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
             "/api/incidents": _list_incidents,
             "/api/audit": STORE.list_audit,
@@ -242,6 +397,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/holidays":
                 STORE.upsert_holiday(data["date"], data["label"])
                 return self._send(200, {"ok": True})
+            if u.path == "/api/maintenance":
+                mid = STORE.add_maintenance(data["start_date"], data["end_date"], data.get("table_name", "*"), data["reason"])
+                return self._send(200, {"ok": True, "id": mid})
             if u.path == "/api/schedules":
                 STORE.upsert_schedule(data)
                 return self._send(200, {"ok": True})
@@ -260,7 +418,13 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/run":
                 t0 = time.perf_counter()
                 mode = data.get("mode")
-                if mode == "daily":
+                if mode == "advance":
+                    res = scheduler.run_advance(
+                        n_days=int(data.get("days", 1)),
+                        fault=data.get("fault") or None,
+                        slow_batch=bool(data.get("slow_batch", False)),
+                    )
+                elif mode == "daily":
                     res = scheduler.run_daily(
                         day_s=data.get("date") or None,
                         fault=data.get("fault") or None,
@@ -294,6 +458,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if u.path == "/api/holidays":
             STORE.delete_holiday(qs.get("date", [""])[0])
+            return self._send(200, {"ok": True})
+        if u.path == "/api/maintenance":
+            STORE.delete_maintenance(qs.get("id", ["0"])[0])
             return self._send(200, {"ok": True})
         self._send(404, {"error": "Unknown endpoint"})
 
