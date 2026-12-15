@@ -85,6 +85,18 @@ CREATE TABLE IF NOT EXISTS cfg_schedules (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cfg_channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  priority TEXT NOT NULL,
+  channel_type TEXT NOT NULL,
+  owner_pattern TEXT NOT NULL DEFAULT '*',
+  target TEXT NOT NULL,
+  secret_env_var TEXT DEFAULT '',
+  dedup_minutes INTEGER DEFAULT 60,
+  enabled INTEGER DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS cfg_audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL,
@@ -351,6 +363,18 @@ class ConfigStore:
             ]
             for s in defaults_sched:
                 self.con.execute("INSERT INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)", (*s, now))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_channels").fetchone()[0] == 0:
+            for pri, ctype, target, dedup in (
+                ("P1", "local_outbox", "live_lab/outbox", 60),
+                ("P1", "block_downstream", "airflow_gate", 0),
+                ("P2", "local_outbox", "live_lab/outbox", 120),
+                ("P3", "local_outbox", "live_lab/outbox", 1440),
+            ):
+                self.con.execute(
+                    "INSERT INTO cfg_channels(priority,channel_type,owner_pattern,target,secret_env_var,dedup_minutes,enabled,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (pri, ctype, "*", target, "", dedup, 1, now),
+                )
         self.con.commit()
 
     def export_to_cfg_dir(self):
@@ -600,6 +624,94 @@ class ConfigStore:
         self._audit("maintenance", mid, "delete", {"id": mid}, None, actor)
         self.con.commit()
         self.export_to_cfg_dir()
+
+    # ---------- CFG-05: Kênh thông báo & chống gửi trùng ----------
+    VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "block_downstream")
+    FORBIDDEN_SECRET_KEYS = ("password", "smtp_password", "token", "webhook_token", "api_key", "secret")
+
+    def list_channels(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_channels ORDER BY priority, id")]
+
+    def upsert_channel(self, data, actor="web_ui"):
+        for fk in self.FORBIDDEN_SECRET_KEYS:
+            if data.get(fk):
+                raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở secret_env_var")
+        pri = str(data.get("priority", "")).strip()
+        if pri not in ("P1", "P2", "P3", "P4"):
+            raise ValueError("priority phải thuộc P1..P4")
+        ctype = str(data.get("channel_type", "")).strip()
+        if ctype not in self.VALID_CHANNEL_TYPES:
+            raise ValueError(f"channel_type phải thuộc {self.VALID_CHANNEL_TYPES}")
+        target = str(data.get("target", "")).strip()
+        if not target:
+            raise ValueError("target không được để trống")
+        dedup = int(data.get("dedup_minutes", 60) or 0)
+        if dedup < 0:
+            raise ValueError("dedup_minutes phải >= 0")
+        env_var = str(data.get("secret_env_var", "") or "").strip()
+        if env_var and not all(ch.isalnum() or ch == "_" for ch in env_var):
+            raise ValueError("secret_env_var chỉ được chứa tên biến môi trường (A-Z, 0-9, _)")
+        owner_pat = str(data.get("owner_pattern", "*") or "*").strip()
+        enabled = int(data.get("enabled", 1))
+        now = _now()
+        cid = data.get("id")
+        if cid:
+            old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
+            before = dict(old) if old else None
+            self.con.execute(
+                "UPDATE cfg_channels SET priority=?, channel_type=?, owner_pattern=?, target=?, secret_env_var=?, "
+                "dedup_minutes=?, enabled=?, updated_at=? WHERE id=?",
+                (pri, ctype, owner_pat, target, env_var, dedup, enabled, now, int(cid)),
+            )
+            action = "update"
+        else:
+            before = None
+            cur = self.con.execute(
+                "INSERT INTO cfg_channels(priority,channel_type,owner_pattern,target,secret_env_var,dedup_minutes,enabled,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (pri, ctype, owner_pat, target, env_var, dedup, enabled, now),
+            )
+            cid = cur.lastrowid
+            action = "create"
+        after = {"id": int(cid), "priority": pri, "channel_type": ctype, "owner_pattern": owner_pat,
+                 "target": target, "secret_env_var": env_var, "dedup_minutes": dedup, "enabled": enabled}
+        self._audit("channel", cid, action, before, after, actor)
+        self.con.commit()
+        return after
+
+    def delete_channel(self, cid, actor="web_ui"):
+        old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
+        if not old:
+            return False
+        self.con.execute("DELETE FROM cfg_channels WHERE id=?", (int(cid),))
+        self._audit("channel", cid, "delete", dict(old), None, actor)
+        self.con.commit()
+        return True
+
+    @staticmethod
+    def filter_dedup_channels(channels, priority, owner, dedup_history, now_iso):
+        """CFG-05: Lọc kênh khớp (priority, owner) và loại bỏ kênh đã gửi trong cửa sổ dedup_minutes."""
+        now_dt = datetime.fromisoformat(now_iso)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=TZ_VN)
+        matched = []
+        for ch in channels:
+            if not ch.get("enabled") or ch.get("priority") != priority:
+                continue
+            pat = (ch.get("owner_pattern") or "*").strip()
+            if pat != "*" and pat != owner:
+                continue
+            key = (ch.get("id"), priority, owner, ch.get("target"))
+            dedup_min = int(ch.get("dedup_minutes") or 0)
+            last_iso = dedup_history.get(key)
+            if dedup_min > 0 and last_iso:
+                last_dt = datetime.fromisoformat(last_iso)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=TZ_VN)
+                if (now_dt - last_dt).total_seconds() / 60.0 < dedup_min:
+                    continue
+            matched.append((ch, key))
+        return matched
 
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]

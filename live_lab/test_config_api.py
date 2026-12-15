@@ -159,6 +159,40 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG05_channels_crud_no_secrets_and_dedup(self):
+        """CFG-05: CRUD kênh thông báo, từ chối lưu bí mật trực tiếp, và chống gửi trùng trong dedup_minutes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                # Từ chối lưu raw secret trong config.db
+                with self.assertRaises(ValueError):
+                    store.upsert_channel({
+                        "priority": "P1", "channel_type": "webhook", "owner_pattern": "de_a",
+                        "target": "http://127.0.0.1/hook", "webhook_token": "raw-secret-123",
+                    })
+                # Lưu kênh hợp lệ chỉ chứa tên biến môi trường
+                ch = store.upsert_channel({
+                    "priority": "P1", "channel_type": "webhook", "owner_pattern": "de_a",
+                    "target": "http://127.0.0.1/hook", "secret_env_var": "DQ_WEBHOOK_TOKEN", "dedup_minutes": 60,
+                })
+                channels = [ch]
+                hist = {}
+                # Lần 1 lúc 08:00 -> được gửi
+                m1 = config_store.ConfigStore.filter_dedup_channels(channels, "P1", "de_a", hist, "2026-12-01T08:00:00+07:00")
+                self.assertEqual(len(m1), 1)
+                hist[m1[0][1]] = "2026-12-01T08:00:00+07:00"
+                # Lần 2 lúc 08:30 (trong 60 phút) -> bị lọc chống trùng
+                m2 = config_store.ConfigStore.filter_dedup_channels(channels, "P1", "de_a", hist, "2026-12-01T08:30:00+07:00")
+                self.assertEqual(len(m2), 0)
+                # Lần 3 lúc 09:05 (sau 60 phút) -> được gửi lại
+                m3 = config_store.ConfigStore.filter_dedup_channels(channels, "P1", "de_a", hist, "2026-12-01T09:05:00+07:00")
+                self.assertEqual(len(m3), 1)
+                # Owner khác -> không khớp owner_pattern='de_a'
+                m4 = config_store.ConfigStore.filter_dedup_channels(channels, "P1", "de_b", hist, "2026-12-01T09:05:00+07:00")
+                self.assertEqual(len(m4), 0)
+            finally:
+                store.con.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

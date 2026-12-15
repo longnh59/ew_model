@@ -462,6 +462,25 @@
       </div>
 
       <div class="card">
+        <div class="card-hd">
+          <div>
+            <h3>Kênh thông báo theo mức ưu tiên (cfg_channels)</h3>
+            <small>Bí mật (webhook token, mật khẩu SMTP) chỉ khai báo tên biến môi trường, không lưu trong config.db</small>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+          <select id="ch_pri"><option>P1</option><option>P2</option><option>P3</option><option>P4</option></select>
+          <select id="ch_type"><option>local_outbox</option><option>webhook</option><option>email</option><option>ticket</option><option>block_downstream</option></select>
+          <input id="ch_owner" value="*" placeholder="Owner hoặc *" style="width:130px;"/>
+          <input id="ch_target" placeholder="Đích gửi (đường dẫn / email / URL)" style="flex:1;min-width:180px;"/>
+          <input id="ch_env" placeholder="Tên biến ENV bí mật (vd: DQ_WEBHOOK_TOKEN)" class="mono" style="width:210px;"/>
+          <input id="ch_dedup" type="number" min="0" value="60" title="Chống gửi trùng (phút)" style="width:85px;"/>
+          <button class="btn btn-sm" onclick="saveChannel()">Thêm kênh</button>
+        </div>
+        <table><thead><tr><th>Ưu tiên</th><th>Loại kênh</th><th>Owner</th><th>Đích gửi</th><th>Biến ENV bí mật</th><th>Chống trùng (phút)</th><th></th></tr></thead><tbody id="chBody"></tbody></table>
+      </div>
+
+      <div class="card">
         <div class="card-hd"><h3>Tham số chung DEC-xx (cfg_defaults)</h3></div>
         <div id="decDiffBanner"></div>
         <div class="tbl-wrap">
@@ -673,14 +692,14 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, incs, aud, aih, llmc, runs] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
-    api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
+    api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
   renderRunSelectors();
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
@@ -1135,7 +1154,29 @@ function renderSched() {
   </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;">Chưa có cửa sổ bảo trì nào được khai báo.</td></tr>';
   document.getElementById('holBody').innerHTML = S.holidays.map(h => `<tr><td class="mono">${h.date}</td><td>${h.label}</td><td><button class="btn btn-danger btn-sm" onclick="delHol('${h.date}')">Xóa</button></td></tr>`).join('');
   document.getElementById('schBody').innerHTML = S.schedules.map(s => `<tr><td class="mono"><b>${s.job_name}</b></td><td>${s.schedule_type}</td><td><input id="sch_${s.job_name}" class="mono" value="${s.run_time}" style="width:72px;"/></td><td><button class="btn btn-sm" onclick='saveSch(${JSON.stringify(s)})'>Lưu</button></td></tr>`).join('');
+  const chEl = document.getElementById('chBody');
+  if (chEl) chEl.innerHTML = (S.channels||[]).map(c => `<tr>
+    <td><span class="badge ${c.priority}">${c.priority}</span></td><td class="mono">${c.channel_type}</td>
+    <td>${c.owner_pattern}</td><td class="mono">${c.target}</td><td class="mono">${c.secret_env_var||'—'}</td>
+    <td class="mono">${c.dedup_minutes}</td>
+    <td><button class="btn btn-danger btn-sm" onclick="delChannel(${c.id})">Xóa</button></td>
+  </tr>`).join('');
 }
+async function saveChannel() {
+  try {
+    await api('/api/channels','POST',{
+      priority: document.getElementById('ch_pri').value,
+      channel_type: document.getElementById('ch_type').value,
+      owner_pattern: document.getElementById('ch_owner').value || '*',
+      target: document.getElementById('ch_target').value,
+      secret_env_var: document.getElementById('ch_env').value,
+      dedup_minutes: +document.getElementById('ch_dedup').value || 0,
+      enabled: 1,
+    });
+    toast('Đã lưu kênh thông báo'); refreshAll();
+  } catch (e) { toast('Lỗi kênh: ' + e.message); }
+}
+async function delChannel(id) { await api('/api/channels?id='+id,'DELETE'); toast('Đã xóa kênh'); refreshAll(); }
 async function saveMaint() {
   const s = document.getElementById('mw_start').value, e = document.getElementById('mw_end').value, t = document.getElementById('mw_tbl').value, r = document.getElementById('mw_reason').value;
   if (!s || !e || !r) return toast('Nhập đủ từ ngày, đến ngày và lý do');

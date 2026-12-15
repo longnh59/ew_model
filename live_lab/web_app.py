@@ -505,6 +505,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
+            "/api/channels": STORE.list_channels,
             "/api/audit": STORE.list_audit,
         }
         if u.path in routes:
@@ -578,6 +579,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/schedules":
                 STORE.upsert_schedule(data)
                 return self._send(200, {"ok": True})
+            if u.path == "/api/channels":
+                rec = STORE.upsert_channel(data)
+                return self._send(200, {"ok": True, "channel": rec})
             if u.path == "/api/incidents/action":
                 eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
                 try:
@@ -647,6 +651,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if u.path == "/api/maintenance":
             STORE.delete_maintenance(qs.get("id", ["0"])[0])
+            return self._send(200, {"ok": True})
+        if u.path == "/api/channels":
+            STORE.delete_channel(qs.get("id", ["0"])[0])
             return self._send(200, {"ok": True})
         self._send(404, {"error": "Unknown endpoint"})
 
