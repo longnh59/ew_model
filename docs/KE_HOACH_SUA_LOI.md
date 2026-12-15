@@ -116,7 +116,7 @@ Nhóm B bổ sung các trường cấu hình đã có trong CSDL nhưng chưa ch
 
 ## 5. NHÓM C: GIAO DIỆN
 
-Nhóm C sửa lỗi hiển thị và chuẩn hóa hệ thống thiết kế của `live_lab/ui_template.html`. Không đổi chức năng ngoài phạm vi các mục dưới đây.
+Nhóm C sửa lỗi hiển thị và chuẩn hóa hệ thống thiết kế của `live_lab/ui_template.html`. Không đổi chức năng ngoài phạm vi các mục dưới đây. Mọi mục trong nhóm C tuân theo `docs/UI_DESIGN_SYSTEM.md` (quy tắc DS-xx, nghiệm thu NT-01..NT-06); màn hình mẫu tại `docs/ui_prototype/index.html` là chuẩn tham chiếu về bố cục và cách trình bày.
 
 | ID | Hiện trạng | Yêu cầu | Đầu ra |
 |---|---|---|---|
@@ -155,7 +155,7 @@ Các điểm dưới đây chưa có giá trị trong tài liệu nguồn. Agent
 | QF-03 | Thời hạn tiếp nhận theo P1/P2/P3 | FIX-03 | Như QF-02 | Chờ xác nhận |
 | QF-04 | Nội dung chu kỳ K-06 | FIX-06 | Không làm K-06; sửa docstring và README | Chờ xác nhận |
 | QF-05 | Giá trị `min_denominator` cho live lab (100 hay 1.000 theo DEC-06) | CFG-04 | Giữ nguyên giá trị hiện có | Chờ xác nhận |
-| QF-06 | Font dùng cho giao diện | UI-06 | Dùng font mã nguồn mở hỗ trợ tiếng Việt, ghi tên và giấy phép trong báo cáo | Chờ xác nhận |
-| QF-07 | Thang màu Tier và token màu chính thức | UI-05 | Dùng thang trung tính, ghi bảng token trong báo cáo | Chờ xác nhận |
+| QF-06 | Font dùng cho giao diện | UI-06 | Dùng IBM Plex Sans/Mono tại `live_lab/static/fonts/` theo `docs/UI_DESIGN_SYSTEM.md` DS-04; phụ thuộc QD-01 | Chờ xác nhận |
+| QF-07 | Thang màu Tier và token màu chính thức | UI-05 | Dùng token tại `docs/UI_DESIGN_SYSTEM.md` Mục 2; phụ thuộc QD-01 | Chờ xác nhận |
 
 ID QF-xx dùng riêng cho tài liệu này để không trùng với Q-01..Q-14 trong `dq_ew/README.md` và `docs/KE_HOACH_TEST_UI.md`.
