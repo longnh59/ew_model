@@ -42,7 +42,14 @@ CREATE TABLE IF NOT EXISTS metric_point(
   excluded INTEGER DEFAULT 0, is_final INTEGER DEFAULT 0, injected INTEGER DEFAULT 0, evaluated INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_mp_key ON metric_point(table_name, column_name, metric, segment_key, observed_for);
 CREATE INDEX IF NOT EXISTS ix_mp_col ON metric_point(evaluated, collected_at);
-CREATE TABLE IF NOT EXISTS monitor_state(monitor_id TEXT PRIMARY KEY, mode TEXT DEFAULT 'ACTIVE', baseline_reset_at TEXT);
+CREATE TABLE IF NOT EXISTS monitor_state(
+  monitor_id TEXT PRIMARY KEY,
+  mode TEXT DEFAULT 'ACTIVE',
+  baseline_reset_at TEXT,
+  learned_points INTEGER DEFAULT 0,
+  last_evaluated_at TEXT,
+  false_alarms_in_window INTEGER DEFAULT 0,
+  shadow_forced INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS result(
   monitor_id TEXT, point_id INTEGER, table_name TEXT, column_name TEXT, metric TEXT, segment_key TEXT,
   observed_for TEXT, collected_at TEXT, status TEXT, mode TEXT, value REAL, lo REAL, hi REAL, score REAL,
@@ -73,6 +80,7 @@ class Engine:
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
+        self._migrate_schema()
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
         self.tables = {r["table_name"]: r for r in read_csv(self.cfg_dir / "tables.csv")}
@@ -93,6 +101,20 @@ class Engine:
         self._sigma_cache = {}
         self._ml_clf = None
         self._ml_eta = {}
+        self._in_replay = False
+        self._last_eval_state = {}
+
+    def _migrate_schema(self):
+        """Bổ sung cột mới cho CSDL cũ một cách an toàn (idempotent)."""
+        ms_cols = {r[1] for r in self.con.execute("PRAGMA table_info(monitor_state)")}
+        for col, ddl in (
+            ("learned_points", "INTEGER DEFAULT 0"),
+            ("last_evaluated_at", "TEXT"),
+            ("false_alarms_in_window", "INTEGER DEFAULT 0"),
+            ("shadow_forced", "INTEGER DEFAULT 0"),
+        ):
+            if col not in ms_cols:
+                self.con.execute(f"ALTER TABLE monitor_state ADD COLUMN {col} {ddl}")
 
     # ---------- Tier (DEC-16) ----------
     def tier(self, name):
@@ -172,14 +194,124 @@ class Engine:
             "ORDER BY collected_at DESC, rowid DESC) AS rn FROM metric_point WHERE metric != 'load_progress') r "
             "WHERE r.id = metric_point.rowid", (cutoff,))
 
+    def _state_row(self, mid):
+        return self.con.execute(
+            "SELECT mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced "
+            "FROM monitor_state WHERE monitor_id=?", (mid,)
+        ).fetchone()
+
     def state(self, mid):
-        r = self.con.execute("SELECT mode, baseline_reset_at FROM monitor_state WHERE monitor_id=?", (mid,)).fetchone()
-        return (r["mode"], r["baseline_reset_at"]) if r else ("ACTIVE", None)
+        r = self._state_row(mid)
+        if not r:
+            return ("ACTIVE", None)
+        eff = "SHADOW" if r["shadow_forced"] else "ACTIVE"
+        return (eff, r["baseline_reset_at"])
 
     def set_state(self, mid, mode=None, reset=None):
         self._sigma_cache.clear()
-        old_mode, old_reset = self.state(mid)
-        self.con.execute("INSERT OR REPLACE INTO monitor_state VALUES(?,?,?)", (mid, mode or old_mode, reset or old_reset))
+        r = self._state_row(mid)
+        old_mode = r["mode"] if r else "ACTIVE"
+        old_reset = r["baseline_reset_at"] if r else None
+        old_learned = r["learned_points"] if r else 0
+        old_eval = r["last_evaluated_at"] if r else None
+        old_fa = r["false_alarms_in_window"] if r else 0
+        old_forced = r["shadow_forced"] if r else 0
+        new_mode = mode or old_mode
+        new_forced = 1 if mode == "SHADOW" else (0 if mode == "ACTIVE" else old_forced)
+        self.con.execute(
+            "INSERT INTO monitor_state(monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced) "
+            "VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(monitor_id) DO UPDATE SET mode=excluded.mode, baseline_reset_at=excluded.baseline_reset_at, "
+            "shadow_forced=excluded.shadow_forced",
+            (mid, new_mode, reset or old_reset, old_learned, old_eval, old_fa, new_forced),
+        )
+
+    def _compute_monitor_stats(self, mon, reset_at):
+        mid = mon["monitor_id"]
+        if mon["segment_key"] in ("", "*"):
+            if reset_at:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND is_final=1 AND excluded=0 AND observed_for>=?",
+                    (mon["table_name"], mon["column_name"], mon["metric"], reset_at),
+                ).fetchone()[0]
+            else:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND is_final=1 AND excluded=0",
+                    (mon["table_name"], mon["column_name"], mon["metric"]),
+                ).fetchone()[0]
+        else:
+            if reset_at:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? AND is_final=1 AND excluded=0 AND observed_for>=?",
+                    (mon["table_name"], mon["column_name"], mon["metric"], mon["segment_key"], reset_at),
+                ).fetchone()[0]
+            else:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? AND is_final=1 AND excluded=0",
+                    (mon["table_name"], mon["column_name"], mon["metric"], mon["segment_key"]),
+                ).fetchone()[0]
+        sb = self.d["shadow_back"]
+        fa = self.con.execute(
+            "SELECT COUNT(DISTINCT i.id) FROM (SELECT incident_id FROM result WHERE monitor_id=? ORDER BY collected_at DESC LIMIT ?) r "
+            "JOIN incident i ON i.id=r.incident_id WHERE i.close_reason='báo động giả'",
+            (mid, sb["window"]),
+        ).fetchone()[0]
+        return int(learned or 0), int(fa or 0)
+
+    def _record_monitor_state(self, mon, res_mode, collected_at):
+        mid = mon["monitor_id"]
+        if self._in_replay:
+            self._last_eval_state[mid] = (res_mode, collected_at)
+            return
+        r = self._state_row(mid)
+        reset_at = r["baseline_reset_at"] if r else None
+        forced = int(r["shadow_forced"]) if r else 0
+        learned, fa = self._compute_monitor_stats(mon, reset_at)
+        eff_mode = "SHADOW" if forced else res_mode
+        self.con.execute(
+            "INSERT INTO monitor_state(monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced) "
+            "VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(monitor_id) DO UPDATE SET mode=excluded.mode, learned_points=excluded.learned_points, "
+            "last_evaluated_at=excluded.last_evaluated_at, false_alarms_in_window=excluded.false_alarms_in_window",
+            (mid, eff_mode, reset_at, learned, collected_at, fa, forced),
+        )
+
+    def refresh_monitor_states(self):
+        """FIX-05: đồng bộ bảng monitor_state cho toàn bộ monitor (kể cả chưa có điểm hoặc inactive theo Tier)."""
+        all_mons = list(self.monitors) + list(self.inactive)
+        for mon in all_mons:
+            mid = mon["monitor_id"]
+            r = self._state_row(mid)
+            reset_at = r["baseline_reset_at"] if r else None
+            forced = int(r["shadow_forced"]) if r else 0
+            learned, fa = self._compute_monitor_stats(mon, reset_at)
+            if mid in self._last_eval_state:
+                last_mode, last_at = self._last_eval_state[mid]
+            else:
+                last_res = self.con.execute(
+                    "SELECT mode, collected_at FROM result WHERE monitor_id=? ORDER BY collected_at DESC, rowid DESC LIMIT 1",
+                    (mid,),
+                ).fetchone()
+                if last_res:
+                    last_mode, last_at = last_res["mode"], last_res["collected_at"]
+                else:
+                    default_mode = "SHADOW" if mon["method"] in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") else "ACTIVE"
+                    last_mode = r["mode"] if r else default_mode
+                    last_at = r["last_evaluated_at"] if r else None
+            eff_mode = "SHADOW" if forced else last_mode
+            self.con.execute(
+                "INSERT INTO monitor_state(monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced) "
+                "VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(monitor_id) DO UPDATE SET mode=excluded.mode, learned_points=excluded.learned_points, "
+                "last_evaluated_at=COALESCE(excluded.last_evaluated_at, monitor_state.last_evaluated_at), "
+                "false_alarms_in_window=excluded.false_alarms_in_window",
+                (mid, eff_mode, reset_at, learned, last_at, fa, forced),
+            )
+        self._last_eval_state.clear()
 
     def _final_series(self, table, column, metric, segment, before):
         return self.con.execute(
@@ -428,6 +560,7 @@ class Engine:
                  p["observed_for"], p["collected_at"], res["status"], res["mode"], res["value"], res["lo"], res["hi"],
                  None if res["score"] is None or math.isinf(res["score"]) else res["score"], res["detail"], p["injected"])).lastrowid
             res["incident_id"] = self._handle(mon, res, p)
+            self._record_monitor_state(mon, res["mode"], p["collected_at"])
             out.append({**res, "monitor_id": mon["monitor_id"], "rowid": rid})
         if p.get("rowid"):
             self.con.execute("UPDATE metric_point SET evaluated=1 WHERE rowid=?", (p["rowid"],))
@@ -556,6 +689,11 @@ class Engine:
                     "JOIN incident i ON i.id=r.incident_id WHERE i.close_reason='báo động giả'", (mid, sb["window"])).fetchone()[0]
                 if n >= sb["false_alarms"]:
                     self.set_state(mid, mode="SHADOW")
+                self.con.execute(
+                    "INSERT INTO monitor_state(monitor_id, mode, false_alarms_in_window, shadow_forced) VALUES(?,?,?,?) "
+                    "ON CONFLICT(monitor_id) DO UPDATE SET false_alarms_in_window=excluded.false_alarms_in_window",
+                    (mid, "SHADOW" if n >= sb["false_alarms"] else "ACTIVE", int(n), 1 if n >= sb["false_alarms"] else 0),
+                )
 
     def auto_label(self, day):
         """Chỉ dùng với dữ liệu giả lập: đóng sự cố theo ground truth như người xử lý thật."""
@@ -574,15 +712,20 @@ class Engine:
             self.refresh_ml_models()
         day = None
         enforce_settle = now is not None
-        for row in self.con.execute("SELECT rowid, * FROM metric_point WHERE evaluated=0 ORDER BY collected_at, rowid").fetchall():
-            if auto_label and day and row["collected_at"][:10] != day:
+        self._in_replay = True
+        try:
+            for row in self.con.execute("SELECT rowid, * FROM metric_point WHERE evaluated=0 ORDER BY collected_at, rowid").fetchall():
+                if auto_label and day and row["collected_at"][:10] != day:
+                    self.auto_label(day)
+                day = row["collected_at"][:10]
+                p = dict(row)
+                p["_enforce_settle"] = enforce_settle
+                self.evaluate(p)
+            if auto_label and day:
                 self.auto_label(day)
-            day = row["collected_at"][:10]
-            p = dict(row)
-            p["_enforce_settle"] = enforce_settle
-            self.evaluate(p)
-        if auto_label and day:
-            self.auto_label(day)
+        finally:
+            self._in_replay = False
+        self.refresh_monitor_states()
         self.con.commit()
 
     def refresh_ml_models(self):

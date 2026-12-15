@@ -160,6 +160,43 @@ class FlowFixTests(unittest.TestCase):
                     web_app.STORE.con.close()
                 web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
+    def test_FIX05_monitor_state_populated_and_api(self):
+        """FIX-05: monitor_state có đủ toàn bộ 54 monitor sau replay và GET /api/monitor-state trả đủ trường."""
+        with tempfile.TemporaryDirectory() as tmp:
+            met_db, wh_db, cfg_db, cfg_dir, _ = _make_sample_lab(tmp)
+            con = sqlite3.connect(str(met_db))
+            con.row_factory = sqlite3.Row
+            try:
+                rows = con.execute("SELECT * FROM monitor_state").fetchall()
+                self.assertEqual(len(rows), 54, "monitor_state phải có đủ 54 monitor của live_lab")
+                dup_row = con.execute("SELECT * FROM monitor_state WHERE monitor_id='DQ03.src.duplicate'").fetchone()
+                self.assertEqual(dup_row["mode"], "ACTIVE")
+                self.assertGreaterEqual(dup_row["learned_points"], 1)
+                self.assertIsNotNone(dup_row["last_evaluated_at"])
+            finally:
+                con.close()
+
+            orig = (web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE)
+            web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR = met_db, wh_db, cfg_dir
+            web_app.STORE = config_store.ConfigStore(cfg_db, cfg_dir)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/monitor-state", timeout=10) as resp:
+                    items = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(items), 54)
+                sample = next(x for x in items if x["monitor_id"] == "DQ03.src.duplicate")
+                for k in ("mode", "learned_points", "last_evaluated_at", "false_alarms_in_window"):
+                    self.assertIn(k, sample)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                if hasattr(web_app.STORE, "con") and web_app.STORE.con:
+                    web_app.STORE.con.close()
+                web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

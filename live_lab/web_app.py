@@ -304,6 +304,47 @@ def _get_series(monitor_id, segment_key="", limit=95):
     return [dict(r) for r in reversed(rows)]
 
 
+def _list_monitor_states():
+    """FIX-05: Đọc trạng thái SHADOW/ACTIVE, số điểm đã học, lần đánh giá cuối và báo động giả DEC-15."""
+    mons = {m["monitor_id"]: m for m in STORE.list_monitors()}
+    states = {}
+    if MET_DB.exists():
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            rows = eng.con.execute(
+                "SELECT monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced "
+                "FROM monitor_state ORDER BY monitor_id"
+            ).fetchall()
+            if not rows:
+                eng.refresh_monitor_states()
+                eng.con.commit()
+                rows = eng.con.execute(
+                    "SELECT monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced "
+                    "FROM monitor_state ORDER BY monitor_id"
+                ).fetchall()
+            for r in rows:
+                states[r["monitor_id"]] = dict(r)
+        finally:
+            eng.con.close()
+    out = []
+    all_ids = sorted(set(mons.keys()) | set(states.keys()))
+    for mid in all_ids:
+        st = states.get(mid, {})
+        m = mons.get(mid, {})
+        out.append({
+            "monitor_id": mid,
+            "table_name": m.get("table_name", ""),
+            "method": m.get("method", ""),
+            "mode": st.get("mode", "SHADOW" if m.get("method") in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") else "ACTIVE"),
+            "baseline_reset_at": st.get("baseline_reset_at"),
+            "learned_points": int(st.get("learned_points") or 0),
+            "last_evaluated_at": st.get("last_evaluated_at"),
+            "false_alarms_in_window": int(st.get("false_alarms_in_window") or 0),
+            "shadow_forced": int(st.get("shadow_forced") or 0),
+        })
+    return out
+
+
 def _list_incidents():
     if not MET_DB.exists():
         return []
@@ -367,6 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/ml-status": _get_ml_status,
             "/api/tables": STORE.list_tables,
             "/api/monitors": STORE.list_monitors,
+            "/api/monitor-state": _list_monitor_states,
             "/api/defaults": STORE.get_defaults,
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,

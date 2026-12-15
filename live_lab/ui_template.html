@@ -419,7 +419,7 @@
         </div>
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>Bật</th><th>Monitor ID</th><th>MET</th><th>Bảng / Cột</th><th>Method</th><th>Severity</th><th>Params</th><th>Thao tác</th></tr></thead>
+            <thead><tr><th>Bật</th><th>Monitor ID</th><th>MET</th><th>Bảng / Cột</th><th>Method</th><th>Chế độ (DEC-14/15)</th><th>Severity</th><th>Params</th><th>Thao tác</th></tr></thead>
             <tbody id="monsBody"></tbody>
           </table>
         </div>
@@ -623,13 +623,14 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, defs, hols, mw, schs, incs, aud, aih, llmc] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mstates, defs, hols, mw, schs, incs, aud, aih, llmc] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
-    api('/api/tables'), api('/api/monitors'), api('/api/defaults'),
+    api('/api/tables'), api('/api/monitors'), api('/api/monitor-state'), api('/api/defaults'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config')
   ]);
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc };
+  const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monStates:monStateMap, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc };
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
   document.getElementById('np_mon').textContent = mons.length;
@@ -917,16 +918,21 @@ function renderMonitors() {
   const tf = document.getElementById('monTblFilter').value, mf = document.getElementById('monMethodFilter').value;
   const q = (document.getElementById('monSearch').value||'').toLowerCase();
   const rows = S.monitors.filter(m => (!tf||m.table_name===tf) && (!mf||m.method===mf) && (!q||`${m.monitor_id} ${m.met_id} ${m.metric} ${m.column_name}`.toLowerCase().includes(q)));
-  document.getElementById('monsBody').innerHTML = rows.map(m => `<tr>
+  document.getElementById('monsBody').innerHTML = rows.map(m => {
+    const st = (S.monStates && S.monStates[m.monitor_id]) || { mode: 'ACTIVE', learned_points: 0, false_alarms_in_window: 0 };
+    const stCls = st.mode === 'SHADOW' ? 'b-warn' : 'b-pass';
+    return `<tr>
     <td><input type="checkbox" ${m.enabled?'checked':''} onchange="toggleMon('${m.monitor_id}',this.checked)"/></td>
     <td class="mono"><b>${m.monitor_id}</b></td><td class="mono">${m.met_id}</td>
     <td class="mono">${m.table_name}${m.column_name?'.'+m.column_name:''}</td>
-    <td><span class="badge b-info">${m.method}</span></td><td>${m.severity}</td><td class="mono">${m.params_json}</td>
+    <td><span class="badge b-info">${m.method}</span></td>
+    <td><span class="badge ${stCls}">${st.mode}</span> <span style="font-size:11px;color:var(--muted)">(${st.learned_points}đ · FA:${st.false_alarms_in_window})</span></td>
+    <td>${m.severity}</td><td class="mono">${m.params_json}</td>
     <td style="white-space:nowrap;">
       <button class="btn btn-sec btn-sm" onclick='openMonDrawer(${JSON.stringify(m)})'>Sửa</button>
       <button class="btn btn-danger btn-sm" onclick="delMon('${m.monitor_id}')">Xóa</button>
     </td>
-  </tr>`).join('');
+  </tr>`; }).join('');
 }
 function openMonDrawer(m=null) {
   const p = m ? JSON.parse(m.params_json||'{}') : {};
