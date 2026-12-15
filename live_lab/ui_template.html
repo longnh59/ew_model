@@ -98,9 +98,10 @@ tr.child td { background:var(--layer-02); }
 .st { display:inline-flex; align-items:center; gap:var(--sp-02); white-space:nowrap; font-size:var(--fs-body); }
 .st svg { width:16px; height:16px; flex-shrink:0; }
 .st.FAIL svg { fill:var(--support-error); }
-.st.WARN svg { fill:var(--support-warning); }
+.st.WARN svg { fill:var(--support-warning); stroke:var(--text-on-warning); stroke-width:0.9px; }
 .st.PASS svg { fill:var(--support-success); }
 .st.SKIP svg, .st.SHADOW svg { fill:var(--support-neutral); }
+.st.ACTIVE svg { fill:var(--support-success); }
 .st.NONE { color:var(--text-secondary); }
 
 .tag { display:inline-flex; align-items:center; gap:var(--sp-02); font-size:var(--fs-label); line-height:var(--lh-label); padding:2px var(--sp-03); border-radius:12px; font-weight:600; white-space:nowrap; }
@@ -1589,6 +1590,7 @@ async function draftPlanForIncident() {
   } catch (e) { showAiBanner(false, e.message); } finally { setAiBusy(false); }
 }
 async function submitPlanReview(planId, decision) {
+  if (decision === 'REJECTED' && !confirm(`Xác nhận từ chối Kế hoạch #${planId}? Agent sẽ không thực thi kế hoạch này.`)) return;
   const p = window._activePlan;
   const editedSteps = (p.steps || []).map((s, idx) => ({ ...s, enabled: document.getElementById('ps_en_'+idx).checked, title: document.getElementById('ps_title_'+idx).value, detail: document.getElementById('ps_det_'+idx).value }));
   try {

@@ -432,6 +432,57 @@ class FlowFixTests(unittest.TestCase):
                     web_app.STORE.con.close()
                 web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
+    def test_UI05_design_tokens_nt01_to_nt05(self):
+        """UI-05 / NT-01..NT-05: Token màu Carbon g10/g100, không hardcode màu/cỡ chữ/uppercase/CDN, đạt tương phản WCAG AA."""
+        import re
+        html = (ROOT / "live_lab" / "ui_template.html").read_text("utf-8")
+        css = re.search(r"<style>(.*?)</style>", html, re.S).group(1)
+        no_tokens = re.sub(r"(?s)(:root|\[data-theme=[^\]]+\])[^{]*\{[^}]*\}", "", css)
+        # NT-01
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}", no_tokens), [], "NT-01: không được hardcode mã màu ngoài :root/[data-theme]")
+        # NT-02
+        for m in re.findall(r"font-size\s*:\s*([^;\n}]+)", no_tokens):
+            self.assertTrue(m.strip().startswith("var(--fs-"), f"NT-02: font-size phải dùng token var(--fs-*), thấy '{m}'")
+        # NT-03
+        self.assertEqual(re.findall(r"text-transform\s*:\s*uppercase", css, re.I), [], "NT-03: không dùng text-transform: uppercase")
+        # NT-04
+        self.assertEqual(re.findall(r"https?://", html), [], "NT-04: không tải tài nguyên từ URL ngoài")
+
+        # NT-05: kiểm tra độ tương phản WCAG 2.1 AA (>= 4.5:1) cho các cặp chữ/nền chính ở cả Light và Dark
+        def _lum(hex_c):
+            h = hex_c.lstrip("#")
+            rgb = [int(h[i:i+2], 16) / 255.0 for i in (0, 2, 4)]
+            lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+        def _contrast(a, b):
+            l1, l2 = sorted((_lum(a), _lum(b)), reverse=True)
+            return (l1 + 0.05) / (l2 + 0.05)
+
+        light_block = re.search(r":root,\s*\[data-theme=\"light\"\]\s*\{([^}]+)\}", css).group(1)
+        dark_block = re.search(r"\[data-theme=\"dark\"\]\s*\{([^}]+)\}", css).group(1)
+        parse_toks = lambda blk: dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})", blk))
+        for theme_name, tok in (("light", parse_toks(light_block)), ("dark", parse_toks(dark_block))):
+            pairs = [
+                ("--text-primary", "--background"),
+                ("--text-primary", "--layer-01"),
+                ("--text-primary", "--layer-02"),
+                ("--text-secondary", "--layer-01"),
+                ("--shell-text", "--shell"),
+                ("--shell-muted", "--shell"),
+                ("--text-on-accent", "--interactive"),
+                ("--text-on-accent", "--support-error"),
+                ("--text-on-warning", "--support-warning"),
+                ("--text-on-accent", "--support-info"),
+                ("--text-on-neutral", "--support-neutral"),
+                ("--text-primary", "--bg-error"),
+                ("--text-primary", "--bg-warning"),
+                ("--text-primary", "--bg-success"),
+            ]
+            for fg, bg in pairs:
+                ratio = _contrast(tok[fg], tok[bg])
+                self.assertGreaterEqual(ratio, 4.5, f"NT-05 ({theme_name}): {fg} ({tok[fg]}) trên {bg} ({tok[bg]}) chỉ đạt {ratio:.2f}:1 < 4.5:1")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
