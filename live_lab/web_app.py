@@ -362,7 +362,7 @@ def _get_series(monitor_id, segment_key="", limit=95):
     c = sqlite3.connect(str(MET_DB))
     c.row_factory = sqlite3.Row
     rows = c.execute(
-        "SELECT observed_for, collected_at, status, mode, value, lo, hi, score, detail "
+        "SELECT observed_for, collected_at, metric, status, mode, value, lo, hi, score, detail "
         "FROM result WHERE monitor_id=? AND segment_key=? ORDER BY observed_for DESC, collected_at DESC LIMIT ?",
         (monitor_id, segment_key, limit),
     ).fetchall()

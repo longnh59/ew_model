@@ -733,6 +733,15 @@ const ICON = {
 const LBL = { FAIL:'Lỗi', WARN:'Cảnh báo', PASS:'Đạt', SKIP:'Đang học', SHADOW:'Đang học', ACTIVE:'Hoạt động', NONE:'Không áp dụng' };
 const nfInt = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 });
 const nfDec = new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const RATE_METRICS = new Set(['null_rate', 'rule_fail_rate', 'orphan_rate', 'load_progress', 'metadata_completeness']);
+const COUNT_METRICS = new Set(['rows_inserted', 'row_count', 'rows_changed', 'segment_row_count', 'distinct_approx', 'duplicate_count', 'failure_count', 'pii_untagged_count', 'access_volume', 'retention_violation_count', 'missing_periods', 'storage_bytes']);
+function fmtMetricVal(val, metric='') {
+  if (val == null || Number.isNaN(Number(val))) return '–';
+  const n = Number(val);
+  if (RATE_METRICS.has(metric)) return nfDec.format(n * 100) + '%';
+  if (COUNT_METRICS.has(metric)) return nfInt.format(Math.round(n));
+  return nfDec.format(n);
+}
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function fmtDate(s) {
   if (!s) return '–';
@@ -905,8 +914,8 @@ async function loadTableDrilldown(table, category='', autoOpenFirst=false) {
       <td>${stHtml(r.worst, r.fail_cnt > 1 ? r.fail_cnt : null)}</td>
       <td><span class="code">${esc(r.monitor_id)}</span>${r.segment_key ? ` <span class="muted">[${esc(r.segment_key)}]</span>` : ''}</td>
       <td class="nowrap">${fmtDate(r.latest_day)}</td>
-      <td class="num">${r.latest_value != null ? nfDec.format(r.latest_value) : '–'}</td>
-      <td class="num">${r.score != null ? nfDec.format(r.score) : '–'}</td>
+      <td class="num nowrap">${fmtMetricVal(r.latest_value, r.metric)}</td>
+      <td class="num nowrap">${r.score != null ? nfDec.format(r.score) : '–'}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;">Không có dữ liệu đánh giá trong cửa sổ này.</td></tr>';
   if (autoOpenFirst && rows.length) loadLevel3Chart(rows[0].monitor_id, rows[0].segment_key);
 }
@@ -915,51 +924,79 @@ async function loadLevel3Chart(mid, seg='') {
   document.getElementById('c3Title').textContent = `${mid}${seg ? ' [' + seg + ']' : ''}`;
   const pts = await api(`/api/series?monitor_id=${encodeURIComponent(mid)}&segment_key=${encodeURIComponent(seg)}`);
   if (!pts.length) { document.getElementById('liveChartBox').innerHTML = '<p class="muted">Chưa có dữ liệu.</p>'; return; }
+  const metric = pts[0].metric || (S.monitors.find(m => m.monitor_id === mid)?.metric) || '';
+  const isRate = RATE_METRICS.has(metric);
+  const isCount = COUNT_METRICS.has(metric);
   const fails = pts.filter(p => p.status === 'FAIL').length, warns = pts.filter(p => p.status === 'WARN').length;
-  document.getElementById('c3Sub').textContent = `${pts.length} kỳ gần nhất · Lỗi: ${fails} · Cảnh báo: ${warns}`;
+  document.getElementById('c3Sub').textContent = `${pts.length} kỳ gần nhất · Lỗi: ${fails} · Cảnh báo: ${warns}` + (isRate ? ' · Miền trục Y: [0% – 100%]' : '');
   document.getElementById('trackerBar').innerHTML = pts.slice(-45).map(p => {
     const col = p.status==='FAIL'?'var(--support-error)':p.status==='WARN'?'var(--support-warning)':p.status==='SKIP'?'var(--support-neutral)':'var(--support-success)';
-    return `<div class="tr-cell" style="background:${col}" title="${fmtDate(p.observed_for)}: ${LBL[p.status]||p.status}"></div>`;
+    return `<div class="tr-cell" style="background:${col}" title="${fmtDate(p.observed_for)}: ${LBL[p.status]||p.status} (${fmtMetricVal(p.value, metric)})"></div>`;
   }).join('');
   const numPts = pts.filter(p => p.value != null);
   if (!numPts.length) { document.getElementById('liveChartBox').innerHTML = '<p class="muted">Monitor dạng snapshot (STATE_DIFF).</p>'; return; }
-  const W = 680, H = 260, pL = 66, pR = 16, pT = 16, pB = 32;
+
+  // UI-07 / DS-53: Kẹp miền trục Y cho tỷ lệ trong [0, 1] và số đếm bắt đầu từ 0
+  const clampLo = v => v == null ? null : (isRate ? Math.max(0, Math.min(1, v)) : isCount ? Math.max(0, v) : v);
+  const clampHi = v => v == null ? null : (isRate ? Math.max(0, Math.min(1, v)) : v);
+  const W = 680, H = 264, pL = 74, pR = 16, pT = 16, pB = 34;
   const vals = [];
-  numPts.forEach(p => { vals.push(p.value); if (p.lo != null) vals.push(p.lo); if (p.hi != null) vals.push(p.hi); });
+  numPts.forEach(p => {
+    vals.push(p.value);
+    if (p.lo != null) vals.push(clampLo(p.lo));
+    if (p.hi != null) vals.push(clampHi(p.hi));
+  });
   let mn = Math.min(...vals), mx = Math.max(...vals);
-  if (mn === mx) { mn -= 1; mx += 1; }
-  const sp = mx - mn; mn -= sp * 0.1; mx += sp * 0.1;
+  if (isRate) {
+    mn = 0;
+    mx = Math.min(1, Math.max(mx * 1.15, 0.05));
+    if (mx > 0.65) mx = 1;
+  } else if (isCount) {
+    mn = 0;
+    mx = mx <= 0 ? 10 : mx * 1.1;
+  } else {
+    if (mn === mx) { mn -= 1; mx += 1; }
+    const sp = mx - mn; mn -= sp * 0.1; mx += sp * 0.1;
+  }
   const x = i => pL + (numPts.length === 1 ? 0.5 : i / (numPts.length - 1)) * (W - pL - pR);
   const y = v => pT + (1 - (v - mn) / (mx - mn)) * (H - pT - pB);
   const vb = numPts.map((p,i) => [i,p]).filter(([,p]) => p.lo != null && p.hi != null);
   let band = '';
   if (vb.length >= 2) {
-    const top = vb.map(([i,p]) => `${x(i).toFixed(1)},${y(p.hi).toFixed(1)}`).join(' ');
-    const bot = vb.slice().reverse().map(([i,p]) => `${x(i).toFixed(1)},${y(p.lo).toFixed(1)}`).join(' ');
+    const top = vb.map(([i,p]) => `${x(i).toFixed(1)},${y(clampHi(p.hi)).toFixed(1)}`).join(' ');
+    const bot = vb.slice().reverse().map(([i,p]) => `${x(i).toFixed(1)},${y(clampLo(p.lo)).toFixed(1)}`).join(' ');
     band = `<polygon points="${top} ${bot}" fill="var(--chart-band)"/>`;
   }
   const line = numPts.map((p,i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
   const grid = [0,0.25,0.5,0.75,1].map(f => {
     const v = mn + f * (mx - mn), yy = y(v);
     return `<line x1="${pL}" y1="${yy}" x2="${W-pR}" y2="${yy}" stroke="var(--border-subtle)" stroke-dasharray="3,3"/>` +
-           `<text x="${pL-6}" y="${yy+4}" text-anchor="end" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${nfDec.format(v)}</text>`;
+           `<text x="${pL-8}" y="${yy+4}" text-anchor="end" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtMetricVal(v, metric)}</text>`;
   }).join('');
   const step = Math.max(1, Math.floor(numPts.length / 5));
-  const xLbl = numPts.map((p,i) => (i % step === 0 || i === numPts.length - 1) ? `<text x="${x(i).toFixed(1)}" y="${H-10}" text-anchor="middle" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtDate(p.observed_for).slice(0,5)}</text>` : '').join('');
+  const xLbl = numPts.map((p,i) => (i % step === 0 || i === numPts.length - 1) ? `<text x="${x(i).toFixed(1)}" y="${H-10}" text-anchor="middle" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtDate(p.observed_for)}</text>` : '').join('');
   window._chartPts = numPts;
+  window._chartMetric = metric;
   const dots = numPts.map((p,i) => {
-    const fill = p.status==='FAIL'?'var(--support-error)':p.status==='WARN'?'var(--support-warning)':'var(--interactive)';
-    const r = (p.status==='FAIL'||p.status==='WARN') ? 5 : 2.5;
-    return `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="${r}" fill="${fill}" style="cursor:pointer" onmousemove="showTip(event,${i})" onmouseleave="hideTip()"/>`;
+    const cx = x(i), cy = y(p.value);
+    if (p.status === 'WARN') {
+      const tri = `${cx.toFixed(1)},${(cy-6).toFixed(1)} ${(cx-5.5).toFixed(1)},${(cy+4.5).toFixed(1)} ${(cx+5.5).toFixed(1)},${(cy+4.5).toFixed(1)}`;
+      return `<polygon points="${tri}" fill="var(--support-warning)" stroke="var(--text-on-warning)" stroke-width="0.9" style="cursor:pointer" onmousemove="showTip(event,${i})" onmouseleave="hideTip()"/>`;
+    }
+    const fill = p.status==='FAIL'?'var(--support-error)':'var(--interactive)';
+    const r = p.status==='FAIL' ? 5.2 : 2.5;
+    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${fill}" style="cursor:pointer" onmousemove="showTip(event,${i})" onmouseleave="hideTip()"/>`;
   }).join('');
-  document.getElementById('liveChartBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;">${grid}${band}<polyline fill="none" stroke="var(--interactive)" stroke-width="2" points="${line}"/>${dots}${xLbl}</svg>`;
+  document.getElementById('liveChartBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;" role="img" aria-label="Biểu đồ chuỗi thời gian ${esc(mid)}">${grid}${band}<polyline fill="none" stroke="var(--interactive)" stroke-width="2" points="${line}"/>${dots}${xLbl}</svg>`;
   const last = numPts[numPts.length - 1];
-  document.getElementById('liveChartMeta').textContent = `Điểm cuối ${fmtDate(last.observed_for)}: ${nfDec.format(last.value)} (${LBL[last.status]||last.status}) · ${last.detail||''}`;
+  document.getElementById('liveChartMeta').textContent = `Điểm cuối ${fmtDate(last.observed_for)}: ${fmtMetricVal(last.value, metric)} (${LBL[last.status]||last.status}) · ${last.detail||''}`;
 }
 function showTip(ev, idx) {
-  const p = window._chartPts[idx], tip = document.getElementById('chartTip');
-  tip.innerHTML = `<b>${fmtDate(p.observed_for)}</b> (${LBL[p.status]||p.status})<br>Giá trị: ${nfDec.format(p.value)}` +
-    (p.lo != null ? `<br>Dải dự báo: [${nfDec.format(p.lo)}, ${nfDec.format(p.hi)}]` : '') +
+  const p = window._chartPts[idx], met = window._chartMetric || '', tip = document.getElementById('chartTip');
+  const loStr = p.lo != null ? fmtMetricVal(RATE_METRICS.has(met) ? Math.max(0, p.lo) : p.lo, met) : '';
+  const hiStr = p.hi != null ? fmtMetricVal(RATE_METRICS.has(met) ? Math.min(1, p.hi) : p.hi, met) : '';
+  tip.innerHTML = `<b class="nowrap">${fmtDate(p.observed_for)}</b> (${LBL[p.status]||p.status})<br>Giá trị: <b>${fmtMetricVal(p.value, met)}</b>` +
+    (p.lo != null ? `<br>Dải dự báo: [${loStr}, ${hiStr}]` : '') +
     (p.detail ? `<br><span style="opacity:.85">${esc(p.detail)}</span>` : '');
   tip.style.left = (ev.clientX + 14) + 'px'; tip.style.top = (ev.clientY - 12) + 'px'; tip.style.display = 'block';
 }
