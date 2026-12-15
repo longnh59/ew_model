@@ -1,0 +1,79 @@
+"""Bộ test API & kiểm tra hợp lệ cấu hình theo KE_HOACH_SUA_LOI.md (CFG-01..CFG-08)."""
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "dq_ew"))
+sys.path.insert(0, str(ROOT / "live_lab"))
+
+import config_store
+
+
+def _make_store(tmp_dir):
+    tmp = Path(tmp_dir)
+    cfg_dir = tmp / "config"
+    shutil.copytree(ROOT / "live_lab" / "config", cfg_dir)
+    return config_store.ConfigStore(tmp / "config.db", cfg_dir)
+
+
+class ConfigApiTests(unittest.TestCase):
+    def test_CFG01_tier_four_branches(self):
+        """CFG-01: Kiểm tra đủ 4 nhánh luật tính Tier theo dq_ew/README.md §4.3."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                # 1. Ngưỡng điểm: 2+2+1+1+1 = 7 -> Tier 2; 1+0+0+0+0 = 1 -> Tier 4
+                store.upsert_table({
+                    "table_name": "tbl_score_t2", "c_downstream_user": 2, "c_data_type": 2,
+                    "c_deadline": 1, "c_downstream_count": 1, "c_usage": 1,
+                    "regulator": 0, "core": 0, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "",
+                })
+                store.upsert_table({
+                    "table_name": "tbl_score_t4", "c_downstream_user": 1, "c_data_type": 0,
+                    "c_deadline": 0, "c_downstream_count": 0, "c_usage": 0,
+                    "regulator": 0, "core": 0, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "",
+                })
+                # 2. Regulator / Core -> luôn Tier 1 dù điểm = 0
+                store.upsert_table({
+                    "table_name": "tbl_reg_t1", "c_downstream_user": 0, "c_data_type": 0,
+                    "c_deadline": 0, "c_downstream_count": 0, "c_usage": 0,
+                    "regulator": 1, "core": 0, "upstream": "tbl_up_of_t1", "owner": "u1", "deadline": "", "tier_override": "",
+                })
+                # 3. Upstream của bảng Tier 1 -> không thấp hơn Tier 2 dù điểm = 0
+                store.upsert_table({
+                    "table_name": "tbl_up_of_t1", "c_downstream_user": 0, "c_data_type": 0,
+                    "c_deadline": 0, "c_downstream_count": 0, "c_usage": 0,
+                    "regulator": 0, "core": 0, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "",
+                })
+                # 4. tier_override -> ưu tiên cao nhất
+                store.upsert_table({
+                    "table_name": "tbl_override_t3", "c_downstream_user": 3, "c_data_type": 3,
+                    "c_deadline": 3, "c_downstream_count": 3, "c_usage": 3,
+                    "regulator": 1, "core": 1, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "3",
+                })
+
+                tbls = {r["table_name"]: r for r in store.list_tables()}
+                self.assertEqual(tbls["tbl_score_t2"]["tier_score"], 7)
+                self.assertEqual(tbls["tbl_score_t2"]["effective_tier"], 2)
+                self.assertIn("ngưỡng điểm", tbls["tbl_score_t2"]["tier_reason"])
+
+                self.assertEqual(tbls["tbl_score_t4"]["effective_tier"], 4)
+
+                self.assertEqual(tbls["tbl_reg_t1"]["effective_tier"], 1)
+                self.assertEqual(tbls["tbl_reg_t1"]["tier_reason"], "regulator/core")
+
+                self.assertEqual(tbls["tbl_up_of_t1"]["effective_tier"], 2)
+                self.assertIn("kế thừa", tbls["tbl_up_of_t1"]["tier_reason"])
+
+                self.assertEqual(tbls["tbl_override_t3"]["auto_tier"], 1)
+                self.assertEqual(tbls["tbl_override_t3"]["effective_tier"], 3)
+                self.assertIn("override", tbls["tbl_override_t3"]["tier_reason"])
+            finally:
+                store.con.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

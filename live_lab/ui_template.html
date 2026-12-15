@@ -394,7 +394,7 @@
         </div>
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>Bảng</th><th>Tier</th><th>Owner</th><th>Upstream Lineage</th><th>SLA</th><th>Thao tác</th></tr></thead>
+            <thead><tr><th>Bảng</th><th>Tổng điểm</th><th>Tier tính được</th><th>Tier hiệu lực</th><th>Lý do phân hạng</th><th>Owner</th><th>Upstream Lineage</th><th>SLA</th><th>Thao tác</th></tr></thead>
             <tbody id="tablesBody"></tbody>
           </table>
         </div>
@@ -539,7 +539,19 @@
       <div class="field"><label>Cơ quan quản lý</label><select id="t_reg"><option value="0">0</option><option value="1">1 (Tier 1)</option></select></div>
       <div class="field"><label>Dữ liệu cốt lõi</label><select id="t_core"><option value="0">0</option><option value="1">1 (Tier 1)</option></select></div>
     </div>
-    <div class="field"><label>Tier Override</label><input id="t_ovr" placeholder="trống = tự tính"/></div>
+    <div style="font-size:12px;color:var(--muted);margin:8px 0 4px;">5 tiêu chí tính điểm Tier (DEC-16: ≥11 T1, 7–10 T2, 3–6 T3, &lt;3 T4)</div>
+    <div class="row2">
+      <div class="field"><label>Người dùng hạ nguồn (0–3)</label><input id="t_c1" type="number" min="0" max="5" value="0"/></div>
+      <div class="field"><label>Loại dữ liệu (0–3)</label><input id="t_c2" type="number" min="0" max="5" value="0"/></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label>Độ gấp hạn SLA (0–3)</label><input id="t_c3" type="number" min="0" max="5" value="0"/></div>
+      <div class="field"><label>Số bảng hạ nguồn (0–3)</label><input id="t_c4" type="number" min="0" max="5" value="0"/></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label>Tần suất sử dụng (0–3)</label><input id="t_c5" type="number" min="0" max="5" value="0"/></div>
+      <div class="field"><label>Tier Override</label><input id="t_ovr" placeholder="trống = tự tính"/></div>
+    </div>
     <button class="btn" onclick="saveTable()">Lưu vào config.db</button>
   </div>
 </div>
@@ -899,11 +911,14 @@ async function triggerRun(mode) {
 function renderTables() {
   document.getElementById('tablesBody').innerHTML = S.tables.map(t => `<tr>
     <td class="mono"><b>${t.table_name}</b></td>
-    <td><span class="badge T${t.computed_tier}">Tier ${t.computed_tier}</span></td>
+    <td class="mono">${t.tier_score ?? 0}</td>
+    <td><span class="badge T${t.auto_tier ?? t.computed_tier}">T${t.auto_tier ?? t.computed_tier}</span></td>
+    <td><span class="badge T${t.effective_tier ?? t.computed_tier}">T${t.effective_tier ?? t.computed_tier}</span></td>
+    <td>${t.tier_reason||'—'}</td>
     <td>${t.owner||'—'}</td><td class="mono">${t.upstream||'—'}</td><td class="mono">${t.deadline||'—'}</td>
     <td style="white-space:nowrap;">
       <button class="btn btn-sec btn-sm" onclick='openTableDrawer(${JSON.stringify(t)})'>Sửa</button>
-      <button class="btn btn-ok btn-sm" onclick="suggestFor('${t.table_name}',${t.computed_tier})">Gợi ý Mon</button>
+      <button class="btn btn-ok btn-sm" onclick="suggestFor('${t.table_name}',${t.effective_tier ?? t.computed_tier})">Gợi ý Mon</button>
       <button class="btn btn-danger btn-sm" onclick="delTable('${t.table_name}')">Xóa</button>
     </td>
   </tr>`).join('');
@@ -916,6 +931,11 @@ function openTableDrawer(t=null) {
   document.getElementById('t_up').value = t ? (t.upstream||'') : '';
   document.getElementById('t_reg').value = t ? t.regulator : 0;
   document.getElementById('t_core').value = t ? t.core : 0;
+  document.getElementById('t_c1').value = t ? (t.c_downstream_user||0) : 0;
+  document.getElementById('t_c2').value = t ? (t.c_data_type||0) : 0;
+  document.getElementById('t_c3').value = t ? (t.c_deadline||0) : 0;
+  document.getElementById('t_c4').value = t ? (t.c_downstream_count||0) : 0;
+  document.getElementById('t_c5').value = t ? (t.c_usage||0) : 0;
   document.getElementById('t_ovr').value = t ? (t.tier_override||'') : '';
   document.getElementById('drawerTable').classList.add('open');
 }
@@ -924,6 +944,9 @@ async function saveTable() {
     table_name: document.getElementById('t_name').value, owner: document.getElementById('t_owner').value,
     deadline: document.getElementById('t_dl').value, upstream: document.getElementById('t_up').value,
     regulator: +document.getElementById('t_reg').value, core: +document.getElementById('t_core').value,
+    c_downstream_user: +document.getElementById('t_c1').value, c_data_type: +document.getElementById('t_c2').value,
+    c_deadline: +document.getElementById('t_c3').value, c_downstream_count: +document.getElementById('t_c4').value,
+    c_usage: +document.getElementById('t_c5').value,
     tier_override: document.getElementById('t_ovr').value,
   });
   closeDrawers(); toast('Đã lưu bảng'); refreshAll();

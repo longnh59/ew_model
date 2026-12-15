@@ -11,8 +11,10 @@ Bảng trong config.db:
 import csv
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+TZ_VN = timezone(timedelta(hours=7))
 
 CONFIG_SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -106,7 +108,7 @@ MONITOR_FIELDS = [
 
 
 def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return datetime.now(TZ_VN).isoformat(timespec="seconds")
 
 
 class ConfigStore:
@@ -219,16 +221,55 @@ class ConfigStore:
         self.export_to_cfg_dir()
 
     def list_tables(self):
+        """CFG-01: Tính đủ 4 nhánh luật Tier theo dq_ew/README.md §4.3 và trả tổng điểm + lý do."""
         rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
+        by_name = {r["table_name"]: r for r in rows}
         th = self.get_defaults().get("tier_thresholds", {"1": 11, "2": 7, "3": 3})
-        for r in rows:
-            if r["tier_override"]:
-                r["computed_tier"] = int(r["tier_override"])
-            elif r["regulator"] == 1 or r["core"] == 1:
-                r["computed_tier"] = 1
+        criteria = ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage")
+
+        memo = {}
+        def calc_tier(name, visiting=None):
+            if name in memo:
+                return memo[name]
+            visiting = set() if visiting is None else set(visiting)
+            r = by_name[name]
+            sc = sum(int(r[c] or 0) for c in criteria)
+            if r["regulator"] == 1 or r["core"] == 1:
+                auto_t = 1
+                reason = "regulator/core"
             else:
-                sc = sum(int(r[c] or 0) for c in ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage"))
-                r["computed_tier"] = 1 if sc >= th["1"] else 2 if sc >= th["2"] else 3 if sc >= th["3"] else 4
+                auto_t = 1 if sc >= th["1"] else 2 if sc >= th["2"] else 3 if sc >= th["3"] else 4
+                reason = f"ngưỡng điểm ({sc}đ)"
+            if name not in visiting:
+                visiting.add(name)
+                t1_downstream = []
+                for other_name, other_row in by_name.items():
+                    if other_name == name:
+                        continue
+                    ups = [u.strip() for u in (other_row["upstream"] or "").split("|") if u.strip()]
+                    if name in ups:
+                        eff_other = calc_tier(other_name, visiting)[1]
+                        if eff_other == 1:
+                            t1_downstream.append(other_name)
+                if t1_downstream and auto_t > 2:
+                    auto_t = 2
+                    reason = f"kế thừa từ bảng hạ nguồn T1 ({', '.join(sorted(t1_downstream))})"
+            if str(r["tier_override"] or "").strip():
+                eff_t = int(str(r["tier_override"]).strip())
+                eff_reason = f"override (tự tính T{auto_t}: {reason})"
+            else:
+                eff_t = auto_t
+                eff_reason = reason
+            memo[name] = (auto_t, eff_t, sc, eff_reason)
+            return memo[name]
+
+        for r in rows:
+            auto_t, eff_t, sc, reason = calc_tier(r["table_name"])
+            r["tier_score"] = sc
+            r["auto_tier"] = auto_t
+            r["effective_tier"] = eff_t
+            r["computed_tier"] = eff_t
+            r["tier_reason"] = reason
         return rows
 
     def upsert_table(self, data, actor="web_ui"):
