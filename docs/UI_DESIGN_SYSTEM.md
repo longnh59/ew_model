@@ -106,6 +106,15 @@ Giao diện có hai chủ đề: Sáng (theo Carbon g10) và Tối (theo Carbon 
 
 **DS-14. Chi tiết.** Xem hoặc sửa một đối tượng (sự cố, monitor, bảng) mở ngăn kéo bên phải rộng 480 px; không chuyển trang, không dùng hộp thoại cho biểu mẫu dài.
 
+### 3.1. Bố cục phong cách Apache Airflow trên nền Carbon (DS-15..DS-18)
+
+Giữ nguyên toàn bộ token màu, chữ, khoảng cách và quy tắc nghiệm thu Carbon (`NT-01..NT-06`), đồng thời áp dụng cấu trúc trực quan của Apache Airflow cho giám sát bảng đa CSDL:
+
+- **DS-15. Airflow Grid View (Bảng × Ngày).** Màn hình Tổng quan dùng chế độ Grid mặc định gồm thanh lọc theo Domain ở trên, biểu đồ cột chồng số kết quả lỗi/cảnh báo/đạt theo từng ngày, cột trái cố định nhóm theo Domain kèm nhãn loại CSDL (`SQLite`, `PostgreSQL`, `ClickHouse`, `Oracle`, `SingleStore`, `SQL Server`, `DuckDB`), và lưới ô vuông trạng thái `20×20 px` (`PASS`/`WARN`/`FAIL`/`SKIP`/`NONE`) đánh dấu ô đang chọn bằng viền `--interactive`.
+- **DS-16. Split Inspector Panel.** Bên phải Airflow Grid đặt bảng chi tiết chia đôi (`400 px` trên màn hình rộng, tự xếp xuống dưới dưới `1180 px`) gồm 3 tab: `Chi tiết` (monitor và sự cố trong ngày của ô đang chọn), `Monitor & Biểu đồ` (danh sách monitor và biểu đồ chuỗi thời gian + dải dự báo), `SQL & Log` (câu lệnh SQL push-down sinh theo dialect CSDL của domain).
+- **DS-17. Airflow Graph View (`#p-lineage`).** Sơ đồ phụ thuộc có bộ lọc Domain ở thanh công cụ; mỗi thẻ bảng có thanh nhấn trạng thái dọc `4 px` ở cạnh trái (`--support-error`, `--support-warning`, `--support-success`), nhãn loại CSDL và tóm tắt Tier/monitor/dòng/sự cố; bấm nút bất kỳ mở ngăn kéo chi tiết bên phải kèm liên kết chuyển về ô mới nhất trên Grid.
+- **DS-18. Kết nối đa CSDL & Nạp Domain (`#p-sources`).** Quản lý danh sách kết nối `cfg_connections` không lưu bí mật trực tiếp, hỗ trợ `Kiểm tra kết nối`, `Xem SQL (Dry-Run)` cho cả 7 dialect (`sqlite`, `duckdb`, `postgresql`, `mysql_singlestore`, `sqlserver`, `oracle`, `clickhouse`), và bảng điều khiển nạp dữ liệu cho 6 domain nghiệp vụ.
+
 ## 4. TRẠNG THÁI VÀ MỨC ƯU TIÊN
 
 **DS-20.** Trạng thái hiển thị bằng biểu tượng hình dạng và nhãn chữ, không chỉ bằng màu. Người dùng không phân biệt màu vẫn đọc được.

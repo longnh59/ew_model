@@ -178,6 +178,48 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 #toast { position:fixed; top:60px; right:var(--sp-05); z-index:60; min-width:280px; max-width:440px; display:none; padding:var(--sp-04) var(--sp-05); background:var(--layer-01); color:var(--text-primary); border:1px solid var(--border-strong); border-left:4px solid var(--interactive); box-shadow:0 2px 8px var(--overlay); font-size:var(--fs-body); }
 #toast.err { border-left-color:var(--support-error); }
 #toast.ok { border-left-color:var(--support-success); }
+
+/* Airflow-inspired Grid, Graph & Multi-DB styles on Carbon tokens (DS-15..DS-18) */
+.domain-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--sp-03); margin-bottom:var(--sp-04); }
+.domain-chips { display:flex; flex-wrap:wrap; gap:var(--sp-02); align-items:center; }
+.dom-chip { height:32px; padding:0 var(--sp-04); border:1px solid var(--border-subtle); background:var(--layer-01); color:var(--text-primary); font:inherit; font-size:var(--fs-label); cursor:pointer; display:inline-flex; align-items:center; gap:var(--sp-02); border-radius:16px; }
+.dom-chip:hover { background:var(--layer-hover); }
+.dom-chip.active { background:var(--interactive); color:var(--text-on-accent); border-color:var(--interactive); }
+.dom-chip.active .db-pill { background:transparent; color:var(--text-on-accent); border-color:var(--text-on-accent); }
+.view-tabs { display:inline-flex; border:1px solid var(--border-subtle); background:var(--layer-01); }
+.vtab { height:32px; padding:0 var(--sp-04); border:none; border-right:1px solid var(--border-subtle); background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-label); cursor:pointer; }
+.vtab:last-child { border-right:none; }
+.vtab.active { background:var(--layer-02); color:var(--text-primary); font-weight:600; box-shadow:inset 0 -2px 0 var(--interactive); }
+.db-pill { display:inline-block; padding:1px var(--sp-02); font-family:var(--font-mono); font-size:var(--fs-label); background:var(--layer-02); color:var(--text-secondary); border:1px solid var(--border-subtle); border-radius:3px; white-space:nowrap; }
+.af-layout { display:grid; grid-template-columns:minmax(0, 1fr) 410px; gap:var(--sp-04); align-items:start; }
+@media (max-width:1200px) { .af-layout { grid-template-columns:1fr; } }
+.af-grid-wrap { overflow-x:auto; max-width:100%; }
+.af-tbl { border-collapse:separate; border-spacing:0; width:max-content; min-width:100%; }
+.af-tbl th, .af-tbl td { border-top:1px solid var(--border-subtle); padding:var(--sp-02) 3px; text-align:center; background:var(--layer-01); }
+.af-tbl th { background:var(--layer-02); border-top:none; font-size:var(--fs-label); height:auto; padding:var(--sp-02) 3px; }
+.af-tbl .af-sticky { position:sticky; left:0; z-index:2; text-align:left; min-width:240px; max-width:280px; padding:var(--sp-02) var(--sp-03); border-right:1px solid var(--border-subtle); background:var(--layer-01); }
+.af-tbl th.af-sticky { background:var(--layer-02); z-index:3; }
+.af-tbl tr.af-dom-row td { background:var(--layer-02); text-align:left; padding:var(--sp-02) var(--sp-03); font-weight:600; font-size:var(--fs-label); color:var(--text-secondary); border-top:1px solid var(--border-strong); }
+.af-bar-cell { vertical-align:bottom; padding:var(--sp-02) 3px; }
+.af-bar { width:18px; height:42px; margin:0 auto; display:flex; flex-direction:column-reverse; gap:1px; justify-content:flex-start; background:var(--layer-02); }
+.af-bar-seg.FAIL { background:var(--support-error); }
+.af-bar-seg.WARN { background:var(--support-warning); }
+.af-bar-seg.PASS { background:var(--support-success); }
+.af-sq { width:18px; height:18px; border-radius:2px; border:1px solid var(--border-subtle); display:inline-block; cursor:pointer; padding:0; vertical-align:middle; }
+.af-sq.PASS { background:var(--support-success); border-color:var(--support-success); }
+.af-sq.WARN { background:var(--support-warning); border-color:var(--support-warning); }
+.af-sq.FAIL { background:var(--support-error); border-color:var(--support-error); }
+.af-sq.SKIP { background:var(--support-neutral); border-color:var(--support-neutral); }
+.af-sq.NONE { background:var(--layer-02); border-color:var(--border-subtle); cursor:default; }
+.af-sq:hover:not(.NONE) { opacity:0.82; }
+.af-sq.selected { outline:2px solid var(--interactive); outline-offset:2px; }
+.af-day-lbl { writing-mode:vertical-rl; transform:rotate(180deg); font-family:var(--font-mono); font-size:var(--fs-label); color:var(--text-secondary); white-space:nowrap; padding:2px 0; }
+.af-insp { position:sticky; top:56px; }
+.insp-tabs { display:flex; border-bottom:1px solid var(--border-subtle); background:var(--layer-02); }
+.insp-tab { flex:1; height:36px; border:none; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-label); cursor:pointer; }
+.insp-tab.active { background:var(--layer-01); color:var(--text-primary); font-weight:600; box-shadow:inset 0 2px 0 var(--interactive); }
+.dom-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:var(--sp-04); }
+.dom-card { background:var(--layer-02); border:1px solid var(--border-subtle); border-left:4px solid var(--interactive); padding:var(--sp-04); display:flex; flex-direction:column; gap:var(--sp-02); }
 </style>
 </head>
 <body>
@@ -221,6 +263,64 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
     </div>
     <div class="kpis" id="kpis"></div>
 
+    <div class="domain-bar">
+      <div class="domain-chips" id="ovDomainBar" aria-label="Lọc theo Domain"></div>
+      <div class="view-tabs" role="tablist" aria-label="Chế độ xem Tổng quan">
+        <button type="button" class="vtab active" data-ov="grid" onclick="setOvView('grid')">Grid kiểu Airflow</button>
+        <button type="button" class="vtab" data-ov="matrix" onclick="setOvView('matrix')">Ma trận nhóm kiểm tra</button>
+        <button type="button" class="vtab" data-ov="unit" onclick="setOvView('unit')">34 Tỉnh/Thành (LW-02)</button>
+      </div>
+    </div>
+
+    <div id="ovViewGrid">
+      <div class="af-layout">
+        <div class="tile">
+          <div class="tile-hd">
+            <div>
+              <h2>Airflow Grid — Sức khỏe theo Bảng × Ngày</h2>
+              <p>Hàng nhóm theo Domain + loại CSDL; cột là kỳ dữ liệu (mới nhất bên phải). Bấm một ô vuông để mở Split Inspector bên phải.</p>
+            </div>
+            <div class="toolbar">
+              <label class="f">Cửa sổ Grid
+                <select id="afWindow" onchange="loadAfGrid()" aria-label="Cửa sổ Grid">
+                  <option value="14">14 ngày</option>
+                  <option value="21" selected>21 ngày</option>
+                  <option value="30">30 ngày</option>
+                  <option value="45">45 ngày</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="tile-bd">
+            <div class="chart-legend">
+              <span class="leg-item"><span class="af-sq PASS" style="width:12px;height:12px;cursor:default"></span>Đạt</span>
+              <span class="leg-item"><span class="af-sq WARN" style="width:12px;height:12px;cursor:default"></span>Cảnh báo</span>
+              <span class="leg-item"><span class="af-sq FAIL" style="width:12px;height:12px;cursor:default"></span>Lỗi</span>
+              <span class="leg-item"><span class="af-sq SKIP" style="width:12px;height:12px;cursor:default"></span>Bỏ qua</span>
+              <span class="leg-item"><span class="af-sq NONE" style="width:12px;height:12px;cursor:default"></span>Chưa có dữ liệu</span>
+            </div>
+            <div class="af-grid-wrap" id="afGridBox"><div class="muted">Đang tải Airflow Grid...</div></div>
+          </div>
+        </div>
+
+        <div class="tile af-insp" id="afInspector">
+          <div class="tile-hd">
+            <div>
+              <h2 id="afInspTitle">Split Inspector</h2>
+              <p id="afInspSub">Bấm một ô trên Grid để xem chi tiết monitor, biểu đồ và SQL push-down.</p>
+            </div>
+          </div>
+          <div class="insp-tabs">
+            <button type="button" class="insp-tab active" data-itab="detail" onclick="setAfTab('detail')">Chi tiết</button>
+            <button type="button" class="insp-tab" data-itab="monitors" onclick="setAfTab('monitors')">Monitor &amp; Biểu đồ</button>
+            <button type="button" class="insp-tab" data-itab="sql" onclick="setAfTab('sql')">SQL &amp; Log</button>
+          </div>
+          <div class="tile-bd" id="afInspBody"><div class="muted">Chưa chọn ô dữ liệu.</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="ovViewMatrix" class="hidden">
     <div class="tile">
       <div class="tile-hd">
         <div>
@@ -242,7 +342,9 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
         <table class="mx"><thead id="mxHead"></thead><tbody id="mxBody"></tbody></table>
       </div>
     </div>
+    </div>
 
+    <div id="ovViewUnit" class="hidden">
     <div class="tile">
       <div class="tile-hd">
         <div>
@@ -266,8 +368,9 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
         <div class="unit-grid" id="unitGrid"></div>
       </div>
     </div>
+    </div>
 
-    <div class="grid2">
+    <div class="grid2 hidden" id="ovLegacyDrill">
       <div class="tile">
         <div class="tile-hd">
           <div>
@@ -351,17 +454,22 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
   <section id="p-lineage" class="hidden">
     <div class="page-hd">
       <div>
-        <h1>Sơ đồ Lineage 6 tầng</h1>
-        <p>Theo dõi luồng phụ thuộc 12 bảng dữ liệu và kích hoạt chu kỳ nạp thử nghiệm K-01..K-05.</p>
+        <h1>Sơ đồ Lineage &amp; Airflow Graph</h1>
+        <p>Theo dõi luồng phụ thuộc bảng dữ liệu theo Domain (hỗ trợ đa CSDL) và kích hoạt chu kỳ nạp thử nghiệm K-01..K-05.</p>
       </div>
     </div>
     <div class="tile">
       <div class="tile-hd">
         <div>
-          <h2>Đồ thị phụ thuộc 12 bảng (6 tầng)</h2>
-          <p>Bấm vào từng bảng để xem chi tiết sức khỏe; dùng nút thu phóng khi màn hình hẹp.</p>
+          <h2 id="linTitle">Đồ thị phụ thuộc DAG (Airflow Graph)</h2>
+          <p>Mỗi thẻ có thanh nhấn trạng thái 4 px ở cạnh trái và nhãn CSDL; bấm vào bảng để mở ngăn kéo chi tiết.</p>
         </div>
         <div class="toolbar">
+          <label class="f">Lọc Domain
+            <select id="linDomainFilter" onchange="loadLineageByDomain()" aria-label="Lọc Domain trên Lineage">
+              <option value="">Tất cả domain</option>
+            </select>
+          </label>
           <button type="button" class="btn secondary sm" onclick="zoomLineage(-0.15)">Thu nhỏ</button>
           <button type="button" class="btn secondary sm" onclick="zoomLineage(0)">100%</button>
           <button type="button" class="btn secondary sm" onclick="zoomLineage(0.15)">Phóng to</button>
@@ -576,22 +684,75 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
     </div>
   </section>
 
-  <!-- 9. NGUỒN DỮ LIỆU PHA 2 -->
+  <!-- 9. ĐA CSDL, DOMAIN & NGUỒN DỮ LIỆU -->
   <section id="p-sources" class="hidden">
     <div class="page-hd">
       <div>
-        <h1>Nguồn dữ liệu pha 2 (sources.json)</h1>
-        <p>Khai báo bảng, cột kiểm tra, quy tắc và trường đồng bộ (sync_fields) cho SingleStore; không lưu thông tin đăng nhập.</p>
+        <h1>Kết nối đa CSDL, Domain &amp; Nguồn dữ liệu</h1>
+        <p>Quản lý kết nối 7 hệ CSDL (chỉ lưu tên biến môi trường, không lưu bí mật), sinh SQL push-down và nạp dữ liệu 6 domain.</p>
       </div>
-      <button type="button" class="btn primary" onclick="saveSources()">Lưu khai báo nguồn</button>
+      <div class="toolbar">
+        <button type="button" class="btn secondary" onclick="loadAllNewDomains()">Nạp cả 5 domain mới (45 ngày)</button>
+        <button type="button" class="btn primary" onclick="saveSources()">Lưu sources.json</button>
+      </div>
     </div>
+
     <div class="tile">
-      <div class="tile-hd"><div><h2>Tóm tắt bảng nguồn đã khai báo</h2></div></div>
+      <div class="tile-hd">
+        <div><h2>6 Domain nghiệp vụ đa ngành</h2><p>Mỗi domain ánh xạ tới 1 hệ CSDL riêng; chạy thực tế trên SQLite cục bộ và sinh SQL chuẩn cho DB đích.</p></div>
+      </div>
+      <div class="tile-bd"><div class="dom-cards" id="domainCardsBox"></div></div>
+    </div>
+
+    <div class="tile">
+      <div class="tile-hd">
+        <div><h2>Kết nối đa CSDL (cfg_connections)</h2><p>Hỗ trợ SQLite, DuckDB, PostgreSQL, MySQL/SingleStore, SQL Server, Oracle và ClickHouse.</p></div>
+      </div>
+      <div class="tbl-wrap">
+        <table class="compact">
+          <thead><tr><th scope="col">Mã kết nối</th><th scope="col">Tên</th><th scope="col">Dialect</th><th scope="col">Domain</th><th scope="col">Host / Database / Schema</th><th scope="col">Biến môi trường</th><th scope="col">Thao tác</th></tr></thead>
+          <tbody id="connBody"></tbody>
+        </table>
+      </div>
+      <div class="tile-bd" style="border-top:1px solid var(--border-subtle);">
+        <div class="grid3">
+          <div class="field"><label>Mã kết nối<input id="conn_id" type="text" placeholder="conn_y_te_pg"></label></div>
+          <div class="field"><label>Tên hiển thị<input id="conn_name" type="text" placeholder="CSDL Y tế (PostgreSQL)"></label></div>
+          <div class="field"><label>Loại CSDL (Dialect)<select id="conn_db_type"></select></label></div>
+          <div class="field"><label>Domain<input id="conn_domain" type="text" placeholder="y_te"></label></div>
+          <div class="field"><label>Host<input id="conn_host" type="text" placeholder="localhost"></label></div>
+          <div class="field"><label>Port<input id="conn_port" type="number" placeholder="5432"></label></div>
+          <div class="field"><label>Database / Path<input id="conn_database" type="text" placeholder="his_bhyt"></label></div>
+          <div class="field"><label>Schema<input id="conn_schema" type="text" placeholder="bhyt_dw"></label></div>
+          <div class="field"><label>Biến môi trường bí mật<input id="conn_secret_env" type="text" placeholder="DQ_CONN_Y_TE_PASS"></label></div>
+        </div>
+        <div class="toolbar">
+          <button type="button" class="btn primary sm" onclick="saveConnection()">Lưu kết nối</button>
+          <button type="button" class="btn secondary sm" onclick="testFormConnection()">Kiểm tra kết nối</button>
+        </div>
+        <div id="connTestBox" class="banner hidden" style="margin-top:var(--sp-03);"></div>
+      </div>
+    </div>
+
+    <div class="tile">
+      <div class="tile-hd">
+        <div><h2>Kiểm thử câu lệnh SQL Push-Down (Dry-Run)</h2><p>Xem trước SQL thu thập metric (row_count, null_rate, duplicate_count, segment_counts, approx_distinct) cho từng dialect.</p></div>
+        <div class="toolbar">
+          <label class="f">Dialect<select id="dryDbType" onchange="runDrySql()"></select></label>
+          <label class="f">Bảng mẫu<input id="dryTable" type="text" value="yte_kcb_raw" style="width:190px;"></label>
+          <button type="button" class="btn secondary sm" onclick="runDrySql()">Sinh SQL mẫu</button>
+        </div>
+      </div>
+      <div class="tile-bd"><pre id="drySqlBox" class="codebox">Chọn dialect để xem câu lệnh SQL push-down.</pre></div>
+    </div>
+
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Tóm tắt bảng nguồn đã khai báo (sources.json)</h2></div></div>
       <div class="tbl-wrap" id="sourcesSummary"></div>
     </div>
     <div class="tile">
-      <div class="tile-hd"><div><h2>Nội dung JSON (chế độ nâng cao)</h2></div></div>
-      <div class="tile-bd"><textarea id="sourcesJson" class="code" rows="16" aria-label="Nội dung sources.json"></textarea></div>
+      <div class="tile-hd"><div><h2>Nội dung sources.json (chế độ nâng cao)</h2></div></div>
+      <div class="tile-bd"><textarea id="sourcesJson" class="code" rows="12" aria-label="Nội dung sources.json"></textarea></div>
     </div>
   </section>
 
@@ -774,8 +935,14 @@ function stHtml(status, count=null) {
   return `<span class="st ${status}">${ICON[status] || ''}${lbl}${count != null ? ' · ' + nfInt.format(count) : ''}</span>`;
 }
 
-let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[] };
+let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[], domains:[], connections:[], dialects:[], grid:null, gridCell:null };
 let DD = { table:'src_hoso_trogiup', category:'' };
+let OV_DOMAIN = '';
+let OV_VIEW = 'grid';
+let AF_SEL = { table:'', day:'' };
+let AF_TAB = 'detail';
+let LIN_DOMAIN = '';
+const DB_SHORT = { sqlite:'SQLite', duckdb:'DuckDB', postgresql:'PostgreSQL', mysql_singlestore:'SingleStore', sqlserver:'SQL Server', oracle:'Oracle', clickhouse:'ClickHouse' };
 let LINEAGE_MODE = 'fit';
 let LINEAGE_ZOOM = 1.0;
 
@@ -846,14 +1013,16 @@ document.addEventListener('keydown', e => {
 
 async function refreshAll() {
   const days = document.getElementById('mxWindow')?.value || 7;
-  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs] = await Promise.all([
-    api('/api/summary?days=' + days), api('/api/lineage-health'), api('/api/ml-status'),
+  const linUrl = '/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : '');
+  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials] = await Promise.all([
+    api('/api/summary?days=' + days), api(linUrl), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/sources'), api('/api/incidents'), api('/api/audit'),
-    api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
+    api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs'),
+    api('/api/domains'), api('/api/connections'), api('/api/db-dialects')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [], domains:doms || [], connections:conns || [], dialects:dials || [] };
   // UI-02 / DS-12: Badge duy nhất trên mục Sự cố = số sự cố gốc đang mở từ /api/summary
   document.getElementById('navCount').textContent = nfInt.format(summary.open_root_incidents || 0);
   document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(summary.warehouse_max_day)}`;
@@ -862,7 +1031,9 @@ async function refreshAll() {
     const firstParent = (incs || []).find(i => i.parent_id == null && (incs || []).some(c => c.parent_id === i.id));
     if (firstParent) EXPANDED_INC.add(firstParent.id);
   }
-  renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
+  renderOvDomainBar(); renderLinDomainFilter();
+  renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderDomainCards(); renderConnections(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
+  await loadAfGrid();
   await loadHealthMatrix();
   await loadUnitHeatmap();
   await loadTableDrilldown(DD.table, DD.category, true);
@@ -880,9 +1051,172 @@ function renderKpis() {
     `<div class="kpi${c.alert ? ' alert' : ''}"><div class="lbl">${c.lbl}</div><div class="val">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');
 }
 
+function setOvView(mode) {
+  OV_VIEW = mode;
+  document.querySelectorAll('.vtab[data-ov]').forEach(b => b.classList.toggle('active', b.dataset.ov === mode));
+  document.getElementById('ovViewGrid').classList.toggle('hidden', mode !== 'grid');
+  document.getElementById('ovViewMatrix').classList.toggle('hidden', mode !== 'matrix');
+  document.getElementById('ovViewUnit').classList.toggle('hidden', mode !== 'unit');
+  document.getElementById('ovLegacyDrill').classList.toggle('hidden', mode === 'grid');
+}
+
+function renderOvDomainBar() {
+  const doms = S.domains || [];
+  const totalTbls = doms.reduce((a, d) => a + (d.tables_count || 0), 0);
+  const totalInc = doms.reduce((a, d) => a + (d.open_incidents || 0), 0);
+  const chips = [`<button type="button" class="dom-chip${!OV_DOMAIN ? ' active' : ''}" onclick="selectOvDomain('')">Tất cả (${doms.length} domain · ${totalTbls} bảng)${totalInc ? ` <span class="tag P1">${totalInc}</span>` : ''}</button>`];
+  doms.forEach(d => {
+    const act = OV_DOMAIN === d.domain_id ? ' active' : '';
+    const db = DB_SHORT[d.db_type] || d.db_type || 'SQLite';
+    const inc = d.open_incidents ? ` <span class="tag P1">${d.open_incidents}</span>` : '';
+    chips.push(`<button type="button" class="dom-chip${act}" onclick="selectOvDomain('${esc(d.domain_id)}')">${esc(d.label)} <span class="db-pill">${esc(db)}</span>${inc}</button>`);
+  });
+  document.getElementById('ovDomainBar').innerHTML = chips.join('');
+}
+
+async function selectOvDomain(dom) {
+  OV_DOMAIN = dom;
+  AF_SEL = { table: '', day: '' };
+  renderOvDomainBar();
+  await loadAfGrid();
+  await loadHealthMatrix();
+  const rows = S.mx?.rows || [];
+  if (rows.length && !rows.some(r => r.table_name === DD.table)) {
+    DD = { table: rows[0].table_name, category: '' };
+    await loadTableDrilldown(DD.table, '', true);
+  }
+}
+
+async function loadAfGrid() {
+  const days = document.getElementById('afWindow')?.value || 21;
+  const url = `/api/grid?days=${days}` + (OV_DOMAIN ? `&domain=${encodeURIComponent(OV_DOMAIN)}` : '');
+  const g = await api(url);
+  S.grid = g;
+  const ds = g.days || [];
+  const rows = g.rows || [];
+  if (!rows.length || !ds.length) {
+    document.getElementById('afGridBox').innerHTML = '<div class="muted">Chưa có dữ liệu chạy cho lựa chọn này. Bạn có thể nạp dữ liệu Domain tại mục Nguồn dữ liệu.</div>';
+    document.getElementById('afInspBody').innerHTML = '<div class="muted">Không có ô dữ liệu để hiển thị.</div>';
+    return;
+  }
+  const maxBar = Math.max(1, ...(g.day_bars || []).map(b => b.total || 0));
+  const barCells = (g.day_bars || []).map(b => {
+    const hF = b.fail ? Math.max(2, Math.round(38 * b.fail / maxBar)) : 0;
+    const hW = b.warn ? Math.max(2, Math.round(38 * b.warn / maxBar)) : 0;
+    const hP = b.pass ? Math.max(2, Math.round(38 * b.pass / maxBar)) : 0;
+    return `<td class="af-bar-cell" title="${fmtDate(b.day)}: ${b.fail} lỗi · ${b.warn} cảnh báo · ${b.pass} đạt">
+      <div class="af-bar">${hP ? `<div class="af-bar-seg PASS" style="height:${hP}px"></div>` : ''}${hW ? `<div class="af-bar-seg WARN" style="height:${hW}px"></div>` : ''}${hF ? `<div class="af-bar-seg FAIL" style="height:${hF}px"></div>` : ''}</div>
+    </td>`;
+  }).join('');
+  const dayHdrs = ds.map(d => `<th scope="col" title="${fmtDate(d)}"><div class="af-day-lbl">${fmtDate(d).slice(0, 5)}</div></th>`).join('');
+  let bodyHtml = '';
+  let lastDom = null;
+  let firstCell = null;
+  rows.forEach(r => {
+    if (r.domain !== lastDom) {
+      lastDom = r.domain;
+      const db = DB_SHORT[r.db_type] || r.db_type || 'SQLite';
+      bodyHtml += `<tr class="af-dom-row"><td class="af-sticky" colspan="${ds.length + 1}">${esc(r.domain_label)} <span class="db-pill">${esc(db)}</span></td></tr>`;
+    }
+    const sqs = ds.map(d => {
+      const c = r.cells[d] || { status: 'NONE' };
+      const active = (AF_SEL.table === r.table_name && AF_SEL.day === d) ? ' selected' : '';
+      if (c.status !== 'NONE' && !firstCell) firstCell = { table: r.table_name, day: d };
+      const tip = `${r.table_name} · ${fmtDate(d)}: ${LBL[c.status] || c.status}` + (c.total ? ` (${c.fail} lỗi, ${c.warn} cảnh báo, ${c.pass} đạt)` : '');
+      const click = c.status === 'NONE' ? '' : `onclick="selectGridCell('${esc(r.table_name)}','${d}')"`;
+      return `<td><button type="button" class="af-sq ${c.status}${active}" ${click} title="${esc(tip)}" aria-label="${esc(tip)}"></button></td>`;
+    }).join('');
+    const incTag = r.open_incidents ? ` <span class="tag P1">${r.open_incidents}</span>` : '';
+    const latestDay = [...ds].reverse().find(d => (r.cells[d] || {}).status && r.cells[d].status !== 'NONE') || ds[ds.length - 1];
+    bodyHtml += `<tr><td class="af-sticky"><div style="display:flex;justify-content:space-between;align-items:center;gap:var(--sp-02);"><a href="#overview" onclick="event.preventDefault();selectGridCell('${esc(r.table_name)}','${latestDay}')" style="color:var(--text-primary);font-weight:600;text-decoration:none;">${esc(r.table_name)}</a><span class="nowrap"><span class="tag tier">T${r.tier}</span>${incTag}</span></div></td>${sqs}</tr>`;
+  });
+  document.getElementById('afGridBox').innerHTML = `<table class="af-tbl"><thead><tr><th class="af-sticky" scope="col">Cảnh báo theo ngày</th>${barCells}</tr><tr><th class="af-sticky" scope="col">Bảng dữ liệu</th>${dayHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
+
+  const stillValid = AF_SEL.table && AF_SEL.day && rows.some(r => r.table_name === AF_SEL.table);
+  if (!stillValid) {
+    const worstRow = rows.find(r => r.fail_sum > 0 || r.warn_sum > 0) || rows[0];
+    const pickDay = [...ds].reverse().find(d => ['FAIL','WARN'].includes((worstRow.cells[d]||{}).status))
+      || [...ds].reverse().find(d => (worstRow.cells[d]||{}).status && worstRow.cells[d].status !== 'NONE')
+      || (firstCell ? firstCell.day : ds[ds.length - 1]);
+    await selectGridCell(worstRow.table_name, pickDay, false);
+  } else if (!S.gridCell || S.gridCell.table_name !== AF_SEL.table) {
+    await selectGridCell(AF_SEL.table, AF_SEL.day, false);
+  }
+}
+
+async function selectGridCell(table, day, redraw=true) {
+  AF_SEL = { table, day };
+  if (redraw && S.grid) {
+    document.querySelectorAll('.af-sq.selected').forEach(el => el.classList.remove('selected'));
+    document.querySelectorAll('.af-sq').forEach(el => {
+      if ((el.getAttribute('onclick') || '').includes(`'${table}','${day}'`)) el.classList.add('selected');
+    });
+  }
+  S.gridCell = await api(`/api/grid/cell?table=${encodeURIComponent(table)}&day=${encodeURIComponent(day || '')}`);
+  AF_SEL.day = S.gridCell.day || day;
+  renderAfInspector();
+}
+
+function setAfTab(tab) {
+  AF_TAB = tab;
+  document.querySelectorAll('.insp-tab[data-itab]').forEach(b => b.classList.toggle('active', b.dataset.itab === tab));
+  renderAfInspector();
+}
+
+function renderAfInspector() {
+  const d = S.gridCell;
+  if (!d) return;
+  const db = DB_SHORT[d.db_type] || d.db_type || 'SQLite';
+  document.getElementById('afInspTitle').textContent = `${d.table_name} · ${fmtDate(d.day)}`;
+  document.getElementById('afInspSub').innerHTML = `${esc(d.domain_label || d.domain)} · <span class="db-pill">${esc(db)}</span> · Tier ${d.tier} · <code>${esc(d.conn_id || '')}</code>`;
+  const box = document.getElementById('afInspBody');
+  const mons = d.monitors || [];
+  const incs = d.incidents || [];
+
+  if (AF_TAB === 'detail') {
+    const nF = mons.filter(m => m.status === 'FAIL').length;
+    const nW = mons.filter(m => m.status === 'WARN').length;
+    const nP = mons.filter(m => m.status === 'PASS').length;
+    const mHtml = mons.length ? `<table class="compact"><thead><tr><th scope="col">Trạng thái</th><th scope="col">Monitor</th><th scope="col" class="num">Giá trị</th><th scope="col" class="num">Lệch</th></tr></thead><tbody>` +
+      mons.slice(0, 18).map(m => `<tr class="clickable" onclick="setAfTab('monitors');loadAfChart('${esc(m.monitor_id)}','${esc(m.segment_key || '')}')">
+        <td>${stHtml(m.status)}</td>
+        <td><span class="code">${esc(m.monitor_id)}</span>${m.segment_key ? ` <span class="muted">[${esc(m.segment_key)}]</span>` : ''}</td>
+        <td class="num nowrap">${fmtMetricVal(m.value, m.metric)}</td>
+        <td class="num nowrap">${m.score != null ? nfDec.format(m.score) : '–'}</td>
+      </tr>`).join('') + `</tbody></table>` : '<div class="muted">Không có kết quả metric trong ngày này.</div>';
+    const iHtml = incs.length ? `<div style="margin-top:var(--sp-04);"><h3 style="font-size:var(--fs-h1);margin:0 0 var(--sp-02);">Sự cố của bảng (${incs.length})</h3>` +
+      incs.slice(0, 5).map(inc => `<div class="banner ${inc.status === 'đã xử lý' ? 'ok' : inc.priority === 'P1' ? 'err' : 'warn'}" style="cursor:pointer;margin-bottom:var(--sp-02);" onclick="openIncDrawer(${inc.id})">
+        <span class="tag ${inc.priority}">${inc.priority}</span> <b>#${inc.id}</b> · ${esc(inc.status)} · ${fmtDate(inc.last_anomaly_for)}
+      </div>`).join('') + `</div>` : '';
+    box.innerHTML = `<div class="toolbar" style="margin-bottom:var(--sp-03);">
+      <span class="tag err">Lỗi: ${nF}</span><span class="tag warn">Cảnh báo: ${nW}</span><span class="tag ok">Đạt: ${nP}</span>
+    </div>${mHtml}${iHtml}`;
+  } else if (AF_TAB === 'monitors') {
+    if (!mons.length) {
+      box.innerHTML = '<div class="muted">Chưa có monitor chạy cho ô này.</div>';
+      return;
+    }
+    const selBtns = `<div class="field"><label>Chọn Monitor trong ngày<select id="afMonSel" onchange="const opt=this.selectedOptions[0];loadAfChart(opt.dataset.mid,opt.dataset.seg)">` +
+      mons.map(m => `<option data-mid="${esc(m.monitor_id)}" data-seg="${esc(m.segment_key || '')}">${esc(m.status)} · ${esc(m.monitor_id)}${m.segment_key ? ' [' + esc(m.segment_key) + ']' : ''}</option>`).join('') +
+      `</select></label></div><div id="afInspChartBox"></div><div id="afInspChartMeta" class="muted" style="margin-top:var(--sp-02);font-size:var(--fs-label);"></div>`;
+    box.innerHTML = selBtns;
+    loadAfChart(mons[0].monitor_id, mons[0].segment_key || '');
+  } else {
+    const queries = d.sql_preview || {};
+    const blocks = Object.entries(queries).map(([k, sql]) =>
+      `<div style="margin-bottom:var(--sp-03);"><div style="font-size:var(--fs-label);font-weight:600;color:var(--text-secondary);margin-bottom:var(--sp-02);">${esc(k)} (${esc(db)})</div><pre class="codebox" style="max-height:180px;">${esc(sql)}</pre></div>`
+    ).join('') || '<div class="muted">Không có truy vấn SQL mẫu cho bảng này.</div>';
+    box.innerHTML = blocks;
+  }
+}
+
+function loadAfChart(mid, seg='') {
+  loadLevel3Chart(mid, seg, 'afInspChartBox', 'afInspChartMeta', null, null, null);
+}
+
 async function loadHealthMatrix() {
   const days = document.getElementById('mxWindow').value;
-  S.mx = await api('/api/health-matrix?days=' + days);
+  S.mx = await api('/api/health-matrix?days=' + days + (OV_DOMAIN ? '&domain=' + encodeURIComponent(OV_DOMAIN) : ''));
   const { categories, rows } = S.mx;
   document.getElementById('mxHead').innerHTML = '<tr><th scope="col">Bảng</th><th scope="col">Tier</th>' + categories.map(c => `<th scope="col">${esc(c.label)}</th>`).join('') + '</tr>';
   document.getElementById('mxBody').innerHTML = rows.map(r => {
@@ -939,21 +1273,25 @@ async function loadTableDrilldown(table, category='', autoOpenFirst=false) {
   if (autoOpenFirst && rows.length) loadLevel3Chart(rows[0].monitor_id, rows[0].segment_key);
 }
 
-async function loadLevel3Chart(mid, seg='') {
-  document.getElementById('c3Title').textContent = `${mid}${seg ? ' [' + seg + ']' : ''}`;
+async function loadLevel3Chart(mid, seg='', targetBox='liveChartBox', targetMeta='liveChartMeta', targetTracker='trackerBar', targetTitle='c3Title', targetSub='c3Sub') {
+  if (targetTitle && document.getElementById(targetTitle)) document.getElementById(targetTitle).textContent = `${mid}${seg ? ' [' + seg + ']' : ''}`;
   const pts = await api(`/api/series?monitor_id=${encodeURIComponent(mid)}&segment_key=${encodeURIComponent(seg)}`);
-  if (!pts.length) { document.getElementById('liveChartBox').innerHTML = '<p class="muted">Chưa có dữ liệu.</p>'; return; }
+  const boxEl = document.getElementById(targetBox);
+  if (!boxEl) return;
+  if (!pts.length) { boxEl.innerHTML = '<p class="muted">Chưa có dữ liệu.</p>'; return; }
   const metric = pts[0].metric || (S.monitors.find(m => m.monitor_id === mid)?.metric) || '';
   const isRate = RATE_METRICS.has(metric);
   const isCount = COUNT_METRICS.has(metric);
   const fails = pts.filter(p => p.status === 'FAIL').length, warns = pts.filter(p => p.status === 'WARN').length;
-  document.getElementById('c3Sub').textContent = `${pts.length} kỳ gần nhất · Lỗi: ${fails} · Cảnh báo: ${warns}` + (isRate ? ' · Miền trục Y: [0% – 100%]' : '');
-  document.getElementById('trackerBar').innerHTML = pts.slice(-45).map(p => {
-    const col = p.status==='FAIL'?'var(--support-error)':p.status==='WARN'?'var(--support-warning)':p.status==='SKIP'?'var(--support-neutral)':'var(--support-success)';
-    return `<div class="tr-cell" style="background:${col}" title="${fmtDate(p.observed_for)}: ${LBL[p.status]||p.status} (${fmtMetricVal(p.value, metric)})"></div>`;
-  }).join('');
+  if (targetSub && document.getElementById(targetSub)) document.getElementById(targetSub).textContent = `${pts.length} kỳ gần nhất · Lỗi: ${fails} · Cảnh báo: ${warns}` + (isRate ? ' · Miền trục Y: [0% – 100%]' : '');
+  if (targetTracker && document.getElementById(targetTracker)) {
+    document.getElementById(targetTracker).innerHTML = pts.slice(-45).map(p => {
+      const col = p.status==='FAIL'?'var(--support-error)':p.status==='WARN'?'var(--support-warning)':p.status==='SKIP'?'var(--support-neutral)':'var(--support-success)';
+      return `<div class="tr-cell" style="background:${col}" title="${fmtDate(p.observed_for)}: ${LBL[p.status]||p.status} (${fmtMetricVal(p.value, metric)})"></div>`;
+    }).join('');
+  }
   const numPts = pts.filter(p => p.value != null);
-  if (!numPts.length) { document.getElementById('liveChartBox').innerHTML = '<p class="muted">Monitor dạng snapshot (STATE_DIFF).</p>'; return; }
+  if (!numPts.length) { boxEl.innerHTML = '<p class="muted">Monitor dạng snapshot (STATE_DIFF).</p>'; return; }
 
   // UI-07 / DS-53: Kẹp miền trục Y cho tỷ lệ trong [0, 1] và số đếm bắt đầu từ 0
   const clampLo = v => v == null ? null : (isRate ? Math.max(0, Math.min(1, v)) : isCount ? Math.max(0, v) : v);
@@ -1010,9 +1348,9 @@ async function loadLevel3Chart(mid, seg='') {
     const r = p.status==='FAIL' ? 5.2 : 2.5;
     return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${fill}" style="cursor:pointer" onmousemove="showTip(event,${i})" onmouseleave="hideTip()"/>`;
   }).join('');
-  document.getElementById('liveChartBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;" role="img" aria-label="Biểu đồ chuỗi thời gian ${esc(mid)}">${grid}${band}<polyline fill="none" stroke="var(--interactive)" stroke-width="2" points="${line}"/>${dots}${xLbl}</svg>`;
+  boxEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;" role="img" aria-label="Biểu đồ chuỗi thời gian ${esc(mid)}">${grid}${band}<polyline fill="none" stroke="var(--interactive)" stroke-width="2" points="${line}"/>${dots}${xLbl}</svg>`;
   const last = numPts[numPts.length - 1];
-  document.getElementById('liveChartMeta').textContent = `Điểm cuối ${fmtDate(last.observed_for)}: ${fmtMetricVal(last.value, metric)} (${LBL[last.status]||last.status}) · ${last.detail||''}`;
+  if (targetMeta && document.getElementById(targetMeta)) document.getElementById(targetMeta).textContent = `Điểm cuối ${fmtDate(last.observed_for)}: ${fmtMetricVal(last.value, metric)} (${LBL[last.status]||last.status}) · ${last.detail||''}`;
 }
 function showTip(ev, idx) {
   const p = window._chartPts[idx], met = window._chartMetric || '', tip = document.getElementById('chartTip');
@@ -1025,10 +1363,30 @@ function showTip(ev, idx) {
 }
 function hideTip() { document.getElementById('chartTip').style.display = 'none'; }
 
-/* LINEAGE (UI-04: tự vừa khung ở 1440px/1280px + cuộn ngang & thu phóng, đủ 12 bảng) */
+function renderLinDomainFilter() {
+  const sel = document.getElementById('linDomainFilter');
+  if (!sel) return;
+  const cur = LIN_DOMAIN;
+  sel.innerHTML = '<option value="">Tất cả domain</option>' + (S.domains || []).map(d =>
+    `<option value="${esc(d.domain_id)}" ${d.domain_id === cur ? 'selected' : ''}>${esc(d.label)} (${esc(DB_SHORT[d.db_type] || d.db_type)})</option>`
+  ).join('');
+}
+
+async function loadLineageByDomain() {
+  LIN_DOMAIN = document.getElementById('linDomainFilter')?.value || '';
+  S.lineage = await api('/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : ''));
+  renderLineage();
+}
+
+/* LINEAGE / AIRFLOW GRAPH (UI-04 / DS-17) */
 function renderLineage() {
   const { nodes, edges } = S.lineage;
-  if (!nodes.length) return;
+  if (!nodes || !nodes.length) {
+    document.getElementById('lineageSvgBox').innerHTML = '<div class="muted">Không có bảng nào trong domain được chọn.</div>';
+    return;
+  }
+  const lt = document.getElementById('linTitle');
+  if (lt) lt.textContent = `Đồ thị phụ thuộc DAG — ${nodes.length} bảng${LIN_DOMAIN ? ' (' + LIN_DOMAIN + ')' : ''}`;
   const byName = Object.fromEntries(nodes.map(n => [n.name, n]));
   const depth = {};
   function getD(name, seen=new Set()) {
@@ -1037,14 +1395,16 @@ function renderLineage() {
     seen.add(name);
     const n = byName[name];
     if (!n || !n.upstream.length) return depth[name] = 0;
-    return depth[name] = 1 + Math.max(...n.upstream.map(u => getD(u, seen)));
+    const validUp = n.upstream.filter(u => byName[u]);
+    if (!validUp.length) return depth[name] = 0;
+    return depth[name] = 1 + Math.max(...validUp.map(u => getD(u, seen)));
   }
   nodes.forEach(n => getD(n.name));
   const cols = {};
   nodes.forEach(n => { const d = depth[n.name]; (cols[d] = cols[d] || []).push(n); });
-  Object.values(cols).forEach(arr => arr.sort((a, b) => a.name.localeCompare(b.name)));
+  Object.values(cols).forEach(arr => arr.sort((a, b) => (a.domain || '').localeCompare(b.domain || '') || a.name.localeCompare(b.name)));
   const maxCol = Math.max(...Object.keys(cols).map(Number));
-  const colW = 198, nodeW = 172, nodeH = 74, gapY = 18, padX = 16, padTop = 36;
+  const colW = 216, nodeW = 190, nodeH = 78, gapY = 14, padX = 16, padTop = 36;
   const maxRows = Math.max(...Object.values(cols).map(a => a.length));
   const W = padX * 2 + maxCol * colW + nodeW;
   const H = Math.max(260, padTop + maxRows * (nodeH + gapY) + 12);
@@ -1070,17 +1430,19 @@ function renderLineage() {
     const p = pos[n.name];
     const stroke = n.health==='critical'?'var(--support-error)':n.health==='warning'?'var(--support-warning)':'var(--support-success)';
     const fill = n.health==='critical'?'var(--bg-error)':n.health==='warning'?'var(--bg-warning)':'var(--layer-01)';
-    const stSym = n.health==='critical'?'✕ Lỗi P1':n.health==='warning'?'! Sự cố mở':'✓ Đạt';
+    const stSym = n.health==='critical'?'✕ Lỗi P1':n.health==='warning'?'! Sự cố':'✓ Đạt';
+    const dbLbl = DB_SHORT[n.db_type] || n.db_type || 'SQLite';
     return `<g transform="translate(${p.x},${p.y})" style="cursor:pointer" onclick="inspectTableFromLineage('${esc(n.name)}')">
-      <rect width="${nodeW}" height="${nodeH}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
-      <text x="10" y="20" fill="var(--text-primary)" font-weight="600" style="font-size:var(--fs-label)">${esc(n.name)}</text>
-      <text x="10" y="38" fill="var(--text-secondary)" style="font-size:var(--fs-label)">T${n.tier} · ${n.monitors} mon · ${stSym}</text>
-      <text x="10" y="56" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${nfInt.format(n.rows)} dòng${n.open_incidents ? ' · ' + n.open_incidents + ' SC' : ''}</text>
+      <rect width="${nodeW}" height="${nodeH}" fill="${fill}" stroke="var(--border-subtle)" stroke-width="1"/>
+      <rect x="0" y="0" width="4" height="${nodeH}" fill="${stroke}"/>
+      <text x="12" y="20" fill="var(--text-primary)" font-weight="600" style="font-size:var(--fs-label)">${esc(n.name)}</text>
+      <text x="12" y="38" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${esc(dbLbl)} · T${n.tier} · ${stSym}</text>
+      <text x="12" y="56" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${n.monitors} mon · ${nfInt.format(n.rows)} dòng${n.open_incidents ? ' · ' + n.open_incidents + ' SC' : ''}</text>
     </g>`;
   }).join('');
   window._lineageBaseW = W;
   const wStyle = LINEAGE_MODE === 'fit' ? 'width:100%;max-width:100%;' : `width:${Math.round(W * LINEAGE_ZOOM)}px;max-width:none;`;
-  document.getElementById('lineageSvgBox').innerHTML = `<svg id="lineageSvg" viewBox="0 0 ${W} ${H}" style="${wStyle}height:auto;display:block;" role="img" aria-label="Sơ đồ lineage 6 tầng gồm ${nodes.length} bảng">${colHeaders}${edgeSvg}${nodeSvg}</svg>`;
+  document.getElementById('lineageSvgBox').innerHTML = `<svg id="lineageSvg" viewBox="0 0 ${W} ${H}" style="${wStyle}height:auto;display:block;" role="img" aria-label="Sơ đồ lineage gồm ${nodes.length} bảng">${colHeaders}${edgeSvg}${nodeSvg}</svg>`;
 }
 function zoomLineage(delta) {
   LINEAGE_MODE = 'zoom';
@@ -1101,10 +1463,30 @@ function fitLineage() {
   }
 }
 function inspectTableFromLineage(name) {
-  DD = { table: name, category: '' };
+  const n = (S.lineage?.nodes || []).find(x => x.name === name);
+  if (!n) { jumpToGridTable(name); return; }
+  const dbLbl = DB_SHORT[n.db_type] || n.db_type || 'SQLite';
+  const relIncs = (S.incidents || []).filter(i => i.table_name === name).slice(0, 6);
+  const incHtml = relIncs.map(i => `<div class="banner ${i.status === 'đã xử lý' ? 'ok' : i.priority === 'P1' ? 'err' : 'warn'}" style="margin-bottom:var(--sp-02);cursor:pointer;" onclick="openIncDrawer(${i.id})"><span class="tag ${i.priority}">${i.priority}</span> #${i.id} · ${esc(i.status)} · ${fmtDate(i.last_anomaly_for)}</div>`).join('') || '<div class="muted">Không có sự cố ghi nhận trên bảng này.</div>';
+  openDrawer(`AIRFLOW GRAPH · ${esc(n.domain_label || n.domain)}`, n.name,
+    `<dl class="kv">
+      <dt>CSDL đích</dt><dd><span class="db-pill">${esc(dbLbl)}</span></dd>
+      <dt>Tier / Hạn</dt><dd>Tier ${n.tier} · ${esc(n.deadline || '–')}</dd>
+      <dt>Đơn vị sở hữu</dt><dd>${esc(n.owner || '–')}</dd>
+      <dt>Quy mô</dt><dd>${nfInt.format(n.rows || 0)} dòng · ${n.monitors} monitor</dd>
+      <dt>Sự cố đang mở</dt><dd>${n.open_incidents || 0}</dd>
+      <dt>Bảng nguồn</dt><dd class="code">${esc((n.upstream || []).join(', ') || '(bảng gốc)')}</dd>
+    </dl>
+    <h3 style="font-size:var(--fs-h1);margin:var(--sp-04) 0 var(--sp-02);">Sự cố gần đây</h3>${incHtml}`,
+    `<button type="button" class="btn primary" onclick="closeDrawer();jumpToGridTable('${esc(name)}')">Mở trên Airflow Grid</button>`);
+}
+async function jumpToGridTable(name) {
+  OV_DOMAIN = '';
+  renderOvDomainBar();
   location.hash = '#overview';
   go('overview');
-  loadTableDrilldown(name, '', true);
+  setOvView('grid');
+  await selectGridCell(name, '', true);
 }
 
 async function triggerAdvance() {
@@ -1424,6 +1806,149 @@ async function saveChannel() {
   } catch (e) { toast('Lỗi kênh thông báo: ' + e.message, 'err'); }
 }
 async function delChannel(id) { if (!confirm('Xác nhận xóa kênh thông báo này?')) return; await api('/api/channels?id=' + id, 'DELETE'); toast('Đã xóa kênh', 'ok'); refreshAll(); }
+
+function renderDomainCards() {
+  const box = document.getElementById('domainCardsBox');
+  if (!box) return;
+  box.innerHTML = (S.domains || []).map(d => {
+    const db = DB_SHORT[d.db_type] || d.db_type || 'SQLite';
+    const loaded = (d.warehouse_rows || 0) > 0;
+    const isBase = d.domain_id === 'an_sinh';
+    const actBtn = isBase ? '<span class="tag ok">Domain nền mặc định</span>'
+      : `<button type="button" class="btn ${loaded ? 'secondary' : 'primary'} sm" onclick="loadSingleDomain('${esc(d.domain_id)}')">${loaded ? 'Nạp lại 45 ngày' : 'Nạp dữ liệu (45 ngày)'}</button>`;
+    return `<div class="dom-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--sp-02);">
+        <b>${esc(d.label)}</b><span class="db-pill">${esc(db)}</span>
+      </div>
+      <div class="muted" style="font-size:var(--fs-label);">${d.tables_count} bảng · ${d.monitors_count} monitor · ${nfInt.format(d.warehouse_rows || 0)} dòng kho</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:auto;padding-top:var(--sp-02);">
+        <span>${d.open_incidents ? `<span class="tag P1">${d.open_incidents} SC mở</span>` : loaded ? '<span class="tag ok">Đã nạp</span>' : '<span class="tag role">Chưa nạp</span>'}</span>
+        ${actBtn}
+      </div>
+    </div>`;
+  }).join('') || '<div class="muted">Chưa tải danh sách domain.</div>';
+}
+
+async function loadSingleDomain(did) {
+  try {
+    toast(`Đang nạp dữ liệu domain ${did} (45 ngày)...`);
+    const res = await api('/api/domains/load', 'POST', { domains: [did], days: 45 });
+    toast(`Đã nạp ${did}: +${res.points_ingested || 0} điểm metric`, 'ok');
+    await refreshAll();
+  } catch (e) { toast('Lỗi nạp domain: ' + e.message, 'err'); }
+}
+
+async function loadAllNewDomains() {
+  try {
+    toast('Đang nạp toàn bộ 5 domain mới (45 ngày)...');
+    const res = await api('/api/domains/load', 'POST', { days: 45 });
+    toast(`Đã nạp ${ (res.domains || []).length } domain: +${res.points_ingested || 0} điểm metric`, 'ok');
+    await refreshAll();
+  } catch (e) { toast('Lỗi nạp 5 domain: ' + e.message, 'err'); }
+}
+
+function renderConnections() {
+  const dials = S.dialects || [];
+  const dSel = document.getElementById('conn_db_type'), drySel = document.getElementById('dryDbType');
+  const opts = dials.map(d => `<option value="${esc(d.db_type)}">${esc(d.label)}</option>`).join('');
+  if (dSel && !dSel.innerHTML) dSel.innerHTML = opts;
+  if (drySel && !drySel.innerHTML) drySel.innerHTML = opts;
+  const body = document.getElementById('connBody');
+  if (!body) return;
+  body.innerHTML = (S.connections || []).map(c => `<tr>
+    <td class="code">${esc(c.conn_id)}</td>
+    <td>${esc(c.name)}</td>
+    <td><span class="db-pill">${esc(DB_SHORT[c.db_type] || c.db_type)}</span></td>
+    <td>${esc(c.domain)}</td>
+    <td class="code">${esc(c.host || 'local')}${c.port ? ':' + c.port : ''} / ${esc(c.database_name || '–')}${c.schema_name ? '.' + esc(c.schema_name) : ''}</td>
+    <td class="code">${esc(c.secret_env_var || '–')}</td>
+    <td class="nowrap">
+      <button type="button" class="btn ghost" onclick="testConn('${esc(c.conn_id)}')">Kiểm tra</button>
+      <button type="button" class="btn ghost" onclick="previewConnSql('${esc(c.db_type)}','${esc(c.domain)}')">Xem SQL</button>
+      <button type="button" class="btn ghost" onclick="editConn('${esc(c.conn_id)}')">Sửa</button>
+      <button type="button" class="btn ghost" onclick="delConn('${esc(c.conn_id)}')">Xóa</button>
+    </td>
+  </tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có kết nối nào.</td></tr>';
+}
+
+function editConn(cid) {
+  const c = (S.connections || []).find(x => x.conn_id === cid);
+  if (!c) return;
+  document.getElementById('conn_id').value = c.conn_id || '';
+  document.getElementById('conn_name').value = c.name || '';
+  document.getElementById('conn_db_type').value = c.db_type || 'sqlite';
+  document.getElementById('conn_domain').value = c.domain || 'an_sinh';
+  document.getElementById('conn_host').value = c.host || '';
+  document.getElementById('conn_port').value = c.port || 0;
+  document.getElementById('conn_database').value = c.database_name || '';
+  document.getElementById('conn_schema').value = c.schema_name || '';
+  document.getElementById('conn_secret_env').value = c.secret_env_var || '';
+}
+
+async function saveConnection() {
+  try {
+    await api('/api/connections', 'POST', {
+      conn_id: document.getElementById('conn_id').value.trim(),
+      name: document.getElementById('conn_name').value.trim(),
+      db_type: document.getElementById('conn_db_type').value,
+      domain: document.getElementById('conn_domain').value.trim() || 'an_sinh',
+      host: document.getElementById('conn_host').value.trim(),
+      port: Number(document.getElementById('conn_port').value || 0),
+      database_name: document.getElementById('conn_database').value.trim(),
+      schema_name: document.getElementById('conn_schema').value.trim(),
+      secret_env_var: document.getElementById('conn_secret_env').value.trim(),
+      enabled: 1,
+    });
+    toast('Đã lưu kết nối đa CSDL', 'ok'); refreshAll();
+  } catch (e) { toast('Lỗi kết nối: ' + e.message, 'err'); }
+}
+
+async function testConn(cid) {
+  try {
+    const res = await api('/api/connections/test', 'POST', { conn_id: cid });
+    const box = document.getElementById('connTestBox');
+    box.className = `banner ${res.ok ? 'ok' : 'warn'}`;
+    box.textContent = `${cid} (${res.db_type}): ${res.detail || (res.ok ? 'Sẵn sàng' : 'Chưa kết nối')}`;
+  } catch (e) { toast('Lỗi kiểm tra: ' + e.message, 'err'); }
+}
+
+async function testFormConnection() {
+  try {
+    const res = await api('/api/connections/test', 'POST', {
+      conn_id: document.getElementById('conn_id').value.trim(),
+      db_type: document.getElementById('conn_db_type').value,
+      host: document.getElementById('conn_host').value.trim(),
+      port: Number(document.getElementById('conn_port').value || 0),
+      database_name: document.getElementById('conn_database').value.trim(),
+    });
+    const box = document.getElementById('connTestBox');
+    box.className = `banner ${res.ok ? 'ok' : 'warn'}`;
+    box.textContent = `${res.db_type}: ${res.detail}`;
+  } catch (e) { toast('Lỗi kiểm tra: ' + e.message, 'err'); }
+}
+
+async function delConn(cid) {
+  if (!confirm(`Xác nhận xóa kết nối ${cid}?`)) return;
+  try { await api('/api/connections?id=' + encodeURIComponent(cid), 'DELETE'); toast('Đã xóa kết nối', 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi xóa kết nối: ' + e.message, 'err'); }
+}
+
+function previewConnSql(dbType, dom) {
+  document.getElementById('dryDbType').value = dbType;
+  const domTbl = (S.tables || []).find(t => (t.domain || 'an_sinh') === dom);
+  if (domTbl) document.getElementById('dryTable').value = domTbl.table_name;
+  runDrySql();
+}
+
+async function runDrySql() {
+  try {
+    const db_type = document.getElementById('dryDbType').value;
+    const table_name = document.getElementById('dryTable').value.trim() || 'src_hoso_trogiup';
+    const res = await api('/api/connections/dry-run', 'POST', { db_type, table_name });
+    const txt = Object.entries(res.queries || {}).map(([k, q]) => `-- [${k}] (${res.db_type})\n${q}`).join('\n\n');
+    document.getElementById('drySqlBox').textContent = txt || '(không có câu lệnh)';
+  } catch (e) { document.getElementById('drySqlBox').textContent = 'Lỗi sinh SQL: ' + e.message; }
+}
 
 function renderSources() {
   const srcs = S.sources || {};

@@ -441,6 +441,145 @@ def _get_series(monitor_id, segment_key="", limit=95):
     return [dict(r) for r in reversed(rows)]
 
 
+def _get_grid(window_days=21, domain=None):
+    """Dữ liệu Airflow Grid View (Bảng × Ngày) kèm biểu đồ cột cảnh báo theo ngày và nhóm Domain."""
+    dom_db = _domain_db_map()
+    tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine" and (not domain or (t.get("domain") or "an_sinh") == domain)]
+    days_list = []
+    agg = {}
+    open_inc_map = defaultdict(int)
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        c.row_factory = sqlite3.Row
+        days_list = [r[0] for r in c.execute(
+            "SELECT DISTINCT substr(observed_for,1,10) AS d FROM result WHERE observed_for IS NOT NULL AND observed_for != '' ORDER BY d DESC LIMIT ?",
+            (int(window_days),),
+        ).fetchall()]
+        days_list.reverse()
+        if days_list:
+            d0 = days_list[0]
+            for r in c.execute(
+                "SELECT table_name, substr(observed_for,1,10) AS d, status FROM result WHERE substr(observed_for,1,10) >= ?",
+                (d0,),
+            ):
+                key = (r["table_name"], r["d"])
+                bucket = agg.setdefault(key, {"fail": 0, "warn": 0, "pass": 0, "skip": 0, "total": 0})
+                st = (r["status"] or "PASS").upper()
+                if st == "FAIL":
+                    bucket["fail"] += 1
+                elif st == "WARN":
+                    bucket["warn"] += 1
+                elif st == "SKIP":
+                    bucket["skip"] += 1
+                else:
+                    bucket["pass"] += 1
+                bucket["total"] += 1
+        for r in c.execute("SELECT table_name, COUNT(*) AS cnt FROM incident WHERE status != ? GROUP BY table_name", (engine.CLOSED,)):
+            open_inc_map[r["table_name"]] = int(r["cnt"] or 0)
+        c.close()
+
+    tbl_names_set = {t["table_name"] for t in tables}
+    day_bars = []
+    for d in days_list:
+        bf, bw, bp = 0, 0, 0
+        for tname in tbl_names_set:
+            b = agg.get((tname, d))
+            if b:
+                bf += b["fail"]
+                bw += b["warn"]
+                bp += b["pass"]
+        day_bars.append({"day": d, "fail": bf, "warn": bw, "pass": bp, "total": bf + bw + bp})
+
+    dom_order = {"an_sinh": 0, "y_te": 1, "dan_cu": 2, "thue": 3, "ngan_hang": 4, "giao_duc": 5}
+    rows = []
+    for t in tables:
+        name = t["table_name"]
+        dom = t.get("domain") or "an_sinh"
+        cells = {}
+        tot_fail, tot_warn = 0, 0
+        for d in days_list:
+            b = agg.get((name, d))
+            if not b:
+                cells[d] = {"status": "NONE", "fail": 0, "warn": 0, "pass": 0, "skip": 0, "total": 0}
+            else:
+                st = "FAIL" if b["fail"] else "WARN" if b["warn"] else "PASS" if b["pass"] else "SKIP"
+                cells[d] = {"status": st, **b}
+                tot_fail += b["fail"]
+                tot_warn += b["warn"]
+        rows.append({
+            "table_name": name,
+            "domain": dom,
+            "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
+            "db_type": dom_db.get(dom, "sqlite"),
+            "tier": int(t.get("computed_tier") or t.get("tier") or 3),
+            "open_incidents": open_inc_map.get(name, 0),
+            "fail_sum": tot_fail,
+            "warn_sum": tot_warn,
+            "cells": cells,
+        })
+    rows.sort(key=lambda r: (dom_order.get(r["domain"], 99), -r["fail_sum"], -r["warn_sum"], r["tier"], r["table_name"]))
+    return {"days": days_list, "day_bars": day_bars, "rows": rows}
+
+
+def _get_grid_cell(table_name, day=""):
+    """Chi tiết 1 ô (Bảng × Ngày) cho Split Inspector bên phải Airflow Grid."""
+    tbl_row = next((t for t in STORE.list_tables() if t["table_name"] == table_name), None)
+    dom = (tbl_row or {}).get("domain") or "an_sinh"
+    dom_db = _domain_db_map()
+    db_type = dom_db.get(dom, "sqlite")
+    tier = int((tbl_row or {}).get("computed_tier") or (tbl_row or {}).get("tier") or 3)
+    conns = [c for c in STORE.list_connections() if c.get("domain") == dom]
+    conn_id = conns[0]["conn_id"] if conns else "conn_an_sinh_sqlite"
+
+    monitors, incidents = [], []
+    eff_day = day
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        c.row_factory = sqlite3.Row
+        if not eff_day:
+            r_max = c.execute(
+                "SELECT MAX(substr(observed_for,1,10)) AS d FROM result WHERE table_name=?",
+                (table_name,),
+            ).fetchone()
+            eff_day = (r_max["d"] if r_max and r_max["d"] else "")
+        if eff_day:
+            res_rows = c.execute(
+                "SELECT monitor_id, segment_key, metric, status, mode, value, lo, hi, score, detail, observed_for, collected_at "
+                "FROM result WHERE table_name=? AND substr(observed_for,1,10)=? "
+                "ORDER BY CASE status WHEN 'FAIL' THEN 0 WHEN 'WARN' THEN 1 WHEN 'PASS' THEN 2 ELSE 3 END, ABS(COALESCE(score,0)) DESC",
+                (table_name, eff_day),
+            ).fetchall()
+            monitors = [dict(r) for r in res_rows]
+        inc_rows = c.execute(
+            "SELECT id, table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for, close_reason, root_cause, suggest_close, overdue "
+            "FROM incident WHERE table_name=? ORDER BY CASE WHEN status!=? THEN 0 ELSE 1 END, id DESC LIMIT 10",
+            (table_name, engine.CLOSED),
+        ).fetchall()
+        incidents = [dict(r) for r in inc_rows]
+        c.close()
+
+    spec = dict(domains.DOMAINS.get(dom, {}).get("specs", {}).get(table_name) or {})
+    if not spec:
+        srcs = STORE.get_sources(SOURCES_FILE)
+        spec = dict(srcs.get(table_name) or {"schema": "dwh", "partition_column": "ngay_du_lieu", "key_column": "id_banghi"})
+    if conns and conns[0].get("schema_name"):
+        spec.setdefault("schema", conns[0]["schema_name"])
+    sql_preview = db_adapters.build_queries(db_type, table_name, spec)
+
+    return {
+        "table_name": table_name,
+        "day": eff_day,
+        "domain": dom,
+        "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
+        "db_type": db_type,
+        "conn_id": conn_id,
+        "tier": tier,
+        "monitors": monitors,
+        "incidents": incidents,
+        "sql_preview": sql_preview,
+    }
+
+
 def _list_monitor_states():
     """FIX-05: Đọc trạng thái SHADOW/ACTIVE, số điểm đã học, lần đánh giá cuối và báo động giả DEC-15."""
     mons = {m["monitor_id"]: m for m in STORE.list_monitors()}
@@ -679,6 +818,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, _get_summary(int(qs.get("days", ["7"])[0])))
         if u.path == "/api/health-matrix":
             return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0]), domain=qs.get("domain", [None])[0] or None))
+        if u.path == "/api/grid":
+            return self._send(200, _get_grid(int(qs.get("days", ["21"])[0]), domain=qs.get("domain", [None])[0] or None))
+        if u.path == "/api/grid/cell":
+            return self._send(200, _get_grid_cell(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [""])[0]))
         if u.path == "/api/lineage-health":
             return self._send(200, _get_lineage_health(domain=qs.get("domain", [None])[0] or None))
         if u.path == "/api/unit-heatmap":
