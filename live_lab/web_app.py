@@ -501,6 +501,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/monitor-state": _list_monitor_states,
             "/api/defaults": STORE.get_defaults,
             "/api/dec-meta": STORE.get_dec_meta,
+            "/api/defaults-diff": STORE.get_defaults_diff,
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,

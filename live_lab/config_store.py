@@ -396,6 +396,29 @@ class ConfigStore:
     def get_dec_meta(self):
         return _load_dec_meta(self.cfg_dir)
 
+    def get_defaults_diff(self, ref_path=None):
+        """CFG-04: So sánh giá trị DEC của live_lab với dq_ew/defaults.json (không tự ý đổi giá trị, chờ QF-05)."""
+        rp = Path(ref_path) if ref_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "defaults.json")
+        if not rp.exists():
+            return []
+        ref = json.loads(rp.read_text("utf-8"))
+        cur = self.get_defaults()
+        meta = self.get_dec_meta()
+        diffs = []
+        for k, ref_v in ref.items():
+            if k.startswith("_"):
+                continue
+            if k in cur and cur[k] != ref_v:
+                m = meta.get(k, {})
+                diffs.append({
+                    "key": k,
+                    "dec_id": m.get("dec_id", "—"),
+                    "live_lab_value": cur[k],
+                    "dq_ew_value": ref_v,
+                    "note": "Khác với dq_ew/defaults.json — giữ nguyên theo QF-05 chờ xác nhận." if k == "min_denominator" else "Khác với dq_ew/defaults.json.",
+                })
+        return diffs
+
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 

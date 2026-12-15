@@ -673,14 +673,14 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
-    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'),
+    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
   renderRunSelectors();
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
@@ -1071,6 +1071,14 @@ async function toggleMon(mid, en) { const m = S.monitors.find(x=>x.monitor_id===
 async function delMon(mid) { if(confirm('Xóa '+mid+'?')){ await api('/api/monitors?id='+encodeURIComponent(mid),'DELETE'); refreshAll(); } }
 
 function renderDefaults() {
+  const diffs = S.defDiff || [];
+  const banner = document.getElementById('decDiffBanner');
+  if (banner) {
+    banner.innerHTML = diffs.length ? `<div style="margin-bottom:12px;padding:10px 12px;border-left:3px solid var(--warn);background:var(--bg2);font-size:13px;">
+      <b>Cảnh báo lệch cấu hình giữa live_lab và dq_ew/defaults.json:</b>
+      ${diffs.map(d => `<div class="mono" style="margin-top:4px;">• <b>${d.dec_id} (${d.key})</b>: live_lab = <b>${JSON.stringify(d.live_lab_value)}</b> · dq_ew = <b>${JSON.stringify(d.dq_ew_value)}</b> — ${d.note}</div>`).join('')}
+    </div>` : '';
+  }
   const keys = Object.keys(S.defaults).filter(k => !k.startsWith('_') && k !== 'priority' && k !== 'segment_sets');
   const meta = S.decMeta || {};
   document.getElementById('defBody').innerHTML = keys.map(k => {

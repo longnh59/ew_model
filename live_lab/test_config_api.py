@@ -144,6 +144,21 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG04_defaults_diff_detects_min_denominator(self):
+        """CFG-04: Giữ nguyên giá trị min_denominator (100 vs 1000) và báo lệch qua get_defaults_diff."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                self.assertEqual(store.get_defaults()["min_denominator"], 100)
+                diffs = store.get_defaults_diff()
+                md = next((d for d in diffs if d["key"] == "min_denominator"), None)
+                self.assertIsNotNone(md)
+                self.assertEqual(md["live_lab_value"], 100)
+                self.assertEqual(md["dq_ew_value"], 1000)
+                self.assertEqual(md["dec_id"], "DEC-06")
+            finally:
+                store.con.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
