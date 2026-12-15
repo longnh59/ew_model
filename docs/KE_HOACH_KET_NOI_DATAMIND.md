@@ -178,7 +178,7 @@ Mọi nguồn ghi vào cùng hợp đồng điểm đo của `push` (`table_name
 | DM-3 | Đồng bộ catalog: event subscription và đối soát hằng ngày; phân trang; lineage nhiều cấp; đọc Tier từ tag và 5 tiêu chí từ custom property; bỏ suy diễn `regulator` từ Tier | CON-04, CON-05, CON-08 | Danh mục `cfg_tables` khớp OpenMetadata 100% sau đối soát | Q-17 |
 | DM-4 | Thu metric không quét dữ liệu: adapter Iceberg REST Catalog (snapshot), OpenMetadata profile, Airflow API, Airbyte API, Kafka Connect REST | CON-03 (phần 1) | Thu được MET-01, 02, 05, 06, 19, 20 cho 1 bảng Tier 1 thí điểm | Q-15, Q-18, trạng thái cài Iceberg REST Catalog |
 | DM-5 | Thu metric bằng Spark: dialect `spark_iceberg` trong `db_adapters.py`; SparkApplication chạy SQL push-down, chỉ trả kết quả tổng hợp; giới hạn tài nguyên trên Executor Pool | CON-03 (phần 2) | Thu được MET-04, 10–18 cho bảng thí điểm; kết quả khớp truy vấn kiểm chứng thủ công | DM-4 |
-| DM-6 | Đẩy kết quả sang OpenMetadata: test definition của dq_ew, test case theo FQN, ghi kết quả, đồng bộ trạng thái sự cố hai chiều và lý do đóng | CON-06 | Kết quả và sự cố của bảng thí điểm hiện trên trang bảng của OpenMetadata; đóng sự cố trên OpenMetadata cập nhật nhãn trong dq_ew | Q-16 |
+| DM-6 | Đẩy kết quả sang OpenMetadata: test definition của dq_ew, test case theo FQN, ghi kết quả, đồng bộ trạng thái sự cố hai chiều và lý do đóng | CON-06 | Kết quả và sự cố của bảng thí điểm hiện trên trang bảng của OpenMetadata; đóng sự cố trên OpenMetadata cập nhật nhãn trong dq_ew | Q-16 (khả năng API đã xác nhận) |
 | DM-7 | Kích hoạt theo sự kiện và cổng chặn: DAG lắng nghe dataset; API cổng theo bảng; mẫu task cổng cho DAG nghiệp vụ | CON-09, CON-10 | DAG thí điểm bị chặn khi bảng upstream có P1, không bị chặn bởi P1 của bảng khác | Q-13 |
 | DM-8 | Governance và vận hành: MET-27 dùng tag OpenMetadata và engine PII; MET-22, MET-25 từ Prometheus; MET-28, MET-29 sau khi chốt nguồn | CON-07, CON-15 | Mỗi metric có nguồn thật hoặc được đánh dấu "chưa có nguồn" trong cấu hình | Q-19 |
 | DM-9 | Kênh cảnh báo và báo cáo: Alertmanager (nếu đã cài) hoặc webhook; topic `dq.alerts.out`; dashboard Superset trên schema `metrics` | — | P1 thí điểm đến đúng owner; dashboard đọc trực tiếp PostgreSQL | Q-20 |
@@ -193,7 +193,7 @@ Tiếp nối Q-01 đến Q-14 tại `docs/KE_HOACH_TEST_UI.md`.
 | ID | Nội dung | Chủ thể xác nhận |
 |---|---|---|
 | Q-15 | Dữ liệu nghiệp vụ cần giám sát trên môi trường DEV nằm ở đâu: Iceberg trên Ceph, PostgreSQL, hay SingleStore (không có trong danh sách hạ tầng). Có công cụ truy vấn SQL tương tác (Trino, StarRocks...) ngoài Spark không | Chưa xác định |
-| Q-16 | Phiên bản OpenMetadata, Airflow, Airbyte, Spark, Iceberg REST Catalog (cột Version đang trống); phiên bản OpenMetadata có hỗ trợ test definition tùy biến, ghi kết quả test case và Incident Manager qua API không | Chưa xác định |
+| Q-16 | Đã trả lời một phần (15/12/2026): phiên bản OpenMetadata đang dùng hỗ trợ test definition tùy biến, ghi kết quả test case và Incident Manager qua API. Còn mở: số hiệu phiên bản của OpenMetadata, Airflow, Airbyte, Spark, Iceberg REST Catalog | Chưa xác định |
 | Q-17 | 5 tiêu chí Tier được lưu trên OpenMetadata dưới dạng nào (custom property, tag, glossary); ai gắn tag Tier | Chưa xác định |
 | Q-18 | OpenMetadata profiler đang chạy với tần suất, phạm vi schema và tỷ lệ lấy mẫu nào | Chưa xác định |
 | Q-19 | Nguồn log truy cập dữ liệu (MET-28) và nguồn snapshot quyền (MET-29) trên Datamind | Chưa xác định |

@@ -183,11 +183,13 @@ Luồng đồng bộ:
 - Engine nhận sự kiện thay đổi entity Table, tag, test case qua event subscription của OpenMetadata; cập nhật `cfg_assets`, kiểm tra lại đặc tả (IN-05), sinh lại kế hoạch thu (IN-07).
 - Engine đối soát toàn bộ hằng ngày để bù sự kiện bị mất.
 - Mỗi trường trong `cfg_assets` lưu nguồn (thuộc tính gốc / tag / custom property / test case), phiên bản entity và thời điểm đồng bộ.
-- Đề xuất từ profiling (IN-03) và từ orchestrator (IN-02) chỉ hiển thị trên UI của engine kèm hướng dẫn gắn trên OpenMetadata; engine không tự ghi đặc tả lên OpenMetadata (Q-33).
+- Đề xuất từ profiling (IN-03) và từ orchestrator (IN-02) hiển thị trên UI của engine. Người có vai trò `steward` trên bảng bấm áp dụng thì engine ghi đề xuất (tag cột, custom property, test case) lên OpenMetadata bằng tài khoản dịch vụ của engine, ghi nhật ký người áp dụng, rồi đồng bộ lại `cfg_assets` từ OpenMetadata (DEC-SPEC-02). Engine không ghi đề xuất khi chưa có thao tác áp dụng.
 
 Khi chạy độc lập không có OpenMetadata, `CatalogAdapter` dùng nguồn file JSON theo cùng lược đồ; UI và kế hoạch thu không đổi.
 
-Khả năng của phiên bản OpenMetadata đang dùng (kiểu custom property, tag cột, event subscription, test definition tùy biến) phụ thuộc Q-16.
+Phiên bản OpenMetadata đang dùng hỗ trợ test definition tùy biến, ghi kết quả test case và Incident Manager qua API (trả lời Q-16, 15/12/2026). Số hiệu phiên bản: chưa xác định.
+
+Classification `DQ` và danh sách custom property của engine trên OpenMetadata do Data Steward phê duyệt và quản lý (trả lời Q-34, 15/12/2026).
 
 ## 4. Thực thi theo đặc tả
 
@@ -229,7 +231,7 @@ Phần đã đúng hướng: `build_agg_sql` đã gộp nhiều metric của m�
 | SP-6 | Profiling đề xuất (IN-03) và đề xuất từ orchestrator (IN-02) | — | Đề xuất đúng cột kỳ, cột khóa trên dữ liệu lab của 6 domain |
 | SP-7 | Danh mục phân đoạn kỳ vọng theo đặc tả (tĩnh / bảng tham chiếu / lịch sử) | SPEC-G6 | LW-02 ghi 0 cho phân đoạn có trong danh mục nhưng không có dòng |
 | SP-8 | Kích hoạt K-01 theo `trigger`, K-03 theo `expected_cadence`, LW-04 theo `progress_source`; `settle_window` theo bảng | SPEC-G4 | Kịch bản Tình huống 1 và 2 của tài liệu gốc chạy trên lab qua đặc tả, kết quả như mục 8 tài liệu gốc |
-| SP-9 | UI xem đặc tả (chỉ đọc): từng trường kèm nguồn trên OpenMetadata và liên kết tới vị trí sửa; kết quả kiểm tra đặc tả; thay đổi giữa các phiên bản; dry-run kế hoạch thu; danh sách đề xuất chưa áp dụng | DEC-SPEC-01 | Chủ sở hữu xem được đầy đủ đặc tả và lỗi trên UI của engine; mọi chỉnh sửa dẫn về OpenMetadata |
+| SP-9 | UI xem đặc tả: từng trường kèm nguồn trên OpenMetadata và liên kết tới vị trí sửa; kết quả kiểm tra đặc tả; thay đổi giữa các phiên bản; dry-run kế hoạch thu; danh sách đề xuất, nút áp dụng lên OpenMetadata cho vai trò `steward` | DEC-SPEC-01, DEC-SPEC-02 | Chủ sở hữu xem được đầy đủ đặc tả và lỗi; `steward` áp dụng đề xuất thì thay đổi xuất hiện trên OpenMetadata và quay về `cfg_assets` qua đồng bộ; người không có vai trò `steward` không thấy nút áp dụng; mỗi lần áp dụng có nhật ký |
 
 SP-1 đến SP-4 làm trước, vì các bước còn lại dựa trên đặc tả. SP-1 đến SP-7 chạy được trên lab, không phụ thuộc hạ tầng Datamind. Thời lượng từng bước: Chưa xác định.
 
@@ -238,8 +240,8 @@ SP-1 đến SP-4 làm trước, vì các bước còn lại dựa trên đặc t
 | ID | Nội dung |
 |---|---|
 | Q-28 | Đã chốt (DEC-SPEC-01, 15/12/2026): bản gốc trên OpenMetadata; UI của engine dùng để xem |
-| Q-33 | Engine có được ghi đề xuất (tag cột, custom property) lên OpenMetadata sau khi người có vai trò `steward` bấm áp dụng trên UI không, hay chỉ hiển thị để gắn tay trên OpenMetadata |
-| Q-34 | Tên classification và danh sách custom property của engine trên OpenMetadata (mục 3.1) do ai phê duyệt và quản lý |
+| Q-33 | Đã chốt (DEC-SPEC-02, 15/12/2026): engine được ghi đề xuất lên OpenMetadata sau khi người có vai trò `steward` bấm áp dụng trên UI |
+| Q-34 | Đã chốt (15/12/2026): Data Steward phê duyệt và quản lý classification `DQ` và danh sách custom property của engine trên OpenMetadata |
 | Q-29 | Ai duyệt đặc tả: chủ sở hữu bảng, đội quản trị dữ liệu, hay cả hai |
 | Q-30 | Ngưỡng chi phí cho truy vấn đo theo Tier (thời gian chạy, bộ nhớ, số truy vấn đồng thời) |
 | Q-31 | Job nạp trên Datamind có ghi bộ đếm tiến độ (số hàng đã nạp) vào log hoặc metric không; nếu không thì LW-04 dùng truy vấn đếm partition đang nạp |
