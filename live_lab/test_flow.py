@@ -308,6 +308,87 @@ class FlowFixTests(unittest.TestCase):
                 scheduler.main(["--mode", "gate", "--table", "rpt_tonghop_tinh_ngay", "--met-db", str(met_db)])
             self.assertEqual(cm_ok.exception.code, 0)
 
+    def test_FIX08_close_incident_api_and_runs_report(self):
+        """FIX-08: Đóng sự cố qua API ghi đúng close_reason & incident_event; GET /api/runs và /api/runs/<id>/report hoạt động."""
+        with tempfile.TemporaryDirectory() as tmp:
+            met_db, wh_db, cfg_db, cfg_dir, inc_id = _make_sample_lab(tmp)
+            runs_dir = Path(tmp) / "runs"
+
+            # Tạo 2 lần chạy với diff cấu hình giữa 2 lần
+            e1 = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            r1 = e1.write_run(runs_dir, "run1")
+            e1.con.close()
+            # Tạo lần chạy 2 có khác biệt config
+            cfg2 = Path(tmp) / "cfg2"
+            cfg2.mkdir()
+            for fn in engine.CONFIG_FILES:
+                (cfg2 / fn).write_text((cfg_dir / fn).read_text("utf-8"), "utf-8")
+            d2 = json.loads((cfg2 / "defaults.json").read_text("utf-8"))
+            d2["fp_tolerance"] = 0.02
+            (cfg2 / "defaults.json").write_text(json.dumps(d2, ensure_ascii=False, indent=2), "utf-8")
+            e2 = engine.Engine(str(met_db), cfg_dir=cfg2)
+            r2 = e2.write_run(runs_dir, "run2")
+            e2.con.close()
+
+            orig = (web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.RUNS_DIR, web_app.STORE)
+            web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.RUNS_DIR = met_db, wh_db, cfg_dir, runs_dir
+            web_app.STORE = config_store.ConfigStore(cfg_db, cfg_dir)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                # 1. Đóng sự cố qua API với lý do hợp lệ
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/incidents/action",
+                    data=json.dumps({"id": inc_id, "action": "close", "reason": "báo động giả", "note": "kiểm thử FIX-08"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["incident"]["close_reason"], "báo động giả")
+
+                con = sqlite3.connect(str(met_db))
+                con.row_factory = sqlite3.Row
+                try:
+                    inc_row = con.execute("SELECT status, close_reason FROM incident WHERE id=?", (inc_id,)).fetchone()
+                    evt_row = con.execute("SELECT action, note FROM incident_event WHERE incident_id=? ORDER BY rowid DESC LIMIT 1", (inc_id,)).fetchone()
+                finally:
+                    con.close()
+                self.assertEqual(inc_row["status"], engine.CLOSED)
+                self.assertEqual(inc_row["close_reason"], "báo động giả")
+                self.assertEqual(evt_row["action"], "close:báo động giả")
+                self.assertEqual(evt_row["note"], "kiểm thử FIX-08")
+
+                # 2. Lý do đóng sai bị từ chối 400
+                bad_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/incidents/action",
+                    data=json.dumps({"id": inc_id, "action": "close", "reason": "ly_do_sai"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_bad:
+                    urllib.request.urlopen(bad_req, timeout=10)
+                self.assertEqual(cm_bad.exception.code, 400)
+
+                # 3. GET /api/runs và GET /api/runs/<id>/report?compare=<prev>
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/runs", timeout=10) as resp:
+                    runs = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(runs), 2)
+                url_rep = f"http://127.0.0.1:{port}/api/runs/{r2.name}/report?compare={r1.name}"
+                with urllib.request.urlopen(url_rep, timeout=10) as resp:
+                    rep = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("Báo cáo lần chạy", rep["report_md"])
+                self.assertIn("fp_tolerance", rep["config_diff"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                if hasattr(web_app.STORE, "con") and web_app.STORE.con:
+                    web_app.STORE.con.close()
+                web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.RUNS_DIR, web_app.STORE = orig
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

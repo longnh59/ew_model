@@ -4,6 +4,7 @@ Chạy: python web_app.py --port 8765
 Mở trình duyệt: http://127.0.0.1:8765
 """
 import argparse
+import difflib
 import json
 import sqlite3
 import sys
@@ -345,6 +346,73 @@ def _list_monitor_states():
     return out
 
 
+def _list_runs():
+    """FIX-08: Liệt kê các lần chạy đã lưu trong live_lab/runs/ (mới nhất lên đầu)."""
+    if not RUNS_DIR.exists():
+        return []
+    out = []
+    for p in sorted((d for d in RUNS_DIR.iterdir() if d.is_dir()), reverse=True):
+        rep = p / "report.md"
+        sum_f = p / "summary.json"
+        if not rep.exists() and not sum_f.exists():
+            continue
+        summary = {}
+        if sum_f.exists():
+            try:
+                raw_s = json.loads(sum_f.read_text("utf-8"))
+                summary = {k: v for k, v in raw_s.items() if k not in ("per_monitor", "per_episode")}
+            except Exception:
+                pass
+        out.append({
+            "id": p.name,
+            "has_report": rep.exists(),
+            "has_dashboard": (p / "dashboard.html").exists(),
+            "summary": summary,
+        })
+    return out
+
+
+def _get_run_report(run_id, compare_id=None):
+    """FIX-08: Trả report.md và diff cấu hình giữa hai lần chạy."""
+    if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
+        raise ValueError("Mã lần chạy không hợp lệ")
+    run_dir = RUNS_DIR / run_id
+    if not run_dir.exists() or not run_dir.is_dir():
+        raise FileNotFoundError(f"Không tìm thấy lần chạy '{run_id}'")
+    rep_path = run_dir / "report.md"
+    sum_path = run_dir / "summary.json"
+    report_md = rep_path.read_text("utf-8") if rep_path.exists() else ""
+    summary = json.loads(sum_path.read_text("utf-8")) if sum_path.exists() else {}
+
+    # Tìm lần chạy so sánh (compare_id chỉ định hoặc lần chạy liền trước)
+    all_runs = sorted(d.name for d in RUNS_DIR.iterdir() if d.is_dir() and (d / "config").exists())
+    if not compare_id and run_id in all_runs:
+        idx = all_runs.index(run_id)
+        compare_id = all_runs[idx - 1] if idx > 0 else None
+    diff_lines = []
+    if compare_id and "/" not in compare_id and "\\" not in compare_id and ".." not in compare_id:
+        prev_dir = RUNS_DIR / compare_id
+        if prev_dir.exists():
+            for fname in engine.CONFIG_FILES:
+                a = prev_dir / "config" / fname
+                b = run_dir / "config" / fname
+                if a.exists() and b.exists():
+                    diff_lines.extend(difflib.unified_diff(
+                        a.read_text("utf-8").splitlines(),
+                        b.read_text("utf-8").splitlines(),
+                        fromfile=f"{compare_id}/{fname}",
+                        tofile=f"{run_id}/{fname}",
+                        lineterm="",
+                    ))
+    return {
+        "id": run_id,
+        "compare_id": compare_id,
+        "report_md": report_md,
+        "summary": {k: v for k, v in summary.items() if k not in ("per_monitor", "per_episode")},
+        "config_diff": "\n".join(diff_lines),
+    }
+
+
 def _list_incidents(flag_filter=None):
     if not MET_DB.exists():
         return []
@@ -412,6 +480,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, safe)
         if u.path == "/api/incidents":
             return self._send(200, _list_incidents(qs.get("filter", [None])[0]))
+        if u.path == "/api/runs":
+            return self._send(200, _list_runs())
+        if u.path.startswith("/api/runs/") and u.path.endswith("/report"):
+            run_id = urllib.parse.unquote(u.path[len("/api/runs/"):-len("/report")])
+            cmp_id = qs.get("compare", [None])[0]
+            try:
+                return self._send(200, _get_run_report(run_id, compare_id=cmp_id))
+            except FileNotFoundError as exc:
+                return self._send(404, {"error": str(exc)})
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
         routes = {
             "/api/overview": _get_overview,
             "/api/lineage-health": _get_lineage_health,
@@ -498,16 +577,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if u.path == "/api/incidents/action":
                 eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-                iid = int(data["id"])
-                act = data["action"]
-                if act == "ack":
-                    eng.ack(iid, actor="web_ui", note=data.get("note", ""))
-                elif act == "assign":
-                    eng.assign(iid, data.get("assignee", "de_long"), actor="web_ui", note=data.get("note", ""))
-                elif act == "close":
-                    eng.close(iid, data.get("reason", "đã sửa"), root_cause=data.get("note", ""), actor="web_ui")
-                eng.con.commit()
-                return self._send(200, {"ok": True})
+                try:
+                    iid = int(data["id"])
+                    act = data["action"]
+                    if act == "ack":
+                        eng.ack(iid, actor="web_ui", note=data.get("note", ""))
+                    elif act == "assign":
+                        eng.assign(iid, data.get("assignee", "de_long"), actor="web_ui", note=data.get("note", ""))
+                    elif act == "close":
+                        reason = data.get("reason", "đã sửa")
+                        if reason not in engine.CLOSE_REASONS:
+                            return self._send(400, {"error": f"Lý do đóng phải thuộc {engine.CLOSE_REASONS}"})
+                        eng.close(iid, reason, root_cause=data.get("note", ""), actor="web_ui")
+                    else:
+                        return self._send(400, {"error": f"Hành động không hợp lệ: {act}"})
+                    eng.con.commit()
+                    row = eng.con.execute("SELECT * FROM incident WHERE id=?", (iid,)).fetchone()
+                finally:
+                    eng.con.close()
+                return self._send(200, {"ok": True, "incident": dict(row) if row else None})
             if u.path == "/api/run":
                 t0 = time.perf_counter()
                 mode = data.get("mode")

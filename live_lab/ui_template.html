@@ -496,6 +496,26 @@
         </div>
       </div>
       <div class="card">
+        <div class="card-hd">
+          <h3>Báo cáo hiệu chỉnh lần chạy (report.md &amp; diff cấu hình)</h3>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="runSelect" onchange="loadRunReport()"></select>
+            <select id="runCompareSelect" onchange="loadRunReport()"><option value="">So sánh lần trước</option></select>
+            <button class="btn btn-sec btn-sm" onclick="loadRunReport()">Tải báo cáo</button>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Nội dung report.md</div>
+            <pre id="runReportBox" class="mono" style="max-height:320px;overflow:auto;padding:10px;border:1px solid var(--bd);border-radius:6px;white-space:pre-wrap;">Chưa có lần chạy nào.</pre>
+          </div>
+          <div>
+            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Diff cấu hình giữa hai lần chạy</div>
+            <pre id="runDiffBox" class="mono" style="max-height:320px;overflow:auto;padding:10px;border:1px solid var(--bd);border-radius:6px;white-space:pre-wrap;">(không có thay đổi)</pre>
+          </div>
+        </div>
+      </div>
+      <div class="card">
         <div class="card-hd"><h3>Lịch sử thay đổi cấu hình (cfg_audit_log)</h3></div>
         <div class="tbl-wrap">
           <table><thead><tr><th>Thời điểm</th><th>Đối tượng</th><th>ID</th><th>Hành động</th><th>Giá trị mới</th></tr></thead><tbody id="auditBody"></tbody></table>
@@ -625,14 +645,15 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mstates, defs, hols, mw, schs, incs, aud, aih, llmc] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mstates, defs, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-state'), api('/api/defaults'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
-    api('/api/ai/history'), api('/api/ai/llm-config')
+    api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monStates:monStateMap, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monStates:monStateMap, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  renderRunSelectors();
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
   document.getElementById('np_mon').textContent = mons.length;
@@ -997,6 +1018,29 @@ async function saveHoliday() {
 async function delHol(d) { await api('/api/holidays?date='+encodeURIComponent(d),'DELETE'); refreshAll(); }
 async function saveSch(s) { s.run_time = document.getElementById('sch_'+s.job_name).value; await api('/api/schedules','POST',s); toast('Đã lưu lịch'); refreshAll(); }
 
+function renderRunSelectors() {
+  const rs = document.getElementById('runSelect'), cs = document.getElementById('runCompareSelect');
+  if (!rs || !cs) return;
+  const prevR = rs.value, prevC = cs.value;
+  rs.innerHTML = (S.runs || []).map(r => `<option value="${r.id}">${r.id}</option>`).join('') || '<option value="">(chưa có)</option>';
+  cs.innerHTML = '<option value="">So sánh lần trước</option>' + (S.runs || []).map(r => `<option value="${r.id}">${r.id}</option>`).join('');
+  if (prevR && (S.runs || []).some(r => r.id === prevR)) rs.value = prevR;
+  if (prevC && (S.runs || []).some(r => r.id === prevC)) cs.value = prevC;
+  if (rs.value) loadRunReport();
+}
+async function loadRunReport() {
+  const rid = document.getElementById('runSelect')?.value;
+  const cid = document.getElementById('runCompareSelect')?.value || '';
+  if (!rid) return;
+  try {
+    const q = cid ? `?compare=${encodeURIComponent(cid)}` : '';
+    const d = await api(`/api/runs/${encodeURIComponent(rid)}/report${q}`);
+    document.getElementById('runReportBox').textContent = d.report_md || '(trống)';
+    document.getElementById('runDiffBox').textContent = d.config_diff || '(không đổi so với ' + (d.compare_id || 'lần trước') + ')';
+  } catch (e) {
+    document.getElementById('runReportBox').textContent = 'Lỗi tải báo cáo: ' + e.message;
+  }
+}
 function renderIncidents() {
   const sf = document.getElementById('incStatusFilter').value, pf = document.getElementById('incPriFilter').value;
   const rows = S.incidents.filter(i => {
