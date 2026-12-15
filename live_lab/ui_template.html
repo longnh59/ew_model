@@ -463,8 +463,23 @@
 
       <div class="card">
         <div class="card-hd"><h3>Tham số chung DEC-xx (cfg_defaults)</h3></div>
+        <div id="decDiffBanner"></div>
         <div class="tbl-wrap">
-          <table><thead><tr><th style="width:220px;">Khóa</th><th>Giá trị JSON</th><th style="width:80px;">Lưu</th></tr></thead><tbody id="defBody"></tbody></table>
+          <table>
+            <thead><tr><th>ID DEC</th><th>Khóa</th><th>Mô tả</th><th>Nguồn</th><th>Khoảng hợp lệ</th><th>Giá trị</th><th style="width:80px;">Lưu</th></tr></thead>
+            <tbody id="defBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="row2">
+        <div class="card">
+          <div class="card-hd"><h3>Ma trận ưu tiên (Severity × Tier 1..4)</h3><button class="btn btn-sm" onclick="savePriorityMatrix()">Lưu ma trận</button></div>
+          <div id="priorityEditor"></div>
+        </div>
+        <div class="card">
+          <div class="card-hd"><h3>Tập phân đoạn (segment_sets)</h3><button class="btn btn-sm" onclick="saveSegmentSets()">Lưu phân đoạn</button></div>
+          <div id="segmentEditor"></div>
         </div>
       </div>
     </section>
@@ -658,14 +673,14 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
-    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'),
+    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
   renderRunSelectors();
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
@@ -1056,14 +1071,55 @@ async function toggleMon(mid, en) { const m = S.monitors.find(x=>x.monitor_id===
 async function delMon(mid) { if(confirm('Xóa '+mid+'?')){ await api('/api/monitors?id='+encodeURIComponent(mid),'DELETE'); refreshAll(); } }
 
 function renderDefaults() {
-  const keys = Object.keys(S.defaults).filter(k => !k.startsWith('_'));
-  document.getElementById('defBody').innerHTML = keys.map(k => `<tr>
-    <td class="mono"><b>${k}</b></td>
+  const keys = Object.keys(S.defaults).filter(k => !k.startsWith('_') && k !== 'priority' && k !== 'segment_sets');
+  const meta = S.decMeta || {};
+  document.getElementById('defBody').innerHTML = keys.map(k => {
+    const m = meta[k] || { dec_id: '—', description: '', source: 'Tự đặt', range_text: 'Chưa xác định', range_status: 'Chưa xác định' };
+    return `<tr>
+    <td class="mono"><b>${m.dec_id}</b></td>
+    <td class="mono">${k}</td>
+    <td>${m.description||'—'}</td>
+    <td><span class="badge b-mut">${m.source}</span></td>
+    <td>${m.range_text || 'Chưa xác định'}</td>
     <td><input id="def_${k}" class="mono" style="width:100%;" value='${JSON.stringify(S.defaults[k]).replace(/'/g,"&#39;")}'/></td>
     <td><button class="btn btn-sm" onclick="saveDef('${k}')">Lưu</button></td>
-  </tr>`).join('');
+  </tr>`; }).join('');
+  const pri = S.defaults.priority || {};
+  const sevs = Object.keys(pri);
+  const pOpts = ['P1','P2','P3','P4'];
+  document.getElementById('priorityEditor').innerHTML = `<table><thead><tr><th>Severity</th><th>Tier 1</th><th>Tier 2</th><th>Tier 3</th><th>Tier 4</th></tr></thead><tbody>` +
+    sevs.map(sv => `<tr><td><b>${sv}</b></td>` + [0,1,2,3].map(ti =>
+      `<td><select data-pri-sev="${sv}" data-pri-ti="${ti}">${pOpts.map(p=>`<option ${pri[sv][ti]===p?'selected':''}>${p}</option>`).join('')}</select></td>`
+    ).join('') + `</tr>`).join('') + `</tbody></table>`;
+  const segs = S.defaults.segment_sets || {};
+  document.getElementById('segmentEditor').innerHTML = `<table><thead><tr><th>Tên tập</th><th>Danh sách giá trị (mỗi dòng 1 mục)</th></tr></thead><tbody>` +
+    Object.entries(segs).map(([sn, arr]) => `<tr><td class="mono"><b>${sn}</b> (${arr.length})</td><td><textarea data-seg-name="${sn}" rows="4" style="width:100%;">${arr.join('\n')}</textarea></td></tr>`).join('') +
+    `</tbody></table>`;
 }
-async function saveDef(k) { await api('/api/defaults','POST',{key:k,value:JSON.parse(document.getElementById('def_'+k).value)}); toast('Đã lưu '+k); refreshAll(); }
+async function savePriorityMatrix() {
+  const mat = {};
+  document.querySelectorAll('#priorityEditor select[data-pri-sev]').forEach(el => {
+    const sv = el.dataset.priSev, ti = +el.dataset.priTi;
+    if (!mat[sv]) mat[sv] = ['P4','P4','P4','P4'];
+    mat[sv][ti] = el.value;
+  });
+  try { await api('/api/defaults','POST',{key:'priority',value:mat}); toast('Đã lưu ma trận ưu tiên'); refreshAll(); }
+  catch (e) { toast('Lỗi: ' + e.message); }
+}
+async function saveSegmentSets() {
+  const obj = {};
+  document.querySelectorAll('#segmentEditor textarea[data-seg-name]').forEach(el => {
+    obj[el.dataset.segName] = el.value.split('\n').map(s=>s.trim()).filter(Boolean);
+  });
+  try { await api('/api/defaults','POST',{key:'segment_sets',value:obj}); toast('Đã lưu segment_sets'); refreshAll(); }
+  catch (e) { toast('Lỗi: ' + e.message); }
+}
+async function saveDef(k) {
+  try {
+    await api('/api/defaults','POST',{key:k,value:JSON.parse(document.getElementById('def_'+k).value)});
+    toast('Đã lưu '+k); refreshAll();
+  } catch (e) { toast('Lỗi tham số ' + k + ': ' + e.message); }
+}
 function renderSched() {
   document.getElementById('mwBody').innerHTML = (S.maint||[]).map(m => `<tr>
     <td class="mono">${m.start_date}</td><td class="mono">${m.end_date}</td><td class="mono">${m.table_name}</td><td>${m.reason}</td>

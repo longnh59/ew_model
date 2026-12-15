@@ -500,6 +500,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/monitor-schema": lambda: config_store.MONITOR_PARAMS_SCHEMA,
             "/api/monitor-state": _list_monitor_states,
             "/api/defaults": STORE.get_defaults,
+            "/api/dec-meta": STORE.get_dec_meta,
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,

@@ -167,6 +167,81 @@ MONITOR_PARAMS_SCHEMA = {
 }
 
 
+def _load_dec_meta(cfg_dir):
+    p = Path(cfg_dir) / "dec_meta.json"
+    if not p.exists():
+        p = Path(__file__).resolve().parent / "config" / "dec_meta.json"
+    return json.loads(p.read_text("utf-8")) if p.exists() else {}
+
+
+def _check_num(label, v, is_int=False, vmin=None, vmax=None):
+    if isinstance(v, bool) or (is_int and not isinstance(v, int)) or (not is_int and not isinstance(v, (int, float))):
+        raise ValueError(f"{label}: phải là {'số nguyên' if is_int else 'số'}")
+    if vmin is not None and v < vmin:
+        raise ValueError(f"{label}: giá trị {v} phải >= {vmin}")
+    if vmax is not None and v > vmax:
+        raise ValueError(f"{label}: giá trị {v} phải <= {vmax}")
+
+
+def validate_default_value(key, value, meta=None):
+    """CFG-03: Kiểm tra giá trị DEC-xx theo metadata dec_meta.json; từ chối nếu ngoài khoảng hợp lệ."""
+    if not meta or key not in meta:
+        return value
+    spec = meta[key]
+    t = spec.get("type")
+    if t == "int":
+        _check_num(key, value, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "number":
+        _check_num(key, value, is_int=False, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "nullable_int":
+        if value is not None:
+            _check_num(key, value, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "nullable_dict_number":
+        if value is not None:
+            if not isinstance(value, dict):
+                raise ValueError(f"{key}: phải là null hoặc object")
+            for k, v in value.items():
+                _check_num(f"{key}.{k}", v, is_int=False, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "enum":
+        if value not in spec["choices"]:
+            raise ValueError(f"{key}: giá trị '{value}' phải thuộc {spec['choices']}")
+    elif t == "dict_number":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{key}: phải là object số không rỗng")
+        for k, v in value.items():
+            _check_num(f"{key}.{k}", v, is_int=False, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "dict_int":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{key}: phải là object số nguyên không rỗng")
+        for k, v in value.items():
+            _check_num(f"{key}.{k}", v, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "object":
+        if not isinstance(value, dict):
+            raise ValueError(f"{key}: phải là object JSON")
+        for fk, fspec in (spec.get("fields") or {}).items():
+            if fk in value:
+                _check_num(f"{key}.{fk}", value[fk], is_int=(fspec.get("type") == "int"),
+                           vmin=fspec.get("min"), vmax=fspec.get("max"))
+        if key == "psi" and "warn" in value and "fail" in value and value["fail"] < value["warn"]:
+            raise ValueError("psi.fail: phải >= psi.warn")
+        if key == "shadow_back" and "false_alarms" in value and "window" in value and value["window"] < value["false_alarms"]:
+            raise ValueError("shadow_back.window: phải >= shadow_back.false_alarms")
+    elif t == "priority_matrix":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{key}: phải là ma trận object không rỗng")
+        valid_p = {"P1", "P2", "P3", "P4"}
+        for sev, arr in value.items():
+            if not isinstance(arr, list) or len(arr) != 4 or any(x not in valid_p for x in arr):
+                raise ValueError(f"{key}.{sev}: phải là mảng 4 phần tử thuộc P1..P4")
+    elif t == "segment_sets":
+        if not isinstance(value, dict):
+            raise ValueError(f"{key}: phải là object các tập phân đoạn")
+        for sname, items in value.items():
+            if not isinstance(items, list) or any(not isinstance(x, str) or not x.strip() for x in items):
+                raise ValueError(f"{key}.{sname}: phải là danh sách chuỗi không rỗng")
+    return value
+
+
 def validate_monitor_params(method, params):
     """CFG-02: Kiểm tra tính hợp lệ của params theo schema từng method; báo lỗi rõ tên trường."""
     if method not in MONITOR_PARAMS_SCHEMA:
@@ -318,10 +393,14 @@ class ConfigStore:
                 w.writerow([r["start_date"], r["end_date"], r["table_name"], r["reason"]])
 
     # ---------- CRUD APIs ----------
+    def get_dec_meta(self):
+        return _load_dec_meta(self.cfg_dir)
+
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 
     def set_default(self, key, value, actor="web_ui"):
+        validate_default_value(key, value, self.get_dec_meta())
         old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (key,)).fetchone()
         before = json.loads(old["value_json"]) if old else None
         self.con.execute("INSERT OR REPLACE INTO cfg_defaults VALUES(?,?,?)",

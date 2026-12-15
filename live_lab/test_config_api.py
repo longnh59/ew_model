@@ -110,6 +110,40 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG03_dec_meta_and_validation(self):
+        """CFG-03: Metadata DEC-xx đầy đủ; giá trị ngoài khoảng hợp lệ bị máy chủ từ chối."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                meta = store.get_dec_meta()
+                defs = store.get_defaults()
+                for k in defs:
+                    if not k.startswith("_"):
+                        self.assertIn(k, meta, f"Thiếu metadata DEC cho khóa '{k}'")
+                        self.assertIn("dec_id", meta[k])
+                        self.assertIn("source", meta[k])
+                        self.assertIn("range_status", meta[k])
+
+                # Từ chối fp_tolerance > 1 hoặc < 0
+                with self.assertRaises(ValueError):
+                    store.set_default("fp_tolerance", 1.5)
+                with self.assertRaises(ValueError):
+                    store.set_default("fp_tolerance", -0.1)
+                # Từ chối sigma_mode sai enum
+                with self.assertRaises(ValueError):
+                    store.set_default("sigma_mode", "invalid_mode")
+                # Từ chối psi.fail < psi.warn
+                with self.assertRaises(ValueError):
+                    store.set_default("psi", {"warn": 0.3, "fail": 0.1, "merge_below": 0.01, "ref_points": 4})
+                # Từ chối priority sai phần tử
+                with self.assertRaises(ValueError):
+                    store.set_default("priority", {"Cao": ["P1", "P9", "P3", "P4"]})
+                # Chấp nhận giá trị hợp lệ
+                store.set_default("fp_tolerance", 0.02)
+                self.assertEqual(store.get_defaults()["fp_tolerance"], 0.02)
+            finally:
+                store.con.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
