@@ -6,6 +6,7 @@ Mở trình duyệt: http://127.0.0.1:8765
 import argparse
 import difflib
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -35,6 +36,7 @@ LOG_FILE = LAB_DIR / "scheduler_log.jsonl"
 UI_FILE = LAB_DIR / "ui_template.html"
 
 STORE = config_store.ConfigStore(CFG_DB, CFG_DIR)
+DEFAULT_ACTOR = os.environ.get("DQ_DEFAULT_ACTOR", "").strip()
 
 # Nhóm kiểm tra (7 cột Ma trận Sức khỏe Tầng 1)
 CATEGORIES = [
@@ -448,6 +450,10 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
 
+    def _actor(self):
+        """CFG-07: Lấy actor từ header X-DQ-Actor hoặc cấu hình khởi động; thiếu thì ghi 'unknown'."""
+        return (self.headers.get("X-DQ-Actor") or "").strip() or DEFAULT_ACTOR or "unknown"
+
     def log_message(self, fmt, *args):
         pass
 
@@ -516,6 +522,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        actor = self._actor()
         try:
             data = self._body()
             if u.path == "/api/ai/llm-config":
@@ -525,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
                     "model": data.get("model", "qwen2.5:14b").strip(),
                     "api_key": data.get("api_key", "").strip() or old.get("api_key", ""),
                 }
-                STORE.set_default("llm_config", new_cfg)
+                STORE.set_default("llm_config", new_cfg, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/ai/ml-run":
                 return self._send(200, ai_ops.run_ml_pipeline(MET_DB, CFG_DIR))
@@ -535,7 +542,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/ai/plan/review":
                 return self._send(200, ai_ops.review_action_plan(
                     MET_DB, int(data["plan_id"]), data["decision"],
-                    edits=data.get("edits"), reviewer=data.get("reviewer", "user_ops"),
+                    edits=data.get("edits"), reviewer=data.get("reviewer") or actor,
                     review_note=data.get("review_note", ""),
                 ))
             if u.path == "/api/ai/plan/execute":
@@ -554,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
                     llm_cfg=llm_cfg,
                 ))
             if u.path == "/api/tables":
-                STORE.upsert_table(data)
+                STORE.upsert_table(data, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/tables/suggest":
                 adp = catalog.LocalCatalogAdapter(CFG_DIR)
@@ -563,44 +570,47 @@ class Handler(BaseHTTPRequestHandler):
                 added = 0
                 for s in sugs:
                     if s["monitor_id"] not in existing:
-                        STORE.upsert_monitor(s, actor="catalog_suggest")
+                        STORE.upsert_monitor(s, actor=actor)
                         added += 1
                 return self._send(200, {"ok": True, "added": added})
             if u.path == "/api/monitors":
-                STORE.upsert_monitor(data)
+                STORE.upsert_monitor(data, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/defaults":
-                STORE.set_default(data["key"], data["value"])
+                STORE.set_default(data["key"], data["value"], actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/holidays":
-                STORE.upsert_holiday(data["date"], data["label"])
+                STORE.upsert_holiday(data["date"], data["label"], actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/maintenance":
-                mid = STORE.add_maintenance(data["start_date"], data["end_date"], data.get("table_name", "*"), data["reason"])
+                mid = STORE.add_maintenance(data["start_date"], data["end_date"], data.get("table_name", "*"), data["reason"], actor=actor)
                 return self._send(200, {"ok": True, "id": mid})
             if u.path == "/api/schedules":
-                STORE.upsert_schedule(data)
+                STORE.upsert_schedule(data, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/channels":
-                rec = STORE.upsert_channel(data)
+                rec = STORE.upsert_channel(data, actor=actor)
                 return self._send(200, {"ok": True, "channel": rec})
             if u.path == "/api/sources":
-                saved = STORE.save_sources(data, SOURCES_FILE)
+                saved = STORE.save_sources(data, SOURCES_FILE, actor=actor)
                 return self._send(200, {"ok": True, "sources": saved})
+            if u.path == "/api/audit/restore":
+                res = STORE.restore_audit(int(data["audit_id"]), actor=actor, sources_path=SOURCES_FILE)
+                return self._send(200, {"ok": True, **res})
             if u.path == "/api/incidents/action":
                 eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
                 try:
                     iid = int(data["id"])
                     act = data["action"]
                     if act == "ack":
-                        eng.ack(iid, actor="web_ui", note=data.get("note", ""))
+                        eng.ack(iid, actor=actor, note=data.get("note", ""))
                     elif act == "assign":
-                        eng.assign(iid, data.get("assignee", "de_long"), actor="web_ui", note=data.get("note", ""))
+                        eng.assign(iid, data.get("assignee", "de_long"), actor=actor, note=data.get("note", ""))
                     elif act == "close":
                         reason = data.get("reason", "đã sửa")
                         if reason not in engine.CLOSE_REASONS:
                             return self._send(400, {"error": f"Lý do đóng phải thuộc {engine.CLOSE_REASONS}"})
-                        eng.close(iid, reason, root_cause=data.get("note", ""), actor="web_ui")
+                        eng.close(iid, reason, root_cause=data.get("note", ""), actor=actor)
                     else:
                         return self._send(400, {"error": f"Hành động không hợp lệ: {act}"})
                     eng.con.commit()
@@ -645,29 +655,34 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
+        actor = self._actor()
         if u.path == "/api/tables":
-            STORE.delete_table(qs.get("name", [""])[0])
+            STORE.delete_table(qs.get("name", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/monitors":
-            STORE.delete_monitor(qs.get("id", [""])[0])
+            STORE.delete_monitor(qs.get("id", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/holidays":
-            STORE.delete_holiday(qs.get("date", [""])[0])
+            STORE.delete_holiday(qs.get("date", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/maintenance":
-            STORE.delete_maintenance(qs.get("id", ["0"])[0])
+            STORE.delete_maintenance(qs.get("id", ["0"])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/channels":
-            STORE.delete_channel(qs.get("id", ["0"])[0])
+            STORE.delete_channel(qs.get("id", ["0"])[0], actor=actor)
             return self._send(200, {"ok": True})
         self._send(404, {"error": "Unknown endpoint"})
 
 
 def main():
+    global DEFAULT_ACTOR
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--default-actor", default="", help="Tên actor mặc định khi thiếu header X-DQ-Actor")
     a = ap.parse_args()
+    if a.default_actor:
+        DEFAULT_ACTOR = a.default_actor.strip()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"DQ Early Warning Config UI đang chạy tại http://{a.host}:{a.port}", flush=True)
     srv.serve_forever()

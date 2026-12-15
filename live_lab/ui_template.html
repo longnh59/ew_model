@@ -564,7 +564,7 @@
       <div class="card">
         <div class="card-hd"><h3>Lịch sử thay đổi cấu hình (cfg_audit_log)</h3></div>
         <div class="tbl-wrap">
-          <table><thead><tr><th>Thời điểm</th><th>Đối tượng</th><th>ID</th><th>Hành động</th><th>Giá trị mới</th></tr></thead><tbody id="auditBody"></tbody></table>
+          <table><thead><tr><th>Thời điểm</th><th>Người thực hiện</th><th>Đối tượng</th><th>ID</th><th>Hành động</th><th>Giá trị mới</th><th>Khôi phục</th></tr></thead><tbody id="auditBody"></tbody></table>
         </div>
       </div>
     </section>
@@ -1266,7 +1266,12 @@ function renderIncidents() {
       ${i.status!=='đã xử lý'?`<button class="btn btn-sm" onclick="openIncDrawer(${i.id})">Xử lý</button>`:''}
     </td>
   </tr>`).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:16px;">Không có sự cố.</td></tr>';
-  document.getElementById('auditBody').innerHTML = S.audit.map(a => `<tr><td class="mono">${a.at}</td><td>${a.entity}</td><td class="mono">${a.entity_id}</td><td><span class="badge b-info">${a.action}</span></td><td class="mono">${(a.after_json||'').slice(0,110)}</td></tr>`).join('');
+  document.getElementById('auditBody').innerHTML = S.audit.map(a => `<tr><td class="mono">${a.at}</td><td>${a.actor||'unknown'}</td><td>${a.entity}</td><td class="mono">${a.entity_id}</td><td><span class="badge b-info">${a.action}</span></td><td class="mono">${(a.after_json||'').slice(0,100)}</td><td>${a.before_json ? `<button class="btn btn-sec btn-sm" onclick="restoreAudit(${a.id})">Khôi phục</button>` : '—'}</td></tr>`).join('');
+}
+async function restoreAudit(aid) {
+  if (!confirm('Khôi phục giá trị trước thay đổi của bản ghi audit #' + aid + '?')) return;
+  try { await api('/api/audit/restore', 'POST', { audit_id: aid }); toast('Đã khôi phục bản ghi #' + aid); refreshAll(); }
+  catch (e) { toast('Lỗi khôi phục: ' + e.message); }
 }
 function openIncDrawer(id) {
   document.getElementById('diTitle').textContent = `Xử lý sự cố #${id}`;

@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS cfg_audit_log (
   entity TEXT NOT NULL,
   entity_id TEXT NOT NULL,
   action TEXT NOT NULL,
-  actor TEXT DEFAULT 'web_ui',
+  actor TEXT DEFAULT 'unknown',
   before_json TEXT,
   after_json TEXT
 );
@@ -317,13 +317,15 @@ class ConfigStore:
         self.con.executescript(CONFIG_SCHEMA)
         self._seed_if_empty()
 
-    def _audit(self, entity, entity_id, action, before=None, after=None, actor="web_ui"):
-        self.con.execute(
+    def _audit(self, entity, entity_id, action, before=None, after=None, actor="unknown"):
+        act_name = (actor or "").strip() or "unknown"
+        cur = self.con.execute(
             "INSERT INTO cfg_audit_log(at,entity,entity_id,action,actor,before_json,after_json) VALUES(?,?,?,?,?,?,?)",
-            (_now(), entity, str(entity_id), action, actor,
+            (_now(), entity, str(entity_id), action, act_name,
              None if before is None else json.dumps(before, ensure_ascii=False),
              None if after is None else json.dumps(after, ensure_ascii=False)),
         )
+        return cur.lastrowid
 
     def _seed_if_empty(self):
         now = _now()
@@ -446,7 +448,7 @@ class ConfigStore:
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 
-    def set_default(self, key, value, actor="web_ui"):
+    def set_default(self, key, value, actor="unknown"):
         validate_default_value(key, value, self.get_dec_meta())
         old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (key,)).fetchone()
         before = json.loads(old["value_json"]) if old else None
@@ -508,7 +510,7 @@ class ConfigStore:
             r["tier_reason"] = reason
         return rows
 
-    def upsert_table(self, data, actor="web_ui"):
+    def upsert_table(self, data, actor="unknown"):
         name = data["table_name"].strip()
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
@@ -525,7 +527,7 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
-    def delete_table(self, name, actor="web_ui"):
+    def delete_table(self, name, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         if not old:
             return False
@@ -538,7 +540,7 @@ class ConfigStore:
     def list_monitors(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors ORDER BY table_name, monitor_id")]
 
-    def upsert_monitor(self, data, actor="web_ui"):
+    def upsert_monitor(self, data, actor="unknown"):
         mid = data["monitor_id"].strip()
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         before = dict(old) if old else None
@@ -565,7 +567,7 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
-    def delete_monitor(self, mid, actor="web_ui"):
+    def delete_monitor(self, mid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         if not old:
             return False
@@ -578,13 +580,13 @@ class ConfigStore:
     def list_holidays(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_holidays ORDER BY date")]
 
-    def upsert_holiday(self, day, label, actor="web_ui"):
+    def upsert_holiday(self, day, label, actor="unknown"):
         self.con.execute("INSERT OR REPLACE INTO cfg_holidays VALUES(?,?,?)", (day, label, _now()))
         self._audit("holiday", day, "upsert", None, {"date": day, "label": label}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
-    def delete_holiday(self, day, actor="web_ui"):
+    def delete_holiday(self, day, actor="unknown"):
         self.con.execute("DELETE FROM cfg_holidays WHERE date=?", (day,))
         self._audit("holiday", day, "delete", {"date": day}, None, actor)
         self.con.commit()
@@ -593,7 +595,7 @@ class ConfigStore:
     def list_schedules(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_schedules ORDER BY job_name")]
 
-    def upsert_schedule(self, data, actor="web_ui"):
+    def upsert_schedule(self, data, actor="unknown"):
         name = data["job_name"]
         old = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (name,)).fetchone()
         self.con.execute(
@@ -608,7 +610,7 @@ class ConfigStore:
     def list_maintenance(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_maintenance_windows ORDER BY start_date DESC")]
 
-    def add_maintenance(self, start_date, end_date, table_name, reason, actor="web_ui"):
+    def add_maintenance(self, start_date, end_date, table_name, reason, actor="unknown"):
         cur = self.con.execute(
             "INSERT INTO cfg_maintenance_windows(start_date,end_date,table_name,reason,updated_at) VALUES(?,?,?,?,?)",
             (start_date, end_date, table_name or "*", reason, _now()),
@@ -619,7 +621,7 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return cur.lastrowid
 
-    def delete_maintenance(self, mid, actor="web_ui"):
+    def delete_maintenance(self, mid, actor="unknown"):
         self.con.execute("DELETE FROM cfg_maintenance_windows WHERE id=?", (int(mid),))
         self._audit("maintenance", mid, "delete", {"id": mid}, None, actor)
         self.con.commit()
@@ -632,7 +634,7 @@ class ConfigStore:
     def list_channels(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_channels ORDER BY priority, id")]
 
-    def upsert_channel(self, data, actor="web_ui"):
+    def upsert_channel(self, data, actor="unknown"):
         for fk in self.FORBIDDEN_SECRET_KEYS:
             if data.get(fk):
                 raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở secret_env_var")
@@ -679,7 +681,7 @@ class ConfigStore:
         self.con.commit()
         return after
 
-    def delete_channel(self, cid, actor="web_ui"):
+    def delete_channel(self, cid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
         if not old:
             return False
@@ -716,6 +718,95 @@ class ConfigStore:
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]
 
+    def restore_audit(self, audit_id, actor="unknown", sources_path=None):
+        """CFG-07: Khôi phục giá trị before_json của 1 bản ghi audit và ghi lại thao tác khôi phục vào audit."""
+        row = self.con.execute("SELECT * FROM cfg_audit_log WHERE id=?", (int(audit_id),)).fetchone()
+        if not row:
+            raise ValueError(f"Không tìm thấy bản ghi audit #{audit_id}")
+        if not row["before_json"]:
+            raise ValueError(f"Bản ghi audit #{audit_id} không có giá trị before_json để khôi phục")
+        before_val = json.loads(row["before_json"])
+        entity = row["entity"]
+        eid = row["entity_id"]
+        now = _now()
+
+        if entity == "monitor":
+            cur_row = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (eid,)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            method = str(before_val["method"]).strip()
+            prm = before_val.get("params_json", before_val.get("params", "{}"))
+            parsed_prm = prm if isinstance(prm, dict) else json.loads(prm or "{}")
+            validate_monitor_params(method, parsed_prm)
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_monitors VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, str(before_val.get("met_id", "")), str(before_val.get("alert_codes", "")),
+                 str(before_val["table_name"]), str(before_val.get("column_name", "")), str(before_val["metric"]),
+                 str(before_val.get("segment_key", "")), method, str(before_val.get("seasonality", "dow")),
+                 str(before_val.get("severity", "Trung bình")), str(before_val.get("tiers", "1|2")),
+                 str(before_val.get("consecutive_n", "")), json.dumps(parsed_prm, ensure_ascii=False),
+                 int(before_val.get("enabled", 1)), now),
+            )
+            new_aid = self._audit("monitor", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+            self.export_to_cfg_dir()
+        elif entity == "table":
+            cur_row = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (eid,)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, str(before_val.get("tier_override", "")),
+                 int(before_val.get("c_downstream_user", 0) or 0), int(before_val.get("c_data_type", 0) or 0),
+                 int(before_val.get("c_deadline", 0) or 0), int(before_val.get("c_downstream_count", 0) or 0),
+                 int(before_val.get("c_usage", 0) or 0), int(before_val.get("regulator", 0) or 0),
+                 int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "")),
+                 str(before_val.get("owner", "")), str(before_val.get("deadline", "")), now),
+            )
+            new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+            self.export_to_cfg_dir()
+        elif entity == "default":
+            validate_default_value(eid, before_val, self.get_dec_meta())
+            cur_row = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (eid,)).fetchone()
+            cur_before = json.loads(cur_row["value_json"]) if cur_row else None
+            self.con.execute("INSERT OR REPLACE INTO cfg_defaults VALUES(?,?,?)",
+                             (eid, json.dumps(before_val, ensure_ascii=False), now))
+            new_aid = self._audit("default", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+            self.export_to_cfg_dir()
+        elif entity == "channel":
+            cur_row = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(eid),)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_channels(id,priority,channel_type,owner_pattern,target,secret_env_var,dedup_minutes,enabled,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (int(eid), before_val["priority"], before_val["channel_type"], before_val.get("owner_pattern", "*"),
+                 before_val["target"], before_val.get("secret_env_var", ""), int(before_val.get("dedup_minutes", 60)),
+                 int(before_val.get("enabled", 1)), now),
+            )
+            new_aid = self._audit("channel", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+        elif entity == "schedule":
+            cur_row = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (eid,)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)",
+                (eid, before_val["mode"], before_val["schedule_type"], before_val["run_time"],
+                 int(before_val.get("interval_hours", 24)), int(before_val.get("enabled", 1)),
+                 before_val.get("description", ""), now),
+            )
+            new_aid = self._audit("schedule", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+        elif entity == "sources":
+            sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
+            cur_before = json.loads(sp.read_text("utf-8")) if sp.exists() else None
+            self._reject_credentials(before_val)
+            sp.write_text(json.dumps(before_val, ensure_ascii=False, indent=2) + "\n", "utf-8")
+            new_aid = self._audit("sources", sp.name, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+        else:
+            raise ValueError(f"Không hỗ trợ khôi phục cho đối tượng '{entity}'")
+        return {"restored_audit_id": int(audit_id), "new_audit_id": new_aid, "entity": entity, "entity_id": eid}
+
     # ---------- CFG-06: Khai báo nguồn dữ liệu pha 2 (dq_ew/sources.json) ----------
     FORBIDDEN_CRED_KEYS = {"password", "passwd", "user", "username", "api_key", "token", "secret", "dsn", "connection_string"}
 
@@ -736,7 +827,7 @@ class ConfigStore:
             return {}
         return json.loads(sp.read_text("utf-8"))
 
-    def save_sources(self, data, sources_path=None, actor="web_ui"):
+    def save_sources(self, data, sources_path=None, actor="unknown"):
         if not isinstance(data, dict):
             raise ValueError("sources.json phải là đối tượng JSON")
         self._reject_credentials(data)

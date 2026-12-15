@@ -217,6 +217,65 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG07_actor_resolution_and_audit_restore(self):
+        """CFG-07: Thiếu X-DQ-Actor ghi 'unknown', có header ghi đúng actor; khôi phục monitor tạo bản ghi audit mới."""
+        import json as _j
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        import web_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            orig = (web_app.STORE, web_app.DEFAULT_ACTOR)
+            web_app.STORE = store
+            web_app.DEFAULT_ACTOR = ""
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                mon = next(m for m in store.list_monitors() if m["monitor_id"] == "LW02.src.segment_tinh")
+                orig_params = _j.loads(mon["params_json"])
+                self.assertEqual(orig_params["k_fail"], 4.8)
+
+                # 1. Sửa monitor KHÔNG có X-DQ-Actor -> actor phải là 'unknown'
+                edited = {**mon, "params_json": _j.dumps({**orig_params, "k_fail": 5.5})}
+                req1 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/monitors",
+                    data=_j.dumps(edited).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req1, timeout=10):
+                    pass
+                aud1 = store.list_audit(limit=1)[0]
+                self.assertEqual(aud1["actor"], "unknown")
+                self.assertEqual(aud1["entity"], "monitor")
+
+                # 2. Khôi phục qua /api/audit/restore CÓ header X-DQ-Actor
+                req2 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit/restore",
+                    data=_j.dumps({"audit_id": aud1["id"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-DQ-Actor": "reviewer_d"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req2, timeout=10) as resp:
+                    res = _j.loads(resp.read().decode("utf-8"))
+                self.assertTrue(res["ok"])
+
+                # 3. Giá trị monitor quay về 4.8 và có bản ghi audit mới ghi lại thao tác khôi phục
+                mon_after = next(m for m in store.list_monitors() if m["monitor_id"] == "LW02.src.segment_tinh")
+                self.assertEqual(_j.loads(mon_after["params_json"])["k_fail"], 4.8)
+                aud2 = store.list_audit(limit=1)[0]
+                self.assertEqual(aud2["actor"], "reviewer_d")
+                self.assertEqual(aud2["action"], f"restore#{aud1['id']}")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                store.con.close()
+                web_app.STORE, web_app.DEFAULT_ACTOR = orig
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
