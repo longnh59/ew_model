@@ -460,14 +460,14 @@ class ConfigStore:
         base_tbl_names = {r["table_name"] for r in base_tbls}
 
         with open(self.cfg_dir / "tables.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=TABLE_FIELDS)
+            w = csv.DictWriter(f, fieldnames=TABLE_FIELDS, lineterminator="\n")
             w.writeheader()
             for r in base_tbls:
                 w.writerow({k: r[k] for k in TABLE_FIELDS})
         extra_t_path = self.cfg_dir / "extra_tables.csv"
         if extra_tbls:
             with open(extra_t_path, "w", encoding="utf-8", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=TABLE_FIELDS)
+                w = csv.DictWriter(f, fieldnames=TABLE_FIELDS, lineterminator="\n")
                 w.writeheader()
                 for r in extra_tbls:
                     w.writerow({k: r[k] for k in TABLE_FIELDS})
@@ -479,7 +479,7 @@ class ConfigStore:
         base_mons = [m for m in all_mons if m["table_name"] in base_tbl_names]
         extra_mons = [m for m in all_mons if m["table_name"] not in base_tbl_names]
         with open(self.cfg_dir / "monitors.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
+            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS, lineterminator="\n")
             w.writeheader()
             for row in base_mons:
                 row["params"] = row["params_json"]
@@ -487,7 +487,7 @@ class ConfigStore:
         extra_m_path = self.cfg_dir / "extra_monitors.csv"
         if extra_mons:
             with open(extra_m_path, "w", encoding="utf-8", newline="") as f:
-                w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
+                w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS, lineterminator="\n")
                 w.writeheader()
                 for row in extra_mons:
                     row["params"] = row["params_json"]
@@ -497,14 +497,14 @@ class ConfigStore:
 
         # 4. holidays.csv
         with open(self.cfg_dir / "holidays.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.writer(f)
+            w = csv.writer(f, lineterminator="\n")
             w.writerow(["date", "label"])
             for r in self.con.execute("SELECT date, label FROM cfg_holidays ORDER BY date"):
                 w.writerow([r["date"], r["label"]])
 
         # 5. maintenance.csv (khai báo bảo trì / nạp bù chủ động)
         with open(self.cfg_dir / "maintenance.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.writer(f)
+            w = csv.writer(f, lineterminator="\n")
             w.writerow(["start_date", "end_date", "table_name", "reason"])
             for r in self.con.execute("SELECT start_date, end_date, table_name, reason FROM cfg_maintenance_windows ORDER BY start_date"):
                 w.writerow([r["start_date"], r["end_date"], r["table_name"], r["reason"]])
