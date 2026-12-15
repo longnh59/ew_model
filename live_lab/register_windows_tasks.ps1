@@ -6,7 +6,7 @@ $py = "C:\Program Files\LibreOffice\program\python.exe"
 $script = "C:\Users\longph\.gemini\antigravity\scratch\dq_ew\live_lab\scheduler.py"
 $workdir = "C:\Users\longph\.gemini\antigravity\scratch\dq_ew\live_lab"
 
-$taskNames = @("DQ_EW_Daily_Batch_K01_K02", "DQ_EW_Metadata_K03", "DQ_EW_Governance_K04")
+$taskNames = @("DQ_EW_Daily_Batch_K01_K02", "DQ_EW_Metadata_K03", "DQ_EW_Governance_K04", "DQ_EW_Access_K05")
 
 if ($Uninstall) {
     foreach ($name in $taskNames) {
@@ -32,6 +32,11 @@ Register-ScheduledTask -TaskName "DQ_EW_Metadata_K03" -Action $a2 -Trigger $t2 -
 $a3 = New-ScheduledTaskAction -Execute $py -Argument "`"$script`" --mode k04" -WorkingDirectory $workdir
 $t3 = New-ScheduledTaskTrigger -Daily -At 06:00
 Register-ScheduledTask -TaskName "DQ_EW_Governance_K04" -Action $a3 -Trigger $t3 -Settings $settings -Description "DQ Early Warning: Kiem tra quan tri & Bo quy tac K-04 hang ngay" -Force | Out-Null
+
+# 4. K-05: Thu luu luong truy cap theo gio (MET-28) moi 1 gio
+$a4 = New-ScheduledTaskAction -Execute $py -Argument "`"$script`" --mode k05" -WorkingDirectory $workdir
+$t4 = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddHours(1) -RepetitionInterval (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskName "DQ_EW_Access_K05" -Action $a4 -Trigger $t4 -Settings $settings -Description "DQ Early Warning: Thu luu luong truy cap theo gio MET-28 (K-05)" -Force | Out-Null
 
 Get-ScheduledTask -TaskName "DQ_EW_*" | ForEach-Object {
     $info = Get-ScheduledTaskInfo -TaskName $_.TaskName

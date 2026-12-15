@@ -527,6 +527,8 @@ class Handler(BaseHTTPRequestHandler):
                     res = scheduler.run_k03()
                 elif mode == "k04":
                     res = scheduler.run_k04()
+                elif mode == "k05":
+                    res = scheduler.run_k05(day_s=data.get("date") or None)
                 elif mode == "replay":
                     eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
                     eng.replay(auto_label=False)

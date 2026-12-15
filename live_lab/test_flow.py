@@ -237,6 +237,37 @@ class FlowFixTests(unittest.TestCase):
         self.assertEqual(inc["overdue"], 0)
         self.assertEqual(inc["status"], "đã tiếp nhận")
 
+    def test_FIX06_k05_mode_collects_met28(self):
+        """FIX-06: scheduler --mode k05 chạy được và ghi điểm MET-28 (access_volume)."""
+        import scheduler
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            wh_db = tmp_p / "warehouse.db"
+            met_db = tmp_p / "metrics.db"
+            log_file = tmp_p / "scheduler_log.jsonl"
+            wh = sqlite3.connect(str(wh_db))
+            wh.execute("CREATE TABLE src_hoso_trogiup (ngay_du_lieu TEXT)")
+            wh.execute("INSERT INTO src_hoso_trogiup VALUES ('2026-11-10')")
+            wh.execute("CREATE TABLE db_access_hourly (observed_hour TEXT, user_id TEXT, query_count INT)")
+            for h in range(3):
+                wh.execute("INSERT INTO db_access_hourly VALUES (?, ?, ?)", (f"2026-11-10T{h:02d}:00", "u_bi", 120 + h))
+            wh.commit()
+            wh.close()
+
+            orig = (scheduler.WH_DB, scheduler.MET_DB, scheduler.LOG_FILE)
+            scheduler.WH_DB, scheduler.MET_DB, scheduler.LOG_FILE = wh_db, met_db, log_file
+            try:
+                info = scheduler.run_k05(day_s="2026-11-10")
+                self.assertEqual(info["metric_points"], 3)
+                c = sqlite3.connect(str(met_db))
+                try:
+                    cnt = c.execute("SELECT COUNT(*) FROM metric_point WHERE metric='access_volume'").fetchone()[0]
+                finally:
+                    c.close()
+                self.assertEqual(cnt, 3)
+            finally:
+                scheduler.WH_DB, scheduler.MET_DB, scheduler.LOG_FILE = orig
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

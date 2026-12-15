@@ -13,7 +13,7 @@ PoC hoàn chỉnh cho **Engine cảnh báo sớm chất lượng dữ liệu** k
   - `engine.py`, `run.py`, `simulate.py`, `collect_s2.py`, `test_doc.py` (T1–T12), `test_extensions.py` (T13–T21)
 - [`live_lab/`](live_lab/): Môi trường thử nghiệm thực tế trên máy cục bộ:
   - `warehouse_etl.py`: Dựng kho dữ liệu SQLite 6 tầng lineage (`dm_*` → `src` → `raw` → `stg` → `core_*` → `fct` → `rpt`/`ml`/`sandbox`) với >600k bản ghi thật
-  - `collect_local.py`: Thu metric SQL push-down theo chu kỳ `K-01`..`K-06`
+  - `collect_local.py`: Thu metric SQL push-down theo chu kỳ `K-01`..`K-05`
   - `scheduler.py` & `register_windows_tasks.ps1`: Chạy thực tế & đăng ký lịch hằng ngày/hằng giờ trên Windows Task Scheduler
   - `config_store.py` & `web_app.py`: CSDL cấu hình `config.db` (kèm `cfg_audit_log`) & Web UI tại `http://127.0.0.1:8765`
 - [`datamind_deploy/`](datamind_deploy/): Bộ triển khai production cho hạ tầng **Datamind DEV (K8s v1.35, PostgreSQL HA, OpenMetadata, Airflow, Kafka, Envoy Gateway)**:

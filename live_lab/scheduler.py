@@ -1,9 +1,10 @@
-"""Bộ lập lịch chạy thực tế theo đúng chu kỳ K-01..K-06 của plan trên máy cục bộ.
+"""Bộ lập lịch chạy thực tế theo đúng chu kỳ K-01..K-05 của plan trên máy cục bộ.
 
 Nâng cấp theo báo cáo rà soát:
 - Backfill mặc định 91 ngày (13 tuần — đủ cửa sổ học 12 tuần + 5 tuần warm-up SHADOW) với ~4.000 dòng/ngày (~2 triệu dòng/12 bảng).
 - Hỗ trợ `--mode advance --days N`: nạp nối tiếp N ngày liên tiếp từ MAX(ngay_du_lieu)+1 thay vì ghi đè mãi 1 ngày.
 - `--mode daily`: tự động phát hiện và nạp bù ngày bị hổng (nếu máy tắt cuối tuần) hoặc tiến sang ngày kế tiếp nếu `advance_if_exists=True`.
+- `--mode k03`, `--mode k04`, `--mode k05` (MET-28 truy cập theo giờ). Chu kỳ K-06 chưa áp dụng (chờ QF-04).
 - Chạy đầy đủ 31/31 MET + quét đa chiều ML #2 (`run_multivariate_sweep`).
 """
 import argparse
@@ -33,7 +34,7 @@ TZ = "+07:00"
 
 
 def log_event(mode, info):
-    rec = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "mode": mode, **info}
+    rec = {"at": engine.now_vn_iso(), "mode": mode, **info}
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec
@@ -220,9 +221,28 @@ def run_k04():
     return info
 
 
+def run_k05(day_s=None):
+    """FIX-06: Chu kỳ K-05 — thu lưu lượng truy cập theo giờ (MET-28 access_volume)."""
+    wh = sqlite3.connect(WH_DB)
+    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+    try:
+        max_d, _ = _get_max_day(wh)
+        target_day = day_s or str(max_d or (date.today() - timedelta(days=1)))
+        pts = collect_local.collect_k05_access(wh, eng, target_day)
+        eng.con.commit()
+        eng.replay(auto_label=False)
+        info = {"day": target_day, "metric_points": pts, "access_k05": "OK"}
+        log_event("k05", info)
+        print(f"[K-05] Thu MET-28 access_volume kỳ {target_day}: +{pts} điểm")
+        return info
+    finally:
+        wh.close()
+        eng.con.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["backfill", "daily", "advance", "k03", "k04"], required=True)
+    ap.add_argument("--mode", choices=["backfill", "daily", "advance", "k03", "k04", "k05"], required=True)
     ap.add_argument("--days", type=int, default=91)
     ap.add_argument("--date", default=None)
     ap.add_argument("--fault", default=None)
@@ -238,6 +258,8 @@ def main():
         run_k03()
     elif a.mode == "k04":
         run_k04()
+    elif a.mode == "k05":
+        run_k05(day_s=a.date)
 
 
 if __name__ == "__main__":
