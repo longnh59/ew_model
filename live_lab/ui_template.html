@@ -710,14 +710,14 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
       </div>
       <div class="tbl-wrap">
         <table class="compact">
-          <thead><tr><th scope="col">Mã kết nối</th><th scope="col">Tên</th><th scope="col">Dialect</th><th scope="col">Domain</th><th scope="col">Host / Database / Schema</th><th scope="col">Biến môi trường</th><th scope="col">Thao tác</th></tr></thead>
+          <thead><tr><th scope="col" class="nowrap">Mã kết nối</th><th scope="col">Mô tả</th><th scope="col" class="nowrap">Dialect</th><th scope="col" class="nowrap">Domain</th><th scope="col">Host / Database / Schema</th><th scope="col" class="nowrap">Biến môi trường</th><th scope="col" class="nowrap">Thao tác</th></tr></thead>
           <tbody id="connBody"></tbody>
         </table>
       </div>
       <div class="tile-bd" style="border-top:1px solid var(--border-subtle);">
         <div class="grid3">
           <div class="field"><label>Mã kết nối<input id="conn_id" type="text" placeholder="conn_y_te_pg"></label></div>
-          <div class="field"><label>Tên hiển thị<input id="conn_name" type="text" placeholder="CSDL Y tế (PostgreSQL)"></label></div>
+          <div class="field"><label>Mô tả kết nối<input id="conn_desc" type="text" placeholder="CSDL Y tế (PostgreSQL)"></label></div>
           <div class="field"><label>Loại CSDL (Dialect)<select id="conn_db_type"></select></label></div>
           <div class="field"><label>Domain<input id="conn_domain" type="text" placeholder="y_te"></label></div>
           <div class="field"><label>Host<input id="conn_host" type="text" placeholder="localhost"></label></div>
@@ -1045,7 +1045,7 @@ function renderKpis() {
     { lbl:'Sự cố gốc đang mở (metrics.db)', val:nfInt.format(s.open_root_incidents || 0), sub:`Trong đó ưu tiên P1: ${nfInt.format(s.open_root_p1 || 0)} · Đề xuất đóng: ${nfInt.format(s.open_suggest_close || 0)}`, alert:(s.open_root_p1 || 0) > 0 },
     { lbl:'Sự cố con đang mở (hạ nguồn)', val:nfInt.format(s.open_child_incidents || 0), sub:`Tổng mở (gốc + con): ${nfInt.format(s.open_incidents || 0)} / ${nfInt.format(s.total_incidents || 0)}` },
     { lbl:`Bảng có kết quả lỗi (${s.window_days || 7} ngày)`, val:nfInt.format(s.tables_with_fail || 0), sub:`Trên ${nfInt.format(s.monitored_tables_count || 0)} bảng được giám sát` },
-    { lbl:'Bản ghi trong kho (12 bảng)', val:nfInt.format(s.warehouse_rows || 0), sub:`${nfInt.format(s.metric_points || 0)} điểm metric · ${s.warehouse_days || 0} ngày` },
+    { lbl:`Bản ghi trong kho (${nfInt.format(s.monitored_tables_count || 12)} bảng)`, val:nfInt.format(s.warehouse_rows || 0), sub:`${nfInt.format(s.metric_points || 0)} điểm metric · ${s.warehouse_days || 0} ngày` },
   ];
   document.getElementById('kpis').innerHTML = cards.map(c =>
     `<div class="kpi${c.alert ? ' alert' : ''}"><div class="lbl">${c.lbl}</div><div class="val">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');
@@ -1130,7 +1130,9 @@ async function loadAfGrid() {
     const latestDay = [...ds].reverse().find(d => (r.cells[d] || {}).status && r.cells[d].status !== 'NONE') || ds[ds.length - 1];
     bodyHtml += `<tr><td class="af-sticky"><div style="display:flex;justify-content:space-between;align-items:center;gap:var(--sp-02);"><a href="#overview" onclick="event.preventDefault();selectGridCell('${esc(r.table_name)}','${latestDay}')" style="color:var(--text-primary);font-weight:600;text-decoration:none;">${esc(r.table_name)}</a><span class="nowrap"><span class="tag tier">T${r.tier}</span>${incTag}</span></div></td>${sqs}</tr>`;
   });
-  document.getElementById('afGridBox').innerHTML = `<table class="af-tbl"><thead><tr><th class="af-sticky" scope="col">Cảnh báo theo ngày</th>${barCells}</tr><tr><th class="af-sticky" scope="col">Bảng dữ liệu</th>${dayHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
+  const afBox = document.getElementById('afGridBox');
+  afBox.innerHTML = `<table class="af-tbl"><thead><tr><th class="af-sticky" scope="col">Cảnh báo theo ngày</th>${barCells}</tr><tr><th class="af-sticky" scope="col">Bảng dữ liệu</th>${dayHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
+  afBox.scrollLeft = afBox.scrollWidth;
 
   const stillValid = AF_SEL.table && AF_SEL.day && rows.some(r => r.table_name === AF_SEL.table);
   if (!stillValid) {
@@ -1177,7 +1179,7 @@ function renderAfInspector() {
     const nF = mons.filter(m => m.status === 'FAIL').length;
     const nW = mons.filter(m => m.status === 'WARN').length;
     const nP = mons.filter(m => m.status === 'PASS').length;
-    const mHtml = mons.length ? `<table class="compact"><thead><tr><th scope="col">Trạng thái</th><th scope="col">Monitor</th><th scope="col" class="num">Giá trị</th><th scope="col" class="num">Lệch</th></tr></thead><tbody>` +
+    const mHtml = mons.length ? `<table class="compact"><thead><tr><th scope="col" class="nowrap">Trạng thái</th><th scope="col">Monitor</th><th scope="col" class="num nowrap">Giá trị</th><th scope="col" class="num nowrap">Lệch</th></tr></thead><tbody>` +
       mons.slice(0, 18).map(m => `<tr class="clickable" onclick="setAfTab('monitors');loadAfChart('${esc(m.monitor_id)}','${esc(m.segment_key || '')}')">
         <td>${stHtml(m.status)}</td>
         <td><span class="code">${esc(m.monitor_id)}</span>${m.segment_key ? ` <span class="muted">[${esc(m.segment_key)}]</span>` : ''}</td>
@@ -1833,7 +1835,7 @@ async function loadSingleDomain(did) {
   try {
     toast(`Đang nạp dữ liệu domain ${did} (45 ngày)...`);
     const res = await api('/api/domains/load', 'POST', { domains: [did], days: 45 });
-    toast(`Đã nạp ${did}: +${res.points_ingested || 0} điểm metric`, 'ok');
+    toast(`Đã nạp ${did}: +${res.metric_points_added || 0} điểm metric`, 'ok');
     await refreshAll();
   } catch (e) { toast('Lỗi nạp domain: ' + e.message, 'err'); }
 }
@@ -1842,7 +1844,7 @@ async function loadAllNewDomains() {
   try {
     toast('Đang nạp toàn bộ 5 domain mới (45 ngày)...');
     const res = await api('/api/domains/load', 'POST', { days: 45 });
-    toast(`Đã nạp ${ (res.domains || []).length } domain: +${res.points_ingested || 0} điểm metric`, 'ok');
+    toast(`Đã nạp ${(res.domains || []).length} domain: +${res.metric_points_added || 0} điểm metric`, 'ok');
     await refreshAll();
   } catch (e) { toast('Lỗi nạp 5 domain: ' + e.message, 'err'); }
 }
@@ -1856,12 +1858,12 @@ function renderConnections() {
   const body = document.getElementById('connBody');
   if (!body) return;
   body.innerHTML = (S.connections || []).map(c => `<tr>
-    <td class="code">${esc(c.conn_id)}</td>
-    <td>${esc(c.name)}</td>
-    <td><span class="db-pill">${esc(DB_SHORT[c.db_type] || c.db_type)}</span></td>
-    <td>${esc(c.domain)}</td>
-    <td class="code">${esc(c.host || 'local')}${c.port ? ':' + c.port : ''} / ${esc(c.database_name || '–')}${c.schema_name ? '.' + esc(c.schema_name) : ''}</td>
-    <td class="code">${esc(c.secret_env_var || '–')}</td>
+    <td class="code nowrap">${esc(c.conn_id)}</td>
+    <td>${esc(c.description || c.conn_id)}</td>
+    <td class="nowrap"><span class="db-pill">${esc(DB_SHORT[c.db_type] || c.db_type)}</span></td>
+    <td class="nowrap">${esc(c.domain)}</td>
+    <td class="code">${esc(c.host || 'local')}${c.port ? ':' + c.port : ''} / ${esc(c.database_name || c.local_sqlite_path || '–')}${c.schema_name ? '.' + esc(c.schema_name) : ''}</td>
+    <td class="code nowrap">${esc(c.auth_env_var || '–')}</td>
     <td class="nowrap">
       <button type="button" class="btn ghost" onclick="testConn('${esc(c.conn_id)}')">Kiểm tra</button>
       <button type="button" class="btn ghost" onclick="previewConnSql('${esc(c.db_type)}','${esc(c.domain)}')">Xem SQL</button>
@@ -1875,28 +1877,31 @@ function editConn(cid) {
   const c = (S.connections || []).find(x => x.conn_id === cid);
   if (!c) return;
   document.getElementById('conn_id').value = c.conn_id || '';
-  document.getElementById('conn_name').value = c.name || '';
+  document.getElementById('conn_desc').value = c.description || '';
   document.getElementById('conn_db_type').value = c.db_type || 'sqlite';
   document.getElementById('conn_domain').value = c.domain || 'an_sinh';
   document.getElementById('conn_host').value = c.host || '';
   document.getElementById('conn_port').value = c.port || 0;
-  document.getElementById('conn_database').value = c.database_name || '';
+  document.getElementById('conn_database').value = c.local_sqlite_path || c.database_name || '';
   document.getElementById('conn_schema').value = c.schema_name || '';
-  document.getElementById('conn_secret_env').value = c.secret_env_var || '';
+  document.getElementById('conn_secret_env').value = c.auth_env_var || '';
 }
 
 async function saveConnection() {
   try {
+    const dbType = document.getElementById('conn_db_type').value;
+    const dbVal = document.getElementById('conn_database').value.trim();
     await api('/api/connections', 'POST', {
       conn_id: document.getElementById('conn_id').value.trim(),
-      name: document.getElementById('conn_name').value.trim(),
-      db_type: document.getElementById('conn_db_type').value,
+      description: document.getElementById('conn_desc').value.trim(),
+      db_type: dbType,
       domain: document.getElementById('conn_domain').value.trim() || 'an_sinh',
       host: document.getElementById('conn_host').value.trim(),
       port: Number(document.getElementById('conn_port').value || 0),
-      database_name: document.getElementById('conn_database').value.trim(),
+      database_name: dbType === 'sqlite' ? '' : dbVal,
+      local_sqlite_path: dbType === 'sqlite' ? dbVal : '',
       schema_name: document.getElementById('conn_schema').value.trim(),
-      secret_env_var: document.getElementById('conn_secret_env').value.trim(),
+      auth_env_var: document.getElementById('conn_secret_env').value.trim(),
       enabled: 1,
     });
     toast('Đã lưu kết nối đa CSDL', 'ok'); refreshAll();
@@ -1908,22 +1913,25 @@ async function testConn(cid) {
     const res = await api('/api/connections/test', 'POST', { conn_id: cid });
     const box = document.getElementById('connTestBox');
     box.className = `banner ${res.ok ? 'ok' : 'warn'}`;
-    box.textContent = `${cid} (${res.db_type}): ${res.detail || (res.ok ? 'Sẵn sàng' : 'Chưa kết nối')}`;
+    box.textContent = `${cid} (${res.db_type}): ${res.message || res.error || (res.ok ? 'Sẵn sàng' : 'Chưa kết nối')}`;
   } catch (e) { toast('Lỗi kiểm tra: ' + e.message, 'err'); }
 }
 
 async function testFormConnection() {
   try {
+    const dbType = document.getElementById('conn_db_type').value;
+    const dbVal = document.getElementById('conn_database').value.trim();
     const res = await api('/api/connections/test', 'POST', {
       conn_id: document.getElementById('conn_id').value.trim(),
-      db_type: document.getElementById('conn_db_type').value,
+      db_type: dbType,
       host: document.getElementById('conn_host').value.trim(),
       port: Number(document.getElementById('conn_port').value || 0),
-      database_name: document.getElementById('conn_database').value.trim(),
+      database_name: dbVal,
+      local_sqlite_path: dbType === 'sqlite' ? dbVal : '',
     });
     const box = document.getElementById('connTestBox');
     box.className = `banner ${res.ok ? 'ok' : 'warn'}`;
-    box.textContent = `${res.db_type}: ${res.detail}`;
+    box.textContent = `${res.db_type}: ${res.message || res.error || ''}`;
   } catch (e) { toast('Lỗi kiểm tra: ' + e.message, 'err'); }
 }
 

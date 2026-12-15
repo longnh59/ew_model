@@ -469,6 +469,13 @@ ADAPTERS = OrderedDict([
 ])
 
 
+def _has_driver(mod_name):
+    try:
+        return importlib.util.find_spec(mod_name) is not None
+    except (ModuleNotFoundError, ImportError, ValueError):
+        return False
+
+
 def get_adapter(db_type):
     key = (db_type or "").strip().lower()
     if key not in ADAPTERS:
@@ -479,7 +486,7 @@ def get_adapter(db_type):
 def list_dialects():
     out = []
     for k, adp in ADAPTERS.items():
-        installed = [m for m in adp.driver_modules if importlib.util.find_spec(m) is not None]
+        installed = [m for m in adp.driver_modules if _has_driver(m)]
         out.append({
             "db_type": k,
             "label": adp.label,
@@ -502,7 +509,7 @@ def test_connection(conn_cfg):
     t0 = time.perf_counter()
     db_type = (conn_cfg.get("db_type") or "").strip().lower()
     adp = get_adapter(db_type)
-    installed = [m for m in adp.driver_modules if importlib.util.find_spec(m) is not None]
+    installed = [m for m in adp.driver_modules if _has_driver(m)]
 
     if db_type == "sqlite":
         path_str = (conn_cfg.get("local_sqlite_path") or conn_cfg.get("database_name") or "").strip()
