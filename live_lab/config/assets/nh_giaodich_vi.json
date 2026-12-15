@@ -1,0 +1,35 @@
+{
+  "asset_fqn": "ngan_hang.dbo.nh_giaodich_vi",
+  "table_name": "nh_giaodich_vi",
+  "schema": "dbo",
+  "connection_id": "conn_sqlserver_nganhang",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "sqlserver",
+  "owner": "owner_nh",
+  "deadline": "03:30",
+  "key_columns": [
+    "ma_gd"
+  ],
+  "required_columns": [
+    "ma_gd"
+  ],
+  "segment_columns": [
+    {
+      "column": "kenh_tt",
+      "segment_set": "kenh_tt",
+      "expected": {
+        "type": "history",
+        "lookback_days": 30
+      }
+    }
+  ],
+  "numeric_columns": [
+    "so_tien_gd"
+  ]
+}

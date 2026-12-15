@@ -36,7 +36,22 @@ CREATE TABLE IF NOT EXISTS config.cfg_tables (
   upstream TEXT DEFAULT '',
   owner TEXT DEFAULT '',
   deadline TEXT DEFAULT '',
+  domain TEXT DEFAULT 'an_sinh',
+  connection_id TEXT DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS config.cfg_assets (
+  asset_fqn TEXT PRIMARY KEY,
+  table_name TEXT DEFAULT '',
+  spec_json JSONB NOT NULL,
+  provenance_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  source TEXT NOT NULL DEFAULT 'openmetadata',
+  source_version TEXT DEFAULT '',
+  synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  valid BOOLEAN NOT NULL DEFAULT TRUE,
+  errors_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status TEXT NOT NULL DEFAULT 'active'
 );
 
 CREATE TABLE IF NOT EXISTS config.cfg_monitors (
@@ -210,14 +225,38 @@ def migrate_config_sqlite_to_pg(sqlite_path, dsn=None):
             )
         counts["cfg_defaults"] = src.execute("SELECT COUNT(*) FROM cfg_defaults").fetchone()[0]
 
+        t_keys = ("table_name", "tier_override", "c_downstream_user", "c_data_type", "c_deadline",
+                  "c_downstream_count", "c_usage", "regulator", "core", "upstream", "owner",
+                  "deadline", "domain", "connection_id", "updated_at")
         for r in src.execute("SELECT * FROM cfg_tables"):
+            rd = dict(r)
             cur.execute(
-                "INSERT INTO config.cfg_tables VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                "INSERT INTO config.cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,domain,connection_id,updated_at) "
+                "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                 "ON CONFLICT (table_name) DO UPDATE SET owner=EXCLUDED.owner, upstream=EXCLUDED.upstream, "
-                "deadline=EXCLUDED.deadline, updated_at=EXCLUDED.updated_at",
-                tuple(r),
+                "deadline=EXCLUDED.deadline, domain=EXCLUDED.domain, connection_id=EXCLUDED.connection_id, updated_at=EXCLUDED.updated_at",
+                (
+                    rd["table_name"], rd["tier_override"], rd["c_downstream_user"], rd["c_data_type"], rd["c_deadline"],
+                    rd["c_downstream_count"], rd["c_usage"], rd["regulator"], rd["core"], rd["upstream"], rd["owner"],
+                    rd["deadline"], rd.get("domain", "an_sinh"), rd.get("connection_id", ""), rd["updated_at"],
+                ),
             )
         counts["cfg_tables"] = src.execute("SELECT COUNT(*) FROM cfg_tables").fetchone()[0]
+
+        has_assets = src.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='cfg_assets'").fetchone()
+        if has_assets:
+            for r in src.execute("SELECT * FROM cfg_assets"):
+                cur.execute(
+                    "INSERT INTO config.cfg_assets(asset_fqn,table_name,spec_json,provenance_json,source,"
+                    "source_version,synced_at,valid,errors_json,status) VALUES(%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s,%s::jsonb,%s) "
+                    "ON CONFLICT (asset_fqn) DO UPDATE SET spec_json=EXCLUDED.spec_json, provenance_json=EXCLUDED.provenance_json, "
+                    "source_version=EXCLUDED.source_version, synced_at=EXCLUDED.synced_at, valid=EXCLUDED.valid, "
+                    "errors_json=EXCLUDED.errors_json, status=EXCLUDED.status",
+                    (r["asset_fqn"], r["table_name"], r["spec_json"], r["provenance_json"], r["source"],
+                     r["source_version"], r["synced_at"], bool(r["valid"]), r["errors_json"], r["status"]),
+                )
+            counts["cfg_assets"] = src.execute("SELECT COUNT(*) FROM cfg_assets").fetchone()[0]
 
         for r in src.execute("SELECT * FROM cfg_monitors"):
             cur.execute(

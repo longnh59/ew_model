@@ -1,0 +1,22 @@
+{
+  "asset_fqn": "giao_duc.main.gd_rpt_ketqua_tinh",
+  "table_name": "gd_rpt_ketqua_tinh",
+  "schema": "main",
+  "connection_id": "conn_duckdb_giaoduc",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "duckdb",
+  "owner": "owner_gd_bi",
+  "deadline": "07:00",
+  "upstream": [
+    "gd_diemthi_stg"
+  ],
+  "key_columns": [
+    "id_ketqua"
+  ]
+}

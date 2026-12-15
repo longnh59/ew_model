@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dq_ew/asset_spec.schema.json",
+  "title": "Đặc tả tài sản dữ liệu dq_ew",
+  "description": "Lược đồ chuẩn cho đầu vào thu metric, quy tắc, đối soát và quản trị của một bảng dữ liệu (Mục 2 DAC_TA_DAU_VAO_THU_METRIC.md).",
+  "type": "object",
+  "required": ["asset_fqn", "connection_id", "scan_mode"],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "scan_mode": { "enum": ["incremental", "full"] }
+    },
+    "required": ["scan_mode"]
+  },
+  "then": {
+    "required": ["period"]
+  },
+  "properties": {
+    "asset_fqn": { "type": "string", "minLength": 1 },
+    "table_name": { "type": "string", "minLength": 1 },
+    "schema": { "type": "string" },
+    "connection_id": { "type": "string", "minLength": 1 },
+    "dialect": {
+      "type": "string",
+      "enum": ["sqlite", "duckdb", "postgresql", "mysql_singlestore", "sqlserver", "oracle", "clickhouse", "spark_iceberg"]
+    },
+    "resource_pool": { "type": "string" },
+    "query_timeout_s": { "type": "integer", "minimum": 1 },
+    "max_concurrency": { "type": "integer", "minimum": 1 },
+    "scan_mode": {
+      "type": "string",
+      "enum": ["metadata_only", "incremental", "full"]
+    },
+    "period": {
+      "type": "object",
+      "required": ["column"],
+      "additionalProperties": false,
+      "properties": {
+        "column": { "type": "string", "minLength": 1 },
+        "grain": { "type": "string", "enum": ["day", "hour", "batch"] },
+        "format": { "type": "string", "minLength": 1 }
+      }
+    },
+    "event_time_column": { "type": "string", "minLength": 1 },
+    "created_time_column": { "type": "string", "minLength": 1 },
+    "updated_time_column": { "type": "string", "minLength": 1 },
+    "expected_cadence": { "type": "string", "minLength": 1 },
+    "deadline": { "type": "string", "minLength": 1 },
+    "settle_window_min": { "type": "integer", "minimum": 0 },
+    "timezone": { "type": "string", "minLength": 1 },
+    "load_jobs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["system"],
+        "properties": {
+          "system": { "type": "string", "minLength": 1 },
+          "dag_id": { "type": "string" },
+          "task_id": { "type": "string" },
+          "pipeline_fqn": { "type": "string" },
+          "connection_id": { "type": "string" }
+        }
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["dataset", "asset", "schedule", "event"] },
+        "uri": { "type": "string" },
+        "cadence": { "type": "string" }
+      }
+    },
+    "progress_source": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["job_log_counter", "partition_count", "metric"] },
+        "field": { "type": "string" },
+        "table": { "type": "string" },
+        "query": { "type": "string" }
+      }
+    },
+    "upstream": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "key_columns": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "required_columns": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "segment_columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["column"],
+        "properties": {
+          "column": { "type": "string", "minLength": 1 },
+          "segment_set": { "type": "string" },
+          "expected": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "type": "string", "enum": ["static", "reference", "history"] },
+              "values": { "type": "array", "items": { "type": "string" } },
+              "table": { "type": "string" },
+              "column": { "type": "string" },
+              "where": { "type": "string" },
+              "lookback_days": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "numeric_columns": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "category_columns": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "distinct_columns": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "string", "minLength": 1 },
+          {
+            "type": "object",
+            "required": ["column"],
+            "properties": {
+              "column": { "type": "string", "minLength": 1 },
+              "expected": { "type": "object" }
+            }
+          }
+        ]
+      }
+    },
+    "pii_columns": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "sync_fields": {
+      "type": "object",
+      "properties": {
+        "id_col": { "type": "string" },
+        "event_col": { "type": "string" },
+        "version_col": { "type": "string" },
+        "ts_col": { "type": "string" },
+        "date_col": { "type": "string" }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule_id", "kind"],
+        "properties": {
+          "rule_id": { "type": "string", "minLength": 1 },
+          "column": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["regex", "in_set", "range", "reference", "column_pair", "expression"]
+          },
+          "pattern": { "type": "string" },
+          "values": { "type": "array" },
+          "min": { "type": ["number", "null"] },
+          "max": { "type": ["number", "null"] },
+          "table": { "type": "string" },
+          "ref_column": { "type": "string" },
+          "where": { "type": "string" },
+          "other_column": { "type": "string" },
+          "op": { "type": "string" },
+          "expression": { "type": "string" },
+          "sql": { "type": "string" }
+        }
+      }
+    },
+    "recon": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["recon_id"],
+        "properties": {
+          "recon_id": { "type": "string", "minLength": 1 },
+          "source_connection_id": { "type": "string" },
+          "source_table": { "type": "string" },
+          "source_expr": { "type": "string" },
+          "target_expr": { "type": "string" },
+          "tolerance": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
+    "transform_steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "job_id": { "type": "string" },
+          "step": { "type": "string" },
+          "input_tables": { "type": "array", "items": { "type": "string" } },
+          "output_tables": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "retention": {
+      "type": "object",
+      "properties": {
+        "time_column": { "type": "string" },
+        "retention_days": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "grant_source": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "connection_id": { "type": "string" },
+        "table": { "type": "string" }
+      }
+    },
+    "access_source": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "topic": { "type": "string" },
+        "index": { "type": "string" },
+        "table": { "type": "string" }
+      }
+    },
+    "credentials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["connection_id"],
+        "properties": {
+          "connection_id": { "type": "string", "minLength": 1 },
+          "expiry_source": { "type": "string" },
+          "auth_env_var": { "type": "string" }
+        }
+      }
+    },
+    "owner": { "type": "string" },
+    "tier_override": { "type": ["string", "integer", "null"] },
+    "tier_criteria": {
+      "type": "object",
+      "properties": {
+        "c_downstream_user": { "type": ["integer", "null"], "minimum": 0, "maximum": 3 },
+        "c_data_type": { "type": ["integer", "null"], "minimum": 0, "maximum": 3 },
+        "c_deadline": { "type": ["integer", "null"], "minimum": 0, "maximum": 3 },
+        "c_downstream_count": { "type": ["integer", "null"], "minimum": 0, "maximum": 3 },
+        "c_usage": { "type": ["integer", "null"], "minimum": 0, "maximum": 3 },
+        "regulator": { "type": ["integer", "null"], "minimum": 0, "maximum": 1 },
+        "core": { "type": ["integer", "null"], "minimum": 0, "maximum": 1 }
+      }
+    },
+    "columns_schema": {
+      "type": "object"
+    }
+  }
+}

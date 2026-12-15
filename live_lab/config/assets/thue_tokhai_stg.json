@@ -1,0 +1,25 @@
+{
+  "asset_fqn": "thue.thue.thue_tokhai_stg",
+  "table_name": "thue_tokhai_stg",
+  "schema": "thue",
+  "connection_id": "conn_clickhouse_thue",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "clickhouse",
+  "owner": "owner_thue",
+  "deadline": "05:00",
+  "upstream": [
+    "thue_hddt_raw"
+  ],
+  "key_columns": [
+    "so_hoadon"
+  ],
+  "numeric_columns": [
+    "tien_thue"
+  ]
+}

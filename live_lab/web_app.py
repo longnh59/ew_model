@@ -863,6 +863,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, {"error": str(exc)})
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
+        if u.path == "/api/assets":
+            return self._send(200, STORE.list_assets(include_missing=True))
+        if u.path.startswith("/api/assets/"):
+            fqn = urllib.parse.unquote(u.path[len("/api/assets/"):])
+            asset = STORE.get_asset(fqn)
+            if not asset:
+                return self._send(404, {"error": f"Không tìm thấy đặc tả tài sản '{fqn}'"})
+            return self._send(200, asset)
         routes = {
             "/api/overview": _get_overview,
             "/api/domains": _list_domains,
@@ -887,8 +895,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, routes[u.path]())
         self._send(404, {"error": "Not found"})
 
+    def _reject_assets_write(self):
+        return self._send(405, {
+            "error": "cfg_assets là bản sao chỉ đọc từ OpenMetadata/file (DEC-SPEC-01); API web không hỗ trợ ghi trực tiếp."
+        })
+
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/assets" or u.path.startswith("/api/assets/"):
+            return self._reject_assets_write()
         actor = self._actor()
         try:
             data = self._body()
@@ -1080,8 +1095,22 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._send(400, {"error": str(exc)})
 
+    def do_PUT(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/assets" or u.path.startswith("/api/assets/"):
+            return self._reject_assets_write()
+        self._send(405, {"error": "Method Not Allowed"})
+
+    def do_PATCH(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/assets" or u.path.startswith("/api/assets/"):
+            return self._reject_assets_write()
+        self._send(405, {"error": "Method Not Allowed"})
+
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/assets" or u.path.startswith("/api/assets/"):
+            return self._reject_assets_write()
         qs = urllib.parse.parse_qs(u.query)
         actor = self._actor()
         if u.path == "/api/tables":

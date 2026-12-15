@@ -1,0 +1,25 @@
+{
+  "asset_fqn": "giao_duc.main.gd_diemthi_stg",
+  "table_name": "gd_diemthi_stg",
+  "schema": "main",
+  "connection_id": "conn_duckdb_giaoduc",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "duckdb",
+  "owner": "owner_gd",
+  "deadline": "06:30",
+  "upstream": [
+    "gd_hocsinh_src"
+  ],
+  "key_columns": [
+    "id_ketqua"
+  ],
+  "required_columns": [
+    "diem_tb"
+  ]
+}

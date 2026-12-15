@@ -1,0 +1,35 @@
+{
+  "asset_fqn": "thue.thue.thue_hddt_raw",
+  "table_name": "thue_hddt_raw",
+  "schema": "thue",
+  "connection_id": "conn_clickhouse_thue",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "clickhouse",
+  "owner": "owner_thue",
+  "deadline": "04:30",
+  "key_columns": [
+    "so_hoadon"
+  ],
+  "required_columns": [
+    "ma_so_thue"
+  ],
+  "segment_columns": [
+    {
+      "column": "cuc_thue",
+      "segment_set": "cuc_thue",
+      "expected": {
+        "type": "history",
+        "lookback_days": 30
+      }
+    }
+  ],
+  "numeric_columns": [
+    "tien_thue"
+  ]
+}

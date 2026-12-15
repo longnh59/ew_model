@@ -1,0 +1,195 @@
+{
+  "_doc": "Bản đăng ký classification DQ và custom property của Table trên OpenMetadata (do Data Steward phê duyệt — Q-34 / DEC-SPEC-01).",
+  "classification": {
+    "name": "DQ",
+    "displayName": "DQ Engine Column Roles",
+    "description": "Phân loại vai trò cột đầu vào cho engine cảnh báo sớm chất lượng dữ liệu dq_ew."
+  },
+  "tags": [
+    {
+      "name": "Period",
+      "fqn": "DQ.Period",
+      "description": "Cột phân vùng hoặc cột kỳ dữ liệu dùng để xác định phạm vi quét phần mới (K-01).",
+      "mapped_spec_field": "period.column"
+    },
+    {
+      "name": "EventTime",
+      "fqn": "DQ.EventTime",
+      "description": "Cột thời điểm phát sinh sự kiện nghiệp vụ (MET-07 event_lag).",
+      "mapped_spec_field": "event_time_column"
+    },
+    {
+      "name": "CreatedTime",
+      "fqn": "DQ.CreatedTime",
+      "description": "Cột thời điểm tạo bản ghi dùng cho K-06 nạp bù lịch sử khi thiếu cột kỳ.",
+      "mapped_spec_field": "created_time_column"
+    },
+    {
+      "name": "UpdatedTime",
+      "fqn": "DQ.UpdatedTime",
+      "description": "Cột thời điểm cập nhật bản ghi (MET-03 rows_changed).",
+      "mapped_spec_field": "updated_time_column"
+    },
+    {
+      "name": "Key",
+      "fqn": "DQ.Key",
+      "description": "Cột khóa định danh bản ghi kiểm tra trùng lặp (MET-15) và null (LW-06).",
+      "mapped_spec_field": "key_columns[]"
+    },
+    {
+      "name": "Required",
+      "fqn": "DQ.Required",
+      "description": "Cột bắt buộc không được phép rỗng/null (LW-06).",
+      "mapped_spec_field": "required_columns[]"
+    },
+    {
+      "name": "Segment",
+      "fqn": "DQ.Segment",
+      "description": "Cột phân đoạn theo dõi sản lượng và thiếu nhóm (MET-04 / LW-02).",
+      "mapped_spec_field": "segment_columns[].column"
+    },
+    {
+      "name": "Numeric",
+      "fqn": "DQ.Numeric",
+      "description": "Cột số liệu theo dõi phân phối mean/p95/max/sum (MET-12 / LW-08).",
+      "mapped_spec_field": "numeric_columns[]"
+    },
+    {
+      "name": "Category",
+      "fqn": "DQ.Category",
+      "description": "Cột phân loại có số giá trị rời rạc thấp theo dõi PSI (MET-13 / LW-09).",
+      "mapped_spec_field": "category_columns[]"
+    },
+    {
+      "name": "SegmentRef",
+      "fqn": "DQ.SegmentRef",
+      "description": "Cột chứa mã phân đoạn chuẩn trên bảng danh mục tham chiếu (dùng cùng dq_expected_segments).",
+      "mapped_spec_field": "segment_columns[].expected.column"
+    }
+  ],
+  "custom_properties": [
+    {
+      "name": "dq_scan_mode",
+      "propertyType": "enum",
+      "enum_values": ["metadata_only", "incremental", "full"],
+      "description": "Chế độ quét bảng: chỉ đọc metadata, phần mới theo kỳ, hoặc toàn bảng.",
+      "mapped_spec_field": "scan_mode"
+    },
+    {
+      "name": "dq_period_grain",
+      "propertyType": "enum",
+      "enum_values": ["day", "hour", "batch"],
+      "description": "Độ hạt của kỳ dữ liệu.",
+      "mapped_spec_field": "period.grain"
+    },
+    {
+      "name": "dq_period_format",
+      "propertyType": "string",
+      "description": "Định dạng giá trị cột kỳ (ví dụ YYYY-MM-DD).",
+      "mapped_spec_field": "period.format"
+    },
+    {
+      "name": "dq_expected_cadence",
+      "propertyType": "string",
+      "description": "Biểu thức cron hoặc chu kỳ dự kiến có dữ liệu (MET-06, MET-08).",
+      "mapped_spec_field": "expected_cadence"
+    },
+    {
+      "name": "dq_deadline",
+      "propertyType": "string",
+      "description": "Hạn có dữ liệu mỗi kỳ (ví dụ 05:00+1d) cho LW-03/LW-04.",
+      "mapped_spec_field": "deadline"
+    },
+    {
+      "name": "dq_settle_window_min",
+      "propertyType": "integer",
+      "description": "Thời gian ổn định kỳ (phút) trước khi đánh giá thống kê (DEC-11).",
+      "mapped_spec_field": "settle_window_min"
+    },
+    {
+      "name": "dq_resource_pool",
+      "propertyType": "string",
+      "description": "Tên resource pool riêng cho truy vấn đo.",
+      "mapped_spec_field": "resource_pool"
+    },
+    {
+      "name": "dq_query_timeout_s",
+      "propertyType": "integer",
+      "description": "Giới hạn thời gian chạy tối đa (giây) của một truy vấn đo.",
+      "mapped_spec_field": "query_timeout_s"
+    },
+    {
+      "name": "dq_max_concurrency",
+      "propertyType": "integer",
+      "description": "Số truy vấn đo đồng thời tối đa trên bảng.",
+      "mapped_spec_field": "max_concurrency"
+    },
+    {
+      "name": "dq_timezone",
+      "propertyType": "string",
+      "description": "Múi giờ quy đổi observed_for (mặc định +07:00).",
+      "mapped_spec_field": "timezone"
+    },
+    {
+      "name": "dq_expected_segments",
+      "propertyType": "entityReference",
+      "entity_types": ["table"],
+      "description": "Bảng danh mục phân đoạn kỳ vọng (có cột gắn tag DQ.SegmentRef).",
+      "mapped_spec_field": "segment_columns[].expected"
+    },
+    {
+      "name": "dq_progress_source",
+      "propertyType": "string",
+      "description": "JSON cấu hình nguồn đếm tiến độ nạp cho LW-04.",
+      "mapped_spec_field": "progress_source"
+    },
+    {
+      "name": "dq_retention",
+      "propertyType": "string",
+      "description": "JSON cấu hình chính sách lưu trữ cho MET-30.",
+      "mapped_spec_field": "retention"
+    },
+    {
+      "name": "dq_c_downstream_user",
+      "propertyType": "integer",
+      "description": "Tiêu chí Tier: mức độ ảnh hưởng người dùng hạ nguồn (0..3).",
+      "mapped_spec_field": "tier_criteria.c_downstream_user"
+    },
+    {
+      "name": "dq_c_data_type",
+      "propertyType": "integer",
+      "description": "Tiêu chí Tier: loại dữ liệu (0..3).",
+      "mapped_spec_field": "tier_criteria.c_data_type"
+    },
+    {
+      "name": "dq_c_deadline",
+      "propertyType": "integer",
+      "description": "Tiêu chí Tier: mức độ chặt của hạn có dữ liệu (0..3).",
+      "mapped_spec_field": "tier_criteria.c_deadline"
+    },
+    {
+      "name": "dq_c_downstream_count",
+      "propertyType": "integer",
+      "description": "Tiêu chí Tier: số lượng bảng/báo cáo phụ thuộc (0..3).",
+      "mapped_spec_field": "tier_criteria.c_downstream_count"
+    },
+    {
+      "name": "dq_c_usage",
+      "propertyType": "integer",
+      "description": "Tiêu chí Tier: tần suất sử dụng (0..3).",
+      "mapped_spec_field": "tier_criteria.c_usage"
+    },
+    {
+      "name": "dq_regulator",
+      "propertyType": "integer",
+      "description": "Cờ bắt buộc báo cáo cơ quan quản lý (0 hoặc 1).",
+      "mapped_spec_field": "tier_criteria.regulator"
+    },
+    {
+      "name": "dq_core",
+      "propertyType": "integer",
+      "description": "Cờ bảng lõi nghiệp vụ (0 hoặc 1).",
+      "mapped_spec_field": "tier_criteria.core"
+    }
+  ]
+}

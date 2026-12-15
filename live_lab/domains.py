@@ -16,6 +16,7 @@ for _p in (str(ROOT / "dq_ew"), str(LAB_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import asset_spec
 import db_adapters
 import engine
 import scheduler
@@ -214,7 +215,7 @@ def seed_domains_to_store(store, domain_ids=None, actor="domain_loader"):
             if cur_segs.get(sname) != svals:
                 cur_segs[sname] = svals
         for tbl in dom["tables"]:
-            store.upsert_table({**tbl, "domain": did}, actor=actor)
+            store.upsert_table({**tbl, "domain": did, "connection_id": dom["conn_id"]}, actor=actor)
             added_tbls += 1
         for mon in dom["monitors"]:
             store.upsert_monitor(mon, actor=actor)
@@ -342,12 +343,25 @@ def _gen_domain_day(wh, did, day, days_before_end, rnd, rows_per_day):
         wh.executemany("INSERT INTO gd_rpt_ketqua_tinh VALUES(?,?,?)", rpt_rows)
 
 
+def load_domain_asset_specs(cfg_dir=None):
+    """Đọc đặc tả tài sản từ thư mục assets/*.json qua FileAssetSpecSource."""
+    cdir = Path(cfg_dir) / "assets" if cfg_dir else (LAB_DIR / "config" / "assets")
+    if not cdir.is_dir():
+        cdir = LAB_DIR / "config" / "assets"
+    src = asset_spec.FileAssetSpecSource(cdir)
+    by_tbl = {rec.table_name: rec for rec in src.list_specs()}
+    return src, by_tbl
+
+
 def backfill_domains(wh_db, met_db, cfg_dir, store, domain_ids=None, days=45, seed=101, rows_per_day=300, end_date=None):
     """Dựng bảng, sinh dữ liệu N ngày (kết thúc tại ngày hôm qua theo FIX-02), thu metric SQL push-down và đánh giá."""
     targets = [d for d in (domain_ids or NEW_DOMAIN_IDS) if d in DOMAINS and d != "an_sinh"]
     if not targets:
         return {"domains": [], "metric_points_added": 0}
     seed_domains_to_store(store, targets)
+    spec_src, spec_records = load_domain_asset_specs(cfg_dir)
+    if hasattr(store, "sync_assets_from_source"):
+        store.sync_assets_from_source(spec_src, source_name="file", actor="domain_loader")
 
     wh = sqlite3.connect(str(wh_db))
     init_domain_tables(wh)
@@ -364,8 +378,9 @@ def backfill_domains(wh_db, met_db, cfg_dir, store, domain_ids=None, days=45, se
             col_at = f"{day + timedelta(days=1)}T05:10:00{TZ}"
             for did in targets:
                 _gen_domain_day(wh, did, day, days_before_end, rnd, rows_per_day)
-                for tbl, spec in DOMAINS[did]["specs"].items():
-                    pts += db_adapters.collect_day_sqlite(eng, wh, tbl, spec, str(day), col_at)
+                for tbl, fallback_spec in DOMAINS[did]["specs"].items():
+                    use_spec = spec_records[tbl].spec if tbl in spec_records else fallback_spec
+                    pts += db_adapters.collect_day_sqlite(eng, wh, tbl, use_spec, str(day), col_at)
         wh.commit()
         eng.con.commit()
         eng.replay(auto_label=False)

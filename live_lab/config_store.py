@@ -19,6 +19,7 @@ _DQ_EW_DIR = Path(__file__).resolve().parent.parent / "dq_ew"
 if str(_DQ_EW_DIR) not in sys.path:
     sys.path.insert(0, str(_DQ_EW_DIR))
 
+import asset_spec
 import db_adapters
 
 TZ_VN = timezone(timedelta(hours=7))
@@ -46,7 +47,8 @@ CREATE TABLE IF NOT EXISTS cfg_tables (
   owner TEXT DEFAULT '',
   deadline TEXT DEFAULT '',
   updated_at TEXT NOT NULL,
-  domain TEXT DEFAULT 'an_sinh'
+  domain TEXT DEFAULT 'an_sinh',
+  connection_id TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS cfg_monitors (
@@ -118,6 +120,19 @@ CREATE TABLE IF NOT EXISTS cfg_connections (
   enabled INTEGER DEFAULT 1,
   description TEXT DEFAULT '',
   updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_assets (
+  asset_fqn TEXT PRIMARY KEY,
+  table_name TEXT DEFAULT '',
+  spec_json TEXT NOT NULL,
+  provenance_json TEXT NOT NULL DEFAULT '{}',
+  source TEXT NOT NULL DEFAULT 'file',
+  source_version TEXT DEFAULT '',
+  synced_at TEXT NOT NULL,
+  valid INTEGER NOT NULL DEFAULT 1,
+  errors_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active'
 );
 
 CREATE TABLE IF NOT EXISTS cfg_audit_log (
@@ -341,12 +356,24 @@ class ConfigStore:
         self._migrate_schema()
         self._seed_if_empty()
         self._strip_llm_api_key()
+        self._seed_assets_if_empty()
 
     def _migrate_schema(self):
         t_cols = {r[1] for r in self.con.execute("PRAGMA table_info(cfg_tables)")}
         if "domain" not in t_cols:
             self.con.execute("ALTER TABLE cfg_tables ADD COLUMN domain TEXT DEFAULT 'an_sinh'")
-            self.con.commit()
+        if "connection_id" not in t_cols:
+            self.con.execute("ALTER TABLE cfg_tables ADD COLUMN connection_id TEXT DEFAULT ''")
+        self.con.commit()
+
+    def _seed_assets_if_empty(self):
+        assets_dir = self.cfg_dir / "assets"
+        if not assets_dir.is_dir():
+            return
+        cnt = self.con.execute("SELECT COUNT(*) FROM cfg_assets").fetchone()[0]
+        if cnt == 0:
+            src = asset_spec.FileAssetSpecSource(assets_dir)
+            self.sync_assets_from_source(src, actor="seed")
 
     def _strip_llm_api_key(self):
         """CFG-08: Đảm bảo config.db không bao giờ lưu api_key của LLM."""
@@ -609,20 +636,21 @@ class ConfigStore:
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
         domain = str(data.get("domain") or (old["domain"] if old and "domain" in old.keys() else "an_sinh")).strip() or "an_sinh"
+        conn_id = str(data.get("connection_id") if "connection_id" in data else (old["connection_id"] if old and "connection_id" in old.keys() else "") or "").strip()
         vals = (
             name, str(data.get("tier_override", "")),
             int(data.get("c_downstream_user", 0) or 0), int(data.get("c_data_type", 0) or 0),
             int(data.get("c_deadline", 0) or 0), int(data.get("c_downstream_count", 0) or 0),
             int(data.get("c_usage", 0) or 0), int(data.get("regulator", 0) or 0),
             int(data.get("core", 0) or 0), str(data.get("upstream", "")),
-            str(data.get("owner", "")), str(data.get("deadline", "")), _now(), domain,
+            str(data.get("owner", "")), str(data.get("deadline", "")), _now(), domain, conn_id,
         )
         self.con.execute(
             "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
-            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
+            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain,connection_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
         )
-        self._audit("table", name, "update" if old else "create", before, {**data, "domain": domain}, actor)
+        self._audit("table", name, "update" if old else "create", before, {**data, "domain": domain, "connection_id": conn_id}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
@@ -1001,3 +1029,114 @@ class ConfigStore:
         self._audit("connection", conn_id, "delete", dict(old), None, actor)
         self.con.commit()
         return True
+
+    def resolve_connection_for_table(self, table_name):
+        """SPEC-G3: Ưu tiên connection_id gắn trực tiếp ở cfg_tables (hoặc cfg_assets), dự phòng theo domain."""
+        tbl = self.con.execute("SELECT connection_id, domain FROM cfg_tables WHERE table_name=?", (table_name,)).fetchone()
+        cid = (tbl["connection_id"] or "").strip() if tbl and "connection_id" in tbl.keys() else ""
+        if not cid:
+            ast_row = self.con.execute("SELECT spec_json FROM cfg_assets WHERE table_name=? LIMIT 1", (table_name,)).fetchone()
+            if ast_row:
+                cid = str(json.loads(ast_row["spec_json"]).get("connection_id") or "").strip()
+        if cid:
+            c = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (cid,)).fetchone()
+            if c:
+                return dict(c)
+        dom = (tbl["domain"] if tbl and "domain" in tbl.keys() else "an_sinh") or "an_sinh"
+        c = self.con.execute("SELECT * FROM cfg_connections WHERE domain=? ORDER BY conn_id LIMIT 1", (dom,)).fetchone()
+        return dict(c) if c else None
+
+    # ---------- Đặc tả tài sản chỉ đọc (cfg_assets — SP-1 / DEC-SPEC-01) ----------
+    @staticmethod
+    def _decode_asset_row(r):
+        if not r:
+            return None
+        return {
+            "asset_fqn": r["asset_fqn"],
+            "table_name": r["table_name"],
+            "spec": json.loads(r["spec_json"]),
+            "provenance": json.loads(r["provenance_json"] or "{}"),
+            "source": r["source"],
+            "source_version": r["source_version"],
+            "synced_at": r["synced_at"],
+            "valid": bool(r["valid"]),
+            "errors": json.loads(r["errors_json"] or "[]"),
+            "status": r["status"],
+        }
+
+    def list_assets(self, include_missing=True):
+        q = "SELECT * FROM cfg_assets" + ("" if include_missing else " WHERE status='active'") + " ORDER BY asset_fqn"
+        return [self._decode_asset_row(r) for r in self.con.execute(q)]
+
+    def get_asset(self, asset_fqn):
+        r = self.con.execute("SELECT * FROM cfg_assets WHERE asset_fqn=? OR table_name=? LIMIT 1", (asset_fqn, asset_fqn)).fetchone()
+        return self._decode_asset_row(r)
+
+    def sync_upsert_asset(self, rec, actor="asset_sync"):
+        """Chỉ job đồng bộ gọi; ghi đặc tả tài sản vào bảng chỉ đọc cfg_assets."""
+        if isinstance(rec, asset_spec.AssetSpecRecord):
+            fqn = rec.asset_fqn
+            tname = rec.table_name
+            spec = rec.spec
+            prov = rec.provenance
+            src = rec.source
+            ver = rec.source_version
+            synced_at = rec.synced_at
+            valid = bool(rec.valid)
+            errs = list(rec.errors)
+            status = rec.status or "active"
+        else:
+            spec = dict(rec["spec"])
+            errs = list(rec.get("errors") if rec.get("errors") is not None else asset_spec.validate_asset_spec(spec))
+            fqn = str(rec.get("asset_fqn") or spec.get("asset_fqn") or "")
+            tname = str(rec.get("table_name") or asset_spec.infer_table_name(spec))
+            prov = dict(rec.get("provenance") or {})
+            src = str(rec.get("source") or "file")
+            ver = str(rec.get("source_version") or "")
+            synced_at = str(rec.get("synced_at") or asset_spec.now_iso())
+            valid = bool(rec.get("valid", len(errs) == 0))
+            status = str(rec.get("status") or "active")
+
+        old = self.con.execute("SELECT asset_fqn, source_version, valid, status FROM cfg_assets WHERE asset_fqn=?", (fqn,)).fetchone()
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_assets(asset_fqn,table_name,spec_json,provenance_json,source,source_version,"
+            "synced_at,valid,errors_json,status) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                fqn, tname, json.dumps(spec, ensure_ascii=False), json.dumps(prov, ensure_ascii=False),
+                src, ver, synced_at, 1 if valid else 0, json.dumps(errs, ensure_ascii=False), status,
+            ),
+        )
+        self._audit(
+            "asset", fqn, "update" if old else "create",
+            dict(old) if old else None,
+            {"asset_fqn": fqn, "source": src, "source_version": ver, "valid": valid, "status": status},
+            actor,
+        )
+        self.con.commit()
+        return self.get_asset(fqn)
+
+    def mark_asset_missing(self, asset_fqn, synced_at=None, actor="asset_sync"):
+        old = self.con.execute("SELECT * FROM cfg_assets WHERE asset_fqn=?", (asset_fqn,)).fetchone()
+        if not old:
+            return False
+        ts = synced_at or asset_spec.now_iso()
+        self.con.execute("UPDATE cfg_assets SET status='missing', synced_at=? WHERE asset_fqn=?", (ts, asset_fqn))
+        self._audit("asset", asset_fqn, "mark_missing", {"status": old["status"]}, {"status": "missing"}, actor)
+        self.con.commit()
+        return True
+
+    def sync_assets_from_source(self, spec_source, source_name=None, actor="asset_sync"):
+        """Đồng bộ danh sách AssetSpecRecord từ nguồn vào cfg_assets; đánh dấu missing nếu biến mất khỏi nguồn đó."""
+        records = spec_source.list_specs()
+        seen_fqns = set()
+        inferred_src = source_name or (records[0].source if records else None)
+        for rec in records:
+            self.sync_upsert_asset(rec, actor=actor)
+            seen_fqns.add(rec.asset_fqn)
+        missing_count = 0
+        if inferred_src:
+            for row in self.con.execute("SELECT asset_fqn FROM cfg_assets WHERE source=? AND status='active'", (inferred_src,)).fetchall():
+                if row["asset_fqn"] not in seen_fqns:
+                    if self.mark_asset_missing(row["asset_fqn"], actor=actor):
+                        missing_count += 1
+        return {"synced": len(records), "marked_missing": missing_count}

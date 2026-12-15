@@ -18,6 +18,8 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
+import asset_spec
+
 
 class BaseAdapter:
     """Lớp cơ sở sinh truy vấn SQL push-down chuẩn cho một dialect CSDL."""
@@ -134,10 +136,24 @@ class BaseAdapter:
         )
 
     def build_queries(self, table, spec):
+        if isinstance(spec, dict) and ("asset_fqn" in spec or "period" in spec):
+            spec = asset_spec.spec_to_legacy_dict(spec)
         schema = spec.get("schema", "")
         full_tbl = self.qualified_table(schema, table)
-        part_col = spec.get("partition_column", "ngay_du_lieu")
         q = OrderedDict()
+        scan_mode = (spec.get("scan_mode") or "incremental").strip().lower()
+        if scan_mode == "metadata_only":
+            q["schema"] = self.build_schema_sql(schema, table)
+            q["table_stats"] = self.build_table_stats_sql(schema, table)
+            q["grants"] = self.build_grants_sql(schema, table)
+            q["partitions"] = self.build_partitions_sql(schema, table)
+            return q
+
+        part_col = str(spec.get("partition_column") or spec.get("period_column") or "").strip()
+        if not part_col:
+            raise ValueError(
+                f"Thiếu cột kỳ dữ liệu (period.column / partition_column) cho bảng '{table}' (SPEC-G9)"
+            )
         q["agg"] = self.build_agg_sql(full_tbl, part_col, spec)
         for c in list(spec.get("segment_columns", {})) + list(spec.get("category_columns", [])):
             q[f"group__{c}"] = self.build_group_sql(full_tbl, part_col, c)
@@ -569,6 +585,8 @@ def test_connection(conn_cfg):
 
 def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
     """Thu metric push-down cho 1 bảng trên SQLite bằng SQLiteAdapter và nạp vào Engine."""
+    if isinstance(spec, dict) and ("asset_fqn" in spec or "period" in spec):
+        spec = asset_spec.spec_to_legacy_dict(spec)
     q = build_queries("sqlite", table, spec)
     base = {"table_name": table, "observed_for": day, "collected_at": collected_at}
     pts = 0

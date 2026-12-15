@@ -1,0 +1,28 @@
+{
+  "asset_fqn": "y_te.yte.yte_thanhtoan_bhyt",
+  "table_name": "yte_thanhtoan_bhyt",
+  "schema": "yte",
+  "connection_id": "conn_pg_yte",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "postgresql",
+  "owner": "owner_yte",
+  "deadline": "04:45",
+  "upstream": [
+    "yte_kcb_raw"
+  ],
+  "key_columns": [
+    "ma_lk"
+  ],
+  "required_columns": [
+    "ma_the_bhyt"
+  ],
+  "numeric_columns": [
+    "chi_phi_bhyt"
+  ]
+}
