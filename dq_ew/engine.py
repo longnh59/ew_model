@@ -451,19 +451,22 @@ class Engine:
         ids = [x["rowid"] for x in recent]
         table = mon["table_name"]
 
-        # Chỉ gộp vào sự cố đang mở cùng bảng nếu:
-        # (a) cùng kỳ dữ liệu (nhiều monitor lệch cùng 1 ngày), HOẶC
-        # (b) tiếp nối cùng monitor đã có trong sự cố trong vòng attach_periods (tránh xâu chuỗi 20 ngày nhiều lỗi khác nhau)
+        # FIX-01: cửa sổ gắn (DEC-12) và giới hạn tổng thời lượng tính từ first_anomaly_at (QF-01), không trượt theo last_anomaly_for
+        max_attach = d.get("max_attach_periods")
+        if max_attach is None:
+            max_attach = d["attach_periods"]
+        cur_ts = p["collected_at"][:19]
         cands = self.con.execute(
-            "SELECT * FROM incident WHERE table_name=? AND status!=? AND ABS(julianday(?) - julianday(last_anomaly_for)) <= ? "
-            "ORDER BY id DESC", (table, CLOSED, p["observed_for"], d["attach_periods"])).fetchall()
+            "SELECT * FROM incident WHERE table_name=? AND status!=? "
+            "AND ABS(julianday(?) - julianday(substr(first_anomaly_at,1,19))) <= ? "
+            "ORDER BY id DESC", (table, CLOSED, cur_ts, max_attach)).fetchall()
         inc = None
         for c_inc in cands:
             existing_mids = set(json.loads(c_inc["monitor_ids"]))
             if p["observed_for"][:10] == (c_inc["last_anomaly_for"] or "")[:10] or mon["monitor_id"] in existing_mids:
                 inc = c_inc
                 break
-        if inc:  # DEC-12: gắn vào sự cố đang mở, không gửi thông báo mới
+        if inc:  # DEC-12: gắn vào sự cố đang mở trong cửa sổ từ first_anomaly_at, không gửi thông báo mới
             mids = sorted(set(json.loads(inc["monitor_ids"])) | {mon["monitor_id"]})
             sev = max(sev, inc["severity"], key=order.index)
             self.con.execute("UPDATE incident SET monitor_ids=?, severity=?, priority=?, last_anomaly_for=MAX(last_anomaly_for, ?) WHERE id=?",
@@ -473,11 +476,11 @@ class Engine:
             up = self.upstream(table)
             parent = None
             if up:
-                # Bắt buộc sự cố upstream cũng phải thuộc cùng cửa sổ kỳ (<= attach_periods) — sửa lỗi nuốt sự cố cũ nhiều tuần trước
+                # FIX-01: kiểm tra khoảng cách tính từ first_anomaly_at của sự cố cha upstream (<= max_attach)
                 row = self.con.execute(
                     f"SELECT id, parent_id FROM incident WHERE status!=? AND table_name IN ({','.join('?' * len(up))}) "
-                    "AND ABS(julianday(?) - julianday(last_anomaly_for)) <= ? ORDER BY id DESC LIMIT 1",
-                    (CLOSED, *up, p["observed_for"], d["attach_periods"])).fetchone()
+                    "AND ABS(julianday(?) - julianday(substr(first_anomaly_at,1,19))) <= ? ORDER BY id DESC LIMIT 1",
+                    (CLOSED, *up, cur_ts, max_attach)).fetchone()
                 parent = row and (row["parent_id"] or row["id"])
             iid = self.con.execute(
                 "INSERT INTO incident(table_name,monitor_ids,parent_id,severity,priority,status,opened_at,first_anomaly_at,last_anomaly_for) "
