@@ -389,6 +389,49 @@ class FlowFixTests(unittest.TestCase):
                     web_app.STORE.con.close()
                 web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.RUNS_DIR, web_app.STORE = orig
 
+    def test_UI02_summary_endpoint_matches_db(self):
+        """UI-02: GET /api/summary khớp tuyệt đối với truy vấn trực tiếp trên metrics.db."""
+        with tempfile.TemporaryDirectory() as tmp:
+            met_db, wh_db, cfg_db, cfg_dir, _ = _make_sample_lab(tmp)
+            # Thêm 1 sự cố con trên bảng downstream để kiểm chứng tách gốc / con
+            e = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            try:
+                e.ingest({
+                    "table_name": "raw_giaodich_trogiup", "metric": "job_status",
+                    "observed_for": "2026-11-10", "collected_at": "2026-11-11T05:10:00+07:00", "value": 0.0,
+                })
+                e.replay()
+                exp_root = e.con.execute("SELECT COUNT(*) FROM incident WHERE parent_id IS NULL AND status!=?", (engine.CLOSED,)).fetchone()[0]
+                exp_root_p1 = e.con.execute("SELECT COUNT(*) FROM incident WHERE parent_id IS NULL AND status!=? AND priority='P1'", (engine.CLOSED,)).fetchone()[0]
+                exp_child = e.con.execute("SELECT COUNT(*) FROM incident WHERE parent_id IS NOT NULL AND status!=?", (engine.CLOSED,)).fetchone()[0]
+                exp_total = e.con.execute("SELECT COUNT(*) FROM incident").fetchone()[0]
+                exp_pts = e.con.execute("SELECT COUNT(*) FROM metric_point").fetchone()[0]
+            finally:
+                e.con.close()
+
+            orig = (web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE)
+            web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR = met_db, wh_db, cfg_dir
+            web_app.STORE = config_store.ConfigStore(cfg_db, cfg_dir)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/summary?days=7", timeout=10) as resp:
+                    s = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(s["open_root_incidents"], exp_root)
+                self.assertEqual(s["open_root_p1"], exp_root_p1)
+                self.assertEqual(s["open_child_incidents"], exp_child)
+                self.assertEqual(s["total_incidents"], exp_total)
+                self.assertEqual(s["metric_points"], exp_pts)
+                self.assertEqual(s["open_root_incidents"] + s["open_child_incidents"], s["open_incidents"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                if hasattr(web_app.STORE, "con") and web_app.STORE.con:
+                    web_app.STORE.con.close()
+                web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

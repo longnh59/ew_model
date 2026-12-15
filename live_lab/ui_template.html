@@ -219,7 +219,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
         </div>
         <div class="toolbar">
           <label class="f">Cửa sổ quan sát
-            <select id="mxWindow" onchange="loadHealthMatrix();loadTableDrilldown(DD.table,DD.category,true)" aria-label="Cửa sổ quan sát">
+            <select id="mxWindow" onchange="refreshAll()" aria-label="Cửa sổ quan sát">
               <option value="7" selected>7 ngày gần nhất</option>
               <option value="14">14 ngày gần nhất</option>
               <option value="30">30 ngày gần nhất</option>
@@ -810,18 +810,19 @@ document.addEventListener('keydown', e => {
 });
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs] = await Promise.all([
-    api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
+  const days = document.getElementById('mxWindow')?.value || 7;
+  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs] = await Promise.all([
+    api('/api/summary?days=' + days), api('/api/lineage-health'), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/sources'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
-  const openRoots = (incs || []).filter(i => i.parent_id == null && i.status !== 'đã xử lý').length;
-  document.getElementById('navCount').textContent = nfInt.format(openRoots);
-  document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(ov.warehouse_max_day)}`;
-  document.getElementById('ovSub').textContent = `${nfInt.format(ov.tables_count)} bảng · ${nfInt.format(ov.monitors_enabled)} monitor đang bật · ${ov.distinct_metrics} loại metric · ${ov.warehouse_days} ngày dữ liệu`;
+  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  // UI-02 / DS-12: Badge duy nhất trên mục Sự cố = số sự cố gốc đang mở từ /api/summary
+  document.getElementById('navCount').textContent = nfInt.format(summary.open_root_incidents || 0);
+  document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(summary.warehouse_max_day)}`;
+  document.getElementById('ovSub').textContent = `${nfInt.format(summary.monitored_tables_count)} bảng được giám sát · ${nfInt.format(summary.monitors_enabled)} monitor đang bật · ${summary.distinct_metrics} loại metric · ${summary.warehouse_days} ngày dữ liệu`;
   renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
   await loadHealthMatrix();
   await loadUnitHeatmap();
@@ -829,15 +830,12 @@ async function refreshAll() {
 }
 
 function renderKpis() {
-  const o = S.ov;
-  const openRoots = S.incidents.filter(i => i.parent_id == null && i.status !== 'đã xử lý');
-  const openKids = S.incidents.filter(i => i.parent_id != null && i.status !== 'đã xử lý');
-  const rootP1 = openRoots.filter(i => i.priority === 'P1').length;
+  const s = S.summary || S.ov || {};
   const cards = [
-    { lbl:'Sự cố gốc đang mở', val:nfInt.format(openRoots.length), sub:`Trong đó mức P1: ${nfInt.format(rootP1)}`, alert:rootP1 > 0 },
-    { lbl:'Sự cố con đang mở', val:nfInt.format(openKids.length), sub:'Phát sinh ở bảng hạ nguồn, không gửi thông báo' },
-    { lbl:'Bản ghi trong kho (12 bảng)', val:nfInt.format(o.warehouse_rows || 0), sub:`${o.warehouse_days || 0} ngày dữ liệu (đến ${fmtDate(o.warehouse_max_day)})` },
-    { lbl:'Monitor đang bật', val:`${nfInt.format(o.monitors_enabled || 0)} / ${nfInt.format(o.monitors_count || 0)}`, sub:`${nfInt.format(o.metric_points || 0)} điểm metric · ${o.distinct_metrics || 0} loại` },
+    { lbl:'Sự cố gốc đang mở (metrics.db)', val:nfInt.format(s.open_root_incidents || 0), sub:`Trong đó ưu tiên P1: ${nfInt.format(s.open_root_p1 || 0)} · Đề xuất đóng: ${nfInt.format(s.open_suggest_close || 0)}`, alert:(s.open_root_p1 || 0) > 0 },
+    { lbl:'Sự cố con đang mở (hạ nguồn)', val:nfInt.format(s.open_child_incidents || 0), sub:`Tổng mở (gốc + con): ${nfInt.format(s.open_incidents || 0)} / ${nfInt.format(s.total_incidents || 0)}` },
+    { lbl:`Bảng có kết quả lỗi (${s.window_days || 7} ngày)`, val:nfInt.format(s.tables_with_fail || 0), sub:`Trên ${nfInt.format(s.monitored_tables_count || 0)} bảng được giám sát` },
+    { lbl:'Bản ghi trong kho (12 bảng)', val:nfInt.format(s.warehouse_rows || 0), sub:`${nfInt.format(s.metric_points || 0)} điểm metric · ${s.warehouse_days || 0} ngày` },
   ];
   document.getElementById('kpis').innerHTML = cards.map(c =>
     `<div class="kpi${c.alert ? ' alert' : ''}"><div class="lbl">${c.lbl}</div><div class="val">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');

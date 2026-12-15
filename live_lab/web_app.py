@@ -95,6 +95,67 @@ def _get_overview():
     }
 
 
+def _get_summary(window_days=7):
+    """UI-02: Endpoint tổng hợp duy nhất cung cấp toàn bộ KPI và badge điều hướng theo định nghĩa nhất quán (DS-12, DS-55)."""
+    ov = _get_overview()
+    open_root = open_root_p1 = open_child = open_suggest_close = open_overdue = 0
+    tables_with_fail = 0
+    monitored_tables = len([t for t in STORE.list_tables() if t["table_name"] != "_engine"])
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        try:
+            open_root = c.execute(
+                "SELECT COUNT(*) FROM incident WHERE parent_id IS NULL AND status != ?", (engine.CLOSED,)
+            ).fetchone()[0]
+            open_root_p1 = c.execute(
+                "SELECT COUNT(*) FROM incident WHERE parent_id IS NULL AND status != ? AND priority = 'P1'",
+                (engine.CLOSED,),
+            ).fetchone()[0]
+            open_child = c.execute(
+                "SELECT COUNT(*) FROM incident WHERE parent_id IS NOT NULL AND status != ?", (engine.CLOSED,)
+            ).fetchone()[0]
+            inc_cols = {r[1] for r in c.execute("PRAGMA table_info(incident)")}
+            if "suggest_close" in inc_cols:
+                open_suggest_close = c.execute(
+                    "SELECT COUNT(*) FROM incident WHERE status != ? AND suggest_close = 1", (engine.CLOSED,)
+                ).fetchone()[0]
+            if "overdue" in inc_cols:
+                open_overdue = c.execute(
+                    "SELECT COUNT(*) FROM incident WHERE status != ? AND overdue = 1", (engine.CLOSED,)
+                ).fetchone()[0]
+            max_day = c.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
+            if max_day:
+                tables_with_fail = c.execute(
+                    "SELECT COUNT(DISTINCT table_name) FROM result "
+                    "WHERE mode='ACTIVE' AND status='FAIL' AND table_name != '_engine' "
+                    "AND julianday(?) - julianday(substr(observed_for,1,10)) < ?",
+                    (max_day, int(window_days)),
+                ).fetchone()[0]
+        finally:
+            c.close()
+    return {
+        "open_root_incidents": int(open_root),
+        "open_root_p1": int(open_root_p1),
+        "open_child_incidents": int(open_child),
+        "open_incidents": int(ov["open_incidents"]),
+        "total_incidents": int(ov["total_incidents"]),
+        "open_suggest_close": int(open_suggest_close),
+        "open_overdue": int(open_overdue),
+        "tables_with_fail": int(tables_with_fail),
+        "monitored_tables_count": int(monitored_tables),
+        "window_days": int(window_days),
+        "warehouse_rows": int(ov["warehouse_rows"]),
+        "warehouse_days": int(ov["warehouse_days"]),
+        "warehouse_max_day": ov["warehouse_max_day"],
+        "metric_points": int(ov["metric_points"]),
+        "distinct_metrics": int(ov["distinct_metrics"]),
+        "tables_count": int(ov["tables_count"]),
+        "monitors_count": int(ov["monitors_count"]),
+        "monitors_enabled": int(ov["monitors_enabled"]),
+        "logs": ov["logs"],
+    }
+
+
 def _get_health_matrix(window_days=7):
     """Tầng 1 Drill-Down: Ma trận (Bảng × 7 Nhóm kiểm tra) phản ánh ngay trạng thái trong N ngày gần nhất."""
     tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine"]
@@ -467,6 +528,8 @@ class Handler(BaseHTTPRequestHandler):
             if p and p.exists():
                 return self._send(200, p.read_text("utf-8"), "text/html; charset=utf-8")
             return self._send(404, "Chưa có dashboard.html", "text/plain; charset=utf-8")
+        if u.path == "/api/summary":
+            return self._send(200, _get_summary(int(qs.get("days", ["7"])[0])))
         if u.path == "/api/health-matrix":
             return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0])))
         if u.path == "/api/unit-heatmap":
