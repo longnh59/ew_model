@@ -6,13 +6,33 @@ Nguyên tắc an toàn & bảo mật (bám sát tài liệu 32 trang):
    khi chưa cấu hình API key, tự động chạy bộ suy luận chẩn đoán cục bộ (Hybrid Diagnostic Engine) để PoC hoạt động 100% offline.
 3. Agent xử lý theo mô hình Plan -> Verify (SQL Read-Only) -> Execute (có kiểm soát / Dry-Run trước) -> Audit Log.
 """
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import sys
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+
+_LOCAL_PII_SALT = secrets.token_hex(16)
+USER_SEGMENT_METRICS = {"access_volume"}
+
+
+def hash_user_segment(segment_key, salt=None):
+    """CFG-08: Băm định danh người dùng (GV04 / access_volume) bằng SHA-256 có muối cục bộ trước khi gửi LLM."""
+    if not segment_key:
+        return ""
+    s = salt or os.environ.get("DQ_PII_SALT") or _LOCAL_PII_SALT
+    digest = hashlib.sha256(f"{s}:{segment_key}".encode("utf-8")).hexdigest()[:16]
+    return f"usr_{digest}"
+
+
+def _is_user_segment_anomaly(anom):
+    mid = str(anom.get("monitor_id") or "")
+    met = str(anom.get("metric") or "")
+    return met in USER_SEGMENT_METRICS or mid.startswith("GV04.")
 
 LAB_DIR = Path(__file__).resolve().parent
 ROOT = LAB_DIR.parent
@@ -175,6 +195,14 @@ def build_incident_context(met_db, wh_db, cfg_dir, incident_id):
         f"FROM result WHERE incident_id IN ({ph}) AND status IN ('WARN','FAIL') ORDER BY observed_for DESC, score DESC LIMIT 25",
         all_ids,
     )]
+    # CFG-08: Băm segment_key thuộc monitor phân đoạn người dùng (VD: GV04 / access_volume) bằng SHA-256 có muối cục bộ
+    for a in anomalies:
+        raw_seg = a.get("segment_key") or ""
+        if raw_seg and _is_user_segment_anomaly(a):
+            hashed = hash_user_segment(raw_seg)
+            a["segment_key"] = hashed
+            if a.get("detail") and raw_seg in a["detail"]:
+                a["detail"] = a["detail"].replace(raw_seg, hashed)
     owner = eng.tables.get(inc["table_name"], {}).get("owner", "owner_data")
     tier = eng.tables.get(inc["table_name"], {}).get("tier", 1)
     eng.con.close()
@@ -219,24 +247,34 @@ def _extract_json(text):
 
 
 def _call_llm_api(context, llm_cfg):
-    """Gọi OpenAI-compatible / Ollama / vLLM / Gemini-OpenAI endpoint bằng urllib (không gửi raw PII)."""
+    """Gọi OpenAI-compatible / Ollama / vLLM / Gemini-OpenAI endpoint bằng urllib (Zero Raw PII).
+
+    CFG-08: api_key chỉ đọc từ biến môi trường DQ_LLM_API_KEY, không đọc/lưu từ config.db.
+    """
     url = (llm_cfg.get("api_url") or os.environ.get("DQ_LLM_API_URL", "")).strip()
     model = (llm_cfg.get("model") or os.environ.get("DQ_LLM_MODEL", "qwen2.5:14b")).strip()
-    api_key = (llm_cfg.get("api_key") or os.environ.get("DQ_LLM_API_KEY", "")).strip()
+    api_key = os.environ.get("DQ_LLM_API_KEY", "").strip()
     timeout = int(llm_cfg.get("timeout", 90))
     if not url:
         return None
-    # Rút gọn context để LLM phản hồi nhanh (<15s) và không thừa token
+    # Rút gọn context & bảo đảm băm mọi segment_key người dùng trước khi gửi ra ngoài
+    safe_anoms = []
+    for a in context["anomalies"][:10]:
+        item = {k: a.get(k) for k in ("monitor_id", "table_name", "segment_key", "observed_for", "status", "value", "score", "detail")}
+        seg = item.get("segment_key") or ""
+        if seg and _is_user_segment_anomaly(a) and not seg.startswith("usr_"):
+            h = hash_user_segment(seg)
+            item["segment_key"] = h
+            if item.get("detail") and seg in item["detail"]:
+                item["detail"] = item["detail"].replace(seg, h)
+        safe_anoms.append(item)
     compact = {
         "incident": {k: context["incident"].get(k) for k in ("id", "table_name", "priority", "severity", "status", "last_anomaly_for", "monitor_ids")},
         "owner": context["owner"],
         "tier": context["tier"],
         "table_columns": context.get("table_columns", []),
         "child_tables": sorted({c["table_name"] for c in context["child_incidents"]}),
-        "top_anomalies": [
-            {k: a.get(k) for k in ("monitor_id", "table_name", "segment_key", "observed_for", "status", "value", "score", "detail")}
-            for a in context["anomalies"][:10]
-        ],
+        "top_anomalies": safe_anoms,
         "etl_logs": context["etl_logs"][:8],
     }
     prompt = (

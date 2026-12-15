@@ -276,6 +276,101 @@ class ConfigApiTests(unittest.TestCase):
                 store.con.close()
                 web_app.STORE, web_app.DEFAULT_ACTOR = orig
 
+    def test_CFG08_llm_no_api_key_in_db_and_gv04_segment_hashed(self):
+        """CFG-08: Mặc định api_url rỗng, config.db không lưu api_key, và segment_key GV04 được băm SHA-256 trước khi gửi LLM."""
+        import json as _j
+        import os
+        import sqlite3
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import ai_ops
+        import engine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                # 1. Mặc định api_url rỗng và không lưu api_key vào config.db
+                self.assertEqual(store.get_defaults()["llm_config"]["api_url"], "")
+                store.set_default("llm_config", {"api_url": "http://127.0.0.1:9999/v1/chat", "model": "qwen2.5:14b", "api_key": "should-never-save"})
+                raw_val = store.con.execute("SELECT value_json FROM cfg_defaults WHERE key='llm_config'").fetchone()[0]
+                self.assertNotIn("api_key", raw_val)
+                self.assertNotIn("should-never-save", raw_val)
+            finally:
+                store.con.close()
+
+            # 2. Tạo sự cố GV04 (access_volume) với định danh người dùng thật
+            met_db = Path(tmp) / "metrics.db"
+            wh_db = Path(tmp) / "warehouse.db"
+            wh = sqlite3.connect(str(wh_db))
+            wh.execute("CREATE TABLE etl_job_log (id INTEGER PRIMARY KEY, ngay_du_lieu TEXT, job_name TEXT, table_name TEXT, rows_in INT, rows_out INT, runtime_ms INT, status TEXT)")
+            wh.commit()
+            wh.close()
+
+            raw_user = "user_nguyen_van_a_001"
+            e = engine.Engine(str(met_db), cfg_dir=ROOT / "live_lab" / "config")
+            try:
+                # Bơm 6 tuần thứ Hai 09:00 bình thường + 1 điểm đột biến cho GV04
+                from datetime import date, timedelta
+                base_mon = date(2026, 9, 7)
+                for w in range(6):
+                    d = base_mon + timedelta(days=7 * w)
+                    e.ingest({
+                        "table_name": "raw_giaodich_trogiup", "metric": "access_volume",
+                        "segment_key": raw_user, "observed_for": f"{d}T09:00",
+                        "collected_at": f"{d}T09:59:00+07:00", "value": 100.0 + (w % 2),
+                    })
+                spike_d = base_mon + timedelta(days=42)
+                e.ingest({
+                    "table_name": "raw_giaodich_trogiup", "metric": "access_volume",
+                    "segment_key": raw_user, "observed_for": f"{spike_d}T09:00",
+                    "collected_at": f"{spike_d}T09:59:00+07:00", "value": 50000.0,
+                })
+                e.replay()
+                inc_id = e.con.execute("SELECT id FROM incident ORDER BY id DESC LIMIT 1").fetchone()[0]
+            finally:
+                e.con.close()
+
+            captured = {"prompt": "", "auth": ""}
+            class _MockLlm(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args): pass
+                def do_POST(self):
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = _j.loads(self.rfile.read(n).decode("utf-8"))
+                    captured["prompt"] = body["messages"][-1]["content"]
+                    captured["auth"] = self.headers.get("Authorization", "")
+                    resp = _j.dumps({"choices": [{"message": {"content": _j.dumps({
+                        "root_cause": "Truy cập bất thường", "confidence": 0.9, "category": "GV04",
+                        "business_impact": "Cần rà soát", "evidence": [], "recommended_actions": [],
+                        "sql_verify": "", "suggested_close_reason": "đã sửa",
+                    })}}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(resp)))
+                    self.end_headers()
+                    self.wfile.write(resp)
+
+            srv = HTTPServer(("127.0.0.1", 0), _MockLlm)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            old_env = os.environ.get("DQ_LLM_API_KEY")
+            os.environ["DQ_LLM_API_KEY"] = "env-secret-token"
+            try:
+                ai_ops.diagnose_incident(
+                    met_db, wh_db, ROOT / "live_lab" / "config", inc_id,
+                    llm_cfg={"api_url": f"http://127.0.0.1:{port}/v1/chat/completions", "model": "qwen2.5:14b"},
+                )
+                self.assertEqual(captured["auth"], "Bearer env-secret-token")
+                self.assertNotIn(raw_user, captured["prompt"], "Ngữ cảnh gửi LLM không được chứa segment_key gốc của GV04")
+                self.assertIn("usr_", captured["prompt"])
+            finally:
+                if old_env is None:
+                    os.environ.pop("DQ_LLM_API_KEY", None)
+                else:
+                    os.environ["DQ_LLM_API_KEY"] = old_env
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -482,8 +482,18 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/ai/history":
             return self._send(200, ai_ops.list_ai_history(MET_DB))
         if u.path == "/api/ai/llm-config":
-            cfg = STORE.get_defaults().get("llm_config", {"api_url": "", "model": "qwen2.5:14b", "api_key": ""})
-            safe = {**cfg, "api_key_set": bool(cfg.get("api_key")), "api_key": ""}
+            cfg = STORE.get_defaults().get("llm_config", {"api_url": "", "model": "qwen2.5:14b"})
+            api_key_in_db = isinstance(cfg, dict) and bool(cfg.get("api_key"))
+            env_key_set = bool(os.environ.get("DQ_LLM_API_KEY", "").strip())
+            safe = {
+                "api_url": (cfg.get("api_url") or "").strip(),
+                "model": (cfg.get("model") or "qwen2.5:14b").strip(),
+                "api_key_set": env_key_set,
+                "api_key_source": "env:DQ_LLM_API_KEY",
+                "api_key_in_db": api_key_in_db,
+                "user_segment_hashed": True,
+                "zero_raw_pii_verified": (not api_key_in_db),
+            }
             return self._send(200, safe)
         if u.path == "/api/incidents":
             return self._send(200, _list_incidents(qs.get("filter", [None])[0]))
@@ -526,11 +536,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = self._body()
             if u.path == "/api/ai/llm-config":
-                old = STORE.get_defaults().get("llm_config", {})
+                # CFG-08: Không lưu api_key vào config.db (chỉ đọc từ biến môi trường DQ_LLM_API_KEY)
                 new_cfg = {
                     "api_url": data.get("api_url", "").strip(),
-                    "model": data.get("model", "qwen2.5:14b").strip(),
-                    "api_key": data.get("api_key", "").strip() or old.get("api_key", ""),
+                    "model": data.get("model", "qwen2.5:14b").strip() or "qwen2.5:14b",
                 }
                 STORE.set_default("llm_config", new_cfg, actor=actor)
                 return self._send(200, {"ok": True})

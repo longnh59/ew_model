@@ -247,15 +247,15 @@
         <div class="card">
           <div class="card-hd">
             <div>
-              <h3>Cấu hình LLM (Zero Raw PII — chỉ gửi metric &amp; lineage)</h3>
-              <small>Hỗ trợ self-hosted Ollama / vLLM trên Datamind hoặc OpenAI-compatible API; để trống = chạy bộ suy luận cục bộ</small>
+              <h3>Cấu hình LLM <span id="zeroPiiBadge" class="badge b-pass hidden">Zero raw PII</span></h3>
+              <small>Mặc định để trống URL để chạy bộ suy luận cục bộ. API Key chỉ đọc từ biến môi trường <code>DQ_LLM_API_KEY</code> (không lưu trong config.db); định danh người dùng GV04 được băm SHA-256 trước khi gửi.</small>
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:8px;">
-            <input id="llm_url" class="mono" placeholder="API URL (vd: http://vllm.data-ai-ml:8000/v1/chat/completions)"/>
+            <input id="llm_url" class="mono" placeholder="API URL (để trống = chạy cục bộ)"/>
             <div class="row2">
               <input id="llm_model" class="mono" placeholder="Model (vd: qwen2.5:14b)"/>
-              <input id="llm_key" type="password" class="mono" placeholder="API Key (tùy chọn)"/>
+              <input id="llm_key_env" class="mono" disabled value="Đọc từ biến môi trường DQ_LLM_API_KEY"/>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <small id="llmStatus" style="color:var(--muted)"></small>
@@ -1297,8 +1297,10 @@ function renderAiOps() {
   const c = S.llmCfg || {};
   document.getElementById('llm_url').value = c.api_url || '';
   document.getElementById('llm_model').value = c.model || 'qwen2.5:14b';
+  const zBadge = document.getElementById('zeroPiiBadge');
+  if (zBadge) zBadge.classList.toggle('hidden', !c.zero_raw_pii_verified);
   document.getElementById('llmStatus').textContent = c.api_url
-    ? `Đang nối LLM API (${c.model})${c.api_key_set?' · đã có key':''}`
+    ? `Đang nối LLM API (${c.model})${c.api_key_set?' · DQ_LLM_API_KEY đã bật':' · chưa đặt DQ_LLM_API_KEY'}`
     : 'Đang chạy chế độ Hybrid Local Diagnostician (offline, không gửi dữ liệu ra ngoài)';
   const sel = document.getElementById('aiIncSelect'), prev = sel.value;
   const roots = S.incidents.filter(i => !i.parent_id);
@@ -1520,10 +1522,8 @@ async function saveLlmCfg() {
   await api('/api/ai/llm-config', 'POST', {
     api_url: document.getElementById('llm_url').value,
     model: document.getElementById('llm_model').value,
-    api_key: document.getElementById('llm_key').value,
   });
-  document.getElementById('llm_key').value = '';
-  toast('Đã lưu cấu hình LLM vào config.db'); refreshAll();
+  toast('Đã lưu cấu hình LLM (api_key đọc từ env DQ_LLM_API_KEY)'); refreshAll();
 }
 async function runMlNow() {
   toast('Đang chạy 4 thành phần ML trên metrics.db...');

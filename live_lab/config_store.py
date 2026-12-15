@@ -316,6 +316,18 @@ class ConfigStore:
         self.con.row_factory = sqlite3.Row
         self.con.executescript(CONFIG_SCHEMA)
         self._seed_if_empty()
+        self._strip_llm_api_key()
+
+    def _strip_llm_api_key(self):
+        """CFG-08: Đảm bảo config.db không bao giờ lưu api_key của LLM."""
+        row = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key='llm_config'").fetchone()
+        if row:
+            val = json.loads(row["value_json"])
+            if isinstance(val, dict) and "api_key" in val:
+                val.pop("api_key", None)
+                self.con.execute("UPDATE cfg_defaults SET value_json=?, updated_at=? WHERE key='llm_config'",
+                                 (json.dumps(val, ensure_ascii=False), _now()))
+                self.con.commit()
 
     def _audit(self, entity, entity_id, action, before=None, after=None, actor="unknown"):
         act_name = (actor or "").strip() or "unknown"
@@ -449,6 +461,9 @@ class ConfigStore:
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 
     def set_default(self, key, value, actor="unknown"):
+        if key == "llm_config" and isinstance(value, dict):
+            # CFG-08: api_key chỉ đọc từ biến môi trường DQ_LLM_API_KEY, không lưu trong config.db
+            value = {k: v for k, v in value.items() if k != "api_key"}
         validate_default_value(key, value, self.get_dec_meta())
         old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (key,)).fetchone()
         before = json.loads(old["value_json"]) if old else None
