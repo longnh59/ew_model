@@ -483,6 +483,25 @@ class FlowFixTests(unittest.TestCase):
                 ratio = _contrast(tok[fg], tok[bg])
                 self.assertGreaterEqual(ratio, 4.5, f"NT-05 ({theme_name}): {fg} ({tok[fg]}) trên {bg} ({tok[bg]}) chỉ đạt {ratio:.2f}:1 < 4.5:1")
 
+    def test_UI06_static_fonts_served(self):
+        """UI-06: Các file font IBM Plex tự host tại /static/fonts/ được phục vụ đúng MIME font/woff2."""
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            for fname in ("IBMPlexSans-Regular.woff2", "IBMPlexSans-SemiBold.woff2", "IBMPlexMono-Regular.woff2"):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/fonts/{fname}", timeout=10) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("Content-Type"), "font/woff2")
+                    self.assertGreater(len(resp.read()), 1000)
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/static/../web_app.py", timeout=10)
+            self.assertEqual(cm.exception.code, 404)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
