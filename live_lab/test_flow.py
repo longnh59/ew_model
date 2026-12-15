@@ -1,5 +1,6 @@
 """Bộ test luồng xử lý live_lab & engine theo KE_HOACH_SUA_LOI.md (FIX-01..FIX-08)."""
 import json
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -29,7 +30,12 @@ def _make_sample_lab(tmp_dir):
     met_db = tmp / "metrics.db"
     wh_db = tmp / "warehouse.db"
     cfg_db = tmp / "config.db"
-    cfg_dir = ROOT / "live_lab" / "config"
+    cfg_dir = tmp / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    src_cfg = ROOT / "live_lab" / "config"
+    for fname in (*engine.CONFIG_FILES, "dec_meta.json"):
+        if (src_cfg / fname).exists():
+            shutil.copy2(src_cfg / fname, cfg_dir / fname)
 
     wh = sqlite3.connect(str(wh_db))
     wh.execute("CREATE TABLE src_hoso_trogiup (id_banghi TEXT, ma_tinh TEXT, ngay_du_lieu TEXT)")

@@ -17,5 +17,6 @@ scheduler_log.jsonl
 ground_truth.csv
 live_lab/config/extra_tables.csv
 live_lab/config/extra_monitors.csv
+live_lab/config/extra_defaults.json
 .DS_Store
 Thumbs.db

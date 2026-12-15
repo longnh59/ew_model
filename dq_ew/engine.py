@@ -84,6 +84,11 @@ class Engine:
         self._migrate_schema()
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
+        extra_def_path = self.cfg_dir / "extra_defaults.json"
+        if extra_def_path.exists():
+            extra_def = json.loads(extra_def_path.read_text("utf-8"))
+            if isinstance(extra_def.get("segment_sets"), dict):
+                self.d.setdefault("segment_sets", {}).update(extra_def["segment_sets"])
         self.tables = {r["table_name"]: r for r in read_csv(self.cfg_dir / "tables.csv")}
         extra_tbl_path = self.cfg_dir / "extra_tables.csv"
         if extra_tbl_path.exists():

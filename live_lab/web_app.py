@@ -24,6 +24,7 @@ import ai_ops
 import catalog
 import config_store
 import db_adapters
+import domains
 import engine
 import scheduler
 
@@ -158,9 +159,65 @@ def _get_summary(window_days=7):
     }
 
 
-def _get_health_matrix(window_days=7):
-    """Tầng 1 Drill-Down: Ma trận (Bảng × 7 Nhóm kiểm tra) phản ánh ngay trạng thái trong N ngày gần nhất."""
+def _domain_db_map():
+    return {c["domain"]: c["db_type"] for c in STORE.list_connections()}
+
+
+def _list_domains():
     tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine"]
+    mons = STORE.list_monitors()
+    tbl_dom = {t["table_name"]: (t.get("domain") or "an_sinh") for t in tables}
+    wh_counts = defaultdict(int)
+    if WH_DB.exists():
+        c = sqlite3.connect(str(WH_DB))
+        try:
+            for (tbl,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+                dom = tbl_dom.get(tbl)
+                if dom:
+                    wh_counts[dom] += c.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+        finally:
+            c.close()
+    inc_counts = defaultdict(int)
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        try:
+            for tbl, cnt in c.execute("SELECT table_name, COUNT(*) FROM incident WHERE status != ? GROUP BY table_name", (engine.CLOSED,)):
+                dom = tbl_dom.get(tbl)
+                if dom:
+                    inc_counts[dom] += int(cnt)
+        finally:
+            c.close()
+    t_by_dom = defaultdict(int)
+    for t in tables:
+        t_by_dom[t.get("domain") or "an_sinh"] += 1
+    m_by_dom = defaultdict(int)
+    for m in mons:
+        m_by_dom[tbl_dom.get(m["table_name"], "an_sinh")] += 1
+
+    out = []
+    for did, meta in domains.DOMAINS.items():
+        expected_t = 12 if did == "an_sinh" else len(meta.get("tables", []))
+        expected_m = 54 if did == "an_sinh" else len(meta.get("monitors", []))
+        rows_n = int(wh_counts.get(did, 0))
+        out.append({
+            "domain_id": did,
+            "label": meta["label"],
+            "db_type": meta["db_type"],
+            "conn_id": meta["conn_id"],
+            "description": meta["description"],
+            "tables_count": int(t_by_dom.get(did, 0) or expected_t),
+            "monitors_count": int(m_by_dom.get(did, 0) or expected_m),
+            "warehouse_rows": rows_n,
+            "open_incidents": int(inc_counts.get(did, 0)),
+            "loaded": rows_n > 0 and t_by_dom.get(did, 0) > 0,
+        })
+    return out
+
+
+def _get_health_matrix(window_days=7, domain=None):
+    """Tầng 1 Drill-Down: Ma trận (Bảng × 7 Nhóm kiểm tra) phản ánh ngay trạng thái trong N ngày gần nhất."""
+    dom_db = _domain_db_map()
+    tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine" and (not domain or (t.get("domain") or "an_sinh") == domain)]
     if not MET_DB.exists():
         return {"categories": [{"id": c[0], "label": c[1]} for c in CATEGORIES], "rows": [], "max_day": ""}
     c = sqlite3.connect(str(MET_DB))
@@ -209,7 +266,16 @@ def _get_health_matrix(window_days=7):
                 top = g["top"]
                 hint = f"{top['segment_key'] or top['monitor_id']} ({top['observed_for'][:10]})" if top else ""
                 cells[cid] = {"status": st, "fail": g["fail"], "warn": g["warn"], "pass": g["pass"], "hint": hint}
-        out_rows.append({"table_name": tname, "tier": t["computed_tier"], "owner": t["owner"], "fail": t_fail, "warn": t_warn, "cells": cells})
+        out_rows.append({
+            "table_name": tname,
+            "domain": t.get("domain") or "an_sinh",
+            "db_type": dom_db.get(t.get("domain") or "an_sinh", "sqlite"),
+            "tier": t["computed_tier"],
+            "owner": t["owner"],
+            "fail": t_fail,
+            "warn": t_warn,
+            "cells": cells,
+        })
     # Sắp xếp bảng đang có FAIL/WARN lên đầu để nhận diện ngay (Exception-First)
     out_rows.sort(key=lambda x: (-x["fail"], -x["warn"], x["tier"], x["table_name"]))
     return {"categories": [{"id": c[0], "label": c[1]} for c in CATEGORIES], "rows": out_rows, "max_day": max_day, "window_days": window_days}
@@ -297,8 +363,9 @@ def _get_table_drilldown(table_name, category=None, window_days=7):
     return sorted(agg.values(), key=lambda x: (rank.get(x["worst"], 9), -x["fail_cnt"], -x["warn_cnt"], -(x["score"] or 0)))
 
 
-def _get_lineage_health():
-    tables = STORE.list_tables()
+def _get_lineage_health(domain=None):
+    dom_db = _domain_db_map()
+    tables = [t for t in STORE.list_tables() if not domain or (t.get("domain") or "an_sinh") == domain]
     mons_by_tbl = defaultdict(int)
     for m in STORE.list_monitors():
         if m["enabled"]:
@@ -329,8 +396,11 @@ def _get_lineage_health():
         ups = [u.strip() for u in (t["upstream"] or "").split("|") if u.strip()]
         st = inc_state.get(name, {"open": 0, "root_p1": 0, "child": 0})
         health = "critical" if st["root_p1"] > 0 else "warning" if st["open"] > 0 else "healthy"
+        dom = t.get("domain") or "an_sinh"
         nodes.append({
-            "name": name, "tier": t["computed_tier"], "owner": t["owner"], "deadline": t["deadline"],
+            "name": name, "domain": dom, "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
+            "db_type": dom_db.get(dom, "sqlite"),
+            "tier": t["computed_tier"], "owner": t["owner"], "deadline": t["deadline"],
             "rows": wh_counts.get(name, 0), "monitors": mons_by_tbl.get(name, 0),
             "open_incidents": st["open"], "health": health, "upstream": ups,
         })
@@ -608,7 +678,9 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/summary":
             return self._send(200, _get_summary(int(qs.get("days", ["7"])[0])))
         if u.path == "/api/health-matrix":
-            return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0])))
+            return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0]), domain=qs.get("domain", [None])[0] or None))
+        if u.path == "/api/lineage-health":
+            return self._send(200, _get_lineage_health(domain=qs.get("domain", [None])[0] or None))
         if u.path == "/api/unit-heatmap":
             return self._send(200, _get_unit_heatmap(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [None])[0]))
         if u.path == "/api/table-drilldown":
@@ -650,7 +722,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
         routes = {
             "/api/overview": _get_overview,
-            "/api/lineage-health": _get_lineage_health,
+            "/api/domains": _list_domains,
             "/api/ml-status": _get_ml_status,
             "/api/tables": STORE.list_tables,
             "/api/monitors": STORE.list_monitors,
@@ -766,6 +838,11 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(404, {"error": f"Không tìm thấy kết nối '{data['conn_id']}'"})
                     cfg = conns[data["conn_id"]]
                 return self._send(200, db_adapters.test_connection(cfg))
+            if u.path == "/api/domains/load":
+                dids = data.get("domains") or list(domains.NEW_DOMAIN_IDS)
+                days = int(data.get("days", 45))
+                res = domains.backfill_domains(WH_DB, MET_DB, CFG_DIR, STORE, domain_ids=dids, days=days)
+                return self._send(200, {"ok": True, **res})
             if u.path == "/api/connections/dry-run":
                 db_type = (data.get("db_type") or "").strip().lower()
                 schema = (data.get("schema") or "").strip()

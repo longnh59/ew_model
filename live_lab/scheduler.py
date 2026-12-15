@@ -337,15 +337,31 @@ def run_k05(day_s=None):
         eng.con.close()
 
 
+def run_domains_backfill(domains_arg="all", days=45, seed=101, rows_per_day=300):
+    """Dựng và nạp dữ liệu cho các domain mở rộng (y_te, dan_cu, thue, ngan_hang, giao_duc)."""
+    import config_store
+    import domains
+    store = config_store.ConfigStore(LAB_DIR / "config.db", CFG_DIR)
+    try:
+        dids = list(domains.NEW_DOMAIN_IDS) if domains_arg == "all" else [x.strip() for x in domains_arg.split(",") if x.strip()]
+        info = domains.backfill_domains(WH_DB, MET_DB, CFG_DIR, store, domain_ids=dids, days=days, seed=seed, rows_per_day=rows_per_day)
+        log_event("domains-backfill", info)
+        print(f"[DOMAINS BACKFILL] {len(info['domains'])} domain ({info['range']}) | +{info['metric_points_added']:,} điểm | DB={info['db_sizes_mb']}")
+        return info
+    finally:
+        store.con.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["backfill", "daily", "advance", "k03", "k04", "k05", "gate"], required=True)
+    ap.add_argument("--mode", choices=["backfill", "daily", "advance", "k03", "k04", "k05", "gate", "domains-backfill"], required=True)
     ap.add_argument("--days", type=int, default=91)
     ap.add_argument("--date", default=None)
     ap.add_argument("--fault", default=None)
     ap.add_argument("--slow-batch", action="store_true")
     ap.add_argument("--table", default=None, help="Tên bảng kiểm tra cổng chặn P1 (--mode gate)")
     ap.add_argument("--met-db", default=None, help="Đường dẫn metrics.db tùy chọn")
+    ap.add_argument("--domains", default="all", help="Danh sách domain cách bằng dấu phẩy hoặc 'all' (--mode domains-backfill)")
     a = ap.parse_args(argv)
     if a.mode == "backfill":
         run_backfill(days=a.days, end_date=a.date)
@@ -359,6 +375,8 @@ def main(argv=None):
         run_k04()
     elif a.mode == "k05":
         run_k05(day_s=a.date)
+    elif a.mode == "domains-backfill":
+        run_domains_backfill(domains_arg=a.domains, days=a.days if a.days != 91 else 45)
     elif a.mode == "gate":
         if not a.table:
             ap.error("--mode gate yêu cầu --table <tên_bảng>")

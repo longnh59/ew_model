@@ -442,11 +442,17 @@ class ConfigStore:
     def export_to_cfg_dir(self):
         """Đồng bộ toàn bộ cấu hình đang bật từ config.db ra thư mục config/ cho Engine và Scheduler."""
         self.cfg_dir.mkdir(parents=True, exist_ok=True)
-        # 1. defaults.json (KHÔNG xuất secret/api_key ra file JSON để tránh lộ khóa khi commit git)
+        # 1. defaults.json (KHÔNG xuất secret/api_key ra file JSON; tách extra_segment_sets sang extra_defaults.json để giữ RB-03)
         d = {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
         if isinstance(d.get("llm_config"), dict):
             d["llm_config"] = {k: v for k, v in d["llm_config"].items() if k != "api_key"}
+        extra_segs = d.pop("extra_segment_sets", None)
         (self.cfg_dir / "defaults.json").write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
+        extra_def_path = self.cfg_dir / "extra_defaults.json"
+        if isinstance(extra_segs, dict) and extra_segs:
+            extra_def_path.write_text(json.dumps({"segment_sets": extra_segs}, ensure_ascii=False, indent=2), "utf-8")
+        elif extra_def_path.exists():
+            extra_def_path.unlink()
 
         # 2. tables.csv (giữ nguyên tập bảng nền an_sinh để bảo toàn RB-03) + extra_tables.csv cho domain mở rộng
         base_tbls = [r for r in self.con.execute("SELECT * FROM cfg_tables WHERE COALESCE(domain,'an_sinh')='an_sinh' ORDER BY rowid")]
