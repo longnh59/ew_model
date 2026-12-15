@@ -411,6 +411,57 @@ def _list_monitor_states():
     return out
 
 
+def _discover_segment_set(source_type, target, lookback_days=30, min_day_ratio=0.7):
+    """Tự động sinh tập phân đoạn kỳ vọng từ bảng danh mục (dm_*) hoặc lịch sử partition N ngày."""
+    if not WH_DB.exists():
+        raise ValueError("Chưa có warehouse.db cục bộ")
+    c = sqlite3.connect(str(WH_DB))
+    try:
+        if source_type == "dm_table":
+            presets = {
+                "dm_tinh": ("tinh", "SELECT ten_tinh FROM dm_tinh ORDER BY ten_tinh"),
+                "dm_loai_giaodich": ("loai_giao_dich", "SELECT ma_loai FROM dm_loai_giaodich ORDER BY ma_loai"),
+                "dm_dvhc": ("dvhc_hieu_luc", "SELECT ma_dvhc FROM dm_dvhc WHERE con_hieu_luc=1 ORDER BY ma_dvhc"),
+            }
+            if target not in presets:
+                raise ValueError(f"Bảng danh mục không hỗ trợ: {target}")
+            set_name, sql = presets[target]
+            vals = [str(r[0]) for r in c.execute(sql).fetchall() if r[0] is not None and str(r[0]).strip()]
+            return {"set_name": set_name, "source": f"dm_table:{target}", "values": vals, "count": len(vals)}
+        if source_type == "partition_history":
+            allowed = {
+                "src_hoso_trogiup.ma_tinh": ("src_hoso_trogiup", "ma_tinh", "tinh"),
+                "src_hoso_trogiup.loai_giao_dich": ("src_hoso_trogiup", "loai_giao_dich", "loai_giao_dich"),
+                "raw_giaodich_trogiup.ma_tinh": ("raw_giaodich_trogiup", "ma_tinh", "tinh_raw"),
+            }
+            if target not in allowed:
+                raise ValueError(f"Nguồn partition không hỗ trợ: {target}")
+            tbl, col, set_name = allowed[target]
+            days = [r[0] for r in c.execute(
+                f"SELECT DISTINCT ngay_du_lieu FROM {tbl} ORDER BY ngay_du_lieu DESC LIMIT ?", (int(lookback_days),)
+            ).fetchall()]
+            if not days:
+                return {"set_name": set_name, "source": f"partition_history:{target}", "values": [], "count": 0, "days_scanned": 0}
+            ph = ",".join("?" * len(days))
+            rows = c.execute(
+                f"SELECT {col}, COUNT(DISTINCT ngay_du_lieu) AS dc FROM {tbl} "
+                f"WHERE ngay_du_lieu IN ({ph}) AND {col} IS NOT NULL AND {col}!='' GROUP BY {col} ORDER BY {col}",
+                days,
+            ).fetchall()
+            min_days = max(1, int(len(days) * float(min_day_ratio)))
+            vals = [str(r[0]) for r in rows if int(r[1]) >= min_days]
+            return {
+                "set_name": set_name,
+                "source": f"partition_history:{target} ({len(days)} ngày, ngưỡng >= {min_days} ngày)",
+                "values": vals,
+                "count": len(vals),
+                "days_scanned": len(days),
+            }
+        raise ValueError(f"source_type không hợp lệ: {source_type}")
+    finally:
+        c.close()
+
+
 def _list_runs():
     """FIX-08: Liệt kê các lần chạy đã lưu trong live_lab/runs/ (mới nhất lên đầu)."""
     if not RUNS_DIR.exists():
@@ -676,6 +727,19 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/defaults":
                 STORE.set_default(data["key"], data["value"], actor=actor)
                 return self._send(200, {"ok": True})
+            if u.path == "/api/segment-sets/discover":
+                res = _discover_segment_set(
+                    data.get("source_type", "dm_table"),
+                    data.get("target", "dm_tinh"),
+                    lookback_days=int(data.get("lookback_days", 30)),
+                    min_day_ratio=float(data.get("min_day_ratio", 0.7)),
+                )
+                if data.get("apply"):
+                    segs = dict(STORE.get_defaults().get("segment_sets") or {})
+                    segs[res["set_name"]] = res["values"]
+                    STORE.set_default("segment_sets", segs, actor=actor)
+                    res["applied"] = True
+                return self._send(200, res)
             if u.path == "/api/holidays":
                 STORE.upsert_holiday(data["date"], data["label"], actor=actor)
                 return self._send(200, {"ok": True})

@@ -485,8 +485,20 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
         <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
       </div>
       <div class="tile">
-        <div class="tile-hd"><div><h2>Tập phân đoạn kỳ vọng (segment_sets)</h2></div><button type="button" class="btn primary sm" onclick="saveSegmentSets()">Lưu phân đoạn</button></div>
-        <div class="tile-bd tbl-wrap" id="segmentEditor"></div>
+        <div class="tile-hd"><div><h2>Tập phân đoạn kỳ vọng (segment_sets)</h2><p>Chỉnh sửa tay hoặc đồng bộ tự động từ bảng danh mục (dm_*) / lịch sử partition.</p></div><button type="button" class="btn primary sm" onclick="saveSegmentSets()">Lưu phân đoạn</button></div>
+        <div class="tile-bd">
+          <div class="toolbar" style="margin-bottom:var(--sp-04);">
+            <select id="segSyncSource" aria-label="Chọn nguồn đồng bộ phân đoạn">
+              <option value="dm_table:dm_tinh">Bảng danh mục: dm_tinh (34 tỉnh)</option>
+              <option value="dm_table:dm_loai_giaodich">Bảng danh mục: dm_loai_giaodich</option>
+              <option value="dm_table:dm_dvhc">Bảng danh mục: dm_dvhc (còn hiệu lực)</option>
+              <option value="partition_history:src_hoso_trogiup.ma_tinh">Lịch sử partition 30 ngày: src_hoso_trogiup.ma_tinh</option>
+              <option value="partition_history:src_hoso_trogiup.loai_giao_dich">Lịch sử partition 30 ngày: src_hoso_trogiup.loai_giao_dich</option>
+            </select>
+            <button type="button" class="btn secondary sm" onclick="syncSegmentSet()">Đồng bộ tự động</button>
+          </div>
+          <div class="tbl-wrap" id="segmentEditor"></div>
+        </div>
       </div>
     </div>
   </section>
@@ -1347,6 +1359,15 @@ async function saveSegmentSets() {
   });
   try { await api('/api/defaults', 'POST', { key:'segment_sets', value:obj }); toast('Đã lưu segment_sets', 'ok'); refreshAll(); }
   catch (e) { toast('Lỗi: ' + e.message, 'err'); }
+}
+async function syncSegmentSet() {
+  const val = document.getElementById('segSyncSource').value || 'dm_table:dm_tinh';
+  const [source_type, target] = val.split(':');
+  try {
+    const r = await api('/api/segment-sets/discover', 'POST', { source_type, target, lookback_days: 30, min_day_ratio: 0.7, apply: true });
+    toast(`Đã đồng bộ tập '${r.set_name}' (${r.count} giá trị từ ${r.source})`, 'ok');
+    refreshAll();
+  } catch (e) { toast('Lỗi đồng bộ phân đoạn: ' + e.message, 'err'); }
 }
 
 /* BẢO TRÌ, NGÀY LỄ, LỊCH, KÊNH, NGUỒN */
