@@ -10,24 +10,32 @@
 @font-face { font-family:"IBM Plex Mono"; font-weight:400; src:url("/static/fonts/IBMPlexMono-Regular.woff2") format("woff2"); font-display:swap; }
 
 :root, [data-theme="light"] {
-  --background:#f4f4f4; --layer-01:#ffffff; --layer-02:#f4f4f4; --layer-hover:#e8e8e8;
-  --border-subtle:#e0e0e0; --border-strong:#8d8d8d;
-  --text-primary:#161616; --text-secondary:#525252; --text-on-color:#ffffff;
-  --text-on-accent:#ffffff; --text-on-warning:#161616; --text-on-neutral:#161616;
-  --interactive:#0f62fe; --shell:#161616; --shell-text:#f4f4f4; --shell-muted:#c6c6c6;
-  --support-error:#da1e28; --support-warning:#f1c21b; --support-success:#24a148; --support-info:#0043ce; --support-neutral:#8d8d8d;
-  --bg-error:#fff1f1; --bg-warning:#fcf4d6; --bg-success:#defbe6; --bg-info:#edf5ff;
-  --text-warning:#8e6a00; --chart-band:rgba(15,98,254,.16); --overlay:rgba(22,22,22,.5);
+  --background:#f4f6fb; --layer-01:#ffffff; --layer-02:#eef2fa; --layer-hover:#e4e9f7;
+  --border-subtle:#dde3f0; --border-strong:#94a3b8;
+  --text-primary:#111827; --text-secondary:#475569; --text-on-color:#ffffff;
+  --text-on-accent:#ffffff; --text-on-warning:#1c1917; --text-on-neutral:#111827;
+  --interactive:#4f46e5; --interactive-soft:#eef2ff; --interactive-deep:#3730a3;
+  --shell:#1e1b4b; --shell-text:#f8fafc; --shell-muted:#c7d2fe;
+  --support-error:#dc2626; --support-warning:#f59e0b; --support-success:#16a34a; --support-info:#4338ca; --support-neutral:#94a3b8;
+  --bg-error:#fef2f2; --bg-warning:#fffbeb; --bg-success:#f0fdf4; --bg-info:#eef2ff;
+  --text-warning:#92400e; --chart-band:rgba(79,70,229,.15); --overlay:rgba(15,23,42,.48);
+  --shadow-sm:0 1px 3px rgba(30,27,75,.07), 0 1px 2px rgba(30,27,75,.04);
+  --shadow-md:0 8px 24px rgba(30,27,75,.12);
+  --dom-ansinh:#4f46e5; --dom-yte:#0d9488; --dom-dancu:#7c3aed; --dom-thue:#d97706; --dom-nganhang:#0284c7; --dom-giaoduc:#db2777;
 }
 [data-theme="dark"] {
-  --background:#161616; --layer-01:#262626; --layer-02:#393939; --layer-hover:#333333;
-  --border-subtle:#393939; --border-strong:#6f6f6f;
-  --text-primary:#f4f4f4; --text-secondary:#c6c6c6; --text-on-color:#ffffff;
-  --text-on-accent:#161616; --text-on-warning:#161616; --text-on-neutral:#161616;
-  --interactive:#4589ff; --shell:#161616; --shell-text:#f4f4f4; --shell-muted:#c6c6c6;
-  --support-error:#fa4d56; --support-warning:#f1c21b; --support-success:#42be65; --support-info:#4589ff; --support-neutral:#8d8d8d;
-  --bg-error:#3a1a1c; --bg-warning:#3a3112; --bg-success:#13361e; --bg-info:#16294a;
-  --text-warning:#f1c21b; --chart-band:rgba(69,137,255,.22); --overlay:rgba(0,0,0,.6);
+  --background:#0d111d; --layer-01:#151c2f; --layer-02:#1e2842; --layer-hover:#253152;
+  --border-subtle:#273456; --border-strong:#64748b;
+  --text-primary:#f1f5f9; --text-secondary:#cbd5e1; --text-on-color:#ffffff;
+  --text-on-accent:#0d111d; --text-on-warning:#0d111d; --text-on-neutral:#0d111d;
+  --interactive:#818cf8; --interactive-soft:#1e2647; --interactive-deep:#c7d2fe;
+  --shell:#090d18; --shell-text:#f8fafc; --shell-muted:#a5b4fc;
+  --support-error:#fb7185; --support-warning:#fbbf24; --support-success:#4ade80; --support-info:#818cf8; --support-neutral:#94a3b8;
+  --bg-error:#3b1522; --bg-warning:#382a10; --bg-success:#113224; --bg-info:#1b254b;
+  --text-warning:#fbbf24; --chart-band:rgba(129,140,248,.22); --overlay:rgba(5,8,18,.68);
+  --shadow-sm:0 1px 4px rgba(0,0,0,.35);
+  --shadow-md:0 10px 28px rgba(0,0,0,.5);
+  --dom-ansinh:#818cf8; --dom-yte:#2dd4bf; --dom-dancu:#a78bfa; --dom-thue:#fbbf24; --dom-nganhang:#38bdf8; --dom-giaoduc:#f472b6;
 }
 :root {
   --font-sans:"IBM Plex Sans", system-ui, sans-serif;
@@ -45,41 +53,85 @@ body { margin:0; font-family:var(--font-sans); font-size:var(--fs-body); line-he
 .num { text-align:right; font-variant-numeric:tabular-nums; }
 .hidden { display:none !important; }
 
-header.shell { position:fixed; inset:0 0 auto 0; height:var(--sp-09); background:var(--shell); color:var(--shell-text); display:flex; align-items:center; padding:0 var(--sp-05); gap:var(--sp-05); z-index:20; }
-header.shell .app { font-weight:600; font-size:var(--fs-body); }
-header.shell .app span { font-weight:400; color:var(--shell-muted); margin-left:var(--sp-03); }
+header.shell { position:fixed; inset:0 0 auto 0; height:var(--sp-09); background:var(--shell); color:var(--shell-text); display:flex; align-items:center; padding:0 var(--sp-05); gap:var(--sp-03); z-index:20; box-shadow:var(--shadow-sm); }
+header.shell .app { font-weight:600; font-size:var(--fs-body); display:inline-flex; align-items:center; gap:var(--sp-03); white-space:nowrap; }
+header.shell .app span.subtitle { font-weight:400; color:var(--shell-muted); font-size:var(--fs-label); }
+.brand-mark { display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:6px; background:var(--interactive); color:var(--text-on-accent); font-weight:600; font-size:var(--fs-label); }
+.nav-toggle { width:32px; height:32px; padding:0; display:inline-flex; align-items:center; justify-content:center; border-radius:6px; border:1px solid var(--border-strong); background:transparent; color:var(--shell-text); cursor:pointer; }
+.qsearch { position:relative; flex:0 1 360px; margin-left:var(--sp-04); }
+.qsearch input { width:100%; height:32px; padding:0 var(--sp-04); border-radius:6px; border:1px solid var(--border-strong); background:var(--layer-02); color:var(--text-primary); font:inherit; font-size:var(--fs-label); }
+.qsearch-drop { position:absolute; top:38px; left:0; right:0; background:var(--layer-01); color:var(--text-primary); border:1px solid var(--border-subtle); border-radius:8px; box-shadow:var(--shadow-md); max-height:360px; overflow-y:auto; z-index:40; }
+.qsearch-item { padding:var(--sp-03) var(--sp-04); cursor:pointer; border-bottom:1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:center; gap:var(--sp-03); font-size:var(--fs-label); }
+.qsearch-item:hover { background:var(--layer-hover); }
+.qsearch-item:last-child { border-bottom:none; }
 header.shell .spacer { flex:1; }
-header.shell .meta { font-size:var(--fs-label); color:var(--shell-muted); white-space:nowrap; }
-header.shell button { background:transparent; color:var(--shell-text); border:1px solid var(--border-strong); height:32px; padding:0 var(--sp-04); font:inherit; font-size:var(--fs-label); cursor:pointer; }
+header.shell .meta { font-size:var(--fs-label); color:var(--shell-muted); white-space:nowrap; padding:4px var(--sp-03); border-radius:12px; border:1px solid var(--border-strong); }
+header.shell button.hdr-btn { background:transparent; color:var(--shell-text); border:1px solid var(--border-strong); border-radius:6px; height:32px; padding:0 var(--sp-04); font:inherit; font-size:var(--fs-label); cursor:pointer; white-space:nowrap; }
 header.shell button:focus-visible, .btn:focus-visible, nav.side a:focus-visible, tr:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline:2px solid var(--interactive); outline-offset:-2px; }
 
-nav.side { position:fixed; top:var(--sp-09); bottom:0; left:0; width:256px; background:var(--layer-01); border-right:1px solid var(--border-subtle); padding:var(--sp-05) 0; overflow-y:auto; z-index:15; }
-nav.side h4 { margin:var(--sp-05) var(--sp-05) var(--sp-03); font-size:var(--fs-label); line-height:var(--lh-label); font-weight:600; color:var(--text-secondary); }
-nav.side h4:first-child { margin-top:0; }
-nav.side a { display:flex; justify-content:space-between; align-items:center; height:36px; padding:0 var(--sp-05); color:var(--text-secondary); text-decoration:none; border-left:3px solid transparent; font-size:var(--fs-body); }
-nav.side a:hover { background:var(--layer-hover); color:var(--text-primary); }
-nav.side a.active { background:var(--layer-hover); color:var(--text-primary); font-weight:600; border-left-color:var(--interactive); }
-.count { background:var(--support-error); color:var(--text-on-accent); font-size:var(--fs-label); line-height:var(--lh-label); padding:0 var(--sp-03); border-radius:12px; font-weight:600; }
+nav.side { position:fixed; top:var(--sp-09); bottom:0; left:0; width:256px; background:var(--layer-01); border-right:1px solid var(--border-subtle); padding:var(--sp-04) var(--sp-03); overflow-y:auto; z-index:15; display:flex; flex-direction:column; gap:var(--sp-02); transition:width .18s ease; }
+nav.side .nav-sec-lbl { margin:var(--sp-03) var(--sp-03) var(--sp-02); font-size:var(--fs-label); line-height:var(--lh-label); font-weight:600; color:var(--text-secondary); }
+nav.side a.nav-item { display:flex; align-items:center; gap:var(--sp-03); padding:var(--sp-03); color:var(--text-secondary); text-decoration:none; border-radius:8px; border-left:3px solid transparent; transition:background .15s, color .15s; }
+nav.side a.nav-item:hover { background:var(--layer-hover); color:var(--text-primary); }
+nav.side a.nav-item.active { background:var(--interactive-soft); color:var(--interactive); font-weight:600; border-left-color:var(--interactive); }
+nav.side a.nav-item svg { width:18px; height:18px; flex-shrink:0; fill:currentColor; }
+.nav-txt { display:flex; flex-direction:column; min-width:0; flex:1; }
+.nav-title { font-size:var(--fs-body); line-height:var(--lh-h1); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.nav-sub { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); font-weight:400; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+nav.side .nav-foot { margin-top:auto; padding-top:var(--sp-04); border-top:1px solid var(--border-subtle); }
+.count { background:var(--support-error); color:var(--text-on-accent); font-size:var(--fs-label); line-height:var(--lh-label); padding:1px var(--sp-03); border-radius:12px; font-weight:600; flex-shrink:0; }
 
-main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-06) var(--sp-07) var(--sp-09); max-width:1584px; }
+body.side-collapsed nav.side { width:68px; padding:var(--sp-04) var(--sp-02); }
+body.side-collapsed nav.side .nav-txt, body.side-collapsed nav.side .nav-sec-lbl, body.side-collapsed nav.side .nav-foot-lbl { display:none; }
+body.side-collapsed nav.side a.nav-item { justify-content:center; padding:var(--sp-03) var(--sp-02); position:relative; }
+body.side-collapsed nav.side .count { position:absolute; top:4px; right:4px; padding:0 5px; }
+body.side-collapsed main { margin-left:68px; }
+@media (max-width:960px) { header.shell .app span.subtitle, .qsearch { display:none; } }
+
+main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-06) var(--sp-07) var(--sp-09); max-width:1620px; transition:margin-left .18s ease; }
 .page-hd { display:flex; justify-content:space-between; align-items:flex-end; gap:var(--sp-05); margin-bottom:var(--sp-05); flex-wrap:wrap; }
-.page-hd h1 { margin:0; font-size:var(--fs-h3); line-height:var(--lh-h3); font-weight:400; }
+.page-hd h1 { margin:0; font-size:var(--fs-h3); line-height:var(--lh-h3); font-weight:600; }
 .page-hd p { margin:var(--sp-02) 0 0; color:var(--text-secondary); font-size:var(--fs-body); }
 
-.kpis { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:1px; background:var(--border-subtle); border:1px solid var(--border-subtle); margin-bottom:var(--sp-06); }
-.kpi { background:var(--layer-01); padding:var(--sp-05); }
-.kpi .lbl { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); }
-.kpi .val { font-size:var(--fs-h4); line-height:var(--lh-h4); margin-top:var(--sp-03); font-weight:400; }
-.kpi .sub { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); margin-top:var(--sp-02); }
-.kpi.alert { box-shadow:inset 3px 0 0 var(--support-error); }
+.ws-subbar { background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); padding:var(--sp-03) var(--sp-04); margin-bottom:var(--sp-05); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--sp-03); }
+.ws-tabs { display:flex; flex-wrap:wrap; gap:var(--sp-02); }
+.ws-tab { height:32px; padding:0 var(--sp-04); border:1px solid transparent; border-radius:6px; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-label); font-weight:500; cursor:pointer; display:inline-flex; align-items:center; gap:var(--sp-02); }
+.ws-tab:hover { background:var(--layer-hover); color:var(--text-primary); }
+.ws-tab.active { background:var(--interactive); color:var(--text-on-accent); font-weight:600; }
+.ws-hint { font-size:var(--fs-label); color:var(--text-secondary); }
 
-.tile { background:var(--layer-01); border:1px solid var(--border-subtle); margin-bottom:var(--sp-06); }
+.wf-bar { background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); padding:var(--sp-04) var(--sp-05); margin-bottom:var(--sp-05); }
+.wf-hd { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-03); margin-bottom:var(--sp-03); }
+.wf-hd h2 { margin:0; font-size:var(--fs-h1); font-weight:600; }
+.wf-steps { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:var(--sp-03); }
+@media (max-width:1100px) { .wf-steps { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+.wf-step { text-align:left; border:1px solid var(--border-subtle); border-radius:8px; background:var(--layer-02); padding:var(--sp-03); cursor:pointer; display:flex; gap:var(--sp-03); align-items:flex-start; font:inherit; color:var(--text-primary); transition:border-color .15s, background .15s; }
+.wf-step:hover { border-color:var(--interactive); background:var(--interactive-soft); }
+.wf-step.active { border-color:var(--interactive); background:var(--interactive-soft); }
+.wf-num { width:24px; height:24px; border-radius:12px; background:var(--interactive); color:var(--text-on-accent); font-size:var(--fs-label); font-weight:600; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.wf-title { font-size:var(--fs-label); font-weight:600; color:var(--text-primary); }
+.wf-meta { font-size:var(--fs-label); color:var(--text-secondary); margin-top:2px; }
+
+.kpis { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:var(--sp-04); margin-bottom:var(--sp-05); }
+@media (max-width:1050px) { .kpis { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+.kpi { background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); padding:var(--sp-05); position:relative; border-top:3px solid var(--interactive); }
+.kpi.kpi-err { border-top-color:var(--support-error); }
+.kpi.kpi-warn { border-top-color:var(--support-warning); }
+.kpi.kpi-info { border-top-color:var(--support-info); }
+.kpi.kpi-ok { border-top-color:var(--support-success); }
+.kpi .lbl { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); font-weight:500; }
+.kpi .val { font-size:var(--fs-h4); line-height:var(--lh-h4); margin-top:var(--sp-02); font-weight:600; }
+.kpi .sub { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); margin-top:var(--sp-02); }
+
+.tile { background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); margin-bottom:var(--sp-05); overflow:hidden; }
 .tile-hd { display:flex; justify-content:space-between; align-items:flex-end; gap:var(--sp-05); padding:var(--sp-05); border-bottom:1px solid var(--border-subtle); flex-wrap:wrap; }
 .tile-hd h2 { margin:0; font-size:var(--fs-h2); line-height:var(--lh-h2); font-weight:600; }
 .tile-hd p { margin:var(--sp-02) 0 0; font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); }
 .tile-bd { padding:var(--sp-05); }
 .toolbar { display:flex; gap:var(--sp-03); align-items:flex-end; flex-wrap:wrap; }
 .grid2 { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:var(--sp-05); }
+.grid3 { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:var(--sp-04); }
+@media (max-width:980px) { .grid2, .grid3 { grid-template-columns:1fr; } }
 .tbl-wrap { overflow-x:auto; }
 
 table { width:100%; border-collapse:collapse; }
@@ -121,7 +173,7 @@ tr.child td { background:var(--layer-02); }
 .tag.warn { background:var(--bg-warning); color:var(--text-primary); border:1px solid var(--support-warning); font-weight:600; }
 .tag.info { background:var(--bg-info); color:var(--text-primary); border:1px solid var(--support-info); font-weight:600; }
 
-.btn { height:40px; padding:0 var(--sp-05); border:none; font:inherit; font-size:var(--fs-body); cursor:pointer; display:inline-flex; align-items:center; gap:var(--sp-03); white-space:nowrap; }
+.btn { height:40px; padding:0 var(--sp-05); border:none; border-radius:6px; font:inherit; font-size:var(--fs-body); font-weight:500; cursor:pointer; display:inline-flex; align-items:center; gap:var(--sp-03); white-space:nowrap; transition:background .15s, border-color .15s; }
 .btn.sm { height:32px; padding:0 var(--sp-04); font-size:var(--fs-label); }
 .btn.primary { background:var(--interactive); color:var(--text-on-accent); }
 .btn.secondary { background:var(--layer-02); color:var(--text-primary); border:1px solid var(--border-subtle); }
@@ -130,8 +182,8 @@ tr.child td { background:var(--layer-02); }
 .btn:disabled { opacity:0.5; cursor:not-allowed; }
 
 select, input[type="text"], input[type="search"], input[type="number"], input[type="date"], textarea {
-  font:inherit; font-size:var(--fs-body); background:var(--layer-02); color:var(--text-primary);
-  border:none; border-bottom:1px solid var(--border-strong); padding:var(--sp-03) var(--sp-04);
+  font:inherit; font-size:var(--fs-body); background:var(--layer-01); color:var(--text-primary);
+  border:1px solid var(--border-subtle); border-bottom:2px solid var(--border-strong); border-radius:6px; padding:var(--sp-02) var(--sp-04);
 }
 select, input[type="text"], input[type="search"], input[type="number"], input[type="date"] { height:40px; }
 textarea { width:100%; resize:vertical; }
@@ -219,40 +271,62 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 .insp-tab { flex:1; height:36px; border:none; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-label); cursor:pointer; }
 .insp-tab.active { background:var(--layer-01); color:var(--text-primary); font-weight:600; box-shadow:inset 0 2px 0 var(--interactive); }
 .dom-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:var(--sp-04); }
-.dom-card { background:var(--layer-02); border:1px solid var(--border-subtle); border-left:4px solid var(--interactive); padding:var(--sp-04); display:flex; flex-direction:column; gap:var(--sp-02); }
+.dom-card { background:var(--layer-02); border:1px solid var(--border-subtle); border-left:4px solid var(--interactive); border-radius:8px; padding:var(--sp-04); display:flex; flex-direction:column; gap:var(--sp-02); }
+.dom-dot { width:8px; height:8px; border-radius:50%; display:inline-block; flex-shrink:0; }
+.view-tabs { border-radius:8px; overflow:hidden; }
 </style>
 </head>
 <body>
 
 <header class="shell">
-  <div class="app">dq_ew <span>Cảnh báo sớm chất lượng dữ liệu</span></div>
+  <button type="button" class="nav-toggle" onclick="toggleSidebar()" aria-label="Thu gọn hoặc mở rộng menu" title="Thu gọn / mở rộng menu">
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v1.5H2zm0 4.25h12v1.5H2zm0 4.25h12V13H2z"/></svg>
+  </button>
+  <div class="app"><span class="brand-mark">EW</span>dq_ew <span class="subtitle">Cảnh báo sớm chất lượng dữ liệu</span></div>
+  <div class="qsearch">
+    <input id="quickSearch" type="search" placeholder="Tìm nhanh bảng, sự cố, cài đặt... (Ctrl+K)" autocomplete="off" aria-label="Tìm nhanh bảng, sự cố hoặc cài đặt">
+    <div id="quickSearchDrop" class="qsearch-drop hidden"></div>
+  </div>
   <div class="spacer"></div>
   <div class="meta" id="dataAt">Đang tải...</div>
-  <button type="button" onclick="refreshAll()">Làm mới</button>
-  <button type="button" id="themeBtn" onclick="toggleTheme()" aria-label="Đổi chủ đề sáng hoặc tối">Chủ đề tối</button>
+  <button type="button" class="hdr-btn" onclick="refreshAll()">Làm mới</button>
+  <button type="button" class="hdr-btn" id="themeBtn" onclick="toggleTheme()" aria-label="Đổi chủ đề sáng hoặc tối">Chủ đề tối</button>
 </header>
 
-<nav class="side" aria-label="Điều hướng chính">
-  <h4>Vận hành</h4>
-  <a href="#overview" data-page="overview" class="active">Tổng quan</a>
-  <a href="#incidents" data-page="incidents">Sự cố <span class="count" id="navCount" aria-label="Số sự cố gốc đang mở">0</span></a>
-  <a href="#lineage" data-page="lineage">Lineage</a>
+<nav class="side" aria-label="Điều hướng 5 không gian làm việc">
+  <div class="nav-sec-lbl">Không gian làm việc</div>
+  <a href="#overview" class="nav-item active" data-ws="ops" data-page="overview" title="Tổng quan vận hành">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zm7 0h5v5H9zM2 9h5v5H2zm7 0h5v5H9z"/></svg>
+    <span class="nav-txt"><span class="nav-title">Tổng quan vận hành</span><span class="nav-sub">Airflow Grid · Ma trận · 34 Tỉnh</span></span>
+  </a>
+  <a href="#incidents" class="nav-item" data-ws="triage" data-page="incidents" title="Sự cố & AI Ops">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 1 14h14L8 1zm-.7 4.5h1.4v4.5H7.3zm.7 6.8a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8z"/></svg>
+    <span class="nav-txt"><span class="nav-title">Sự cố &amp; AI Ops</span><span class="nav-sub">Triage · LLM · Duyệt · Agent</span></span>
+    <span class="count" id="navCount" aria-label="Số sự cố gốc đang mở">0</span>
+  </a>
+  <a href="#lineage" class="nav-item" data-ws="lineage" data-page="lineage" title="Lineage & Nạp thử">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 3h4v3H1zm10-1h4v3h-4zm0 8h4v3h-4zM5 4.5h3v7H5v-1h2v-5H5zm3 0h3v1H8zm0 6.5h3v1H8z"/></svg>
+    <span class="nav-txt"><span class="nav-title">Lineage &amp; Nạp thử</span><span class="nav-sub">Đồ thị DAG · Chu kỳ K-01..K-05</span></span>
+  </a>
+  <a href="#sources" class="nav-item" data-ws="config" data-page="sources" title="Cấu hình hệ thống">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.8 1h2.4l.4 1.8c.4.1.8.3 1.2.5l1.6-1 1.7 1.7-1 1.6c.2.4.4.8.5 1.2L15.4 7v2.4l-1.8.4c-.1.4-.3.8-.5 1.2l1 1.6-1.7 1.7-1.6-1c-.4.2-.8.4-1.2.5L9.2 15H6.8l-.4-1.8c-.4-.1-.8-.3-1.2-.5l-1.6 1-1.7-1.7 1-1.6c-.2-.4-.4-.8-.5-1.2L.6 9.4V7l1.8-.4c.1-.4.3-.8.5-1.2l-1-1.6 1.7-1.7 1.6 1c.4-.2.8-.4 1.2-.5zM8 10.5A2.5 2.5 0 1 0 8 5.5a2.5 2.5 0 0 0 0 5z"/></svg>
+    <span class="nav-txt"><span class="nav-title">Cấu hình hệ thống</span><span class="nav-sub">Đa CSDL · Bảng · Monitor · Lịch</span></span>
+  </a>
+  <a href="#reports" class="nav-item" data-ws="reports" data-page="reports" title="Báo cáo & Kiểm toán">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1h7l3 3v11H3zm6.5 1.5V5h2.5zM5 7h6v1H5zm0 2.5h6v1H5zm0 2.5h4v1H5z"/></svg>
+    <span class="nav-txt"><span class="nav-title">Báo cáo &amp; Kiểm toán</span><span class="nav-sub">Lần chạy · Lịch sử thay đổi</span></span>
+  </a>
 
-  <h4>Cấu hình</h4>
-  <a href="#tables" data-page="tables">Bảng &amp; Tier</a>
-  <a href="#monitors" data-page="monitors">Monitor</a>
-  <a href="#defaults" data-page="defaults">Tham số DEC</a>
-  <a href="#schedule" data-page="schedule">Bảo trì &amp; Lịch</a>
-  <a href="#channels" data-page="channels">Kênh thông báo</a>
-  <a href="#sources" data-page="sources">Nguồn dữ liệu</a>
-
-  <h4>Phân tích</h4>
-  <a href="#aiops" data-page="aiops">ML &amp; chẩn đoán</a>
-  <a href="#reports" data-page="reports">Báo cáo lần chạy</a>
-  <a href="#audit" data-page="audit">Lịch sử thay đổi</a>
+  <div class="nav-foot">
+    <button type="button" class="btn secondary sm" style="width:100%;justify-content:center;" onclick="openWorkflowGuide()" title="Xem hướng dẫn luồng 5 bước">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 3a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm-1 3.5h2V12H7z"/></svg>
+      <span class="nav-foot-lbl">Luồng 5 bước</span>
+    </button>
+  </div>
 </nav>
 
 <main>
+  <div id="wsSubbar" class="ws-subbar hidden"></div>
   <!-- 1. TỔNG QUAN (DRILL-DOWN 3 TẦNG) -->
   <section id="p-overview">
     <div class="page-hd">
@@ -261,6 +335,15 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
         <p id="ovSub">Đang tải dữ liệu giám sát...</p>
       </div>
     </div>
+
+    <div class="wf-bar" id="wfBar">
+      <div class="wf-hd">
+        <h2>Luồng thao tác chuẩn 5 bước</h2>
+        <button type="button" class="btn ghost sm" id="wfToggleBtn" onclick="toggleWorkflowBar()">Thu gọn hướng dẫn</button>
+      </div>
+      <div class="wf-steps" id="wfSteps"></div>
+    </div>
+
     <div class="kpis" id="kpis"></div>
 
     <div class="domain-bar">
@@ -976,11 +1059,59 @@ async function api(url, method='GET', body=null) {
   return data;
 }
 
-/* Điều hướng 3 nhóm & hash routing (DS-11) */
+/* Điều hướng 5 không gian làm việc, Sub-tab & Tìm nhanh (DS-11) */
+const PAGE_WS = {
+  overview:'ops', incidents:'triage', aiops:'triage', lineage:'lineage',
+  sources:'config', tables:'config', monitors:'config', defaults:'config', schedule:'config', channels:'config',
+  reports:'reports', audit:'reports'
+};
+const WS_SUBTABS = {
+  triage: {
+    hint: 'Luồng xử lý sự cố: 1) Xem cây sự cố gốc/con & phân loại → 2) Chuyển sang ML & Chẩn đoán để LLM gợi ý hướng xử lý → 3) Duyệt & cho Agent chạy kiểm chứng.',
+    tabs: [
+      { page:'incidents', label:'Danh sách sự cố' },
+      { page:'aiops', label:'ML, Chẩn đoán LLM & Agent' }
+    ]
+  },
+  config: {
+    hint: 'Luồng thiết lập: 1) Khai báo kết nối đa CSDL & nạp Domain → 2) Tính Tier bảng → 3) Cấu hình Monitor & Tham số DEC → 4) Đặt lịch chạy & kênh cảnh báo.',
+    tabs: [
+      { page:'sources', label:'Đa CSDL & Domain' },
+      { page:'tables', label:'Bảng & Tier' },
+      { page:'monitors', label:'Monitor' },
+      { page:'defaults', label:'Tham số DEC' },
+      { page:'schedule', label:'Bảo trì & Lịch' },
+      { page:'channels', label:'Kênh thông báo' }
+    ]
+  },
+  reports: {
+    hint: 'Tổng kết vận hành: Đối chiếu báo cáo từng lần chạy (runs) và truy vết hoặc khôi phục thay đổi cấu hình trong Audit log.',
+    tabs: [
+      { page:'reports', label:'Báo cáo lần chạy' },
+      { page:'audit', label:'Lịch sử thay đổi' }
+    ]
+  }
+};
+const DOM_COLOR = {
+  an_sinh:'var(--dom-ansinh)', y_te:'var(--dom-yte)', dan_cu:'var(--dom-dancu)',
+  thue:'var(--dom-thue)', ngan_hang:'var(--dom-nganhang)', giao_duc:'var(--dom-giaoduc)'
+};
+function domColorVar(did) { return DOM_COLOR[did] || 'var(--interactive)'; }
+
 function go(page) {
   const target = document.getElementById('p-' + page) ? page : 'overview';
   document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 'p-' + target));
-  document.querySelectorAll('nav.side a[data-page]').forEach(a => a.classList.toggle('active', a.dataset.page === target));
+  const ws = PAGE_WS[target] || 'ops';
+  document.querySelectorAll('nav.side a[data-ws]').forEach(a => a.classList.toggle('active', a.dataset.ws === ws));
+  const bar = document.getElementById('wsSubbar');
+  const spec = WS_SUBTABS[ws];
+  if (bar && spec) {
+    const btns = spec.tabs.map(t => `<button type="button" class="ws-tab${t.page === target ? ' active' : ''}" onclick="location.hash='#${t.page}';go('${t.page}')">${esc(t.label)}</button>`).join('');
+    bar.innerHTML = `<div class="ws-tabs" role="tablist">${btns}</div><div class="ws-hint">${esc(spec.hint)}</div>`;
+    bar.classList.remove('hidden');
+  } else if (bar) {
+    bar.classList.add('hidden');
+  }
 }
 document.querySelectorAll('nav.side a[data-page]').forEach(a => {
   a.addEventListener('click', e => {
@@ -991,6 +1122,97 @@ document.querySelectorAll('nav.side a[data-page]').forEach(a => {
 });
 window.addEventListener('hashchange', () => go((location.hash || '#overview').slice(1)));
 go((location.hash || '#overview').slice(1));
+
+function toggleSidebar() {
+  const col = document.body.classList.toggle('side-collapsed');
+  localStorage.setItem('dq_side_collapsed', col ? '1' : '0');
+}
+if (localStorage.getItem('dq_side_collapsed') === '1') document.body.classList.add('side-collapsed');
+
+let WF_OPEN = localStorage.getItem('dq_wf_open') !== '0';
+function applyWfState() {
+  const el = document.getElementById('wfSteps');
+  const btn = document.getElementById('wfToggleBtn');
+  if (el) el.classList.toggle('hidden', !WF_OPEN);
+  if (btn) btn.textContent = WF_OPEN ? 'Thu gọn hướng dẫn' : 'Mở hướng dẫn 5 bước';
+}
+function toggleWorkflowBar() {
+  WF_OPEN = !WF_OPEN;
+  localStorage.setItem('dq_wf_open', WF_OPEN ? '1' : '0');
+  applyWfState();
+}
+function openWorkflowGuide() {
+  WF_OPEN = true;
+  localStorage.setItem('dq_wf_open', '1');
+  applyWfState();
+  location.hash = '#overview'; go('overview');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+applyWfState();
+
+function jumpStep(page) { location.hash = '#' + page; go(page); }
+function renderWorkflowStepper() {
+  const box = document.getElementById('wfSteps');
+  if (!box) return;
+  const s = S.summary || {};
+  const steps = [
+    { num:1, page:'sources', title:'1. Kết nối & Dữ liệu', meta:`${(S.domains||[]).length} domain · ${(S.connections||[]).length} CSDL` },
+    { num:2, page:'tables', title:'2. Bảng & Monitor', meta:`${nfInt.format(s.monitored_tables_count||0)} bảng · ${nfInt.format(s.monitors_enabled||0)} monitor` },
+    { num:3, page:'overview', title:'3. Giám sát hằng ngày', meta:`${nfInt.format(s.tables_with_fail||0)} bảng có lỗi · Grid/Lineage`, active:true },
+    { num:4, page:'incidents', title:'4. Xử lý & AI Ops', meta:`${nfInt.format(s.open_root_incidents||0)} sự cố gốc (${nfInt.format(s.open_root_p1||0)} P1)` },
+    { num:5, page:'reports', title:'5. Báo cáo & Kiểm toán', meta:`${(S.runs||[]).length} lần chạy · ${(S.audit||[]).length} audit` },
+  ];
+  box.innerHTML = steps.map(st => `<button type="button" class="wf-step${st.active ? ' active' : ''}" onclick="jumpStep('${st.page}')">
+    <span class="wf-num">${st.num}</span>
+    <span><div class="wf-title">${esc(st.title)}</div><div class="wf-meta">${esc(st.meta)}</div></span>
+  </button>`).join('');
+}
+
+function initQuickSearch() {
+  const inp = document.getElementById('quickSearch');
+  const drop = document.getElementById('quickSearchDrop');
+  if (!inp || !drop) return;
+  const PAGES = [
+    { label:'Tổng quan Airflow Grid', sub:'Không gian Tổng quan', action:()=>{ location.hash='#overview'; go('overview'); } },
+    { label:'Danh sách sự cố', sub:'Sự cố & AI Ops', action:()=>{ location.hash='#incidents'; go('incidents'); } },
+    { label:'ML, Chẩn đoán LLM & Agent', sub:'Sự cố & AI Ops', action:()=>{ location.hash='#aiops'; go('aiops'); } },
+    { label:'Sơ đồ Lineage & Nạp thử', sub:'Lineage & Nạp thử', action:()=>{ location.hash='#lineage'; go('lineage'); } },
+    { label:'Kết nối đa CSDL & 6 Domain', sub:'Cấu hình hệ thống', action:()=>{ location.hash='#sources'; go('sources'); } },
+    { label:'Bảng & Tier', sub:'Cấu hình hệ thống', action:()=>{ location.hash='#tables'; go('tables'); } },
+    { label:'Danh sách Monitor', sub:'Cấu hình hệ thống', action:()=>{ location.hash='#monitors'; go('monitors'); } },
+    { label:'Tham số DEC', sub:'Cấu hình hệ thống', action:()=>{ location.hash='#defaults'; go('defaults'); } },
+    { label:'Bảo trì & Lịch chạy', sub:'Cấu hình hệ thống', action:()=>{ location.hash='#schedule'; go('schedule'); } },
+    { label:'Kênh thông báo', sub:'Cấu hình hệ thống', action:()=>{ location.hash='#channels'; go('channels'); } },
+    { label:'Báo cáo lần chạy', sub:'Báo cáo & Kiểm toán', action:()=>{ location.hash='#reports'; go('reports'); } },
+    { label:'Lịch sử thay đổi (Audit)', sub:'Báo cáo & Kiểm toán', action:()=>{ location.hash='#audit'; go('audit'); } },
+  ];
+  window._qsActions = [];
+  function renderDrop(q) {
+    const term = (q || '').trim().toLowerCase();
+    if (!term) { drop.classList.add('hidden'); return; }
+    const hits = [];
+    PAGES.filter(p => p.label.toLowerCase().includes(term) || p.sub.toLowerCase().includes(term)).slice(0, 4)
+      .forEach(p => hits.push({ kind:'Trang', label:p.label, sub:p.sub, fn:p.action }));
+    (S.tables || []).filter(t => t.table_name !== '_engine' && t.table_name.toLowerCase().includes(term)).slice(0, 5)
+      .forEach(t => hits.push({ kind:'Bảng', label:t.table_name, sub:`${t.domain||'an_sinh'} · T${t.computed_tier}`, fn:()=>jumpToGridTable(t.table_name) }));
+    (S.incidents || []).filter(i => i.status !== 'đã xử lý' && (String(i.id).includes(term) || (i.table_name||'').toLowerCase().includes(term))).slice(0, 4)
+      .forEach(i => hits.push({ kind:i.priority, label:`#${i.id} · ${i.table_name}`, sub:i.status, fn:()=>{ location.hash='#incidents'; go('incidents'); openIncDrawer(i.id); } }));
+    window._qsActions = hits;
+    drop.innerHTML = hits.length ? hits.map((h, idx) =>
+      `<div class="qsearch-item" onclick="window._qsActions[${idx}].fn();document.getElementById('quickSearchDrop').classList.add('hidden');document.getElementById('quickSearch').value='';">
+        <span><b>${esc(h.label)}</b> <span class="muted">· ${esc(h.sub)}</span></span><span class="tag role">${esc(h.kind)}</span>
+      </div>`
+    ).join('') : '<div class="qsearch-item muted">Không tìm thấy kết quả phù hợp.</div>';
+    drop.classList.remove('hidden');
+  }
+  inp.addEventListener('input', () => renderDrop(inp.value));
+  inp.addEventListener('focus', () => { if (inp.value.trim()) renderDrop(inp.value); });
+  document.addEventListener('click', e => { if (!e.target.closest('.qsearch')) drop.classList.add('hidden'); });
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); inp.focus(); inp.select(); }
+  });
+}
+initQuickSearch();
 
 /* Ngăn kéo dùng chung 480px (DS-14) */
 function openDrawer(kicker, title, bodyHtml, footHtml='') {
@@ -1031,7 +1253,7 @@ async function refreshAll() {
     const firstParent = (incs || []).find(i => i.parent_id == null && (incs || []).some(c => c.parent_id === i.id));
     if (firstParent) EXPANDED_INC.add(firstParent.id);
   }
-  renderOvDomainBar(); renderLinDomainFilter();
+  renderOvDomainBar(); renderLinDomainFilter(); renderWorkflowStepper();
   renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderDomainCards(); renderConnections(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
   await loadAfGrid();
   await loadHealthMatrix();
@@ -1042,13 +1264,13 @@ async function refreshAll() {
 function renderKpis() {
   const s = S.summary || S.ov || {};
   const cards = [
-    { lbl:'Sự cố gốc đang mở (metrics.db)', val:nfInt.format(s.open_root_incidents || 0), sub:`Trong đó ưu tiên P1: ${nfInt.format(s.open_root_p1 || 0)} · Đề xuất đóng: ${nfInt.format(s.open_suggest_close || 0)}`, alert:(s.open_root_p1 || 0) > 0 },
-    { lbl:'Sự cố con đang mở (hạ nguồn)', val:nfInt.format(s.open_child_incidents || 0), sub:`Tổng mở (gốc + con): ${nfInt.format(s.open_incidents || 0)} / ${nfInt.format(s.total_incidents || 0)}` },
-    { lbl:`Bảng có kết quả lỗi (${s.window_days || 7} ngày)`, val:nfInt.format(s.tables_with_fail || 0), sub:`Trên ${nfInt.format(s.monitored_tables_count || 0)} bảng được giám sát` },
-    { lbl:`Bản ghi trong kho (${nfInt.format(s.monitored_tables_count || 12)} bảng)`, val:nfInt.format(s.warehouse_rows || 0), sub:`${nfInt.format(s.metric_points || 0)} điểm metric · ${s.warehouse_days || 0} ngày` },
+    { cls:'kpi-err', lbl:'Sự cố gốc đang mở (metrics.db)', val:nfInt.format(s.open_root_incidents || 0), sub:`Trong đó ưu tiên P1: ${nfInt.format(s.open_root_p1 || 0)} · Đề xuất đóng: ${nfInt.format(s.open_suggest_close || 0)}`, alert:(s.open_root_p1 || 0) > 0 },
+    { cls:'kpi-warn', lbl:'Sự cố con đang mở (hạ nguồn)', val:nfInt.format(s.open_child_incidents || 0), sub:`Tổng mở (gốc + con): ${nfInt.format(s.open_incidents || 0)} / ${nfInt.format(s.total_incidents || 0)}` },
+    { cls:'kpi-info', lbl:`Bảng có kết quả lỗi (${s.window_days || 7} ngày)`, val:nfInt.format(s.tables_with_fail || 0), sub:`Trên ${nfInt.format(s.monitored_tables_count || 0)} bảng được giám sát` },
+    { cls:'kpi-ok', lbl:`Bản ghi trong kho (${nfInt.format(s.monitored_tables_count || 12)} bảng)`, val:nfInt.format(s.warehouse_rows || 0), sub:`${nfInt.format(s.metric_points || 0)} điểm metric · ${s.warehouse_days || 0} ngày` },
   ];
   document.getElementById('kpis').innerHTML = cards.map(c =>
-    `<div class="kpi${c.alert ? ' alert' : ''}"><div class="lbl">${c.lbl}</div><div class="val">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');
+    `<div class="kpi ${c.cls}${c.alert ? ' alert' : ''}"><div class="lbl">${c.lbl}</div><div class="val">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');
 }
 
 function setOvView(mode) {
@@ -1069,7 +1291,7 @@ function renderOvDomainBar() {
     const act = OV_DOMAIN === d.domain_id ? ' active' : '';
     const db = DB_SHORT[d.db_type] || d.db_type || 'SQLite';
     const inc = d.open_incidents ? ` <span class="tag P1">${d.open_incidents}</span>` : '';
-    chips.push(`<button type="button" class="dom-chip${act}" onclick="selectOvDomain('${esc(d.domain_id)}')">${esc(d.label)} <span class="db-pill">${esc(db)}</span>${inc}</button>`);
+    chips.push(`<button type="button" class="dom-chip${act}" onclick="selectOvDomain('${esc(d.domain_id)}')"><span class="dom-dot" style="background:${domColorVar(d.domain_id)}"></span>${esc(d.label)} <span class="db-pill">${esc(db)}</span>${inc}</button>`);
   });
   document.getElementById('ovDomainBar').innerHTML = chips.join('');
 }
@@ -1116,7 +1338,7 @@ async function loadAfGrid() {
     if (r.domain !== lastDom) {
       lastDom = r.domain;
       const db = DB_SHORT[r.db_type] || r.db_type || 'SQLite';
-      bodyHtml += `<tr class="af-dom-row"><td class="af-sticky" colspan="${ds.length + 1}">${esc(r.domain_label)} <span class="db-pill">${esc(db)}</span></td></tr>`;
+      bodyHtml += `<tr class="af-dom-row"><td class="af-sticky" style="border-left:4px solid ${domColorVar(r.domain)}"><span style="display:inline-flex;align-items:center;gap:var(--sp-02);"><span class="dom-dot" style="background:${domColorVar(r.domain)}"></span>${esc(r.domain_label)} <span class="db-pill">${esc(db)}</span></span></td><td colspan="${ds.length}"></td></tr>`;
     }
     const sqs = ds.map(d => {
       const c = r.cells[d] || { status: 'NONE' };
@@ -1190,8 +1412,12 @@ function renderAfInspector() {
       incs.slice(0, 5).map(inc => `<div class="banner ${inc.status === 'đã xử lý' ? 'ok' : inc.priority === 'P1' ? 'err' : 'warn'}" style="cursor:pointer;margin-bottom:var(--sp-02);" onclick="openIncDrawer(${inc.id})">
         <span class="tag ${inc.priority}">${inc.priority}</span> <b>#${inc.id}</b> · ${esc(inc.status)} · ${fmtDate(inc.last_anomaly_for)}
       </div>`).join('') + `</div>` : '';
-    box.innerHTML = `<div class="toolbar" style="margin-bottom:var(--sp-03);">
-      <span class="tag err">Lỗi: ${nF}</span><span class="tag warn">Cảnh báo: ${nW}</span><span class="tag ok">Đạt: ${nP}</span>
+    box.innerHTML = `<div class="toolbar" style="justify-content:space-between;margin-bottom:var(--sp-03);">
+      <span class="toolbar"><span class="tag err">Lỗi: ${nF}</span><span class="tag warn">Cảnh báo: ${nW}</span><span class="tag ok">Đạt: ${nP}</span></span>
+      <span class="toolbar">
+        <button type="button" class="btn secondary sm" onclick="jumpToLineageTable('${esc(d.table_name)}','${esc(d.domain)}')">Xem Lineage</button>
+        ${incs.length ? `<button type="button" class="btn primary sm" onclick="inspectIncidentWithAi(${incs[0].id})">Chẩn đoán AI (#${incs[0].id})</button>` : ''}
+      </span>
     </div>${mHtml}${iHtml}`;
   } else if (AF_TAB === 'monitors') {
     if (!mons.length) {
@@ -1214,6 +1440,15 @@ function renderAfInspector() {
 
 function loadAfChart(mid, seg='') {
   loadLevel3Chart(mid, seg, 'afInspChartBox', 'afInspChartMeta', null, null, null);
+}
+async function jumpToLineageTable(table, domain='') {
+  LIN_DOMAIN = domain || '';
+  const sel = document.getElementById('linDomainFilter');
+  if (sel) sel.value = LIN_DOMAIN;
+  location.hash = '#lineage'; go('lineage');
+  S.lineage = await api('/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : ''));
+  renderLineage();
+  if (table) inspectTableFromLineage(table);
 }
 
 async function loadHealthMatrix() {
@@ -1818,9 +2053,9 @@ function renderDomainCards() {
     const isBase = d.domain_id === 'an_sinh';
     const actBtn = isBase ? '<span class="tag ok">Domain nền mặc định</span>'
       : `<button type="button" class="btn ${loaded ? 'secondary' : 'primary'} sm" onclick="loadSingleDomain('${esc(d.domain_id)}')">${loaded ? 'Nạp lại 45 ngày' : 'Nạp dữ liệu (45 ngày)'}</button>`;
-    return `<div class="dom-card">
+    return `<div class="dom-card" style="border-left-color:${domColorVar(d.domain_id)}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--sp-02);">
-        <b>${esc(d.label)}</b><span class="db-pill">${esc(db)}</span>
+        <b style="display:inline-flex;align-items:center;gap:var(--sp-02);"><span class="dom-dot" style="background:${domColorVar(d.domain_id)}"></span>${esc(d.label)}</b><span class="db-pill">${esc(db)}</span>
       </div>
       <div class="muted" style="font-size:var(--fs-label);">${d.tables_count} bảng · ${d.monitors_count} monitor · ${nfInt.format(d.warehouse_rows || 0)} dòng kho</div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:auto;padding-top:var(--sp-02);">

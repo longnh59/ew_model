@@ -28,33 +28,34 @@ dq_ew chỉ dùng lại token (màu, cỡ chữ, khoảng cách) và quy tắc t
 
 Mọi giá trị màu, chữ và khoảng cách trong CSS lấy từ biến token dưới đây. Rule CSS không được chứa mã màu hoặc cỡ chữ viết trực tiếp (DS-01).
 
-### 2.1. Màu nền và chữ
+### 2.1. Màu nền và chữ (Enterprise Indigo)
 
-Giao diện có hai chủ đề: Sáng (theo Carbon g10) và Tối (theo Carbon g100).
+Giao diện có hai chủ đề: Sáng (nền dịu xanh-xám, nhấn Indigo) và Tối (xanh than sâu Deep Indigo/Slate).
 
-| Token | Sáng (g10) | Tối (g100) | Dùng cho |
+| Token | Sáng | Tối | Dùng cho |
 |---|---|---|---|
-| `--background` | `#f4f4f4` | `#161616` | Nền trang |
-| `--layer-01` | `#ffffff` | `#262626` | Thẻ, bảng, khung nội dung |
-| `--layer-02` | `#f4f4f4` | `#393939` | Hàng tiêu đề bảng, vùng lồng trong thẻ |
-| `--layer-hover` | `#e8e8e8` | `#333333` | Hàng bảng khi rê chuột |
-| `--border-subtle` | `#e0e0e0` | `#393939` | Đường kẻ trong bảng |
-| `--border-strong` | `#8d8d8d` | `#6f6f6f` | Viền ô nhập |
-| `--text-primary` | `#161616` | `#f4f4f4` | Chữ chính |
-| `--text-secondary` | `#525252` | `#c6c6c6` | Nhãn, chú thích |
+| `--background` | `#f4f6fb` | `#0d111d` | Nền trang |
+| `--layer-01` | `#ffffff` | `#151c2f` | Thẻ, bảng, khung nội dung |
+| `--layer-02` | `#eef2fa` | `#1e2842` | Hàng tiêu đề bảng, vùng lồng trong thẻ |
+| `--layer-hover` | `#e4e9f7` | `#253152` | Hàng bảng khi rê chuột |
+| `--border-subtle` | `#dde3f0` | `#273456` | Đường kẻ, viền thẻ |
+| `--border-strong` | `#94a3b8` | `#64748b` | Viền ô nhập |
+| `--text-primary` | `#111827` | `#f1f5f9` | Chữ chính |
+| `--text-secondary` | `#475569` | `#cbd5e1` | Nhãn, chú thích |
 | `--text-on-color` | `#ffffff` | `#ffffff` | Chữ trên nút màu |
-| `--interactive` | `#0f62fe` | `#4589ff` | Nút chính, liên kết, viền focus |
-| `--shell` | `#161616` | `#161616` | Thanh tiêu đề trên cùng (cả hai chủ đề) |
+| `--interactive` | `#4f46e5` | `#818cf8` | Nút chính, liên kết, viền focus |
+| `--shell` | `#1e1b4b` | `#090d18` | Thanh tiêu đề trên cùng |
+| `--dom-ansinh`, `--dom-yte`, `--dom-dancu`, `--dom-thue`, `--dom-nganhang`, `--dom-giaoduc` | 6 màu nhấn định danh Domain | 6 màu sáng tương ứng | Chấm màu chip Domain, viền trái thẻ Domain |
 
 ### 2.2. Màu ngữ nghĩa (trạng thái)
 
 | Token | Sáng | Tối | Ý nghĩa duy nhất |
 |---|---|---|---|
-| `--support-error` | `#da1e28` | `#fa4d56` | FAIL, sự cố P1 |
-| `--support-warning` | `#f1c21b` | `#f1c21b` | WARN, sự cố P2 (luôn đi kèm viền hoặc chữ đậm, vì nền vàng tương phản thấp với nền trắng) |
-| `--support-success` | `#24a148` | `#42be65` | PASS |
-| `--support-info` | `#0043ce` | `#4589ff` | Thông tin, sự cố P3 |
-| `--support-neutral` | `#8d8d8d` | `#8d8d8d` | SKIP, SHADOW, chưa có dữ liệu, P4 |
+| `--support-error` | `#dc2626` | `#fb7185` | FAIL, sự cố P1 |
+| `--support-warning` | `#f59e0b` | `#fbbf24` | WARN, sự cố P2 (luôn đi kèm viền hoặc chữ đậm) |
+| `--support-success` | `#16a34a` | `#4ade80` | PASS |
+| `--support-info` | `#4338ca` | `#818cf8` | Thông tin, sự cố P3 |
+| `--support-neutral` | `#94a3b8` | `#94a3b8` | SKIP, SHADOW, chưa có dữ liệu, P4 |
 
 **DS-02.** Màu ngữ nghĩa chỉ dùng cho trạng thái và mức ưu tiên. Tier, tên bảng, nhóm metric và mọi thuộc tính không phải trạng thái không được dùng các màu này.
 
@@ -83,22 +84,24 @@ Giao diện có hai chủ đề: Sáng (theo Carbon g10) và Tối (theo Carbon 
 | Token | Giá trị |
 |---|---|
 | `--spacing-02` … `--spacing-09` | 4, 8, 12, 16, 24, 32, 40, 48 px |
-| Bo góc | 0 px cho thẻ, bảng, nút, ô nhập (theo Carbon); 12 px chỉ cho thẻ trạng thái dạng viên (tag) |
-| Bóng đổ | Không dùng, trừ menu thả xuống và ngăn kéo (drawer) |
+| Bo góc | 10 px cho thẻ/khung KPI; 6 px cho nút, ô nhập, sub-tab; 12–16 px cho thẻ/chip trạng thái |
+| Bóng đổ | `--shadow-sm` dịu nhẹ cho thẻ/KPI; `--shadow-md` cho menu thả xuống và ngăn kéo |
 
 **DS-07.** Khoảng cách giữa các phần tử chỉ dùng các giá trị `--spacing-*`.
 
 ## 3. BỐ CỤC VÀ ĐIỀU HƯỚNG
 
-**DS-10. Khung giao diện.** Thanh tiêu đề trên cùng cao 48 px, nền `--shell`, gồm tên ứng dụng, thời điểm dữ liệu mới nhất, nút chuyển chủ đề, tên người thao tác. Thanh điều hướng bên trái rộng 256 px, nền `--layer-01`.
+**DS-10. Khung giao diện.** Thanh tiêu đề trên cùng cao 48 px, nền `--shell`, gồm nút thu gọn menu, logo `dq_ew`, ô tìm nhảy nhanh (`Ctrl+K`), thời điểm dữ liệu mới nhất, nút làm mới và nút chuyển chủ đề. Thanh điều hướng bên trái rộng 256 px (thu gọn còn 68 px), nền `--layer-01`.
 
-**DS-11. Nhóm điều hướng.** Điều hướng chia 3 nhóm có tiêu đề:
+**DS-11. Không gian làm việc & Sub-tab.** Điều hướng trái thu gọn còn 5 không gian tác vụ có biểu tượng SVG và dòng mô tả ngắn; các màn hình phụ bên trong hiển thị thanh sub-tab ngang kèm dòng hướng dẫn thao tác 1 dòng:
 
-| Nhóm | Mục |
+| Không gian làm việc | Sub-tab / Màn hình |
 |---|---|
-| Vận hành | Tổng quan, Sự cố, Lineage |
-| Cấu hình | Bảng & Tier, Monitor, Tham số DEC, Bảo trì & Lịch, Kênh thông báo, Nguồn dữ liệu |
-| Phân tích | ML & chẩn đoán, Báo cáo lần chạy, Lịch sử thay đổi |
+| Tổng quan vận hành | Airflow Grid, Ma trận nhóm kiểm tra, 34 Tỉnh/Thành + Thanh quy trình 5 bước |
+| Sự cố & AI Ops | Danh sách sự cố | ML, Chẩn đoán LLM & Agent |
+| Lineage & Nạp thử | Đồ thị DAG đa domain & Kích hoạt K-01..K-05 |
+| Cấu hình hệ thống | Đa CSDL & Domain | Bảng & Tier | Monitor | Tham số DEC | Bảo trì & Lịch | Kênh thông báo |
+| Báo cáo & Kiểm toán | Báo cáo lần chạy | Lịch sử thay đổi |
 
 **DS-12. Số đếm trên điều hướng.** Chỉ mục Sự cố có số đếm, bằng số sự cố gốc đang mở. Không đặt số đếm có định nghĩa khác lên điều hướng.
 
