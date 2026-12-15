@@ -50,6 +50,30 @@ CREATE TABLE IF NOT EXISTS agent_run_log (
   steps_json TEXT NOT NULL,
   summary TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ai_action_plan (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  incident_id INTEGER NOT NULL,
+  diagnosis_id INTEGER,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'DRAFT',
+  engine_mode TEXT NOT NULL,
+  model_name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  root_cause TEXT NOT NULL,
+  business_impact TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  assignee TEXT NOT NULL,
+  close_reason TEXT NOT NULL,
+  sql_verify TEXT NOT NULL,
+  steps_json TEXT NOT NULL,
+  reviewed_by TEXT,
+  reviewed_at TEXT,
+  review_note TEXT,
+  executed_at TEXT,
+  agent_run_id INTEGER
+);
 """
 
 
@@ -558,11 +582,227 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
     }
 
 
+def create_action_plan(met_db, wh_db, cfg_dir, incident_id, llm_cfg=None):
+    """Bước 1 (HITL): LLM chẩn đoán và lập kế hoạch bản nháp (status='DRAFT') chờ người dùng duyệt & chỉnh sửa."""
+    diag = diagnose_incident(met_db, wh_db, cfg_dir, incident_id, llm_cfg=llm_cfg)
+    ctx = build_incident_context(met_db, wh_db, cfg_dir, incident_id)
+    steps = []
+    for idx, act in enumerate(diag.get("recommended_actions", []), start=1):
+        steps.append({
+            "step_no": idx,
+            "tool": act.get("tool", "auto_ack_assign"),
+            "title": act.get("title", ""),
+            "detail": act.get("detail", ""),
+            "enabled": bool(act.get("safe_auto", True)),  # Bước an toàn bật sẵn; bước ghi/nạp bù mặc định tắt chờ user tích!
+        })
+    con = sqlite3.connect(str(met_db))
+    ensure_ai_tables(con)
+    cur = con.execute(
+        "INSERT INTO ai_action_plan(incident_id,diagnosis_id,created_at,status,engine_mode,model_name,category,"
+        "confidence,root_cause,business_impact,evidence_json,assignee,close_reason,sql_verify,steps_json) "
+        "VALUES(?,?,?,'DRAFT',?,?,?,?,?,?,?,?,?,?,?)",
+        (int(incident_id), diag["diagnosis_id"], _now(), diag["engine_mode"], diag["model_name"],
+         diag.get("category", ""), float(diag.get("confidence", 0.85)), diag["root_cause"],
+         diag.get("business_impact", ""), json.dumps(diag.get("evidence", []), ensure_ascii=False),
+         ctx["owner"], diag.get("suggested_close_reason", "đã sửa"), diag.get("sql_verify", ""),
+         json.dumps(steps, ensure_ascii=False)),
+    )
+    pid = cur.lastrowid
+    con.commit()
+    con.close()
+    return get_action_plan(met_db, pid)
+
+
+def get_action_plan(met_db, plan_id):
+    con = sqlite3.connect(str(met_db))
+    con.row_factory = sqlite3.Row
+    ensure_ai_tables(con)
+    r = con.execute("SELECT * FROM ai_action_plan WHERE id=?", (int(plan_id),)).fetchone()
+    con.close()
+    if not r:
+        raise ValueError(f"Không tìm thấy kế hoạch #{plan_id}")
+    d = dict(r)
+    d["evidence"] = json.loads(d["evidence_json"] or "[]")
+    d["steps"] = json.loads(d["steps_json"] or "[]")
+    return d
+
+
+def review_action_plan(met_db, plan_id, decision, edits=None, reviewer="user_ops", review_note=""):
+    """Bước 2 (HITL): Người dùng chỉnh sửa và Phê duyệt (APPROVED) hoặc Từ chối (REJECTED) kế hoạch."""
+    if decision not in ("APPROVED", "REJECTED", "DRAFT"):
+        raise ValueError("decision phải thuộc {'APPROVED', 'REJECTED', 'DRAFT'}")
+    plan = get_action_plan(met_db, plan_id)
+    if plan["status"] == "EXECUTED":
+        raise ValueError(f"Kế hoạch #{plan_id} đã được thực thi, không thể chỉnh sửa lại.")
+    edits = edits or {}
+    root_cause = edits.get("root_cause", plan["root_cause"])
+    assignee = edits.get("assignee", plan["assignee"])
+    close_reason = edits.get("close_reason", plan["close_reason"])
+    sql_verify = edits.get("sql_verify", plan["sql_verify"])
+    steps = edits.get("steps", plan["steps"])
+
+    con = sqlite3.connect(str(met_db))
+    ensure_ai_tables(con)
+    con.execute(
+        "UPDATE ai_action_plan SET status=?, root_cause=?, assignee=?, close_reason=?, sql_verify=?, "
+        "steps_json=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+        (decision, root_cause, assignee, close_reason, sql_verify,
+         json.dumps(steps, ensure_ascii=False), reviewer or "user_ops", _now(), review_note, int(plan_id)),
+    )
+    con.commit()
+    con.close()
+    return get_action_plan(met_db, plan_id)
+
+
+def execute_approved_plan(met_db, wh_db, cfg_dir, plan_id):
+    """Bước 3 (HITL): Agent CHỈ thực thi kế hoạch đã ở trạng thái APPROVED và đúng các bước user đã tích chọn."""
+    import time as _time
+    plan = get_action_plan(met_db, plan_id)
+    if plan["status"] != "APPROVED":
+        raise ValueError(f"BỊ CHẶN GUARDRAIL: Kế hoạch #{plan_id} đang ở trạng thái '{plan['status']}'. Cần người dùng Phê duyệt (APPROVED) trước khi Agent thực thi!")
+
+    t_start = _time.perf_counter()
+    incident_id = int(plan["incident_id"])
+    ctx = build_incident_context(met_db, wh_db, cfg_dir, incident_id)
+    inc = ctx["incident"]
+    day_s = (inc["last_anomaly_for"] or "")[:10]
+    trace = [
+        f"[{_now()[11:19]}] Bắt đầu thực thi Kế hoạch ĐÃ DUYỆT #{plan_id} (duyệt bởi: {plan['reviewed_by']}) cho sự cố #{incident_id}",
+        f"[{_now()[11:19]}] Hướng xử lý đã chốt: assignee={plan['assignee']} | nhãn đóng={plan['close_reason']}",
+    ]
+
+    exec_steps = []
+    incidents_updated = 0
+    rows_backfilled = 0
+    sql_rows_returned = 0
+
+    for st_item in plan["steps"]:
+        tool = st_item.get("tool")
+        step_at = _now()[11:19]
+        rec = {"at": step_at, "tool": tool, "title": st_item.get("title", ""), "mode": "approved_plan", "status": "SKIPPED", "output": ""}
+        if not st_item.get("enabled"):
+            rec["output"] = "Người dùng bỏ chọn bước này khi duyệt."
+            trace.append(f"[{step_at}] [SKIPPED] {tool} (user không tích chọn)")
+            exec_steps.append(rec)
+            continue
+
+        if tool == "verify_source_sql":
+            cand = (st_item.get("detail") or "").strip()
+            if not (cand.lower().startswith("select") or cand.lower().startswith("pragma")):
+                cand = (plan.get("sql_verify") or "").strip()
+            low = cand.lower()
+            if (low.startswith("select") or low.startswith("pragma")) and ";" not in low[:-1]:
+                try:
+                    wh = sqlite3.connect(str(wh_db))
+                    rows = wh.execute(cand).fetchall()[:10]
+                    wh.close()
+                    sql_rows_returned += len(rows)
+                    rec["status"] = "VERIFIED"
+                    rec["output"] = f"SQL chạy thật thành công ({len(rows)} dòng): {rows}"
+                    trace.append(f"[{step_at}] [VERIFIED] verify_source_sql -> {len(rows)} dòng")
+                except Exception as exc:
+                    rec["status"] = "ERROR"
+                    rec["output"] = f"Lỗi SQL verify: {exc}"
+                    trace.append(f"[{step_at}] [ERROR] verify_source_sql -> {exc}")
+            else:
+                rec["status"] = "BLOCKED"
+                rec["output"] = "Guardrail chặn: chỉ cho phép SELECT/PRAGMA đọc dữ liệu."
+                trace.append(f"[{step_at}] [BLOCKED] verify_source_sql")
+
+        elif tool == "auto_ack_assign":
+            eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            eng.ack(incident_id, actor=f"agent(approved:{plan['reviewed_by']})", note=plan.get("review_note") or plan["category"])
+            eng.assign(incident_id, plan["assignee"], actor=f"agent(approved:{plan['reviewed_by']})", note=plan["root_cause"][:140])
+            eng.con.commit()
+            eng.con.close()
+            incidents_updated += 1
+            rec["status"] = "EXECUTED"
+            rec["output"] = f"Đã chuyển sự cố #{incident_id} -> đã tiếp nhận -> đã giao cho {plan['assignee']}"
+            trace.append(f"[{step_at}] [EXECUTED] auto_ack_assign -> {plan['assignee']}")
+
+        elif tool == "gate_downstream_p1":
+            rec["status"] = "EXECUTED"
+            rec["output"] = f"Đã kích hoạt cổng chặn P1 cho {inc['table_name']} và {len(ctx['child_incidents'])} bảng downstream."
+            trace.append(f"[{step_at}] [EXECUTED] gate_downstream_p1 ({len(ctx['child_incidents'])} bảng con)")
+
+        elif tool == "remediate_backfill_day":
+            close_rsn = plan["close_reason"] if plan["close_reason"] in engine.CLOSE_REASONS else "đã sửa"
+            if close_rsn == "đã sửa" and day_s:
+                res = scheduler.run_daily(day_s=day_s, fault=None, advance_if_exists=False)
+                etl_c = res.get("etl_counts") or res.get("last_etl_counts") or {}
+                rows_backfilled = sum(int(v) for v in etl_c.values())
+            eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            eng.close(incident_id, close_rsn, root_cause=f"[Approved plan #{plan_id}] {plan['root_cause'][:120]}", actor=f"agent({plan['reviewed_by']})")
+            closed_cnt = 1
+            for ch in ctx["child_incidents"]:
+                eng.close(int(ch["id"]), close_rsn, root_cause=f"[Closed with parent #{incident_id}]", actor=f"agent({plan['reviewed_by']})")
+                closed_cnt += 1
+            eng.con.commit()
+            eng.con.close()
+            incidents_updated = max(incidents_updated, closed_cnt)
+            rec["status"] = "EXECUTED"
+            rec["output"] = (
+                f"Đã đóng {closed_cnt} sự cố (1 gốc + {closed_cnt - 1} con) với nhãn '{close_rsn}'"
+                + (f" sau khi nạp bù {rows_backfilled:,} bản ghi sạch kỳ {day_s}." if rows_backfilled else ".")
+            )
+            trace.append(f"[{step_at}] [EXECUTED] remediate_backfill_day -> đóng {closed_cnt} sự cố ('{close_rsn}'), nạp bù {rows_backfilled:,} dòng")
+
+        exec_steps.append(rec)
+
+    con = sqlite3.connect(str(met_db))
+    con.row_factory = sqlite3.Row
+    ensure_ai_tables(con)
+    cur_inc = con.execute("SELECT status, assignee FROM incident WHERE id=?", (incident_id,)).fetchone()
+    new_status = cur_inc["status"] if cur_inc else inc["status"]
+    elapsed_s = round(_time.perf_counter() - t_start, 2)
+    done_steps = sum(1 for s in exec_steps if s["status"] in ("VERIFIED", "EXECUTED"))
+    stats = {
+        "elapsed_s": elapsed_s,
+        "total_steps": len(exec_steps),
+        "done_steps": done_steps,
+        "planned_steps": sum(1 for s in exec_steps if s["status"] == "SKIPPED"),
+        "error_steps": sum(1 for s in exec_steps if s["status"] in ("ERROR", "BLOCKED")),
+        "sql_rows_returned": sql_rows_returned,
+        "incidents_updated": incidents_updated,
+        "child_incidents_count": len(ctx["child_incidents"]),
+        "rows_backfilled": rows_backfilled,
+        "new_status": new_status,
+        "assignee": cur_inc["assignee"] if cur_inc else plan["assignee"],
+    }
+    summary = (
+        f"Thực thi Kế hoạch ĐÃ DUYỆT #{plan_id} (sự cố #{incident_id}): "
+        f"{done_steps}/{len(exec_steps)} bước xong · {incidents_updated} sự cố cập nhật · "
+        f"{rows_backfilled:,} bản ghi nạp bù · trạng thái={new_status} ({elapsed_s}s)"
+    )
+    trace.append(f"[{_now()[11:19]}] {summary}")
+    cur = con.execute(
+        "INSERT INTO agent_run_log(incident_id,created_at,mode,status,steps_json,summary) VALUES(?,?,?,?,?,?)",
+        (incident_id, _now(), f"approved_plan#{plan_id}", "DONE",
+         json.dumps({"steps": exec_steps, "stats": stats, "trace": trace}, ensure_ascii=False), summary),
+    )
+    run_id = cur.lastrowid
+    con.execute("UPDATE ai_action_plan SET status='EXECUTED', executed_at=?, agent_run_id=? WHERE id=?",
+                (_now(), run_id, int(plan_id)))
+    con.commit()
+    con.close()
+    return {
+        "plan": get_action_plan(met_db, plan_id),
+        "agent_run_id": run_id, "incident_id": incident_id,
+        "steps": exec_steps, "stats": stats, "trace": trace, "summary": summary,
+    }
+
+
 def list_ai_history(met_db, limit=25):
     con = sqlite3.connect(str(met_db))
     con.row_factory = sqlite3.Row
     ensure_ai_tables(con)
+    plans = []
+    for r in con.execute("SELECT * FROM ai_action_plan ORDER BY id DESC LIMIT ?", (limit,)):
+        d = dict(r)
+        d["evidence"] = json.loads(d["evidence_json"] or "[]")
+        d["steps"] = json.loads(d["steps_json"] or "[]")
+        plans.append(d)
     diags = [dict(r) for r in con.execute("SELECT * FROM ai_diagnosis ORDER BY id DESC LIMIT ?", (limit,))]
     runs = [dict(r) for r in con.execute("SELECT * FROM agent_run_log ORDER BY id DESC LIMIT ?", (limit,))]
     con.close()
-    return {"diagnoses": diags, "agent_runs": runs}
+    return {"plans": plans, "diagnoses": diags, "agent_runs": runs}

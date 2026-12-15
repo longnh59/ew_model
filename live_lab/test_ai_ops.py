@@ -94,6 +94,41 @@ class AiOpsTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_04_hitl_approval_guardrail_and_edit_execution(self):
+        import sqlite3
+        con = sqlite3.connect(str(MET_DB))
+        lao_id = con.execute(
+            "SELECT DISTINCT incident_id FROM result WHERE segment_key='Lào Cai' AND value=0 AND incident_id IS NOT NULL ORDER BY incident_id LIMIT 1"
+        ).fetchone()[0]
+        con.close()
+        # Bước 1: Tạo bản nháp DRAFT
+        plan = ai_ops.create_action_plan(MET_DB, WH_DB, CFG_DIR, incident_id=lao_id)
+        self.assertEqual(plan["status"], "DRAFT")
+
+        # Guardrail cứng: KHÔNG cho Agent chạy khi chưa APPROVED
+        with self.assertRaises(ValueError):
+            ai_ops.execute_approved_plan(MET_DB, WH_DB, CFG_DIR, plan["id"])
+
+        # Bước 2: User chỉnh sửa (chỉ bật verify_source_sql + auto_ack_assign, tắt các bước khác, đổi assignee) và Approve
+        edited_steps = []
+        for s in plan["steps"]:
+            edited_steps.append({**s, "enabled": s["tool"] in ("verify_source_sql", "auto_ack_assign")})
+        approved = ai_ops.review_action_plan(
+            MET_DB, plan["id"], "APPROVED",
+            edits={"assignee": "coe_long_edited", "steps": edited_steps},
+            reviewer="coe_long", review_note="Đã kiểm tra, chỉ verify & giao owner",
+        )
+        self.assertEqual(approved["status"], "APPROVED")
+        self.assertEqual(approved["assignee"], "coe_long_edited")
+
+        # Bước 3: Agent thực thi ĐÚNG các bước đã duyệt
+        res = ai_ops.execute_approved_plan(MET_DB, WH_DB, CFG_DIR, plan["id"])
+        self.assertEqual(res["plan"]["status"], "EXECUTED")
+        self.assertEqual(res["stats"]["done_steps"], 2)
+        self.assertEqual(res["stats"]["assignee"], "coe_long_edited")
+        skipped = [s for s in res["steps"] if s["status"] == "SKIPPED"]
+        self.assertGreaterEqual(len(skipped), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

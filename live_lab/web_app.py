@@ -393,6 +393,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if u.path == "/api/ai/ml-run":
                 return self._send(200, ai_ops.run_ml_pipeline(MET_DB, CFG_DIR))
+            if u.path == "/api/ai/plan/draft":
+                llm_cfg = STORE.get_defaults().get("llm_config", {})
+                return self._send(200, ai_ops.create_action_plan(MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]), llm_cfg=llm_cfg))
+            if u.path == "/api/ai/plan/review":
+                return self._send(200, ai_ops.review_action_plan(
+                    MET_DB, int(data["plan_id"]), data["decision"],
+                    edits=data.get("edits"), reviewer=data.get("reviewer", "user_ops"),
+                    review_note=data.get("review_note", ""),
+                ))
+            if u.path == "/api/ai/plan/execute":
+                return self._send(200, ai_ops.execute_approved_plan(MET_DB, WH_DB, CFG_DIR, int(data["plan_id"])))
             if u.path == "/api/ai/diagnose":
                 llm_cfg = STORE.get_defaults().get("llm_config", {})
                 return self._send(200, ai_ops.diagnose_incident(MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]), llm_cfg=llm_cfg))

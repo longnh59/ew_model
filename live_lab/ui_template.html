@@ -265,19 +265,16 @@
         </div>
       </div>
 
-      <!-- PANEL C: LLM DIAGNOSIS + AGENT EXECUTION WORKBENCH -->
+      <!-- PANEL C: 3-STAGE HITL WORKBENCH (LLM DRAFT -> USER REVIEW/EDIT -> AGENT EXECUTE) -->
       <div class="card">
         <div class="card-hd">
           <div>
-            <h3>2. LLM Xác định nguyên nhân gốc &amp; 3. Agent Xử lý sự cố (Guardrailed Tool-Use)</h3>
-            <small>Chọn sự cố → LLM phân tích chuỗi Lineage 6 tầng → Agent chạy SQL kiểm chứng thật &amp; đề xuất / thực thi khắc phục</small>
+            <h3>Quy trình 3 bước có kiểm duyệt (Human-in-the-Loop): 1. LLM Gợi ý → 2. User Duyệt &amp; Chỉnh sửa → 3. Agent Thực thi</h3>
+            <small>Agent chỉ được phép thực thi những bước và tham số đã được người dùng chỉnh sửa &amp; Phê duyệt (APPROVED) cho từng case</small>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <select id="aiIncSelect" style="min-width:300px;"></select>
-            <button class="btn btn-sec ai-btn" onclick="runLlmDiag()">LLM Chẩn đoán</button>
-            <button class="btn ai-btn" onclick="runAgent(false,false)">Agent Dry-Run (Verify SQL)</button>
-            <button class="btn btn-ok ai-btn" onclick="runAgent(true,false)">Agent Thực thi (Ack/Assign)</button>
-            <button class="btn btn-danger ai-btn" onclick="runAgent(true,true)">Agent Tự nạp bù &amp; Đóng</button>
+            <select id="aiIncSelect" style="min-width:320px;"></select>
+            <button class="btn ai-btn" onclick="draftPlanForIncident()">1. LLM Gợi ý kế hoạch xử lý</button>
           </div>
         </div>
         <div id="aiProgressBanner" class="hidden" style="margin:8px 0;padding:10px 14px;border-radius:7px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--ink);display:flex;justify-content:space-between;align-items:center;gap:10px;">
@@ -285,7 +282,8 @@
           <span id="aiElapsed" class="badge b-info mono">0.0s</span>
         </div>
         <div id="aiResultBanner" class="hidden" style="margin:8px 0;padding:10px 14px;border-radius:7px;font-size:13px;"></div>
-        <div id="aiWorkBox" style="margin-top:8px;"></div>
+        <div id="aiPlanEditor" style="margin-top:10px;"></div>
+        <div id="aiWorkBox" style="margin-top:10px;"></div>
         <div id="aiConsoleWrap" class="hidden" style="margin-top:10px;">
           <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;">Console Log chi tiết của Agent:</div>
           <pre id="aiConsole" class="mono" style="margin:0;padding:10px 12px;border-radius:6px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;max-height:220px;overflow:auto;white-space:pre-wrap;"></pre>
@@ -295,7 +293,19 @@
       <div class="card">
         <div class="card-hd">
           <div>
-            <h3>Nhật ký Chẩn đoán LLM &amp; Thực thi Agent (ai_diagnosis / agent_run_log)</h3>
+            <h3>Hàng đợi Kế hoạch theo từng Case (ai_action_plan)</h3>
+            <small>Click vào bất kỳ case nào để mở lên chỉnh sửa, phê duyệt (Approve) hoặc cho Agent thực thi</small>
+          </div>
+        </div>
+        <div class="tbl-wrap">
+          <table><thead><tr><th>Plan</th><th>Sự cố</th><th>Trạng thái</th><th>Phân loại (LLM)</th><th>Người giao / Nhãn đóng</th><th>Người duyệt</th><th>Thao tác</th></tr></thead><tbody id="planQueueBody"></tbody></table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div>
+            <h3>Nhật ký Thực thi Agent (agent_run_log)</h3>
             <small>Click vào bất kỳ dòng Agent nào để mở lại toàn bộ bảng bước thực thi &amp; console log</small>
           </div>
         </div>
@@ -1033,17 +1043,168 @@ function renderAiOps() {
   sel.innerHTML = opts.map(i => `<option value="${i.id}">#${i.id} [${i.priority}] ${i.table_name} (${i.last_anomaly_for}) — ${i.status}</option>`).join('');
   if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
 
-  const h = S.aiHist || { diagnoses:[], agent_runs:[] };
+  const h = S.aiHist || { plans:[], diagnoses:[], agent_runs:[] };
+  window._plansById = Object.fromEntries((h.plans||[]).map(p => [p.id, p]));
   window._agentRunsById = Object.fromEntries((h.agent_runs||[]).map(a => [a.id, a]));
   window._diagsById = Object.fromEntries((h.diagnoses||[]).map(d => [d.id, d]));
+
+  // Bảng Hàng đợi Kế hoạch từng Case (ai_action_plan)
+  const stBadge = st => st==='EXECUTED'?'b-ok':st==='APPROVED'?'b-info':st==='REJECTED'?'b-err':'b-warn';
+  document.getElementById('planQueueBody').innerHTML = (h.plans||[]).map(p => `<tr style="cursor:pointer" onclick="openPlanEditor(${p.id})">
+    <td class="mono"><b>Plan #${p.id}</b></td>
+    <td class="mono">#${p.incident_id}</td>
+    <td><span class="badge ${stBadge(p.status)}">${p.status}</span></td>
+    <td>${p.category} <small style="color:var(--muted)">(${Math.round(p.confidence*100)}% · ${p.model_name})</small></td>
+    <td class="mono">${p.assignee} · ${p.close_reason}</td>
+    <td>${p.reviewed_by||'Chờ duyệt'}</td>
+    <td><button class="btn btn-sec btn-sm" onclick="event.stopPropagation();openPlanEditor(${p.id})">${p.status==='DRAFT'?'Duyệt / Sửa':p.status==='APPROVED'?'Cho Agent chạy':'Xem lại'}</button></td>
+  </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:14px;">Chưa có kế hoạch nào — chọn sự cố phía trên và bấm "1. LLM Gợi ý kế hoạch xử lý".</td></tr>';
+
   const merged = [
-    ...h.diagnoses.map(d => ({ at:d.created_at, kind:'LLM Chẩn đoán', refType:'diag', refId:d.id, inc:'#'+d.incident_id, mode:d.engine_mode, text:`[${Math.round(d.confidence*100)}%] ${d.category} — ${d.root_cause}` })),
     ...h.agent_runs.map(a => ({ at:a.created_at, kind:'Agent Xử lý', refType:'agent', refId:a.id, inc:'#'+a.incident_id, mode:a.mode, text:a.summary })),
   ].sort((a,b) => b.at.localeCompare(a.at)).slice(0, 25);
   document.getElementById('aiHistBody').innerHTML = merged.map(x => `<tr style="cursor:pointer" onclick="openAiHistory('${x.refType}',${x.refId})">
-    <td class="mono">${x.at}</td><td><span class="badge ${x.kind.startsWith('Agent')?'b-ok':'b-info'}">${x.kind}</span></td>
+    <td class="mono">${x.at}</td><td><span class="badge b-ok">${x.kind}</span></td>
     <td class="mono"><b>${x.inc}</b></td><td class="mono">${x.mode}</td><td>${x.text}</td>
-  </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px;">Chưa có phiên chẩn đoán LLM / Agent nào.</td></tr>';
+  </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px;">Chưa có phiên thực thi Agent nào.</td></tr>';
+}
+
+function openPlanEditor(planId) {
+  const p = window._plansById[planId];
+  if (!p) return;
+  window._activePlan = p;
+  const ro = p.status === 'EXECUTED' ? 'disabled' : '';
+  const stBadge = p.status==='EXECUTED'?'b-ok':p.status==='APPROVED'?'b-info':p.status==='REJECTED'?'b-err':'b-warn';
+  const evHtml = (p.evidence||[]).map(x => `<li>${x}</li>`).join('');
+  const stepsHtml = (p.steps||[]).map((s, idx) => `<tr>
+    <td style="text-align:center"><input type="checkbox" id="ps_en_${idx}" ${s.enabled?'checked':''} ${ro}/></td>
+    <td class="mono">${s.tool}</td>
+    <td><input id="ps_title_${idx}" value="${String(s.title||'').replace(/"/g,'&quot;')}" style="width:100%" ${ro}/></td>
+    <td><input id="ps_det_${idx}" class="mono" value="${String(s.detail||'').replace(/"/g,'&quot;')}" style="width:100%" ${ro}/></td>
+  </tr>`).join('');
+  document.getElementById('aiPlanEditor').innerHTML = `
+    <div style="border:1.5px solid var(--accent);border-radius:8px;padding:16px;background:var(--bg);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <div>
+          <b>Kế hoạch #${p.id} cho sự cố #${p.incident_id}</b>
+          <span class="badge ${stBadge}" style="margin-left:6px">${p.status}</span>
+          <span class="badge b-info">${p.engine_mode} (${p.model_name})</span>
+          <span class="badge b-warn">${p.category} · ${Math.round(p.confidence*100)}%</span>
+        </div>
+        <small class="mono" style="color:var(--muted)">${p.reviewed_by ? 'Duyệt bởi ' + p.reviewed_by + ' lúc ' + p.reviewed_at : 'Đang chờ người dùng duyệt & chỉnh sửa'}</small>
+      </div>
+
+      <div class="field" style="margin-bottom:8px;">
+        <label>Nguyên nhân gốc (LLM đề xuất — User có thể sửa trực tiếp):</label>
+        <textarea id="pe_root" rows="2" ${ro}>${p.root_cause||''}</textarea>
+      </div>
+      ${p.business_impact ? `<div style="margin-bottom:8px;font-size:12.5px;"><b>Tác động nghiệp vụ:</b> ${p.business_impact}</div>` : ''}
+      ${evHtml ? `<details style="margin-bottom:10px;"><summary style="cursor:pointer;font-size:12px;color:var(--muted)">Xem bằng chứng số liệu (${(p.evidence||[]).length} dòng)</summary><ul style="margin:6px 0 0 18px;padding:0;font-size:12px;">${evHtml}</ul></details>` : ''}
+
+      <div class="row2" style="margin-bottom:8px;">
+        <div class="field"><label>Người xử lý được giao (Assignee):</label><input id="pe_assignee" class="mono" value="${p.assignee||''}" ${ro}/></div>
+        <div class="field"><label>Hướng chốt nhãn đóng sự cố:</label>
+          <select id="pe_close" ${ro}>
+            ${['đã sửa','báo động giả','thay đổi có chủ đích','không xử lý'].map(x => `<option value="${x}" ${p.close_reason===x?'selected':''}>${x}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:10px;">
+        <label>Câu SQL kiểm chứng Read-Only (User có thể chỉnh lại trước khi duyệt):</label>
+        <textarea id="pe_sql" class="mono" rows="2" ${ro}>${p.sql_verify||''}</textarea>
+      </div>
+
+      <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;">Bước 2 — Tích chọn các hành động cho phép Agent thực thi:</div>
+      <div class="tbl-wrap" style="margin-bottom:12px;">
+        <table><thead><tr><th style="width:55px;text-align:center">Duyệt</th><th style="width:155px">Tool</th><th>Mô tả bước</th><th>Chi tiết / Tham số</th></tr></thead><tbody>${stepsHtml}</tbody></table>
+      </div>
+
+      <div class="row2" style="margin-bottom:12px;">
+        <div class="field"><label>Người phê duyệt:</label><input id="pe_reviewer" value="${p.reviewed_by||'coe_long'}" ${ro}/></div>
+        <div class="field"><label>Ghi chú phê duyệt / chỉ đạo thêm:</label><input id="pe_note" value="${String(p.review_note||'').replace(/"/g,'&quot;')}" placeholder="vd: Chấp nhận chạy verify SQL và giao owner, chưa nạp bù" ${ro}/></div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        ${p.status !== 'EXECUTED' ? `
+          <button class="btn ai-btn" onclick="submitPlanReview(${p.id},'APPROVED')">2a. Lưu chỉnh sửa &amp; Phê duyệt (Approve)</button>
+          <button class="btn btn-danger ai-btn" onclick="submitPlanReview(${p.id},'REJECTED')">2b. Từ chối kế hoạch (Reject)</button>
+        ` : ''}
+        <button class="btn btn-ok ai-btn" onclick="executeApprovedPlan(${p.id})" ${p.status!=='APPROVED'?'disabled':''} title="${p.status!=='APPROVED'?'Chỉ mở khóa sau khi bạn bấm Phê duyệt (Approve)':'Cho Agent thực thi đúng các bước đã duyệt'}">
+          3. Giao Agent thực thi kế hoạch ĐÃ DUYỆT
+        </button>
+        ${p.status==='DRAFT'?'<small style="color:var(--warn)">⚠ Nút 3 đang khóa — hãy chỉnh sửa và bấm "2a. Phê duyệt" trước.</small>':''}
+        ${p.status==='EXECUTED' && p.agent_run_id ? `<button class="btn btn-sec btn-sm" onclick="openAiHistory('agent',${p.agent_run_id})">Xem kết quả Agent đã chạy (#${p.agent_run_id})</button>` : ''}
+      </div>
+    </div>`;
+}
+
+async function draftPlanForIncident() {
+  const id = +document.getElementById('aiIncSelect').value;
+  if (!id) return toast('Chưa có sự cố nào');
+  const t0 = new Date().toLocaleTimeString('vi-VN');
+  setAiBusy(true, `Bước 1: Đang gửi sự cố #${id} tới LLM để gợi ý kế hoạch xử lý (chưa thực thi gì)...`);
+  showAiConsole([`[${t0}] Bước 1 (DRAFT): POST /api/ai/plan/draft cho sự cố #${id} (Zero Raw PII)...`]);
+  try {
+    const plan = await api('/api/ai/plan/draft', 'POST', { incident_id: id });
+    showAiBanner(true, `Đã tạo bản nháp Kế hoạch #${plan.id} (${plan.model_name}) cho sự cố #${id} — Hãy kiểm tra, chỉnh sửa và Phê duyệt trước khi giao Agent!`);
+    showAiConsole([`[${t0}] LLM đã sinh bản nháp Kế hoạch #${plan.id} (${plan.steps.length} bước đề xuất, trạng thái DRAFT — chờ user duyệt).`]);
+    await refreshAll();
+    openPlanEditor(plan.id);
+    toast(`Đã tạo Kế hoạch #${plan.id} (chờ duyệt)`);
+  } catch(e) {
+    showAiBanner(false, `Lỗi tạo kế hoạch cho sự cố #${id}: ${e.message}`);
+    showAiConsole([`[${t0}] LỖI: ${e.message}`]);
+  } finally { setAiBusy(false); }
+}
+
+async function submitPlanReview(planId, decision) {
+  const p = window._activePlan;
+  const editedSteps = (p.steps||[]).map((s, idx) => ({
+    ...s,
+    enabled: document.getElementById('ps_en_'+idx).checked,
+    title: document.getElementById('ps_title_'+idx).value,
+    detail: document.getElementById('ps_det_'+idx).value,
+  }));
+  const body = {
+    plan_id: planId, decision,
+    reviewer: document.getElementById('pe_reviewer').value || 'user_ops',
+    review_note: document.getElementById('pe_note').value || '',
+    edits: {
+      root_cause: document.getElementById('pe_root').value,
+      assignee: document.getElementById('pe_assignee').value,
+      close_reason: document.getElementById('pe_close').value,
+      sql_verify: document.getElementById('pe_sql').value,
+      steps: editedSteps,
+    },
+  };
+  try {
+    const updated = await api('/api/ai/plan/review', 'POST', body);
+    const enCnt = editedSteps.filter(x => x.enabled).length;
+    showAiBanner(decision==='APPROVED', decision==='APPROVED'
+      ? `Đã PHÊ DUYỆT Kế hoạch #${planId} (${enCnt}/${editedSteps.length} bước được bật) bởi ${updated.reviewed_by}. Bạn có thể bấm nút "3. Giao Agent thực thi" ngay bây giờ!`
+      : `Đã TỪ CHỐI Kế hoạch #${planId}. Agent sẽ không thực thi kế hoạch này.`);
+    await refreshAll();
+    openPlanEditor(planId);
+    toast(`Kế hoạch #${planId} -> ${decision}`);
+  } catch(e) { showAiBanner(false, 'Lỗi lưu duyệt: ' + e.message); }
+}
+
+async function executeApprovedPlan(planId) {
+  const t0 = new Date().toLocaleTimeString('vi-VN');
+  setAiBusy(true, `Bước 3: Agent đang thực thi các bước ĐÃ ĐƯỢC DUYỆT trong Kế hoạch #${planId}...`);
+  showAiConsole([`[${t0}] Bước 3 (EXECUTE): POST /api/ai/plan/execute cho Kế hoạch ĐÃ DUYỆT #${planId}...`]);
+  try {
+    const res = await api('/api/ai/plan/execute', 'POST', { plan_id: planId });
+    showAiBanner(true, res.summary);
+    renderAiResult(res.plan, res.steps, res.stats);
+    showAiConsole(res.trace || [res.summary]);
+    await refreshAll();
+    openPlanEditor(planId);
+    toast(res.summary);
+  } catch(e) {
+    showAiBanner(false, `Agent từ chối / gặp lỗi: ${e.message}`);
+    showAiConsole([`[${t0}] LỖI: ${e.message}`]);
+  } finally { setAiBusy(false); }
 }
 function openAiHistory(refType, refId) {
   if (refType === 'agent') {
@@ -1183,7 +1344,7 @@ async function runAgent(execute, allowBackfill) {
 function inspectIncidentWithAi(id) {
   go('aiops', document.querySelectorAll('.nav-item')[1]);
   document.getElementById('aiIncSelect').value = String(id);
-  runAgent(false, false);
+  draftPlanForIncident();
 }
 
 refreshAll();
