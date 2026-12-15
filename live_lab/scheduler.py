@@ -51,7 +51,7 @@ def run_backfill(days=91, seed=42, end_date=None, base_rows=4000):
     wh = warehouse_etl.init_warehouse(WH_DB)
     eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
     rnd = random.Random(seed)
-    end_d = date.fromisoformat(end_date) if end_date else date.today()
+    end_d = date.fromisoformat(end_date) if end_date else (date.today() - timedelta(days=1))
     start_d = end_d - timedelta(days=days - 1)
 
     total_pts = 0

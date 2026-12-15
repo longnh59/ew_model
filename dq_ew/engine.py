@@ -2,17 +2,30 @@
 import csv
 import difflib
 import json
+import logging
 import math
 import shutil
 import sqlite3
 import statistics as st
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import detect
 import dashboard
 import ml_layer
+
+logger = logging.getLogger("dq_ew")
+TZ_VN = timezone(timedelta(hours=7))
+
+
+def now_vn():
+    """Thời điểm hiện tại theo múi giờ +07:00 (RB-07)."""
+    return datetime.now(TZ_VN)
+
+
+def now_vn_iso():
+    return now_vn().isoformat(timespec="seconds")
 
 HERE = Path(__file__).parent
 CRITERIA = ["c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage"]
@@ -116,9 +129,24 @@ class Engine:
         return False
 
     # ---------- Kho chỉ số ----------
+    def _clamp_ts(self, ts_str, context=""):
+        """FIX-02: kẹp mọi thời điểm lớn hơn hiện tại (+07:00) và ghi cảnh báo log."""
+        if not ts_str:
+            return now_vn_iso()
+        cur_now = now_vn()
+        parsed = dt(ts_str)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=TZ_VN)
+        if parsed > cur_now:
+            clamped = cur_now.isoformat(timespec="seconds")
+            logger.warning("FIX-02: clamped future timestamp %s -> %s (%s)", ts_str, clamped, context)
+            return clamped
+        return ts_str
+
     def ingest(self, p):
         p = {"column_name": "", "segment_key": "", "numerator": None, "denominator": None,
              "payload": None, "injected": 0, **p}
+        p["collected_at"] = self._clamp_ts(p["collected_at"], f"{p.get('table_name')}.{p.get('metric')}")
         d10 = p["observed_for"][:10]
         excluded = 1 if (d10 in self.holidays or self.is_in_maintenance(p["table_name"], d10)) else p.get("excluded", 0)
         payload = p["payload"] if p["payload"] is None or isinstance(p["payload"], str) else json.dumps(p["payload"], ensure_ascii=False)
@@ -490,14 +518,14 @@ class Engine:
 
     def ack(self, iid, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã tiếp nhận' (vòng đời 4 trạng thái)."""
-        ts_now = at or datetime.now().astimezone().isoformat()
+        ts_now = self._clamp_ts(at, "ack") if at else now_vn_iso()
         self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=? WHERE id=? AND status!=?",
                          (ts_now, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, "ack", actor, note))
 
     def assign(self, iid, assignee, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã giao' cho người xử lý."""
-        ts_now = at or datetime.now().astimezone().isoformat()
+        ts_now = self._clamp_ts(at, "assign") if at else now_vn_iso()
         self.con.execute("UPDATE incident SET status='đã giao', assignee=? WHERE id=? AND status!=?",
                          (assignee, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)",
@@ -506,7 +534,7 @@ class Engine:
     def close(self, iid, reason, root_cause="", at=None, actor=""):
         if reason not in CLOSE_REASONS:
             raise ValueError(f"lý do đóng phải thuộc {CLOSE_REASONS}")
-        ts_now = at or datetime.now().astimezone().isoformat()
+        ts_now = self._clamp_ts(at, "close") if at else now_vn_iso()
         self.con.execute("UPDATE incident SET status=?, close_reason=?, root_cause=?, closed_at=? WHERE id=?",
                          (CLOSED, reason, root_cause, ts_now, iid))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, f"close:{reason}", actor, root_cause))
@@ -579,7 +607,7 @@ class Engine:
                     self.con.execute(
                         "INSERT INTO result(monitor_id,point_id,table_name,column_name,metric,segment_key,observed_for,collected_at,"
                         "status,mode,value,lo,hi,score,detail,injected) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (mid, None, tbl, "", "multivariate_z", "", observed_for, f"{observed_for}T23:59:00+07:00",
+                        (mid, None, tbl, "", "multivariate_z", "", observed_for, self._clamp_ts(f"{observed_for}T23:59:00+07:00", mid),
                          res["status"], "ACTIVE", res["mahalanobis_sq"], None, res["fail_th"], res["mahalanobis_sq"],
                          f"D²={res['mahalanobis_sq']} (df={res['df']}) top={res['top_contributors']}", 0),
                     )
