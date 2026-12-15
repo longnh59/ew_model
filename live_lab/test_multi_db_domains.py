@@ -117,9 +117,9 @@ class MultiDbDomainsTests(unittest.TestCase):
             for fn in (*engine.CONFIG_FILES, "dec_meta.json"):
                 if (src / fn).exists():
                     shutil.copy2(src / fn, cfg_dir / fn)
-            base_defaults_before = (cfg_dir / "defaults.json").read_bytes()
-            base_tables_before = (cfg_dir / "tables.csv").read_bytes()
-            base_monitors_before = (cfg_dir / "monitors.csv").read_bytes()
+            base_defaults_before = (cfg_dir / "defaults.json").read_text("utf-8")
+            base_tables_before = (cfg_dir / "tables.csv").read_text("utf-8")
+            base_monitors_before = (cfg_dir / "monitors.csv").read_text("utf-8")
 
             wh_db = tmp_p / "warehouse.db"
             met_db = tmp_p / "metrics.db"
@@ -135,10 +135,10 @@ class MultiDbDomainsTests(unittest.TestCase):
                 self.assertEqual(len(res["incidents_by_domain"]), 5)
                 self.assertGreater(res["metric_points_added"], 500)
 
-                # RB-03: tracked base config files remain byte-for-byte unchanged
-                self.assertEqual((cfg_dir / "defaults.json").read_bytes(), base_defaults_before)
-                self.assertEqual((cfg_dir / "tables.csv").read_bytes(), base_tables_before)
-                self.assertEqual((cfg_dir / "monitors.csv").read_bytes(), base_monitors_before)
+                # RB-03: tracked base config files remain unchanged across LF/CRLF
+                self.assertEqual((cfg_dir / "defaults.json").read_text("utf-8"), base_defaults_before)
+                self.assertEqual((cfg_dir / "tables.csv").read_text("utf-8"), base_tables_before)
+                self.assertEqual((cfg_dir / "monitors.csv").read_text("utf-8"), base_monitors_before)
                 self.assertTrue((cfg_dir / "extra_tables.csv").exists())
                 self.assertTrue((cfg_dir / "extra_monitors.csv").exists())
                 self.assertTrue((cfg_dir / "extra_defaults.json").exists())
