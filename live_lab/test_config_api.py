@@ -193,6 +193,30 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG06_sources_json_roundtrip_and_no_credentials(self):
+        """CFG-06: Đọc/ghi sources.json giữ đúng cấu trúc JSON và từ chối thông tin đăng nhập."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                sp = Path(tmp) / "sources.json"
+                shutil.copy(ROOT / "dq_ew" / "sources.json", sp)
+                orig = store.get_sources(sp)
+                self.assertIn("raw_giao_dich", orig)
+                self.assertIn("sync_fields", orig["raw_giao_dich"])
+
+                # Từ chối lưu thông tin đăng nhập
+                bad = {**orig, "raw_giao_dich": {**orig["raw_giao_dich"], "password": "secret"}}
+                with self.assertRaises(ValueError):
+                    store.save_sources(bad, sp)
+
+                # Ghi thêm bảng mới và đọc lại khớp hoàn toàn cấu trúc JSON
+                updated = {**orig, "stg_test": {"schema": "dwh", "partition_column": "ngay_du_lieu", "null_columns": ["col_a"], "sync_fields": {"id_col": "id"}}}
+                store.save_sources(updated, sp)
+                reloaded = store.get_sources(sp)
+                self.assertEqual(reloaded, updated)
+            finally:
+                store.con.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

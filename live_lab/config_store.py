@@ -715,3 +715,44 @@ class ConfigStore:
 
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]
+
+    # ---------- CFG-06: Khai báo nguồn dữ liệu pha 2 (dq_ew/sources.json) ----------
+    FORBIDDEN_CRED_KEYS = {"password", "passwd", "user", "username", "api_key", "token", "secret", "dsn", "connection_string"}
+
+    @classmethod
+    def _reject_credentials(cls, obj, path=""):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower() in cls.FORBIDDEN_CRED_KEYS:
+                    raise ValueError(f"Không được lưu thông tin đăng nhập '{path}{k}' trong sources.json")
+                cls._reject_credentials(v, f"{path}{k}.")
+        elif isinstance(obj, list):
+            for i, item in enumerate(obj):
+                cls._reject_credentials(item, f"{path}[{i}].")
+
+    def get_sources(self, sources_path=None):
+        sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
+        if not sp.exists():
+            return {}
+        return json.loads(sp.read_text("utf-8"))
+
+    def save_sources(self, data, sources_path=None, actor="web_ui"):
+        if not isinstance(data, dict):
+            raise ValueError("sources.json phải là đối tượng JSON")
+        self._reject_credentials(data)
+        for tbl, spec in data.items():
+            if tbl.startswith("_"):
+                continue
+            if not isinstance(spec, dict):
+                raise ValueError(f"sources.{tbl}: phải là object khai báo bảng")
+            for list_k in ("null_columns", "distinct_columns", "numeric_columns", "category_columns"):
+                if list_k in spec and (not isinstance(spec[list_k], list) or any(not isinstance(x, str) for x in spec[list_k])):
+                    raise ValueError(f"sources.{tbl}.{list_k}: phải là danh sách tên cột (chuỗi)")
+            if "sync_fields" in spec and (not isinstance(spec["sync_fields"], dict) or any(not isinstance(v, str) for v in spec["sync_fields"].values())):
+                raise ValueError(f"sources.{tbl}.sync_fields: phải là object ánh xạ chuỗi")
+        sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
+        before = json.loads(sp.read_text("utf-8")) if sp.exists() else None
+        sp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        self._audit("sources", sp.name, "update", before, data, actor)
+        self.con.commit()
+        return data

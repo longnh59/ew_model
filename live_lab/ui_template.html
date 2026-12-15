@@ -481,6 +481,18 @@
       </div>
 
       <div class="card">
+        <div class="card-hd">
+          <div>
+            <h3>Khai báo nguồn dữ liệu pha 2 (dq_ew/sources.json)</h3>
+            <small>Chỉ khai báo bảng, cột, quy tắc và sync_fields — tuyệt đối không lưu thông tin đăng nhập</small>
+          </div>
+          <button class="btn btn-sm" onclick="saveSources()">Lưu sources.json</button>
+        </div>
+        <div id="sourcesSummary" style="margin-bottom:8px;"></div>
+        <textarea id="sourcesJson" class="mono" rows="10" style="width:100%;"></textarea>
+      </div>
+
+      <div class="card">
         <div class="card-hd"><h3>Tham số chung DEC-xx (cfg_defaults)</h3></div>
         <div id="decDiffBanner"></div>
         <div class="tbl-wrap">
@@ -692,21 +704,21 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, incs, aud, aih, llmc, runs] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
-    api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/incidents'), api('/api/audit'),
+    api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/sources'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
   renderRunSelectors();
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
   document.getElementById('np_mon').textContent = mons.length;
   document.getElementById('np_inc').textContent = ov.open_incidents;
   document.getElementById('lastSync').textContent = `Dữ liệu đến ${ov.warehouse_max_day} · ${new Date().toLocaleTimeString('vi-VN')}`;
-  renderKpis(); renderLineage(); renderMlStatus(); renderAiOps(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderIncidents();
+  renderKpis(); renderLineage(); renderMlStatus(); renderAiOps(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderSources(); renderIncidents();
   await loadHealthMatrix();
   await loadUnitHeatmap();
   await loadTableDrilldown(DD.table, DD.category, true);
@@ -1177,6 +1189,22 @@ async function saveChannel() {
   } catch (e) { toast('Lỗi kênh: ' + e.message); }
 }
 async function delChannel(id) { await api('/api/channels?id='+id,'DELETE'); toast('Đã xóa kênh'); refreshAll(); }
+function renderSources() {
+  const box = document.getElementById('sourcesJson'), sum = document.getElementById('sourcesSummary');
+  if (!box) return;
+  const srcs = S.sources || {};
+  box.value = JSON.stringify(srcs, null, 2);
+  const tbls = Object.entries(srcs).filter(([k]) => !k.startsWith('_'));
+  if (sum) sum.innerHTML = tbls.length ? `<table><thead><tr><th>Bảng</th><th>Schema</th><th>Partition</th><th>Khóa</th><th>sync_fields</th></tr></thead><tbody>` +
+    tbls.map(([t, s]) => `<tr><td class="mono"><b>${t}</b></td><td class="mono">${s.schema||'—'}</td><td class="mono">${s.partition_column||'—'}</td><td class="mono">${s.key_column||'—'}</td><td class="mono">${Object.values(s.sync_fields||{}).join(', ')||'—'}</td></tr>`).join('') + `</tbody></table>` : '';
+}
+async function saveSources() {
+  try {
+    const parsed = JSON.parse(document.getElementById('sourcesJson').value);
+    await api('/api/sources', 'POST', parsed);
+    toast('Đã lưu dq_ew/sources.json'); refreshAll();
+  } catch (e) { toast('Lỗi sources.json: ' + e.message); }
+}
 async function saveMaint() {
   const s = document.getElementById('mw_start').value, e = document.getElementById('mw_end').value, t = document.getElementById('mw_tbl').value, r = document.getElementById('mw_reason').value;
   if (!s || !e || !r) return toast('Nhập đủ từ ngày, đến ngày và lý do');

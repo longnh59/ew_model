@@ -30,6 +30,7 @@ CFG_DIR = LAB_DIR / "config"
 WH_DB = LAB_DIR / "warehouse.db"
 MET_DB = LAB_DIR / "metrics.db"
 RUNS_DIR = LAB_DIR / "runs"
+SOURCES_FILE = ROOT / "dq_ew" / "sources.json"
 LOG_FILE = LAB_DIR / "scheduler_log.jsonl"
 UI_FILE = LAB_DIR / "ui_template.html"
 
@@ -506,6 +507,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
             "/api/channels": STORE.list_channels,
+            "/api/sources": lambda: STORE.get_sources(SOURCES_FILE),
             "/api/audit": STORE.list_audit,
         }
         if u.path in routes:
@@ -582,6 +584,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/channels":
                 rec = STORE.upsert_channel(data)
                 return self._send(200, {"ok": True, "channel": rec})
+            if u.path == "/api/sources":
+                saved = STORE.save_sources(data, SOURCES_FILE)
+                return self._send(200, {"ok": True, "sources": saved})
             if u.path == "/api/incidents/action":
                 eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
                 try:
