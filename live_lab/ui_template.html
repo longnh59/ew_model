@@ -84,6 +84,10 @@ td { min-height:40px; padding:var(--sp-03) var(--sp-04); border-top:1px solid va
 table.compact th, table.compact td { padding:var(--sp-02) var(--sp-03); }
 tbody tr:hover td { background:var(--layer-hover); }
 tbody tr.clickable { cursor:pointer; }
+tr.child td:first-child { padding-left:var(--sp-07); }
+tr.child td { background:var(--layer-02); }
+.expander { width:24px; height:24px; border:none; background:transparent; color:var(--text-primary); cursor:pointer; font:inherit; vertical-align:middle; padding:0; display:inline-flex; align-items:center; justify-content:center; }
+.expander-pad { display:inline-block; width:24px; }
 
 .mx th { white-space:normal; height:auto; vertical-align:bottom; }
 .mx td.cell { cursor:pointer; }
@@ -313,6 +317,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
           <p id="incSub">Đang tải...</p>
         </div>
         <div class="toolbar">
+          <button type="button" class="btn secondary sm" onclick="toggleAllIncTree()">Mở rộng / Thu gọn tất cả</button>
           <input type="search" id="incSearch" placeholder="Tìm theo bảng hoặc monitor" aria-label="Tìm sự cố" oninput="renderIncidents()">
           <select id="incStatusFilter" onchange="renderIncidents()" aria-label="Lọc trạng thái sự cố">
             <option value="open">Đang mở</option>
@@ -1337,26 +1342,58 @@ async function saveSources() {
   catch (e) { toast('Lỗi sources.json: ' + e.message, 'err'); }
 }
 
-/* SỰ CỐ */
+/* SỰ CỐ DẠNG CÂY (UI-03 / DS-36) */
+const EXPANDED_INC = new Set();
+function toggleIncNode(ev, id) {
+  ev.stopPropagation();
+  if (EXPANDED_INC.has(id)) EXPANDED_INC.delete(id);
+  else EXPANDED_INC.add(id);
+  renderIncidents();
+}
+function toggleAllIncTree() {
+  const rootsWithKids = S.incidents.filter(i => i.parent_id == null && S.incidents.some(c => c.parent_id === i.id));
+  if (EXPANDED_INC.size >= rootsWithKids.length) EXPANDED_INC.clear();
+  else rootsWithKids.forEach(r => EXPANDED_INC.add(r.id));
+  renderIncidents();
+}
 function renderIncidents() {
   const sf = document.getElementById('incStatusFilter').value, pf = document.getElementById('incPriFilter').value;
   const q = (document.getElementById('incSearch').value || '').toLowerCase();
-  const rows = S.incidents.filter(i => {
+  const matchStatus = i => {
     const c = i.status === 'đã xử lý';
     if (sf === 'open' && c) return false;
     if (sf === 'closed' && !c) return false;
     if (sf === 'suggest_close' && (c || !i.suggest_close)) return false;
     if (sf === 'overdue' && (c || !i.overdue)) return false;
-    if (pf && i.priority !== pf) return false;
-    if (q && !(i.table_name + ' ' + i.monitor_ids).toLowerCase().includes(q)) return false;
     return true;
+  };
+  const matchFilter = i => matchStatus(i) && (!pf || i.priority === pf) && (!q || (i.table_name + ' ' + i.monitor_ids).toLowerCase().includes(q));
+
+  const childrenMap = new Map();
+  S.incidents.forEach(i => {
+    if (i.parent_id != null) {
+      if (!childrenMap.has(i.parent_id)) childrenMap.set(i.parent_id, []);
+      childrenMap.get(i.parent_id).push(i);
+    }
   });
-  document.getElementById('incSub').textContent = `${rows.filter(r=>!r.parent_id).length} sự cố gốc, ${rows.filter(r=>r.parent_id).length} sự cố con`;
-  document.getElementById('incBody').innerHTML = rows.map(i => {
+  const roots = S.incidents.filter(i => i.parent_id == null).filter(r => {
+    const kids = (childrenMap.get(r.id) || []).filter(matchFilter);
+    return matchFilter(r) || kids.length > 0;
+  });
+  const totalKids = roots.reduce((acc, r) => acc + (childrenMap.get(r.id) || []).filter(matchFilter).length, 0);
+  document.getElementById('incSub').textContent = `${roots.length} sự cố gốc, ${totalKids} sự cố con (bấm ▸ để mở rộng sự cố con)`;
+
+  const renderRow = (i, isChild, kidCount=0) => {
     const mons = JSON.parse(i.monitor_ids || '[]');
-    return `<tr class="clickable" tabindex="0" onclick="openIncDrawer(${i.id})">
-      <td class="nowrap">#${i.id}</td>
-      <td>${esc(i.table_name)} ${i.parent_id ? `<span class="tag role">Con #${i.parent_id}</span>` : '<span class="tag role">Gốc</span>'}</td>
+    const expBtn = (!isChild && kidCount > 0)
+      ? `<button type="button" class="expander" onclick="toggleIncNode(event,${i.id})" aria-label="${EXPANDED_INC.has(i.id)?'Thu gọn':'Mở rộng'} ${kidCount} sự cố con">${EXPANDED_INC.has(i.id)?'▾':'▸'}</button>`
+      : '<span class="expander-pad"></span>';
+    const roleTag = isChild ? '<span class="tag role">Con</span>'
+      : kidCount > 0 ? `<span class="tag role">Gốc · ${kidCount} con</span>`
+      : '<span class="tag role">Gốc</span>';
+    return `<tr class="clickable${isChild ? ' child' : ''}" tabindex="0" onclick="openIncDrawer(${i.id})">
+      <td class="nowrap">${expBtn}#${i.id}</td>
+      <td>${esc(i.table_name)} ${roleTag}</td>
       <td><span class="tag ${i.priority}">${i.priority}</span></td>
       <td>${esc(i.status)}${i.close_reason ? ' · <b>' + esc(i.close_reason) + '</b>' : ''}${i.suggest_close ? ' <span class="tag ok">Đề xuất đóng</span>' : ''}${i.overdue ? ' <span class="tag err">Quá hạn</span>' : ''}</td>
       <td class="nowrap">${fmtDate(i.last_anomaly_for)}</td>
@@ -1364,6 +1401,12 @@ function renderIncidents() {
       <td><span class="code">${esc(mons[0] || '')}</span>${mons.length > 1 ? ` <span class="muted">+${mons.length - 1}</span>` : ''}</td>
       <td><button type="button" class="btn ghost" onclick="event.stopPropagation();openIncDrawer(${i.id})" aria-label="Thao tác với sự cố ${i.id}">⋯</button></td>
     </tr>`;
+  };
+
+  document.getElementById('incBody').innerHTML = roots.map(r => {
+    const kids = (childrenMap.get(r.id) || []).filter(matchFilter);
+    const expanded = EXPANDED_INC.has(r.id) || (!!q && kids.length > 0);
+    return renderRow(r, false, kids.length) + (expanded ? kids.map(k => renderRow(k, true, 0)).join('') : '');
   }).join('') || '<tr><td colspan="8" class="muted" style="text-align:center;">Không có sự cố phù hợp bộ lọc.</td></tr>';
 }
 function openIncDrawer(id) {
