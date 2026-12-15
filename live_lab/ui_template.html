@@ -274,19 +274,33 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <select id="aiIncSelect" style="min-width:300px;"></select>
-            <button class="btn btn-sec" onclick="runLlmDiag()">LLM Chẩn đoán</button>
-            <button class="btn" onclick="runAgent(false,false)">Agent Dry-Run (Verify SQL)</button>
-            <button class="btn btn-ok" onclick="runAgent(true,false)">Agent Thực thi (Ack/Assign)</button>
-            <button class="btn btn-danger" onclick="runAgent(true,true)">Agent Tự nạp bù &amp; Đóng</button>
+            <button class="btn btn-sec ai-btn" onclick="runLlmDiag()">LLM Chẩn đoán</button>
+            <button class="btn ai-btn" onclick="runAgent(false,false)">Agent Dry-Run (Verify SQL)</button>
+            <button class="btn btn-ok ai-btn" onclick="runAgent(true,false)">Agent Thực thi (Ack/Assign)</button>
+            <button class="btn btn-danger ai-btn" onclick="runAgent(true,true)">Agent Tự nạp bù &amp; Đóng</button>
           </div>
         </div>
+        <div id="aiProgressBanner" class="hidden" style="margin:8px 0;padding:10px 14px;border-radius:7px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--ink);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <span id="aiProgressMsg" class="mono">Đang chạy...</span>
+          <span id="aiElapsed" class="badge b-info mono">0.0s</span>
+        </div>
+        <div id="aiResultBanner" class="hidden" style="margin:8px 0;padding:10px 14px;border-radius:7px;font-size:13px;"></div>
         <div id="aiWorkBox" style="margin-top:8px;"></div>
+        <div id="aiConsoleWrap" class="hidden" style="margin-top:10px;">
+          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;">Console Log chi tiết của Agent:</div>
+          <pre id="aiConsole" class="mono" style="margin:0;padding:10px 12px;border-radius:6px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;max-height:220px;overflow:auto;white-space:pre-wrap;"></pre>
+        </div>
       </div>
 
       <div class="card">
-        <div class="card-hd"><h3>Nhật ký Chẩn đoán LLM &amp; Thực thi Agent (ai_diagnosis / agent_run_log)</h3></div>
+        <div class="card-hd">
+          <div>
+            <h3>Nhật ký Chẩn đoán LLM &amp; Thực thi Agent (ai_diagnosis / agent_run_log)</h3>
+            <small>Click vào bất kỳ dòng Agent nào để mở lại toàn bộ bảng bước thực thi &amp; console log</small>
+          </div>
+        </div>
         <div class="tbl-wrap">
-          <table><thead><tr><th>Thời điểm</th><th>Loại</th><th>Sự cố</th><th>Chế độ</th><th>Tóm tắt kết quả</th></tr></thead><tbody id="aiHistBody"></tbody></table>
+          <table><thead><tr><th>Thời điểm</th><th>Loại</th><th>Sự cố</th><th>Chế độ</th><th>Tóm tắt kết quả (số lượng đã xử lý)</th></tr></thead><tbody id="aiHistBody"></tbody></table>
         </div>
       </div>
     </section>
@@ -1020,14 +1034,63 @@ function renderAiOps() {
   if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
 
   const h = S.aiHist || { diagnoses:[], agent_runs:[] };
+  window._agentRunsById = Object.fromEntries((h.agent_runs||[]).map(a => [a.id, a]));
+  window._diagsById = Object.fromEntries((h.diagnoses||[]).map(d => [d.id, d]));
   const merged = [
-    ...h.diagnoses.map(d => ({ at:d.created_at, kind:'LLM Chẩn đoán', inc:'#'+d.incident_id, mode:d.engine_mode, text:`[${Math.round(d.confidence*100)}%] ${d.category} — ${d.root_cause}` })),
-    ...h.agent_runs.map(a => ({ at:a.created_at, kind:'Agent Xử lý', inc:'#'+a.incident_id, mode:a.mode, text:a.summary })),
-  ].sort((a,b) => b.at.localeCompare(a.at)).slice(0, 20);
-  document.getElementById('aiHistBody').innerHTML = merged.map(x => `<tr>
+    ...h.diagnoses.map(d => ({ at:d.created_at, kind:'LLM Chẩn đoán', refType:'diag', refId:d.id, inc:'#'+d.incident_id, mode:d.engine_mode, text:`[${Math.round(d.confidence*100)}%] ${d.category} — ${d.root_cause}` })),
+    ...h.agent_runs.map(a => ({ at:a.created_at, kind:'Agent Xử lý', refType:'agent', refId:a.id, inc:'#'+a.incident_id, mode:a.mode, text:a.summary })),
+  ].sort((a,b) => b.at.localeCompare(a.at)).slice(0, 25);
+  document.getElementById('aiHistBody').innerHTML = merged.map(x => `<tr style="cursor:pointer" onclick="openAiHistory('${x.refType}',${x.refId})">
     <td class="mono">${x.at}</td><td><span class="badge ${x.kind.startsWith('Agent')?'b-ok':'b-info'}">${x.kind}</span></td>
     <td class="mono"><b>${x.inc}</b></td><td class="mono">${x.mode}</td><td>${x.text}</td>
   </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px;">Chưa có phiên chẩn đoán LLM / Agent nào.</td></tr>';
+}
+function openAiHistory(refType, refId) {
+  if (refType === 'agent') {
+    const a = window._agentRunsById[refId];
+    if (!a) return;
+    const blob = JSON.parse(a.steps_json || '[]');
+    const steps = Array.isArray(blob) ? blob : (blob.steps || []);
+    const stats = Array.isArray(blob) ? null : (blob.stats || null);
+    const trace = Array.isArray(blob) ? [a.summary] : (blob.trace || [a.summary]);
+    showAiBanner(true, a.summary);
+    renderAiResult({ engine_mode:a.mode, model_name:'saved_log', category:'Lịch sử Agent #' + a.id, confidence:1, root_cause:a.summary, business_impact:'', evidence:[], sql_verify:'', suggested_close_reason:'' }, steps, stats);
+    showAiConsole(trace);
+  } else {
+    const d = window._diagsById[refId];
+    if (!d) return;
+    showAiBanner(true, `Đã mở lại bản chẩn đoán LLM #${d.id} cho sự cố #${d.incident_id}`);
+    renderAiResult({ ...d, evidence: JSON.parse(d.evidence_json||'[]') }, null, null);
+    document.getElementById('aiConsoleWrap').classList.add('hidden');
+  }
+}
+function setAiBusy(busy, msg='') {
+  document.querySelectorAll('.ai-btn').forEach(b => b.disabled = busy);
+  const pb = document.getElementById('aiProgressBanner');
+  if (busy) {
+    pb.classList.remove('hidden');
+    document.getElementById('aiProgressMsg').textContent = msg;
+    const t0 = Date.now();
+    clearInterval(window._aiTimer);
+    window._aiTimer = setInterval(() => {
+      document.getElementById('aiElapsed').textContent = ((Date.now() - t0)/1000).toFixed(1) + 's';
+    }, 200);
+  } else {
+    clearInterval(window._aiTimer);
+    pb.classList.add('hidden');
+  }
+}
+function showAiBanner(ok, text) {
+  const b = document.getElementById('aiResultBanner');
+  b.classList.remove('hidden');
+  b.style.border = ok ? '1px solid var(--ok)' : '1px solid var(--err)';
+  b.style.background = ok ? 'var(--ok-bg)' : 'var(--err-bg)';
+  b.style.color = ok ? 'var(--ok)' : 'var(--err)';
+  b.innerHTML = `<b>${ok ? 'HOÀN TẤT:' : 'LỖI:'}</b> ${text}`;
+}
+function showAiConsole(lines) {
+  document.getElementById('aiConsoleWrap').classList.remove('hidden');
+  document.getElementById('aiConsole').textContent = (lines||[]).join('\n');
 }
 async function saveLlmCfg() {
   await api('/api/ai/llm-config', 'POST', {
@@ -1040,51 +1103,82 @@ async function saveLlmCfg() {
 }
 async function runMlNow() {
   toast('Đang chạy 4 thành phần ML trên metrics.db...');
-  const r = await api('/api/ai/ml-run', 'POST', {});
-  const scores = (r.alert_classifier.open_incident_scores||[]).map(x =>
-    `#${x.incident_id} (${x.table_name}, ${x.priority}): p_real=${x.p_real} ${x.can_demote?'[đề xuất hạ digest]':''}`).join('<br/>');
-  document.getElementById('aiMlBox').innerHTML = `
-    <div><b>• AlertClassifier:</b> active=${r.alert_classifier.active} (n=${r.alert_classifier.n})<br/><div style="margin-left:12px;color:var(--muted)">${scores||'Không có sự cố mở'}</div></div>
-    <div><b>• Multivariate Tier 1 (${r.latest_day}):</b> ${Object.entries(r.multivariate_tier1||{}).map(([t,v])=>`${t}:${v.status}${v.mahalanobis_sq?' (D²='+v.mahalanobis_sq+')':''}`).join(' · ')}</div>
-    <div><b>• CrossSeriesForecaster:</b> ${(r.cross_series.monitors||[]).join(', ')}</div>
-    <div><b>• MLEtaPredictor:</b> active=${r.ml_eta.active} (ML MAE=${r.ml_eta.ml_mae_min??'—'} vs Linear MAE=${r.ml_eta.linear_mae_min??'—'})</div>
-  `;
-  toast('Đã hoàn tất chạy ML');
+  try {
+    const r = await api('/api/ai/ml-run', 'POST', {});
+    const scores = (r.alert_classifier.open_incident_scores||[]).map(x =>
+      `#${x.incident_id} (${x.table_name}, ${x.priority}): p_real=${x.p_real} ${x.can_demote?'[đề xuất hạ digest]':''}`).join('<br/>');
+    document.getElementById('aiMlBox').innerHTML = `
+      <div><b>• AlertClassifier:</b> active=${r.alert_classifier.active} (n=${r.alert_classifier.n})<br/><div style="margin-left:12px;color:var(--muted)">${scores||'Không có sự cố mở'}</div></div>
+      <div><b>• Multivariate Tier 1 (${r.latest_day}):</b> ${Object.entries(r.multivariate_tier1||{}).map(([t,v])=>`${t}:${v.status}${v.mahalanobis_sq?' (D²='+v.mahalanobis_sq+')':''}`).join(' · ')}</div>
+      <div><b>• CrossSeriesForecaster:</b> ${(r.cross_series.monitors||[]).join(', ')}</div>
+      <div><b>• MLEtaPredictor:</b> active=${r.ml_eta.active} (ML MAE=${r.ml_eta.ml_mae_min??'—'} vs Linear MAE=${r.ml_eta.linear_mae_min??'—'})</div>
+    `;
+    toast('Đã hoàn tất chạy ML');
+  } catch(e) { toast('Lỗi chạy ML: ' + e.message); }
 }
-function renderAiResult(diag, steps=null) {
+function renderAiResult(diag, steps=null, stats=null) {
   const ev = (diag.evidence||[]).map(x => `<li>${x}</li>`).join('');
-  const stHtml = steps ? `<div style="margin-top:12px;"><b>Kết quả các bước thực thi của Agent:</b><table style="margin-top:6px;"><thead><tr><th>Trạng thái</th><th>Tool</th><th>Bước</th><th>Kết quả thực tế</th></tr></thead><tbody>` +
-    steps.map(s => `<tr><td><span class="badge ${s.status==='EXECUTED'||s.status==='VERIFIED'?'b-ok':s.status==='ERROR'||s.status==='BLOCKED'?'b-err':'b-warn'}">${s.status}</span></td><td class="mono">${s.tool}</td><td>${s.title}</td><td class="mono">${s.output}</td></tr>`).join('') +
+  const statsHtml = stats ? `<div class="kpis" style="margin:10px 0 12px;">
+    <div class="kpi"><div class="lbl">Bước đã thực thi</div><div class="val num">${stats.done_steps} / ${stats.total_steps}</div><div class="sub">Chờ duyệt: ${stats.planned_steps} · Lỗi: ${stats.error_steps}</div></div>
+    <div class="kpi"><div class="lbl">Sự cố đã cập nhật</div><div class="val num">${stats.incidents_updated}</div><div class="sub">Trạng thái: <b>${stats.new_status}</b>${stats.assignee?' ('+stats.assignee+')':''}</div></div>
+    <div class="kpi"><div class="lbl">Bản ghi nạp bù</div><div class="val num">${(stats.rows_backfilled||0).toLocaleString('vi-VN')}</div><div class="sub">SQL verify trả về: ${stats.sql_rows_returned} dòng</div></div>
+    <div class="kpi"><div class="lbl">Thời gian xử lý</div><div class="val num">${stats.elapsed_s}s</div><div class="sub">Độ tin cậy: ${Math.round((diag.confidence||0.85)*100)}%</div></div>
+  </div>` : '';
+  const stHtml = steps ? `<div style="margin-top:12px;"><b>Bảng từng bước thực thi của Agent:</b><table style="margin-top:6px;"><thead><tr><th>Giờ</th><th>Trạng thái</th><th>Tool</th><th>Bước</th><th>Kết quả thực tế</th></tr></thead><tbody>` +
+    steps.map(s => `<tr><td class="mono">${s.at||'—'}</td><td><span class="badge ${s.status==='EXECUTED'||s.status==='VERIFIED'?'b-ok':s.status==='ERROR'||s.status==='BLOCKED'?'b-err':'b-warn'}">${s.status}</span></td><td class="mono">${s.tool}</td><td>${s.title}</td><td class="mono">${s.output}</td></tr>`).join('') +
     `</tbody></table></div>` : '';
-  document.getElementById('aiWorkBox').innerHTML = `
+  document.getElementById('aiWorkBox').innerHTML = `${statsHtml}
     <div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--bg);">
       <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
         <div><span class="badge b-info">${diag.engine_mode} (${diag.model_name})</span> <span class="badge b-warn">${diag.category}</span> <span class="badge b-ok">Tin cậy ${Math.round((diag.confidence||0.85)*100)}%</span></div>
-        <div class="mono" style="color:var(--muted)">Đề xuất nhãn đóng: <b>${diag.suggested_close_reason}</b></div>
+        ${diag.suggested_close_reason?`<div class="mono" style="color:var(--muted)">Đề xuất nhãn đóng: <b>${diag.suggested_close_reason}</b></div>`:''}
       </div>
       <div style="margin-bottom:6px;"><b>Nguyên nhân gốc (LLM):</b> ${diag.root_cause}</div>
-      <div style="margin-bottom:6px;"><b>Tác động nghiệp vụ:</b> ${diag.business_impact}</div>
-      <div style="margin-bottom:6px;"><b>SQL kiểm chứng (Read-Only):</b> <code class="mono">${diag.sql_verify||''}</code></div>
-      <div><b>Bằng chứng:</b><ul style="margin:4px 0 0 18px;padding:0;">${ev}</ul></div>
+      ${diag.business_impact?`<div style="margin-bottom:6px;"><b>Tác động nghiệp vụ:</b> ${diag.business_impact}</div>`:''}
+      ${diag.sql_verify?`<div style="margin-bottom:6px;"><b>SQL kiểm chứng (Read-Only):</b> <code class="mono">${diag.sql_verify}</code></div>`:''}
+      ${ev?`<div><b>Bằng chứng:</b><ul style="margin:4px 0 0 18px;padding:0;">${ev}</ul></div>`:''}
       ${stHtml}
     </div>`;
 }
 async function runLlmDiag() {
   const id = +document.getElementById('aiIncSelect').value;
   if (!id) return toast('Chưa có sự cố nào');
-  toast('LLM đang phân tích sự cố #' + id + '...');
-  const diag = await api('/api/ai/diagnose', 'POST', { incident_id: id });
-  renderAiResult(diag, null);
-  toast('Đã hoàn tất chẩn đoán sự cố #' + id); refreshAll();
+  const t0 = new Date().toLocaleTimeString('vi-VN');
+  setAiBusy(true, `Đang gửi ngữ cảnh tổng hợp sự cố #${id} tới LLM (có thể mất 15–70s với model reasoning)...`);
+  showAiConsole([`[${t0}] Gửi POST /api/ai/diagnose cho sự cố #${id} (Zero Raw PII)...`]);
+  try {
+    const diag = await api('/api/ai/diagnose', 'POST', { incident_id: id });
+    showAiBanner(true, `LLM (${diag.model_name}) chẩn đoán xong sự cố #${id} — ${diag.category} (tin cậy ${Math.round(diag.confidence*100)}%)`);
+    renderAiResult(diag, null, null);
+    showAiConsole([`[${t0}] Gửi POST /api/ai/diagnose cho sự cố #${id}`, `[${new Date().toLocaleTimeString('vi-VN')}] Nhận kết quả (${diag.engine_mode}): ${diag.root_cause}`]);
+    toast('Đã hoàn tất chẩn đoán sự cố #' + id);
+    await refreshAll();
+  } catch(e) {
+    showAiBanner(false, `Không thể chẩn đoán sự cố #${id}: ${e.message}`);
+    showAiConsole([`[${t0}] LỖI: ${e.message}`]);
+    toast('Lỗi LLM: ' + e.message);
+  } finally { setAiBusy(false); }
 }
 async function runAgent(execute, allowBackfill) {
   const id = +document.getElementById('aiIncSelect').value;
   if (!id) return toast('Chưa có sự cố nào');
   if (allowBackfill && !confirm(`Xác nhận cho Agent tự nạp bù dữ liệu sạch và đóng sự cố #${id} cùng các sự cố con?`)) return;
-  toast(`Agent đang chạy (${execute?'EXECUTE':'DRY-RUN'}) cho sự cố #${id}...`);
-  const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute, allow_backfill: allowBackfill });
-  renderAiResult(res.diagnosis, res.steps);
-  toast(res.summary); refreshAll();
+  const label = execute ? (allowBackfill ? 'EXECUTE + BACKFILL' : 'EXECUTE (Ack/Assign)') : 'DRY-RUN (Verify SQL)';
+  const t0 = new Date().toLocaleTimeString('vi-VN');
+  setAiBusy(true, `Agent [${label}] đang phân tích LLM + chạy SQL kiểm chứng cho sự cố #${id}...`);
+  showAiConsole([`[${t0}] Khởi chạy Agent [${label}] cho sự cố #${id}...`, `[${t0}] Đang chờ LLM phân tích nguyên nhân gốc & sinh kế hoạch thực thi...`]);
+  try {
+    const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute, allow_backfill: allowBackfill });
+    showAiBanner(true, res.summary);
+    renderAiResult(res.diagnosis, res.steps, res.stats);
+    showAiConsole(res.trace || [res.summary]);
+    toast(res.summary);
+    await refreshAll();
+  } catch(e) {
+    showAiBanner(false, `Agent gặp lỗi trên sự cố #${id}: ${e.message}`);
+    showAiConsole([`[${t0}] LỖI AGENT: ${e.message}`]);
+    toast('Lỗi Agent: ' + e.message);
+  } finally { setAiBusy(false); }
 }
 function inspectIncidentWithAi(id) {
   go('aiops', document.querySelectorAll('.nav-item')[1]);
