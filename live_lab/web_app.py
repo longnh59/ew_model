@@ -23,6 +23,7 @@ sys.path.insert(0, str(LAB_DIR))
 import ai_ops
 import catalog
 import config_store
+import db_adapters
 import engine
 import scheduler
 
@@ -662,6 +663,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
             "/api/channels": STORE.list_channels,
+            "/api/connections": STORE.list_connections,
+            "/api/db-dialects": db_adapters.list_dialects,
             "/api/sources": lambda: STORE.get_sources(SOURCES_FILE),
             "/api/audit": STORE.list_audit,
         }
@@ -752,6 +755,50 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/channels":
                 rec = STORE.upsert_channel(data, actor=actor)
                 return self._send(200, {"ok": True, "channel": rec})
+            if u.path == "/api/connections":
+                rec = STORE.upsert_connection(data, actor=actor)
+                return self._send(200, {"ok": True, "connection": rec})
+            if u.path == "/api/connections/test":
+                cfg = data
+                if data.get("conn_id") and not data.get("db_type"):
+                    conns = {c["conn_id"]: c for c in STORE.list_connections()}
+                    if data["conn_id"] not in conns:
+                        return self._send(404, {"error": f"Không tìm thấy kết nối '{data['conn_id']}'"})
+                    cfg = conns[data["conn_id"]]
+                return self._send(200, db_adapters.test_connection(cfg))
+            if u.path == "/api/connections/dry-run":
+                db_type = (data.get("db_type") or "").strip().lower()
+                schema = (data.get("schema") or "").strip()
+                if data.get("conn_id"):
+                    conns = {c["conn_id"]: c for c in STORE.list_connections()}
+                    c = conns.get(data["conn_id"])
+                    if c:
+                        db_type = db_type or c["db_type"]
+                        schema = schema or c["schema_name"]
+                db_type = db_type or "postgresql"
+                tbl = (data.get("table_name") or "raw_giao_dich").strip()
+                spec = data.get("spec")
+                if not spec:
+                    srcs = STORE.get_sources(SOURCES_FILE)
+                    spec = dict(srcs.get(tbl) or srcs.get("raw_giao_dich") or {
+                        "schema": schema or "dwh",
+                        "partition_column": "ngay_du_lieu",
+                        "key_column": "id_banghi",
+                        "segment_columns": {"ma_tinh": "tinh"},
+                        "null_columns": ["so_dinh_danh"],
+                        "distinct_columns": ["so_dinh_danh"],
+                        "numeric_columns": ["so_tien"],
+                        "category_columns": ["loai_giao_dich"],
+                    })
+                if schema:
+                    spec = {**spec, "schema": schema}
+                queries = db_adapters.build_queries(db_type, tbl, spec)
+                return self._send(200, {
+                    "db_type": db_type,
+                    "table_name": tbl,
+                    "schema": spec.get("schema", ""),
+                    "queries": queries,
+                })
             if u.path == "/api/sources":
                 saved = STORE.save_sources(data, SOURCES_FILE, actor=actor)
                 return self._send(200, {"ok": True, "sources": saved})
@@ -831,6 +878,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if u.path == "/api/channels":
             STORE.delete_channel(qs.get("id", ["0"])[0], actor=actor)
+            return self._send(200, {"ok": True})
+        if u.path == "/api/connections":
+            STORE.delete_connection(qs.get("id", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         self._send(404, {"error": "Unknown endpoint"})
 

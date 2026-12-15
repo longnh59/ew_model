@@ -11,8 +11,15 @@ Bảng trong config.db:
 import csv
 import json
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+_DQ_EW_DIR = Path(__file__).resolve().parent.parent / "dq_ew"
+if str(_DQ_EW_DIR) not in sys.path:
+    sys.path.insert(0, str(_DQ_EW_DIR))
+
+import db_adapters
 
 TZ_VN = timezone(timedelta(hours=7))
 
@@ -38,7 +45,8 @@ CREATE TABLE IF NOT EXISTS cfg_tables (
   upstream TEXT DEFAULT '',
   owner TEXT DEFAULT '',
   deadline TEXT DEFAULT '',
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  domain TEXT DEFAULT 'an_sinh'
 );
 
 CREATE TABLE IF NOT EXISTS cfg_monitors (
@@ -94,6 +102,21 @@ CREATE TABLE IF NOT EXISTS cfg_channels (
   secret_env_var TEXT DEFAULT '',
   dedup_minutes INTEGER DEFAULT 60,
   enabled INTEGER DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_connections (
+  conn_id TEXT PRIMARY KEY,
+  db_type TEXT NOT NULL,
+  host TEXT DEFAULT '',
+  port INTEGER DEFAULT 0,
+  database_name TEXT DEFAULT '',
+  schema_name TEXT DEFAULT '',
+  auth_env_var TEXT DEFAULT '',
+  domain TEXT DEFAULT 'an_sinh',
+  local_sqlite_path TEXT DEFAULT '',
+  enabled INTEGER DEFAULT 1,
+  description TEXT DEFAULT '',
   updated_at TEXT NOT NULL
 );
 
@@ -315,8 +338,15 @@ class ConfigStore:
         self.con = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(CONFIG_SCHEMA)
+        self._migrate_schema()
         self._seed_if_empty()
         self._strip_llm_api_key()
+
+    def _migrate_schema(self):
+        t_cols = {r[1] for r in self.con.execute("PRAGMA table_info(cfg_tables)")}
+        if "domain" not in t_cols:
+            self.con.execute("ALTER TABLE cfg_tables ADD COLUMN domain TEXT DEFAULT 'an_sinh'")
+            self.con.commit()
 
     def _strip_llm_api_key(self):
         """CFG-08: Đảm bảo config.db không bao giờ lưu api_key của LLM."""
@@ -349,12 +379,14 @@ class ConfigStore:
             with open(self.cfg_dir / "tables.csv", encoding="utf-8", newline="") as f:
                 for r in csv.DictReader(f):
                     self.con.execute(
-                        "INSERT INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+                        "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (r["table_name"], r["tier_override"], int(r["c_downstream_user"] or 0),
                          int(r["c_data_type"] or 0), int(r["c_deadline"] or 0),
                          int(r["c_downstream_count"] or 0), int(r["c_usage"] or 0),
                          int(r["regulator"] or 0), int(r["core"] or 0),
-                         r["upstream"], r["owner"], r["deadline"], now),
+                         r["upstream"], r["owner"], r["deadline"], now, "an_sinh"),
                     )
         if self.con.execute("SELECT COUNT(*) FROM cfg_monitors").fetchone()[0] == 0:
             with open(self.cfg_dir / "monitors.csv", encoding="utf-8", newline="") as f:
@@ -389,6 +421,22 @@ class ConfigStore:
                     "VALUES(?,?,?,?,?,?,?,?)",
                     (pri, ctype, "*", target, "", dedup, 1, now),
                 )
+        if self.con.execute("SELECT COUNT(*) FROM cfg_connections").fetchone()[0] == 0:
+            wh_local = str(self.db_path.parent / "warehouse.db")
+            default_conns = (
+                ("conn_singlestore_ansinh", "mysql_singlestore", "10.0.10.20", 3306, "dwh_ansinh", "dwh", "S2_PASSWORD", "an_sinh", wh_local, 1, "Kho An sinh xã hội (SingleStore/MySQL push-down)"),
+                ("conn_pg_yte", "postgresql", "10.0.10.31", 5432, "bhyt_dwh", "yte", "PG_YTE_PASSWORD", "y_te", wh_local, 1, "Hệ thống Khám chữa bệnh & BHYT (PostgreSQL)"),
+                ("conn_oracle_dancu", "oracle", "10.0.10.32", 1521, "ORCL_DANCU", "DC_CORE", "ORA_DANCU_PASSWORD", "dan_cu", wh_local, 1, "CSDL Quốc gia về Dân cư (Oracle)"),
+                ("conn_clickhouse_thue", "clickhouse", "10.0.10.33", 8123, "hddt_olap", "thue", "CH_THUE_PASSWORD", "thue", wh_local, 1, "Kho Thuế & Hóa đơn điện tử (ClickHouse)"),
+                ("conn_sqlserver_nganhang", "sqlserver", "10.0.10.34", 1433, "PaymentHub", "dbo", "MSSQL_NH_PASSWORD", "ngan_hang", wh_local, 1, "Cổng Thanh toán & Đối soát (SQL Server)"),
+                ("conn_duckdb_giaoduc", "duckdb", "local", 0, "giaoduc.duckdb", "main", "", "giao_duc", wh_local, 1, "Kho Phân tích Giáo dục (DuckDB nhúng)"),
+            )
+            for row in default_conns:
+                self.con.execute(
+                    "INSERT INTO cfg_connections(conn_id,db_type,host,port,database_name,schema_name,auth_env_var,domain,local_sqlite_path,enabled,description,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (*row, now),
+                )
         self.con.commit()
 
     def export_to_cfg_dir(self):
@@ -400,21 +448,46 @@ class ConfigStore:
             d["llm_config"] = {k: v for k, v in d["llm_config"].items() if k != "api_key"}
         (self.cfg_dir / "defaults.json").write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
 
-        # 2. tables.csv
+        # 2. tables.csv (giữ nguyên tập bảng nền an_sinh để bảo toàn RB-03) + extra_tables.csv cho domain mở rộng
+        base_tbls = [r for r in self.con.execute("SELECT * FROM cfg_tables WHERE COALESCE(domain,'an_sinh')='an_sinh' ORDER BY rowid")]
+        extra_tbls = [r for r in self.con.execute("SELECT * FROM cfg_tables WHERE COALESCE(domain,'an_sinh')!='an_sinh' ORDER BY rowid")]
+        base_tbl_names = {r["table_name"] for r in base_tbls}
+
         with open(self.cfg_dir / "tables.csv", "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=TABLE_FIELDS)
             w.writeheader()
-            for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid"):
+            for r in base_tbls:
                 w.writerow({k: r[k] for k in TABLE_FIELDS})
+        extra_t_path = self.cfg_dir / "extra_tables.csv"
+        if extra_tbls:
+            with open(extra_t_path, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=TABLE_FIELDS)
+                w.writeheader()
+                for r in extra_tbls:
+                    w.writerow({k: r[k] for k in TABLE_FIELDS})
+        elif extra_t_path.exists():
+            extra_t_path.unlink()
 
-        # 3. monitors.csv (chỉ xuất monitor đang enabled=1)
+        # 3. monitors.csv (54 monitor nền) + extra_monitors.csv (cho bảng ngoài an_sinh)
+        all_mons = [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors WHERE enabled=1 ORDER BY rowid")]
+        base_mons = [m for m in all_mons if m["table_name"] in base_tbl_names]
+        extra_mons = [m for m in all_mons if m["table_name"] not in base_tbl_names]
         with open(self.cfg_dir / "monitors.csv", "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
             w.writeheader()
-            for r in self.con.execute("SELECT * FROM cfg_monitors WHERE enabled=1 ORDER BY rowid"):
-                row = dict(r)
+            for row in base_mons:
                 row["params"] = row["params_json"]
                 w.writerow({k: row[k] for k in MONITOR_FIELDS})
+        extra_m_path = self.cfg_dir / "extra_monitors.csv"
+        if extra_mons:
+            with open(extra_m_path, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
+                w.writeheader()
+                for row in extra_mons:
+                    row["params"] = row["params_json"]
+                    w.writerow({k: row[k] for k in MONITOR_FIELDS})
+        elif extra_m_path.exists():
+            extra_m_path.unlink()
 
         # 4. holidays.csv
         with open(self.cfg_dir / "holidays.csv", "w", encoding="utf-8", newline="") as f:
@@ -529,16 +602,21 @@ class ConfigStore:
         name = data["table_name"].strip()
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
+        domain = str(data.get("domain") or (old["domain"] if old and "domain" in old.keys() else "an_sinh")).strip() or "an_sinh"
         vals = (
             name, str(data.get("tier_override", "")),
             int(data.get("c_downstream_user", 0) or 0), int(data.get("c_data_type", 0) or 0),
             int(data.get("c_deadline", 0) or 0), int(data.get("c_downstream_count", 0) or 0),
             int(data.get("c_usage", 0) or 0), int(data.get("regulator", 0) or 0),
             int(data.get("core", 0) or 0), str(data.get("upstream", "")),
-            str(data.get("owner", "")), str(data.get("deadline", "")), _now(),
+            str(data.get("owner", "")), str(data.get("deadline", "")), _now(), domain,
         )
-        self.con.execute("INSERT OR REPLACE INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
-        self._audit("table", name, "update" if old else "create", before, data, actor)
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
+        )
+        self._audit("table", name, "update" if old else "create", before, {**data, "domain": domain}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
@@ -768,13 +846,16 @@ class ConfigStore:
             cur_row = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (eid,)).fetchone()
             cur_before = dict(cur_row) if cur_row else None
             self.con.execute(
-                "INSERT OR REPLACE INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (eid, str(before_val.get("tier_override", "")),
                  int(before_val.get("c_downstream_user", 0) or 0), int(before_val.get("c_data_type", 0) or 0),
                  int(before_val.get("c_deadline", 0) or 0), int(before_val.get("c_downstream_count", 0) or 0),
                  int(before_val.get("c_usage", 0) or 0), int(before_val.get("regulator", 0) or 0),
                  int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "")),
-                 str(before_val.get("owner", "")), str(before_val.get("deadline", "")), now),
+                 str(before_val.get("owner", "")), str(before_val.get("deadline", "")), now,
+                 str(before_val.get("domain", "an_sinh") or "an_sinh")),
             )
             new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
             self.con.commit()
@@ -862,3 +943,55 @@ class ConfigStore:
         self._audit("sources", sp.name, "update", before, data, actor)
         self.con.commit()
         return data
+
+    # ---------- Kết nối đa CSDL (cfg_connections) ----------
+    def list_connections(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_connections ORDER BY domain, conn_id")]
+
+    def upsert_connection(self, data, actor="unknown"):
+        for fk in self.FORBIDDEN_SECRET_KEYS:
+            if data.get(fk):
+                raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở auth_env_var")
+        cid = str(data.get("conn_id", "")).strip()
+        if not cid:
+            raise ValueError("conn_id không được để trống")
+        db_type = str(data.get("db_type", "")).strip().lower()
+        db_adapters.get_adapter(db_type)  # validate dialect
+        env_var = str(data.get("auth_env_var", "") or "").strip()
+        if env_var and not all(ch.isalnum() or ch == "_" for ch in env_var):
+            raise ValueError("auth_env_var chỉ được chứa tên biến môi trường (A-Z, 0-9, _)")
+        old = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (cid,)).fetchone()
+        before = dict(old) if old else None
+        port_raw = data.get("port", db_adapters.get_adapter(db_type).default_port)
+        rec = {
+            "conn_id": cid,
+            "db_type": db_type,
+            "host": str(data.get("host", "") or "").strip(),
+            "port": int(port_raw or 0),
+            "database_name": str(data.get("database_name", "") or "").strip(),
+            "schema_name": str(data.get("schema_name", "") or "").strip(),
+            "auth_env_var": env_var,
+            "domain": str(data.get("domain", "an_sinh") or "an_sinh").strip(),
+            "local_sqlite_path": str(data.get("local_sqlite_path", "") or "").strip(),
+            "enabled": int(data.get("enabled", 1)),
+            "description": str(data.get("description", "") or "").strip(),
+            "updated_at": _now(),
+        }
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_connections(conn_id,db_type,host,port,database_name,schema_name,"
+            "auth_env_var,domain,local_sqlite_path,enabled,description,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rec["conn_id"], rec["db_type"], rec["host"], rec["port"], rec["database_name"], rec["schema_name"],
+             rec["auth_env_var"], rec["domain"], rec["local_sqlite_path"], rec["enabled"], rec["description"], rec["updated_at"]),
+        )
+        self._audit("connection", cid, "update" if old else "create", before, rec, actor)
+        self.con.commit()
+        return rec
+
+    def delete_connection(self, conn_id, actor="unknown"):
+        old = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (conn_id,)).fetchone()
+        if not old:
+            return False
+        self.con.execute("DELETE FROM cfg_connections WHERE conn_id=?", (conn_id,))
+        self._audit("connection", conn_id, "delete", dict(old), None, actor)
+        self.con.commit()
+        return True

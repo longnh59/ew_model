@@ -85,13 +85,26 @@ class Engine:
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
         self.tables = {r["table_name"]: r for r in read_csv(self.cfg_dir / "tables.csv")}
+        extra_tbl_path = self.cfg_dir / "extra_tables.csv"
+        if extra_tbl_path.exists():
+            for r in read_csv(extra_tbl_path):
+                if r["table_name"] not in self.tables:
+                    self.tables[r["table_name"]] = r
         for name in self.tables:
             self.tables[name]["tier"] = self.tier(name)
         self.holidays = {r["date"] for r in read_csv(self.cfg_dir / "holidays.csv")}
         maint_path = self.cfg_dir / "maintenance.csv"
         self.maintenance = read_csv(maint_path) if maint_path.exists() else []
         self.monitors, self.inactive = [], []
-        for m in read_csv(self.cfg_dir / "monitors.csv"):
+        seen_mids = set()
+        mon_rows = read_csv(self.cfg_dir / "monitors.csv")
+        extra_mon_path = self.cfg_dir / "extra_monitors.csv"
+        if extra_mon_path.exists():
+            mon_rows.extend(read_csv(extra_mon_path))
+        for m in mon_rows:
+            if m["monitor_id"] in seen_mids or m["table_name"] not in self.tables:
+                continue
+            seen_mids.add(m["monitor_id"])
             m["params"] = json.loads(m["params"] or "{}")
             tier = self.tables[m["table_name"]]["tier"]
             (self.monitors if str(tier) in m["tiers"].split("|") else self.inactive).append(m)
