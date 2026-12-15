@@ -1,707 +1,813 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="light">
 <head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>DQ Early Warning — Drill-Down Observability &amp; Config Studio</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dq_ew — Cảnh báo sớm chất lượng dữ liệu</title>
 <style>
-  :root {
-    --bg:#f6f8fa; --surface:#ffffff; --surface-2:#f3f4f6; --ink:#1f2328; --muted:#656d76;
-    --border:#d0d7de; --border-soft:#e5e7eb; --accent:#0969da; --accent-soft:#ddf4ff;
-    --ok:#1a7f37; --ok-bg:#dafbe1; --warn:#9a6700; --warn-bg:#fff8c5;
-    --err:#cf222e; --err-bg:#ffebe9; --sidebar:#0d1117; --sidebar-ink:#e6edf3; --sidebar-muted:#8b949e;
-  }
-  [data-theme="dark"] {
-    --bg:#0d1117; --surface:#161b22; --surface-2:#21262d; --ink:#e6edf3; --muted:#8b949e;
-    --border:#30363d; --border-soft:#21262d; --accent:#2f81f7; --accent-soft:#12263f;
-    --ok:#3fb950; --ok-bg:#122d1b; --warn:#d29922; --warn-bg:#2e240e;
-    --err:#f85149; --err-bg:#381416; --sidebar:#010409; --sidebar-ink:#e6edf3; --sidebar-muted:#8b949e;
-  }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--ink); display:flex; min-height:100vh; font-size:13.5px; }
-  .mono { font-family:ui-monospace,SFMono-Regular,'Cascadia Code',Consolas,monospace; font-size:12px; font-variant-numeric:tabular-nums; }
-  .num { font-variant-numeric:tabular-nums; }
+:root, [data-theme="light"] {
+  --background:#f4f4f4; --layer-01:#ffffff; --layer-02:#f4f4f4; --layer-hover:#e8e8e8;
+  --border-subtle:#e0e0e0; --border-strong:#8d8d8d;
+  --text-primary:#161616; --text-secondary:#525252; --text-on-color:#ffffff;
+  --text-on-accent:#ffffff; --text-on-warning:#161616; --text-on-neutral:#161616;
+  --interactive:#0f62fe; --shell:#161616; --shell-text:#f4f4f4; --shell-muted:#c6c6c6;
+  --support-error:#da1e28; --support-warning:#f1c21b; --support-success:#24a148; --support-info:#0043ce; --support-neutral:#8d8d8d;
+  --bg-error:#fff1f1; --bg-warning:#fcf4d6; --bg-success:#defbe6; --bg-info:#edf5ff;
+  --text-warning:#8e6a00; --chart-band:rgba(15,98,254,.16); --overlay:rgba(22,22,22,.5);
+}
+[data-theme="dark"] {
+  --background:#161616; --layer-01:#262626; --layer-02:#393939; --layer-hover:#333333;
+  --border-subtle:#393939; --border-strong:#6f6f6f;
+  --text-primary:#f4f4f4; --text-secondary:#c6c6c6; --text-on-color:#ffffff;
+  --text-on-accent:#161616; --text-on-warning:#161616; --text-on-neutral:#161616;
+  --interactive:#4589ff; --shell:#161616; --shell-text:#f4f4f4; --shell-muted:#c6c6c6;
+  --support-error:#fa4d56; --support-warning:#f1c21b; --support-success:#42be65; --support-info:#4589ff; --support-neutral:#8d8d8d;
+  --bg-error:#3a1a1c; --bg-warning:#3a3112; --bg-success:#13361e; --bg-info:#16294a;
+  --text-warning:#f1c21b; --chart-band:rgba(69,137,255,.22); --overlay:rgba(0,0,0,.6);
+}
+:root {
+  --font-sans:system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono:ui-monospace, Consolas, monospace;
+  --fs-h4:28px; --lh-h4:36px; --fs-h3:20px; --lh-h3:28px; --fs-h2:16px; --lh-h2:24px;
+  --fs-h1:14px; --lh-h1:18px; --fs-body:14px; --lh-body:20px; --fs-label:12px; --lh-label:16px;
+  --sp-02:4px; --sp-03:8px; --sp-04:12px; --sp-05:16px; --sp-06:24px; --sp-07:32px; --sp-08:40px; --sp-09:48px;
+}
 
-  aside { width:244px; flex-shrink:0; background:var(--sidebar); color:var(--sidebar-ink); display:flex; flex-direction:column; border-right:1px solid #21262d; position:sticky; top:0; height:100vh; }
-  .brand { padding:16px 18px; border-bottom:1px solid #21262d; }
-  .brand h1 { margin:0; font-size:14.5px; font-weight:600; display:flex; align-items:center; gap:8px; }
-  .brand .dot { width:8px; height:8px; border-radius:50%; background:#3fb950; box-shadow:0 0 8px #3fb950; }
-  .brand small { display:block; color:var(--sidebar-muted); font-size:11.5px; margin-top:4px; }
-  nav { padding:12px 10px; flex:1; display:flex; flex-direction:column; gap:2px; }
-  .nav-item { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-radius:6px; border:none; background:transparent; color:var(--sidebar-ink); cursor:pointer; font-size:13px; text-align:left; transition:background .15s; }
-  .nav-item:hover { background:#161b22; }
-  .nav-item.active { background:#1f6feb; color:#fff; font-weight:600; }
-  .nav-pill { font-size:11px; padding:1px 7px; border-radius:999px; background:#21262d; color:#e6edf3; }
-  .nav-pill.alert { background:#da3633; color:#fff; }
-  .aside-foot { padding:12px 14px; border-top:1px solid #21262d; display:flex; flex-direction:column; gap:8px; }
-  .aside-foot a, .aside-foot button { width:100%; text-align:center; padding:7px 10px; border-radius:6px; font-size:12px; border:1px solid #30363d; background:#161b22; color:#e6edf3; text-decoration:none; cursor:pointer; }
-  .aside-foot a:hover, .aside-foot button:hover { background:#21262d; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:var(--font-sans); font-size:var(--fs-body); line-height:var(--lh-body); color:var(--text-primary); background:var(--background); font-variant-numeric:tabular-nums; }
+.code { font-family:var(--font-mono); font-size:var(--fs-label); line-height:var(--lh-label); }
+.muted { color:var(--text-secondary); }
+.nowrap { white-space:nowrap; }
+.num { text-align:right; font-variant-numeric:tabular-nums; }
+.hidden { display:none !important; }
 
-  .main { flex:1; min-width:0; display:flex; flex-direction:column; }
-  .topbar { height:52px; padding:0 24px; background:var(--surface); border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; position:sticky; top:0; z-index:10; }
-  .topbar h2 { margin:0; font-size:15px; font-weight:600; }
-  .topbar-right { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--muted); }
-  .content { padding:18px 24px 48px; max-width:1480px; width:100%; }
-  .hidden { display:none !important; }
+header.shell { position:fixed; inset:0 0 auto 0; height:var(--sp-09); background:var(--shell); color:var(--shell-text); display:flex; align-items:center; padding:0 var(--sp-05); gap:var(--sp-05); z-index:20; }
+header.shell .app { font-weight:600; font-size:var(--fs-body); }
+header.shell .app span { font-weight:400; color:var(--shell-muted); margin-left:var(--sp-03); }
+header.shell .spacer { flex:1; }
+header.shell .meta { font-size:var(--fs-label); color:var(--shell-muted); white-space:nowrap; }
+header.shell button { background:transparent; color:var(--shell-text); border:1px solid var(--border-strong); height:32px; padding:0 var(--sp-04); font:inherit; font-size:var(--fs-label); cursor:pointer; }
+header.shell button:focus-visible, .btn:focus-visible, nav.side a:focus-visible, tr:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline:2px solid var(--interactive); outline-offset:-2px; }
 
-  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:16px; }
-  .kpi { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:13px 16px; }
-  .kpi.crit { border-color:var(--err); background:var(--err-bg); }
-  .kpi .lbl { font-size:12px; color:var(--muted); }
-  .kpi .val { font-size:22px; font-weight:700; margin-top:4px; line-height:1.15; }
-  .kpi .sub { font-size:11.5px; color:var(--muted); margin-top:4px; }
+nav.side { position:fixed; top:var(--sp-09); bottom:0; left:0; width:256px; background:var(--layer-01); border-right:1px solid var(--border-subtle); padding:var(--sp-05) 0; overflow-y:auto; z-index:15; }
+nav.side h4 { margin:var(--sp-05) var(--sp-05) var(--sp-03); font-size:var(--fs-label); line-height:var(--lh-label); font-weight:600; color:var(--text-secondary); }
+nav.side h4:first-child { margin-top:0; }
+nav.side a { display:flex; justify-content:space-between; align-items:center; height:36px; padding:0 var(--sp-05); color:var(--text-secondary); text-decoration:none; border-left:3px solid transparent; font-size:var(--fs-body); }
+nav.side a:hover { background:var(--layer-hover); color:var(--text-primary); }
+nav.side a.active { background:var(--layer-hover); color:var(--text-primary); font-weight:600; border-left-color:var(--interactive); }
+.count { background:var(--support-error); color:var(--text-on-accent); font-size:var(--fs-label); line-height:var(--lh-label); padding:0 var(--sp-03); border-radius:12px; font-weight:600; }
 
-  .card { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:16px 18px; margin-bottom:16px; }
-  .card-hd { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
-  .card-hd h3 { margin:0; font-size:14px; font-weight:600; }
-  .card-hd small { color:var(--muted); font-size:12px; }
+main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-06) var(--sp-07) var(--sp-09); max-width:1584px; }
+.page-hd { display:flex; justify-content:space-between; align-items:flex-end; gap:var(--sp-05); margin-bottom:var(--sp-05); flex-wrap:wrap; }
+.page-hd h1 { margin:0; font-size:var(--fs-h3); line-height:var(--lh-h3); font-weight:400; }
+.page-hd p { margin:var(--sp-02) 0 0; color:var(--text-secondary); font-size:var(--fs-body); }
 
-  .btn { padding:6px 12px; border-radius:6px; border:1px solid transparent; font-size:12.5px; font-weight:500; cursor:pointer; background:var(--accent); color:#fff; transition:opacity .15s; }
-  .btn:hover { opacity:0.9; }
-  .btn-sec { background:var(--surface-2); color:var(--ink); border-color:var(--border); }
-  .btn-danger { background:var(--err); color:#fff; }
-  .btn-ok { background:var(--ok); color:#fff; }
-  .btn-sm { padding:4px 9px; font-size:11.5px; }
-  input, select, textarea { padding:6px 9px; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:var(--ink); font-size:12.5px; font-family:inherit; }
+.kpis { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:1px; background:var(--border-subtle); border:1px solid var(--border-subtle); margin-bottom:var(--sp-06); }
+.kpi { background:var(--layer-01); padding:var(--sp-05); }
+.kpi .lbl { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); }
+.kpi .val { font-size:var(--fs-h4); line-height:var(--lh-h4); margin-top:var(--sp-03); font-weight:400; }
+.kpi .sub { font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); margin-top:var(--sp-02); }
+.kpi.alert { box-shadow:inset 3px 0 0 var(--support-error); }
 
-  .tbl-wrap { overflow-x:auto; }
-  table { width:100%; border-collapse:collapse; font-size:12.5px; }
-  th, td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--border-soft); vertical-align:middle; }
-  th { background:var(--surface-2); font-weight:600; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.3px; white-space:nowrap; }
-  tr:hover td { background:var(--surface-2); }
+.tile { background:var(--layer-01); border:1px solid var(--border-subtle); margin-bottom:var(--sp-06); }
+.tile-hd { display:flex; justify-content:space-between; align-items:flex-end; gap:var(--sp-05); padding:var(--sp-05); border-bottom:1px solid var(--border-subtle); flex-wrap:wrap; }
+.tile-hd h2 { margin:0; font-size:var(--fs-h2); line-height:var(--lh-h2); font-weight:600; }
+.tile-hd p { margin:var(--sp-02) 0 0; font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); }
+.tile-bd { padding:var(--sp-05); }
+.toolbar { display:flex; gap:var(--sp-03); align-items:flex-end; flex-wrap:wrap; }
+.grid2 { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:var(--sp-05); }
+.tbl-wrap { overflow-x:auto; }
 
-  .badge { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; white-space:nowrap; }
-  .b-err, .P1, .T1 { background:var(--err-bg); color:var(--err); }
-  .b-warn, .P2, .T2 { background:var(--warn-bg); color:var(--warn); }
-  .b-info, .P3, .T3 { background:var(--accent-soft); color:var(--accent); }
-  .b-ok { background:var(--ok-bg); color:var(--ok); }
-  .b-mut, .P4, .T4 { background:var(--surface-2); color:var(--muted); }
+table { width:100%; border-collapse:collapse; }
+th { background:var(--layer-02); text-align:left; font-size:var(--fs-h1); line-height:var(--lh-h1); font-weight:600; height:40px; padding:var(--sp-03) var(--sp-04); white-space:nowrap; }
+td { min-height:40px; padding:var(--sp-03) var(--sp-04); border-top:1px solid var(--border-subtle); font-size:var(--fs-body); vertical-align:middle; }
+table.compact th, table.compact td { padding:var(--sp-02) var(--sp-03); }
+tbody tr:hover td { background:var(--layer-hover); }
+tbody tr.clickable { cursor:pointer; }
 
-  /* LEVEL 1 HEALTH MATRIX CELLS */
-  .mx-cell { cursor:pointer; text-align:center; border-radius:6px; padding:6px 8px; font-size:11.5px; font-weight:600; border:1px solid transparent; transition:transform .1s, border-color .15s; min-width:96px; }
-  .mx-cell:hover { transform:scale(1.03); border-color:var(--accent); }
-  .mx-FAIL { background:var(--err-bg); color:var(--err); border-color:var(--err); }
-  .mx-WARN { background:var(--warn-bg); color:var(--warn); border-color:var(--warn); }
-  .mx-PASS { background:var(--ok-bg); color:var(--ok); }
-  .mx-NONE { background:var(--surface-2); color:var(--muted); font-weight:400; cursor:default; }
-  .mx-selected { outline:2px solid var(--accent); outline-offset:1px; }
+.mx th { white-space:normal; height:auto; vertical-align:bottom; }
+.mx td.cell { cursor:pointer; }
+.mx td.cell.FAIL { background:var(--bg-error); }
+.mx td.cell.WARN { background:var(--bg-warning); }
+.mx td.cell.selected { box-shadow:inset 0 0 0 2px var(--interactive); }
 
-  /* LEVEL 2: 34-PROVINCE / UNIT HEATMAP TILES */
-  .unit-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(148px,1fr)); gap:8px; }
-  .unit-tile { border:1px solid var(--border); border-radius:7px; padding:8px 10px; cursor:pointer; background:var(--surface); transition:border-color .15s, transform .1s; }
-  .unit-tile:hover { transform:translateY(-1px); border-color:var(--accent); }
-  .unit-tile.u-FAIL { background:var(--err-bg); border-color:var(--err); }
-  .unit-tile.u-WARN { background:var(--warn-bg); border-color:var(--warn); }
-  .unit-tile.u-PASS { border-left:3px solid var(--ok); }
-  .unit-tile .u-name { font-weight:600; font-size:12.5px; display:flex; justify-content:space-between; align-items:center; }
-  .unit-tile .u-val { font-size:12px; margin-top:4px; }
-  .unit-tile .u-diff { font-size:11px; color:var(--muted); margin-top:2px; }
-  .unit-tile.u-FAIL .u-diff { color:var(--err); font-weight:600; }
+.st { display:inline-flex; align-items:center; gap:var(--sp-02); white-space:nowrap; font-size:var(--fs-body); }
+.st svg { width:16px; height:16px; flex-shrink:0; }
+.st.FAIL svg { fill:var(--support-error); }
+.st.WARN svg { fill:var(--support-warning); }
+.st.PASS svg { fill:var(--support-success); }
+.st.SKIP svg, .st.SHADOW svg { fill:var(--support-neutral); }
+.st.NONE { color:var(--text-secondary); }
 
-  /* Split pane Level 2 + Level 3 */
-  .split { display:grid; grid-template-columns:1.15fr 1fr; gap:16px; align-items:start; }
-  @media (max-width:1100px) { .split { grid-template-columns:1fr; } }
+.tag { display:inline-flex; align-items:center; gap:var(--sp-02); font-size:var(--fs-label); line-height:var(--lh-label); padding:2px var(--sp-03); border-radius:12px; font-weight:600; white-space:nowrap; }
+.tag.P1 { background:var(--support-error); color:var(--text-on-accent); }
+.tag.P2 { background:var(--support-warning); color:var(--text-on-warning); }
+.tag.P3 { background:var(--support-info); color:var(--text-on-accent); }
+.tag.P4 { background:var(--support-neutral); color:var(--text-on-neutral); }
+.tag.tier { background:transparent; color:var(--text-primary); border:1px solid var(--border-strong); font-weight:400; }
+.tag.role { background:var(--layer-02); color:var(--text-secondary); font-weight:400; }
+.tag.ok { background:var(--bg-success); color:var(--text-primary); border:1px solid var(--support-success); font-weight:600; }
+.tag.err { background:var(--bg-error); color:var(--text-primary); border:1px solid var(--support-error); font-weight:600; }
+.tag.warn { background:var(--bg-warning); color:var(--text-primary); border:1px solid var(--support-warning); font-weight:600; }
+.tag.info { background:var(--bg-info); color:var(--text-primary); border:1px solid var(--support-info); font-weight:600; }
 
-  .tracker { display:flex; gap:2px; height:20px; margin:6px 0 12px; }
-  .tr-cell { flex:1; border-radius:2px; cursor:pointer; }
+.btn { height:40px; padding:0 var(--sp-05); border:none; font:inherit; font-size:var(--fs-body); cursor:pointer; display:inline-flex; align-items:center; gap:var(--sp-03); white-space:nowrap; }
+.btn.sm { height:32px; padding:0 var(--sp-04); font-size:var(--fs-label); }
+.btn.primary { background:var(--interactive); color:var(--text-on-accent); }
+.btn.secondary { background:var(--layer-02); color:var(--text-primary); border:1px solid var(--border-subtle); }
+.btn.ghost { background:transparent; color:var(--interactive); height:32px; padding:0 var(--sp-03); }
+.btn.danger { background:var(--support-error); color:var(--text-on-accent); }
+.btn:disabled { opacity:0.5; cursor:not-allowed; }
 
-  .drawer-bg { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:40; display:none; justify-content:flex-end; }
-  .drawer-bg.open { display:flex; }
-  .drawer { width:440px; max-width:95vw; background:var(--surface); height:100%; padding:20px 22px; overflow-y:auto; border-left:1px solid var(--border); display:flex; flex-direction:column; gap:12px; }
-  .drawer h3 { margin:0; font-size:15px; display:flex; justify-content:space-between; align-items:center; }
-  .field { display:flex; flex-direction:column; gap:4px; }
-  .field label { font-size:12px; font-weight:600; color:var(--muted); }
-  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  #chartTip { position:fixed; pointer-events:none; background:#0d1117; color:#e6edf3; padding:8px 10px; border-radius:6px; font-size:11.5px; border:1px solid #30363d; display:none; z-index:60; max-width:290px; }
-  #toast { position:fixed; bottom:20px; right:20px; background:#0d1117; color:#fff; padding:10px 16px; border-radius:8px; font-size:12.5px; border:1px solid #30363d; display:none; z-index:70; }
-  .lineage-wrap { overflow-x:auto; border:1px solid var(--border-soft); border-radius:6px; background:var(--bg); padding:8px; }
+select, input[type="text"], input[type="search"], input[type="number"], input[type="date"], textarea {
+  font:inherit; font-size:var(--fs-body); background:var(--layer-02); color:var(--text-primary);
+  border:none; border-bottom:1px solid var(--border-strong); padding:var(--sp-03) var(--sp-04);
+}
+select, input[type="text"], input[type="search"], input[type="number"], input[type="date"] { height:40px; }
+textarea { width:100%; resize:vertical; }
+.field { display:flex; flex-direction:column; gap:var(--sp-02); margin-bottom:var(--sp-04); }
+.field label, label.f { display:flex; flex-direction:column; gap:var(--sp-02); font-size:var(--fs-label); line-height:var(--lh-label); color:var(--text-secondary); }
+
+.unit-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(175px, 1fr)); gap:var(--sp-03); }
+.unit-tile { background:var(--layer-01); border:1px solid var(--border-subtle); padding:var(--sp-03) var(--sp-04); cursor:pointer; }
+.unit-tile:hover { background:var(--layer-hover); }
+.unit-tile.u-FAIL { background:var(--bg-error); border-color:var(--support-error); }
+.unit-tile.u-WARN { background:var(--bg-warning); border-color:var(--support-warning); }
+.unit-tile .u-hd { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-02); font-weight:600; font-size:var(--fs-body); }
+.unit-tile .u-val { font-size:var(--fs-body); margin-top:var(--sp-02); }
+.unit-tile .u-diff { font-size:var(--fs-label); color:var(--text-secondary); }
+
+.tracker { display:flex; gap:2px; height:14px; margin-bottom:var(--sp-03); }
+.tr-cell { flex:1; min-width:4px; }
+.chart-legend { display:flex; gap:var(--sp-05); flex-wrap:wrap; font-size:var(--fs-label); color:var(--text-secondary); margin-bottom:var(--sp-03); align-items:center; }
+.leg-item { display:inline-flex; align-items:center; gap:var(--sp-02); }
+.leg-swatch { width:14px; height:4px; display:inline-block; }
+
+.banner { border-left:3px solid var(--support-info); background:var(--layer-02); padding:var(--sp-04) var(--sp-05); margin-bottom:var(--sp-04); font-size:var(--fs-body); }
+.banner.warn { border-left-color:var(--support-warning); background:var(--bg-warning); }
+.banner.err { border-left-color:var(--support-error); background:var(--bg-error); }
+.banner.ok { border-left-color:var(--support-success); background:var(--bg-success); }
+
+pre.codebox { background:var(--layer-02); border:1px solid var(--border-subtle); padding:var(--sp-04); overflow:auto; max-height:360px; white-space:pre-wrap; margin:0; font-family:var(--font-mono); font-size:var(--fs-label); line-height:var(--lh-label); }
+
+.overlay { position:fixed; inset:0; background:var(--overlay); display:none; z-index:30; }
+.overlay.open { display:block; }
+aside.drawer { position:fixed; top:0; right:0; bottom:0; width:480px; max-width:95vw; background:var(--layer-01); transform:translateX(100%); transition:transform .2s; z-index:31; display:flex; flex-direction:column; box-shadow:-2px 0 8px var(--overlay); }
+aside.drawer.open { transform:none; }
+.drawer-hd { padding:var(--sp-05); border-bottom:1px solid var(--border-subtle); display:flex; justify-content:space-between; align-items:flex-start; gap:var(--sp-04); }
+.drawer-hd h2 { margin:0; font-size:var(--fs-h3); line-height:var(--lh-h3); font-weight:400; }
+.drawer-bd { padding:var(--sp-05); overflow-y:auto; flex:1; }
+.drawer-ft { display:flex; gap:1px; background:var(--border-subtle); border-top:1px solid var(--border-subtle); }
+.drawer-ft .btn { flex:1; height:48px; justify-content:center; }
+
+dl.kv { display:grid; grid-template-columns:150px 1fr; gap:var(--sp-03) var(--sp-04); margin:0 0 var(--sp-05); }
+dl.kv dt { color:var(--text-secondary); font-size:var(--fs-label); line-height:var(--lh-body); }
+dl.kv dd { margin:0; font-size:var(--fs-body); }
+
+#chartTip { position:fixed; display:none; z-index:50; background:var(--shell); color:var(--shell-text); padding:var(--sp-03) var(--sp-04); font-size:var(--fs-label); pointer-events:none; max-width:300px; border:1px solid var(--border-strong); }
+#toast { position:fixed; top:60px; right:var(--sp-05); z-index:60; min-width:280px; max-width:440px; display:none; padding:var(--sp-04) var(--sp-05); background:var(--layer-01); color:var(--text-primary); border:1px solid var(--border-strong); border-left:4px solid var(--interactive); box-shadow:0 2px 8px var(--overlay); font-size:var(--fs-body); }
+#toast.err { border-left-color:var(--support-error); }
+#toast.ok { border-left-color:var(--support-success); }
 </style>
 </head>
 <body>
 
-<aside>
-  <div class="brand">
-    <h1><span class="dot"></span> DQ Early Warning</h1>
-    <small id="brandSub">91 ngày · 31/31 Metric</small>
+<header class="shell">
+  <div class="app">dq_ew <span>Cảnh báo sớm chất lượng dữ liệu</span></div>
+  <div class="spacer"></div>
+  <div class="meta" id="dataAt">Đang tải...</div>
+  <button type="button" onclick="refreshAll()">Làm mới</button>
+  <button type="button" id="themeBtn" onclick="toggleTheme()" aria-label="Đổi chủ đề sáng hoặc tối">Chủ đề tối</button>
+</header>
+
+<nav class="side" aria-label="Điều hướng chính">
+  <h4>Vận hành</h4>
+  <a href="#overview" data-page="overview" class="active">Tổng quan</a>
+  <a href="#incidents" data-page="incidents">Sự cố <span class="count" id="navCount" aria-label="Số sự cố gốc đang mở">0</span></a>
+  <a href="#lineage" data-page="lineage">Lineage</a>
+
+  <h4>Cấu hình</h4>
+  <a href="#tables" data-page="tables">Bảng &amp; Tier</a>
+  <a href="#monitors" data-page="monitors">Monitor</a>
+  <a href="#defaults" data-page="defaults">Tham số DEC</a>
+  <a href="#schedule" data-page="schedule">Bảo trì &amp; Lịch</a>
+  <a href="#channels" data-page="channels">Kênh thông báo</a>
+  <a href="#sources" data-page="sources">Nguồn dữ liệu</a>
+
+  <h4>Phân tích</h4>
+  <a href="#aiops" data-page="aiops">ML &amp; chẩn đoán</a>
+  <a href="#reports" data-page="reports">Báo cáo lần chạy</a>
+  <a href="#audit" data-page="audit">Lịch sử thay đổi</a>
+</nav>
+
+<main>
+  <!-- 1. TỔNG QUAN (DRILL-DOWN 3 TẦNG) -->
+  <section id="p-overview">
+    <div class="page-hd">
+      <div>
+        <h1>Tổng quan sức khỏe dữ liệu</h1>
+        <p id="ovSub">Đang tải dữ liệu giám sát...</p>
+      </div>
+    </div>
+    <div class="kpis" id="kpis"></div>
+
+    <div class="tile">
+      <div class="tile-hd">
+        <div>
+          <h2>Tầng 1 — Ma trận sức khỏe theo bảng</h2>
+          <p>Mỗi ô hiển thị trạng thái và số kết quả bất thường của nhóm kiểm tra. Bảng có lỗi xếp lên đầu; bấm vào ô để khoan sâu.</p>
+        </div>
+        <div class="toolbar">
+          <label class="f">Cửa sổ quan sát
+            <select id="mxWindow" onchange="loadHealthMatrix();loadTableDrilldown(DD.table,DD.category,true)" aria-label="Cửa sổ quan sát">
+              <option value="7" selected>7 ngày gần nhất</option>
+              <option value="14">14 ngày gần nhất</option>
+              <option value="30">30 ngày gần nhất</option>
+              <option value="60">60 ngày gần nhất</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table class="mx"><thead id="mxHead"></thead><tbody id="mxBody"></tbody></table>
+      </div>
+    </div>
+
+    <div class="tile">
+      <div class="tile-hd">
+        <div>
+          <h2>Tầng 2A — Bức tranh 34 tỉnh/thành (LW-02)</h2>
+          <p>Đơn vị bất thường xếp lên đầu. Bấm vào từng tỉnh để xem chuỗi thời gian và dải dự báo.</p>
+        </div>
+        <div class="toolbar">
+          <label class="f">Bảng dữ liệu
+            <select id="unitTable" onchange="loadUnitHeatmap()" aria-label="Chọn bảng phân đoạn tỉnh">
+              <option value="src_hoso_trogiup">src_hoso_trogiup</option>
+              <option value="raw_giaodich_trogiup">raw_giaodich_trogiup</option>
+              <option value="rpt_tonghop_tinh_ngay">rpt_tonghop_tinh_ngay</option>
+            </select>
+          </label>
+          <label class="f">Kỳ dữ liệu
+            <select id="unitDay" onchange="loadUnitHeatmap(this.value)" aria-label="Chọn kỳ dữ liệu"></select>
+          </label>
+        </div>
+      </div>
+      <div class="tile-bd">
+        <div class="unit-grid" id="unitGrid"></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="tile">
+        <div class="tile-hd">
+          <div>
+            <h2 id="ddTitle">Tầng 2B — Monitor của bảng</h2>
+            <p>Bấm một dòng để mở biểu đồ chuỗi thời gian ở bên phải.</p>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn secondary sm" onclick="clearCatFilter()">Hiện tất cả nhóm</button>
+          </div>
+        </div>
+        <div class="tbl-wrap">
+          <table class="compact">
+            <thead><tr><th scope="col">Trạng thái</th><th scope="col">Monitor</th><th scope="col">Kỳ mới nhất</th><th scope="col" class="num">Giá trị</th><th scope="col" class="num">Điểm lệch</th></tr></thead>
+            <tbody id="ddBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tile">
+        <div class="tile-hd">
+          <div>
+            <h2 id="c3Title">Tầng 3 — Biểu đồ chuỗi chỉ số và dải dự báo</h2>
+            <p id="c3Sub">Chọn một monitor hoặc một tỉnh để xem diễn biến.</p>
+          </div>
+        </div>
+        <div class="tile-bd">
+          <div class="tracker" id="trackerBar" aria-label="Lịch sử trạng thái 45 kỳ gần nhất"></div>
+          <div class="chart-legend" id="chartLegend">
+            <span class="leg-item"><span class="leg-swatch" style="background:var(--interactive)"></span>Giá trị thực tế</span>
+            <span class="leg-item"><span class="leg-swatch" style="background:var(--chart-band);height:10px"></span>Dải dự báo [lo, hi]</span>
+            <span class="leg-item"><span class="st FAIL"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm2.7 10.4L8 8.7l-2.7 2.7-.7-.7L7.3 8 4.6 5.3l.7-.7L8 7.3l2.7-2.7.7.7L8.7 8l2.7 2.7z"/></svg>Lỗi</span></span>
+            <span class="leg-item"><span class="st WARN"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 .5 15h15zM7.4 5.5h1.2v5H7.4zM8 13.2a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6z"/></svg>Cảnh báo</span></span>
+          </div>
+          <div id="liveChartBox"></div>
+          <div id="liveChartMeta" class="muted" style="margin-top:var(--sp-03);font-size:var(--fs-label);"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. SỰ CỐ -->
+  <section id="p-incidents" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Sự cố</h1>
+        <p>Sự cố gốc kèm các sự cố con phát sinh ở bảng hạ nguồn. Thông báo chỉ gửi cho sự cố gốc.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd">
+        <div>
+          <h2>Danh sách sự cố</h2>
+          <p id="incSub">Đang tải...</p>
+        </div>
+        <div class="toolbar">
+          <input type="search" id="incSearch" placeholder="Tìm theo bảng hoặc monitor" aria-label="Tìm sự cố" oninput="renderIncidents()">
+          <select id="incStatusFilter" onchange="renderIncidents()" aria-label="Lọc trạng thái sự cố">
+            <option value="open">Đang mở</option>
+            <option value="suggest_close">Đề xuất đóng</option>
+            <option value="overdue">Quá hạn</option>
+            <option value="all">Tất cả</option>
+            <option value="closed">Đã xử lý</option>
+          </select>
+          <select id="incPriFilter" onchange="renderIncidents()" aria-label="Lọc mức ưu tiên">
+            <option value="">Mọi mức ưu tiên</option>
+            <option>P1</option><option>P2</option><option>P3</option><option>P4</option>
+          </select>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th scope="col" style="width:110px">ID</th><th scope="col">Bảng</th><th scope="col">Mức ưu tiên</th><th scope="col">Trạng thái</th><th scope="col">Kỳ dữ liệu</th><th scope="col" class="num">Bất thường</th><th scope="col">Monitor</th><th scope="col" aria-label="Thao tác"></th></tr></thead>
+          <tbody id="incBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. LINEAGE & NẠP NỐI TIẾP -->
+  <section id="p-lineage" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Sơ đồ Lineage 6 tầng</h1>
+        <p>Theo dõi luồng phụ thuộc 12 bảng dữ liệu và kích hoạt chu kỳ nạp thử nghiệm K-01..K-05.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd">
+        <div>
+          <h2>Đồ thị phụ thuộc 12 bảng (6 tầng)</h2>
+          <p>Bấm vào từng bảng để xem chi tiết sức khỏe; dùng nút thu phóng khi màn hình hẹp.</p>
+        </div>
+        <div class="toolbar">
+          <button type="button" class="btn secondary sm" onclick="zoomLineage(-0.15)">Thu nhỏ</button>
+          <button type="button" class="btn secondary sm" onclick="zoomLineage(0)">100%</button>
+          <button type="button" class="btn secondary sm" onclick="zoomLineage(0.15)">Phóng to</button>
+          <button type="button" class="btn secondary sm" onclick="fitLineage()">Vừa khung</button>
+        </div>
+      </div>
+      <div class="tile-bd">
+        <div id="lineageWrap" style="overflow-x:auto;border:1px solid var(--border-subtle);background:var(--background);padding:var(--sp-04);">
+          <div id="lineageSvgBox"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Nạp nối tiếp dữ liệu &amp; kích hoạt chu kỳ</h2><p>Chạy thực tế trên warehouse.db cục bộ và đánh giá lại metrics.db.</p></div></div>
+        <div class="tile-bd">
+          <div class="toolbar" style="margin-bottom:var(--sp-04);">
+            <label class="f">Số ngày nạp thêm<input type="number" id="advDays" value="1" min="1" max="14" style="width:110px;"></label>
+            <label class="f">Kịch bản lỗi (tùy chọn)
+              <select id="advFault">
+                <option value="">Sạch (không bơm lỗi)</option>
+                <option value="missing_lao_cai">Mất dữ liệu Lào Cai (LW-02)</option>
+                <option value="null_spike">Đột biến null CCCD (LW-06)</option>
+                <option value="join_fanout">Nhân dòng Staging (LW-10)</option>
+                <option value="duplicate_id">Trùng khóa id_banghi (DQ-03)</option>
+              </select>
+            </label>
+            <button type="button" class="btn primary" onclick="triggerAdvance()">Chạy nạp nối tiếp</button>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn secondary sm" onclick="triggerRun('k03')">Chạy K-03 (Metadata)</button>
+            <button type="button" class="btn secondary sm" onclick="triggerRun('k04')">Chạy K-04 (Quản trị)</button>
+            <button type="button" class="btn secondary sm" onclick="triggerRun('k05')">Chạy K-05 (Truy cập)</button>
+            <button type="button" class="btn secondary sm" onclick="triggerRun('replay')">Đánh giá lại (Replay)</button>
+          </div>
+          <pre id="runSummary" class="codebox" style="margin-top:var(--sp-04);max-height:140px;">Chưa có lệnh chạy thủ công trong phiên này.</pre>
+        </div>
+      </div>
+
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Nhật ký lập lịch gần đây</h2><p>Nguồn: scheduler_log.jsonl</p></div></div>
+        <div class="tbl-wrap">
+          <table class="compact"><thead><tr><th scope="col">Thời điểm</th><th scope="col">Chế độ</th><th scope="col">Chi tiết</th></tr></thead><tbody id="logBody"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. BẢNG & TIER -->
+  <section id="p-tables" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Bảng &amp; phân hạng Tier</h1>
+        <p>Quản lý 5 tiêu chí tính điểm Tier (DEC-16), luật kế thừa bảng hạ nguồn T1 và khai báo lineage upstream.</p>
+      </div>
+      <button type="button" class="btn primary" onclick="openTableDrawer()">Tạo bảng mới</button>
+    </div>
+    <div class="tile">
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th scope="col">Bảng</th><th scope="col" class="num">Tổng điểm</th><th scope="col">Tier tính được</th><th scope="col">Tier hiệu lực</th><th scope="col">Lý do phân hạng</th><th scope="col">Chủ sở hữu</th><th scope="col">Upstream</th><th scope="col">Hạn SLA</th><th scope="col" aria-label="Thao tác"></th></tr></thead>
+          <tbody id="tablesBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. MONITOR -->
+  <section id="p-monitors" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Cấu hình Monitor</h1>
+        <p>Quản lý 54 monitor phủ đủ 31/31 MET kèm trạng thái học SHADOW/ACTIVE (DEC-14/15) và kiểm tra schema tham số.</p>
+      </div>
+      <button type="button" class="btn primary" onclick="openMonDrawer()">Tạo monitor mới</button>
+    </div>
+    <div class="tile">
+      <div class="tile-hd">
+        <div><h2>Danh mục Monitor</h2><p id="monCountSub"></p></div>
+        <div class="toolbar">
+          <select id="monTblFilter" onchange="renderMonitors()" aria-label="Lọc theo bảng"><option value="">Tất cả bảng</option></select>
+          <select id="monMethodFilter" onchange="renderMonitors()" aria-label="Lọc theo phương pháp">
+            <option value="">Tất cả phương pháp</option>
+            <option>MAD</option><option>HOLT_WINTERS</option><option>STL</option><option>CUSUM</option>
+            <option>PSI</option><option>ETA</option><option>DAYS_LEFT</option><option>RULE</option><option>STATE_DIFF</option>
+          </select>
+          <input type="search" id="monSearch" placeholder="Tìm monitor hoặc mã MET" oninput="renderMonitors()" aria-label="Tìm monitor">
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table class="compact">
+          <thead><tr><th scope="col">Bật</th><th scope="col">Monitor ID</th><th scope="col">MET</th><th scope="col">Mã cảnh báo</th><th scope="col">Bảng / Cột</th><th scope="col">Phương pháp</th><th scope="col">Mùa vụ</th><th scope="col">Tier áp dụng</th><th scope="col" class="num">Kỳ liên tiếp</th><th scope="col">Chế độ (DEC-14/15)</th><th scope="col">Mức độ</th><th scope="col" aria-label="Thao tác"></th></tr></thead>
+          <tbody id="monsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. THAM SỐ DEC -->
+  <section id="p-defaults" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Tham số chung DEC-xx</h1>
+        <p>Mọi tham số hiển thị kèm mã DEC, nguồn tài liệu và khoảng giá trị hợp lệ (kiểm tra phía máy chủ).</p>
+      </div>
+    </div>
+    <div id="decDiffBanner"></div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Bảng tham số DEC</h2></div></div>
+      <div class="tbl-wrap">
+        <table class="compact">
+          <thead><tr><th scope="col">ID DEC</th><th scope="col">Khóa</th><th scope="col">Mô tả</th><th scope="col">Nguồn</th><th scope="col">Khoảng hợp lệ</th><th scope="col">Giá trị</th><th scope="col">Lưu</th></tr></thead>
+          <tbody id="defBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (Severity × Tier 1..4)</h2></div><button type="button" class="btn primary sm" onclick="savePriorityMatrix()">Lưu ma trận</button></div>
+        <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
+      </div>
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Tập phân đoạn kỳ vọng (segment_sets)</h2></div><button type="button" class="btn primary sm" onclick="saveSegmentSets()">Lưu phân đoạn</button></div>
+        <div class="tile-bd tbl-wrap" id="segmentEditor"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. BẢO TRÌ & LỊCH -->
+  <section id="p-schedule" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Bảo trì chủ động, Ngày lễ &amp; Lịch chạy</h1>
+        <p>Khai báo cửa sổ bảo trì/nạp bù chủ động, lịch nghỉ lễ Việt Nam (DEC-18) và lịch chạy tự động K-01..K-05.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Cửa sổ bảo trì / nạp bù chủ động</h2><p>Điểm rơi vào khoảng này được đánh dấu loại trừ (excluded=1) và không gây báo động giả.</p></div></div>
+      <div class="tile-bd">
+        <div class="toolbar" style="margin-bottom:var(--sp-04);">
+          <label class="f">Từ ngày<input id="mw_start" type="date"></label>
+          <label class="f">Đến ngày<input id="mw_end" type="date"></label>
+          <label class="f">Bảng áp dụng<input id="mw_tbl" type="text" value="*" style="width:180px;"></label>
+          <label class="f" style="flex:1;min-width:220px;">Lý do<input id="mw_reason" type="text" placeholder="Ví dụ: Nạp bù dữ liệu hoặc bảo trì nguồn"></label>
+          <button type="button" class="btn primary" onclick="saveMaint()">Khai báo cửa sổ</button>
+        </div>
+        <div class="tbl-wrap">
+          <table><thead><tr><th scope="col">Từ ngày</th><th scope="col">Đến ngày</th><th scope="col">Bảng áp dụng</th><th scope="col">Lý do</th><th scope="col" aria-label="Thao tác"></th></tr></thead><tbody id="mwBody"></tbody></table>
+        </div>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Lịch nghỉ lễ Việt Nam (DEC-18)</h2></div></div>
+        <div class="tile-bd">
+          <div class="toolbar" style="margin-bottom:var(--sp-04);">
+            <input id="h_date" type="date" aria-label="Ngày lễ">
+            <input id="h_label" type="text" placeholder="Tên ngày lễ" style="flex:1;" aria-label="Tên ngày lễ">
+            <button type="button" class="btn primary sm" onclick="saveHoliday()">Thêm ngày lễ</button>
+          </div>
+          <table><thead><tr><th scope="col">Ngày</th><th scope="col">Mô tả</th><th scope="col" aria-label="Thao tác"></th></tr></thead><tbody id="holBody"></tbody></table>
+        </div>
+      </div>
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Lịch chạy tự động (K-01..K-05)</h2></div></div>
+        <div class="tbl-wrap">
+          <table><thead><tr><th scope="col">Tác vụ</th><th scope="col">Loại</th><th scope="col">Giờ chạy</th><th scope="col">Lưu</th></tr></thead><tbody id="schBody"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. KÊNH THÔNG BÁO -->
+  <section id="p-channels" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Kênh thông báo</h1>
+        <p>Định tuyến cảnh báo theo mức ưu tiên và chủ sở hữu, kèm cửa sổ chống gửi trùng. Bí mật chỉ đọc từ biến môi trường.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Thêm kênh thông báo mới</h2><p>Không lưu mật khẩu hoặc token trực tiếp trong config.db.</p></div></div>
+      <div class="tile-bd">
+        <div class="toolbar">
+          <label class="f">Ưu tiên<select id="ch_pri"><option>P1</option><option>P2</option><option>P3</option><option>P4</option></select></label>
+          <label class="f">Loại kênh<select id="ch_type"><option>local_outbox</option><option>webhook</option><option>email</option><option>ticket</option><option>block_downstream</option></select></label>
+          <label class="f">Chủ sở hữu<input id="ch_owner" type="text" value="*" style="width:130px;"></label>
+          <label class="f" style="flex:1;min-width:180px;">Đích gửi<input id="ch_target" type="text" placeholder="Đường dẫn outbox, email hoặc URL"></label>
+          <label class="f">Tên biến ENV bí mật<input id="ch_env" type="text" placeholder="DQ_WEBHOOK_TOKEN" style="width:190px;"></label>
+          <label class="f">Chống trùng (phút)<input id="ch_dedup" type="number" min="0" value="60" style="width:120px;"></label>
+          <button type="button" class="btn primary" onclick="saveChannel()">Thêm kênh</button>
+        </div>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tbl-wrap">
+        <table><thead><tr><th scope="col">Mức ưu tiên</th><th scope="col">Loại kênh</th><th scope="col">Chủ sở hữu</th><th scope="col">Đích gửi</th><th scope="col">Biến ENV bí mật</th><th scope="col" class="num">Chống trùng (phút)</th><th scope="col" aria-label="Thao tác"></th></tr></thead><tbody id="chBody"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. NGUỒN DỮ LIỆU PHA 2 -->
+  <section id="p-sources" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Nguồn dữ liệu pha 2 (sources.json)</h1>
+        <p>Khai báo bảng, cột kiểm tra, quy tắc và trường đồng bộ (sync_fields) cho SingleStore; không lưu thông tin đăng nhập.</p>
+      </div>
+      <button type="button" class="btn primary" onclick="saveSources()">Lưu khai báo nguồn</button>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Tóm tắt bảng nguồn đã khai báo</h2></div></div>
+      <div class="tbl-wrap" id="sourcesSummary"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Nội dung JSON (chế độ nâng cao)</h2></div></div>
+      <div class="tile-bd"><textarea id="sourcesJson" class="code" rows="16" aria-label="Nội dung sources.json"></textarea></div>
+    </div>
+  </section>
+
+  <!-- 10. ML & CHẨN ĐOÁN (AI OPS) -->
+  <section id="p-aiops" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>ML &amp; chẩn đoán sự cố</h1>
+        <p>Vận hành 4 mô hình ML tầng 2 và quy trình 3 bước có phê duyệt của người dùng (Gợi ý → Duyệt → Agent thực thi).</p>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="tile">
+        <div class="tile-hd">
+          <div><h2>Lớp học máy tầng 2 (4 thành phần)</h2><p>AlertClassifier (khóa bảo vệ P1), Multivariate Tier 1, CrossSeries, MLEta.</p></div>
+          <button type="button" class="btn primary sm ai-btn" onclick="runMlNow()">Chạy mô hình ML</button>
+        </div>
+        <div class="tile-bd" id="aiMlBox">Bấm "Chạy mô hình ML" để đánh giá trạng thái hiện tại trên metrics.db.</div>
+      </div>
+
+      <div class="tile">
+        <div class="tile-hd">
+          <div>
+            <h2>Cấu hình LLM <span id="zeroPiiBadge" class="tag ok hidden">Zero raw PII</span></h2>
+            <p>Để trống URL để chạy bộ suy luận cục bộ. API Key chỉ đọc từ biến môi trường DQ_LLM_API_KEY; định danh người dùng GV04 được băm SHA-256.</p>
+          </div>
+        </div>
+        <div class="tile-bd">
+          <div class="field"><label>Địa chỉ API (để trống = chạy cục bộ)<input id="llm_url" type="text" placeholder="Để trống để chạy bộ chẩn đoán cục bộ"></label></div>
+          <div class="grid2">
+            <div class="field"><label>Tên mô hình<input id="llm_model" type="text" placeholder="qwen2.5:14b"></label></div>
+            <div class="field"><label>Khóa API<input id="llm_key_env" type="text" disabled value="Đọc từ biến môi trường DQ_LLM_API_KEY"></label></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--sp-04);">
+            <span id="llmStatus" class="muted" style="font-size:var(--fs-label);"></span>
+            <button type="button" class="btn primary sm" onclick="saveLlmCfg()">Lưu cấu hình LLM</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tile">
+      <div class="tile-hd">
+        <div><h2>Quy trình xử lý sự cố 3 bước (có phê duyệt)</h2><p>Agent chỉ được thay đổi trạng thái sự cố hoặc dữ liệu kho sau khi kế hoạch ở trạng thái đã duyệt (APPROVED).</p></div>
+      </div>
+      <div class="tile-bd">
+        <div class="toolbar" style="margin-bottom:var(--sp-04);">
+          <label class="f" style="flex:1;min-width:260px;">Chọn sự cố cần phân tích<select id="aiIncSelect"></select></label>
+          <button type="button" class="btn primary ai-btn" onclick="draftPlanForIncident()">1. Gợi ý kế hoạch xử lý</button>
+          <button type="button" class="btn secondary ai-btn" onclick="runLlmDiag()">Chẩn đoán nguyên nhân</button>
+          <button type="button" class="btn secondary ai-btn" onclick="runAgent()">Chạy thử kiểm chứng SQL</button>
+        </div>
+        <div id="aiProgressBanner" class="banner hidden">Đang xử lý: <span id="aiProgressMsg"></span> (<span id="aiElapsed" class="code">0.0s</span>)</div>
+        <div id="aiResultBanner" class="banner hidden"></div>
+        <div id="aiPlanEditor" style="margin-bottom:var(--sp-04);"></div>
+        <div id="aiWorkBox" style="margin-bottom:var(--sp-04);"></div>
+        <div id="aiConsoleWrap" class="hidden">
+          <div class="muted" style="font-size:var(--fs-label);margin-bottom:var(--sp-02);">Nhật ký thực thi chi tiết</div>
+          <pre id="aiConsole" class="codebox"></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Hàng đợi kế hoạch từng sự cố</h2></div></div>
+        <div class="tbl-wrap">
+          <table class="compact"><thead><tr><th scope="col">Kế hoạch</th><th scope="col">Sự cố</th><th scope="col">Trạng thái</th><th scope="col">Phân loại</th><th scope="col">Hướng xử lý</th><th scope="col">Người duyệt</th><th scope="col"></th></tr></thead><tbody id="planQueueBody"></tbody></table>
+        </div>
+      </div>
+      <div class="tile">
+        <div class="tile-hd"><div><h2>Lịch sử thực thi Agent</h2></div></div>
+        <div class="tbl-wrap">
+          <table class="compact"><thead><tr><th scope="col">Thời điểm</th><th scope="col">Sự cố</th><th scope="col">Chế độ</th><th scope="col">Tóm tắt</th></tr></thead><tbody id="aiHistBody"></tbody></table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 11. BÁO CÁO LẦN CHẠY -->
+  <section id="p-reports" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Báo cáo hiệu chỉnh lần chạy</h1>
+        <p>Xem nội dung report.md của từng lần chạy và so sánh diff cấu hình giữa hai lần chạy bất kỳ.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd">
+        <div><h2>Chọn lần chạy để xem báo cáo</h2></div>
+        <div class="toolbar">
+          <label class="f">Lần chạy<select id="runSelect" onchange="loadRunReport()"></select></label>
+          <label class="f">So sánh với<select id="runCompareSelect" onchange="loadRunReport()"><option value="">Lần chạy liền trước</option></select></label>
+          <button type="button" class="btn secondary sm" onclick="loadRunReport()">Tải báo cáo</button>
+        </div>
+      </div>
+      <div class="tile-bd grid2">
+        <div>
+          <div class="muted" style="font-size:var(--fs-label);margin-bottom:var(--sp-02);">Nội dung report.md</div>
+          <pre id="runReportBox" class="codebox" style="max-height:520px;">Chưa có lần chạy nào.</pre>
+        </div>
+        <div>
+          <div class="muted" style="font-size:var(--fs-label);margin-bottom:var(--sp-02);">Diff cấu hình giữa hai lần chạy</div>
+          <pre id="runDiffBox" class="codebox" style="max-height:520px;">(không có thay đổi)</pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 12. LỊCH SỬ THAY ĐỔI -->
+  <section id="p-audit" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Lịch sử thay đổi cấu hình</h1>
+        <p>Mọi thay đổi trong config.db được ghi nhận kèm người thực hiện (X-DQ-Actor) và hỗ trợ khôi phục về giá trị trước đó.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tbl-wrap">
+        <table class="compact">
+          <thead><tr><th scope="col">Thời điểm</th><th scope="col">Người thực hiện</th><th scope="col">Đối tượng</th><th scope="col">Mã đối tượng</th><th scope="col">Hành động</th><th scope="col">Giá trị mới</th><th scope="col">Khôi phục</th></tr></thead>
+          <tbody id="auditBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- NGĂN KÉO CHI TIẾT DÙNG CHUNG 480PX (DS-14) -->
+<div class="overlay" id="overlay" onclick="closeDrawer()"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dwTitle">
+  <div class="drawer-hd">
+    <div><div class="muted" id="dwKicker" style="font-size:var(--fs-label);"></div><h2 id="dwTitle"></h2></div>
+    <button type="button" class="btn ghost" id="dwClose" onclick="closeDrawer()" aria-label="Đóng ngăn kéo">Đóng</button>
   </div>
-  <nav>
-    <button class="nav-item active" onclick="go('drill',this)"><span>1. Giám sát Drill-Down</span><span class="nav-pill alert" id="np_fail">0</span></button>
-    <button class="nav-item" onclick="go('aiops',this)"><span>2. AI Ops: ML · LLM · Agent</span></button>
-    <button class="nav-item" onclick="go('ops',this)"><span>3. Lineage &amp; Nạp tiến nhanh</span></button>
-    <button class="nav-item" onclick="go('tables',this)"><span>4. Bảng &amp; Tier</span><span class="nav-pill" id="np_tbl">0</span></button>
-    <button class="nav-item" onclick="go('monitors',this)"><span>5. Cấu hình Monitors</span><span class="nav-pill" id="np_mon">0</span></button>
-    <button class="nav-item" onclick="go('defaults',this)"><span>6. DEC-xx, Bảo trì &amp; Lịch</span></button>
-    <button class="nav-item" onclick="go('incidents',this)"><span>7. Sự cố &amp; Audit Log</span><span class="nav-pill" id="np_inc">0</span></button>
-  </nav>
-  <div class="aside-foot">
-    <button onclick="toggleTheme()">Đổi giao diện Sáng / Tối</button>
-    <a href="/dashboard" target="_blank">Báo cáo HTML tĩnh ↗</a>
-  </div>
+  <div class="drawer-bd" id="dwBody"></div>
+  <div class="drawer-ft" id="dwFoot"></div>
 </aside>
 
-<div class="main">
-  <div class="topbar">
-    <h2 id="pageTitle">Giám sát Drill-Down 3 tầng — Nhận diện lỗi ngay lập tức</h2>
-    <div class="topbar-right">
-      <span id="lastSync">Đang đồng bộ...</span>
-      <button class="btn btn-sec btn-sm" onclick="refreshAll()">Làm mới</button>
-    </div>
-  </div>
-
-  <div class="content">
-    <!-- VIEW 1: 3-LEVEL DRILL-DOWN MONITORING (EXCEPTION-FIRST) -->
-    <section id="v-drill">
-      <div class="kpis" id="kpis"></div>
-
-      <!-- LEVEL 1: TABLE x CATEGORY HEALTH MATRIX -->
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Tầng 1 — Ma trận Sức khỏe (12 Bảng × 7 Nhóm kiểm tra)</h3>
-            <small>Bảng có FAIL/WARN tự động nổi lên đầu · Click vào bất kỳ ô nào để khoan sâu (Drill-down) xuống Tầng 2 &amp; Tầng 3</small>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <label style="font-size:12px;color:var(--muted);">Cửa sổ quan sát:</label>
-            <select id="mxWindow" onchange="loadHealthMatrix()">
-              <option value="1">Kỳ mới nhất (1 ngày)</option>
-              <option value="7" selected>7 ngày gần nhất</option>
-              <option value="30">30 ngày gần nhất</option>
-            </select>
-          </div>
-        </div>
-        <div class="tbl-wrap" id="matrixBox"></div>
-      </div>
-
-      <!-- LEVEL 2 (LEFT) + LEVEL 3 SPLIT-PANE CHART (RIGHT) -->
-      <div class="split">
-        <div>
-          <!-- LEVEL 2A: 34-PROVINCE / UNIT HEATMAP -->
-          <div class="card" id="unitCard">
-            <div class="card-hd">
-              <div>
-                <h3>Tầng 2 — Heatmap 34 Đơn vị / Tỉnh (LW-02)</h3>
-                <small>Tỉnh có bất thường tự nổi lên đầu góc trái · Bấm 1 tỉnh để xem dải dự báo ngay bên phải</small>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <select id="unitTable" onchange="loadUnitHeatmap()">
-                  <option value="src_hoso_trogiup">src_hoso_trogiup</option>
-                  <option value="raw_giaodich_trogiup">raw_giaodich_trogiup</option>
-                  <option value="rpt_tonghop_tinh_ngay">rpt_tonghop_tinh_ngay</option>
-                </select>
-                <select id="unitDay" onchange="loadUnitHeatmap(this.value)"></select>
-              </div>
-            </div>
-            <div class="unit-grid" id="unitGrid"></div>
-          </div>
-
-          <!-- LEVEL 2B: ALL METRICS OF SELECTED TABLE/CATEGORY -->
-          <div class="card">
-            <div class="card-hd">
-              <div>
-                <h3 id="ddTitle">Tầng 2 — Chi tiết Monitor của bảng</h3>
-                <small>Xếp FAIL / WARN lên trên · Click 1 dòng để vẽ dải dự báo bên phải</small>
-              </div>
-              <button class="btn btn-sec btn-sm" onclick="clearCatFilter()">Hiện mọi nhóm của bảng</button>
-            </div>
-            <div class="tbl-wrap" style="max-height:380px;overflow-y:auto;">
-              <table>
-                <thead><tr><th>Trạng thái</th><th>Monitor / Đơn vị</th><th>Ngày</th><th>Giá trị</th><th>z / score</th></tr></thead>
-                <tbody id="ddBody"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- LEVEL 3: LIVE FORECAST CHART (HÌNH 6) IN SPLIT-PANE -->
-        <div class="card" style="position:sticky;top:66px;">
-          <div class="card-hd">
-            <div>
-              <h3 id="c3Title">Tầng 3 — Biểu đồ Dải dự báo (Hình 6)</h3>
-              <small id="c3Sub">Chọn 1 tỉnh ở Heatmap hoặc 1 dòng Monitor bên trái</small>
-            </div>
-          </div>
-          <div style="font-size:11.5px;color:var(--muted);">Tracker 45 kỳ gần nhất (Xanh=PASS · Vàng=WARN · Đỏ=FAIL · Xám=SKIP/SHADOW):</div>
-          <div class="tracker" id="trackerBar"></div>
-          <div id="liveChartBox"></div>
-          <div id="liveChartMeta" class="mono" style="margin-top:8px;color:var(--muted);"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 2: AI OPS (ML + LLM ROOT-CAUSE + REMEDIATION AGENT) -->
-    <section id="v-aiops" class="hidden">
-      <div class="row2">
-        <!-- PANEL A: ML PROCESSING -->
-        <div class="card">
-          <div class="card-hd">
-            <div>
-              <h3>1. Tầng ML Xử lý (4 thành phần song song)</h3>
-              <small>Chấm điểm p_real, Mahalanobis đa chiều Tier 1, Cross-Series 34 tỉnh &amp; ML ETA</small>
-            </div>
-            <button class="btn btn-sm" onclick="runMlNow()">Chạy &amp; Huấn luyện ML ngay</button>
-          </div>
-          <div id="aiMlBox" class="mono" style="font-size:12px;display:flex;flex-direction:column;gap:8px;">Nhấn "Chạy &amp; Huấn luyện ML ngay" để xem kết quả chấm điểm trực tiếp.</div>
-        </div>
-
-        <!-- PANEL B: LLM ENDPOINT CONFIG -->
-        <div class="card">
-          <div class="card-hd">
-            <div>
-              <h3>Cấu hình LLM <span id="zeroPiiBadge" class="badge b-pass hidden">Zero raw PII</span></h3>
-              <small>Mặc định để trống URL để chạy bộ suy luận cục bộ. API Key chỉ đọc từ biến môi trường <code>DQ_LLM_API_KEY</code> (không lưu trong config.db); định danh người dùng GV04 được băm SHA-256 trước khi gửi.</small>
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <input id="llm_url" class="mono" placeholder="API URL (để trống = chạy cục bộ)"/>
-            <div class="row2">
-              <input id="llm_model" class="mono" placeholder="Model (vd: qwen2.5:14b)"/>
-              <input id="llm_key_env" class="mono" disabled value="Đọc từ biến môi trường DQ_LLM_API_KEY"/>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <small id="llmStatus" style="color:var(--muted)"></small>
-              <button class="btn btn-sm" onclick="saveLlmCfg()">Lưu cấu hình LLM vào config.db</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- PANEL C: 3-STAGE HITL WORKBENCH (LLM DRAFT -> USER REVIEW/EDIT -> AGENT EXECUTE) -->
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Quy trình 3 bước có kiểm duyệt (Human-in-the-Loop): 1. LLM Gợi ý → 2. User Duyệt &amp; Chỉnh sửa → 3. Agent Thực thi</h3>
-            <small>Agent chỉ được phép thực thi những bước và tham số đã được người dùng chỉnh sửa &amp; Phê duyệt (APPROVED) cho từng case</small>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <select id="aiIncSelect" style="min-width:320px;"></select>
-            <button class="btn ai-btn" onclick="draftPlanForIncident()">1. LLM Gợi ý kế hoạch xử lý</button>
-          </div>
-        </div>
-        <div id="aiProgressBanner" class="hidden" style="margin:8px 0;padding:10px 14px;border-radius:7px;border:1px solid var(--accent);background:var(--accent-soft);color:var(--ink);display:flex;justify-content:space-between;align-items:center;gap:10px;">
-          <span id="aiProgressMsg" class="mono">Đang chạy...</span>
-          <span id="aiElapsed" class="badge b-info mono">0.0s</span>
-        </div>
-        <div id="aiResultBanner" class="hidden" style="margin:8px 0;padding:10px 14px;border-radius:7px;font-size:13px;"></div>
-        <div id="aiPlanEditor" style="margin-top:10px;"></div>
-        <div id="aiWorkBox" style="margin-top:10px;"></div>
-        <div id="aiConsoleWrap" class="hidden" style="margin-top:10px;">
-          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;">Console Log chi tiết của Agent:</div>
-          <pre id="aiConsole" class="mono" style="margin:0;padding:10px 12px;border-radius:6px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;max-height:220px;overflow:auto;white-space:pre-wrap;"></pre>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Hàng đợi Kế hoạch theo từng Case (ai_action_plan)</h3>
-            <small>Click vào bất kỳ case nào để mở lên chỉnh sửa, phê duyệt (Approve) hoặc cho Agent thực thi</small>
-          </div>
-        </div>
-        <div class="tbl-wrap">
-          <table><thead><tr><th>Plan</th><th>Sự cố</th><th>Trạng thái</th><th>Phân loại (LLM)</th><th>Người giao / Nhãn đóng</th><th>Người duyệt</th><th>Thao tác</th></tr></thead><tbody id="planQueueBody"></tbody></table>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Nhật ký Thực thi Agent (agent_run_log)</h3>
-            <small>Click vào bất kỳ dòng Agent nào để mở lại toàn bộ bảng bước thực thi &amp; console log</small>
-          </div>
-        </div>
-        <div class="tbl-wrap">
-          <table><thead><tr><th>Thời điểm</th><th>Loại</th><th>Sự cố</th><th>Chế độ</th><th>Tóm tắt kết quả (số lượng đã xử lý)</th></tr></thead><tbody id="aiHistBody"></tbody></table>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 3: LINEAGE & ADVANCE SIMULATION -->
-    <section id="v-ops" class="hidden">
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Sơ đồ Lineage 6 tầng tương tác</h3>
-            <small>Bấm vào bảng bất kỳ để nhảy thẳng về Drill-Down các metric của bảng đó</small>
-          </div>
-          <div style="display:flex;gap:8px;font-size:11.5px;">
-            <span class="badge b-ok">Ổn định</span>
-            <span class="badge b-warn">Sự cố con / cảnh báo</span>
-            <span class="badge b-err">Sự cố gốc P1</span>
-          </div>
-        </div>
-        <div class="lineage-wrap" id="lineageSvg"></div>
-      </div>
-
-      <div class="row2">
-        <div class="card">
-          <div class="card-hd">
-            <div>
-              <h3>Nạp nối tiếp dữ liệu thật (Advance N ngày)</h3>
-              <small>Luôn nạp nối tiếp từ ngày lớn nhất + 1 (không ghi đè ngày cũ), ~4.000 bản ghi/ngày qua 6 tầng</small>
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:10px;">
-            <select id="faultPick">
-              <option value="">Kịch bản ngày cuối: Dữ liệu sạch bình thường</option>
-              <option value="missing_lao_cai">Lỗi thật: Mất hoàn toàn tỉnh Lào Cai (LW-02)</option>
-              <option value="null_spike_cccd">Lỗi thật: Null CCCD tăng vọt 12% (LW-06)</option>
-              <option value="duplicate_id_banghi">Lỗi thật: Trùng 150 khóa id_banghi (DQ-03/SYNC-ID)</option>
-              <option value="expired_dvhc">Lỗi thật: 8% mã ĐVHC hết hiệu lực (VN-DVHC/DQ-04)</option>
-              <option value="sync_rule_violation">Lỗi thật: Vi phạm trường đồng bộ RULE-49/50/51</option>
-              <option value="category_shift_psi">Lỗi thật: Dịch chuyển phân phối loại GD (LW-09 PSI)</option>
-              <option value="join_fanout_stg">Lỗi thật: Nhân dòng join staging > 1.0 (LW-10)</option>
-              <option value="pii_untagged">Lỗi thật: Cột PII chưa gắn nhãn (GV-02)</option>
-              <option value="access_spike">Lỗi thật: User đọc dữ liệu tăng ×40 (GV-04)</option>
-            </select>
-            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);">
-              <input type="checkbox" id="slowBatch"/> Kèm batch chậm vượt SLA 05:00 (LW-04 ETA)
-            </label>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn" onclick="triggerAdvance(1)">+ Nạp 1 ngày mới</button>
-              <button class="btn btn-ok" onclick="triggerAdvance(7)">+ Nạp 7 ngày liên tiếp</button>
-              <button class="btn btn-sec" onclick="triggerRun('k03')">K-03 Freshness/Ops</button>
-              <button class="btn btn-sec" onclick="triggerRun('k04')">K-04 Governance</button>
-            </div>
-            <div id="runSummary" class="mono" style="color:var(--muted);"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-hd">
-            <div>
-              <h3>Trạng thái Lớp Học máy (Tầng 2) &amp; Tách xu hướng</h3>
-              <small>Các mô hình chạy song song, tự bật khi đủ dữ liệu &amp; chính xác hơn thống kê</small>
-            </div>
-          </div>
-          <div id="mlStatusBox" class="mono" style="display:flex;flex-direction:column;gap:8px;font-size:12px;"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd"><h3>Nhật ký lập lịch gần nhất (scheduler_log.jsonl)</h3></div>
-        <div class="tbl-wrap">
-          <table><thead><tr><th>Thời điểm</th><th>Chế độ</th><th>Tóm tắt thực thi</th></tr></thead><tbody id="logsBody"></tbody></table>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 3: TABLES & TIER -->
-    <section id="v-tables" class="hidden">
-      <div class="card">
-        <div class="card-hd">
-          <h3>Danh mục bảng &amp; phân hạng Tier (cfg_tables)</h3>
-          <button class="btn" onclick="openTableDrawer()">+ Thêm bảng mới</button>
-        </div>
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>Bảng</th><th>Tổng điểm</th><th>Tier tính được</th><th>Tier hiệu lực</th><th>Lý do phân hạng</th><th>Owner</th><th>Upstream Lineage</th><th>SLA</th><th>Thao tác</th></tr></thead>
-            <tbody id="tablesBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 4: MONITORS -->
-    <section id="v-monitors" class="hidden">
-      <div class="card">
-        <div class="card-hd">
-          <h3>Danh mục Monitors (cfg_monitors — phủ đủ 31/31 MET)</h3>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <select id="monTblFilter" onchange="renderMonitors()"><option value="">Tất cả bảng</option></select>
-            <select id="monMethodFilter" onchange="renderMonitors()">
-              <option value="">Tất cả Method</option>
-              <option>MAD</option><option>HOLT_WINTERS</option><option>STL</option><option>CUSUM</option>
-              <option>PSI</option><option>ETA</option><option>DAYS_LEFT</option><option>RULE</option><option>STATE_DIFF</option>
-            </select>
-            <input id="monSearch" placeholder="Tìm monitor / MET..." oninput="renderMonitors()"/>
-            <button class="btn" onclick="openMonDrawer()">+ Thêm Monitor</button>
-          </div>
-        </div>
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>Bật</th><th>Monitor ID</th><th>MET</th><th>Mã cảnh báo</th><th>Bảng / Cột</th><th>Method</th><th>Mùa vụ</th><th>Tiers</th><th>N liên tiếp</th><th>Chế độ (DEC-14/15)</th><th>Severity</th><th>Params</th><th>Thao tác</th></tr></thead>
-            <tbody id="monsBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 5: DEFAULTS, MAINTENANCE, HOLIDAYS, SCHEDULES -->
-    <section id="v-defaults" class="hidden">
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Khai báo Bảo trì / Nạp bù chủ động (cfg_maintenance_windows — loại 14,2% báo động giả)</h3>
-            <small>Các điểm dữ liệu rơi vào khoảng thời gian khai báo sẽ tự động đánh dấu excluded=1, không mở sự cố và không làm bẩn lịch sử học</small>
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-          <input id="mw_start" type="date" title="Từ ngày"/>
-          <input id="mw_end" type="date" title="Đến ngày"/>
-          <input id="mw_tbl" value="*" placeholder="Tên bảng hoặc *" class="mono" style="width:180px;"/>
-          <input id="mw_reason" placeholder="Lý do (vd: Nạp bù dữ liệu tháng 11 / Bảo trì nguồn)" style="flex:1;min-width:220px;"/>
-          <button class="btn" onclick="saveMaint()">Khai báo cửa sổ</button>
-        </div>
-        <table><thead><tr><th>Từ ngày</th><th>Đến ngày</th><th>Bảng áp dụng</th><th>Lý do</th><th></th></tr></thead><tbody id="mwBody"></tbody></table>
-      </div>
-
-      <div class="row2">
-        <div class="card">
-          <div class="card-hd"><h3>Lịch nghỉ lễ Việt Nam (cfg_holidays)</h3></div>
-          <div style="display:flex;gap:8px;margin-bottom:10px;">
-            <input id="h_date" type="date"/>
-            <input id="h_label" placeholder="Tên ngày lễ" style="flex:1;"/>
-            <button class="btn btn-sm" onclick="saveHoliday()">Thêm</button>
-          </div>
-          <table><thead><tr><th>Ngày</th><th>Mô tả</th><th></th></tr></thead><tbody id="holBody"></tbody></table>
-        </div>
-        <div class="card">
-          <div class="card-hd"><h3>Lịch chạy tự động (cfg_schedules)</h3></div>
-          <table><thead><tr><th>Job</th><th>Loại</th><th>Giờ</th><th></th></tr></thead><tbody id="schBody"></tbody></table>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Kênh thông báo theo mức ưu tiên (cfg_channels)</h3>
-            <small>Bí mật (webhook token, mật khẩu SMTP) chỉ khai báo tên biến môi trường, không lưu trong config.db</small>
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-          <select id="ch_pri"><option>P1</option><option>P2</option><option>P3</option><option>P4</option></select>
-          <select id="ch_type"><option>local_outbox</option><option>webhook</option><option>email</option><option>ticket</option><option>block_downstream</option></select>
-          <input id="ch_owner" value="*" placeholder="Owner hoặc *" style="width:130px;"/>
-          <input id="ch_target" placeholder="Đích gửi (đường dẫn / email / URL)" style="flex:1;min-width:180px;"/>
-          <input id="ch_env" placeholder="Tên biến ENV bí mật (vd: DQ_WEBHOOK_TOKEN)" class="mono" style="width:210px;"/>
-          <input id="ch_dedup" type="number" min="0" value="60" title="Chống gửi trùng (phút)" style="width:85px;"/>
-          <button class="btn btn-sm" onclick="saveChannel()">Thêm kênh</button>
-        </div>
-        <table><thead><tr><th>Ưu tiên</th><th>Loại kênh</th><th>Owner</th><th>Đích gửi</th><th>Biến ENV bí mật</th><th>Chống trùng (phút)</th><th></th></tr></thead><tbody id="chBody"></tbody></table>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div>
-            <h3>Khai báo nguồn dữ liệu pha 2 (dq_ew/sources.json)</h3>
-            <small>Chỉ khai báo bảng, cột, quy tắc và sync_fields — tuyệt đối không lưu thông tin đăng nhập</small>
-          </div>
-          <button class="btn btn-sm" onclick="saveSources()">Lưu sources.json</button>
-        </div>
-        <div id="sourcesSummary" style="margin-bottom:8px;"></div>
-        <textarea id="sourcesJson" class="mono" rows="10" style="width:100%;"></textarea>
-      </div>
-
-      <div class="card">
-        <div class="card-hd"><h3>Tham số chung DEC-xx (cfg_defaults)</h3></div>
-        <div id="decDiffBanner"></div>
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>ID DEC</th><th>Khóa</th><th>Mô tả</th><th>Nguồn</th><th>Khoảng hợp lệ</th><th>Giá trị</th><th style="width:80px;">Lưu</th></tr></thead>
-            <tbody id="defBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="row2">
-        <div class="card">
-          <div class="card-hd"><h3>Ma trận ưu tiên (Severity × Tier 1..4)</h3><button class="btn btn-sm" onclick="savePriorityMatrix()">Lưu ma trận</button></div>
-          <div id="priorityEditor"></div>
-        </div>
-        <div class="card">
-          <div class="card-hd"><h3>Tập phân đoạn (segment_sets)</h3><button class="btn btn-sm" onclick="saveSegmentSets()">Lưu phân đoạn</button></div>
-          <div id="segmentEditor"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 6: INCIDENTS & AUDIT -->
-    <section id="v-incidents" class="hidden">
-      <div class="card">
-        <div class="card-hd">
-          <h3>Vòng đời Sự cố (mới → đã tiếp nhận → đã giao → đã xử lý)</h3>
-          <div style="display:flex;gap:8px;">
-            <select id="incStatusFilter" onchange="renderIncidents()">
-              <option value="open">Đang mở</option>
-              <option value="suggest_close">Đề xuất đóng</option>
-              <option value="overdue">Quá hạn</option>
-              <option value="all">Tất cả</option>
-              <option value="closed">Đã xử lý</option>
-            </select>
-            <select id="incPriFilter" onchange="renderIncidents()">
-              <option value="">Mọi ưu tiên</option>
-              <option>P1</option><option>P2</option><option>P3</option><option>P4</option>
-            </select>
-          </div>
-        </div>
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>Lineage</th><th>Bảng</th><th>Kỳ lỗi</th><th>Ưu tiên</th><th>Trạng thái</th><th>Monitors</th><th>Thao tác</th></tr></thead>
-            <tbody id="incBody"></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-hd">
-          <h3>Báo cáo hiệu chỉnh lần chạy (report.md &amp; diff cấu hình)</h3>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <select id="runSelect" onchange="loadRunReport()"></select>
-            <select id="runCompareSelect" onchange="loadRunReport()"><option value="">So sánh lần trước</option></select>
-            <button class="btn btn-sec btn-sm" onclick="loadRunReport()">Tải báo cáo</button>
-          </div>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-          <div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Nội dung report.md</div>
-            <pre id="runReportBox" class="mono" style="max-height:320px;overflow:auto;padding:10px;border:1px solid var(--bd);border-radius:6px;white-space:pre-wrap;">Chưa có lần chạy nào.</pre>
-          </div>
-          <div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">Diff cấu hình giữa hai lần chạy</div>
-            <pre id="runDiffBox" class="mono" style="max-height:320px;overflow:auto;padding:10px;border:1px solid var(--bd);border-radius:6px;white-space:pre-wrap;">(không có thay đổi)</pre>
-          </div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-hd"><h3>Lịch sử thay đổi cấu hình (cfg_audit_log)</h3></div>
-        <div class="tbl-wrap">
-          <table><thead><tr><th>Thời điểm</th><th>Người thực hiện</th><th>Đối tượng</th><th>ID</th><th>Hành động</th><th>Giá trị mới</th><th>Khôi phục</th></tr></thead><tbody id="auditBody"></tbody></table>
-        </div>
-      </div>
-    </section>
-  </div>
-</div>
-
-<!-- DRAWERS (TABLE, MONITOR, INCIDENT) -->
-<div class="drawer-bg" id="drawerTable" onclick="if(event.target===this)closeDrawers()">
-  <div class="drawer">
-    <h3><span id="dtTitle">Cấu hình Bảng</span><button class="btn btn-sec btn-sm" onclick="closeDrawers()">Đóng</button></h3>
-    <div class="field"><label>Tên bảng</label><input id="t_name" class="mono"/></div>
-    <div class="row2">
-      <div class="field"><label>Owner</label><input id="t_owner"/></div>
-      <div class="field"><label>Hạn SLA (HH:MM)</label><input id="t_dl"/></div>
-    </div>
-    <div class="field"><label>Upstream Lineage (ngăn cách |)</label><input id="t_up" class="mono"/></div>
-    <div class="row2">
-      <div class="field"><label>Cơ quan quản lý</label><select id="t_reg"><option value="0">0</option><option value="1">1 (Tier 1)</option></select></div>
-      <div class="field"><label>Dữ liệu cốt lõi</label><select id="t_core"><option value="0">0</option><option value="1">1 (Tier 1)</option></select></div>
-    </div>
-    <div style="font-size:12px;color:var(--muted);margin:8px 0 4px;">5 tiêu chí tính điểm Tier (DEC-16: ≥11 T1, 7–10 T2, 3–6 T3, &lt;3 T4)</div>
-    <div class="row2">
-      <div class="field"><label>Người dùng hạ nguồn (0–3)</label><input id="t_c1" type="number" min="0" max="5" value="0"/></div>
-      <div class="field"><label>Loại dữ liệu (0–3)</label><input id="t_c2" type="number" min="0" max="5" value="0"/></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>Độ gấp hạn SLA (0–3)</label><input id="t_c3" type="number" min="0" max="5" value="0"/></div>
-      <div class="field"><label>Số bảng hạ nguồn (0–3)</label><input id="t_c4" type="number" min="0" max="5" value="0"/></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>Tần suất sử dụng (0–3)</label><input id="t_c5" type="number" min="0" max="5" value="0"/></div>
-      <div class="field"><label>Tier Override</label><input id="t_ovr" placeholder="trống = tự tính"/></div>
-    </div>
-    <button class="btn" onclick="saveTable()">Lưu vào config.db</button>
-  </div>
-</div>
-
-<div class="drawer-bg" id="drawerMon" onclick="if(event.target===this)closeDrawers()">
-  <div class="drawer">
-    <h3><span id="dmTitle">Cấu hình Monitor</span><button class="btn btn-sec btn-sm" onclick="closeDrawers()">Đóng</button></h3>
-    <div class="field"><label>Monitor ID</label><input id="m_id" class="mono"/></div>
-    <div class="row2">
-      <div class="field"><label>Bảng</label><input id="m_tbl" class="mono"/></div>
-      <div class="field"><label>Cột</label><input id="m_col" class="mono"/></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>Metric</label><input id="m_metric" class="mono"/></div>
-      <div class="field"><label>Segment Key</label><input id="m_seg" class="mono"/></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>Method</label>
-        <select id="m_method" onchange="renderMonParamFields()"><option>MAD</option><option>HOLT_WINTERS</option><option>STL</option><option>CUSUM</option><option>PSI</option><option>ETA</option><option>DAYS_LEFT</option><option>RULE</option><option>STATE_DIFF</option></select>
-      </div>
-      <div class="field"><label>Seasonality</label><select id="m_season"><option>dow</option><option>how</option><option>none</option></select></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>Severity</label><select id="m_sev"><option>Cao</option><option>Trung bình</option><option>Thấp</option><option>Rất cao</option></select></div>
-      <div class="field"><label>Tiers</label><input id="m_tiers" value="1|2"/></div>
-    </div>
-    <div class="row2">
-      <div class="field"><label>Mã cảnh báo (alert_codes)</label><input id="m_acodes" class="mono" placeholder="VD: VO-01|LW-01"/></div>
-      <div class="field"><label>consecutive_n</label><input id="m_consec" type="number" step="1"/></div>
-    </div>
-    <div id="m_param_fields"></div>
-    <details style="margin:8px 0;"><summary style="cursor:pointer;font-size:12px;color:var(--muted);">Chế độ nâng cao (JSON)</summary><textarea id="m_params" class="mono" rows="4" style="width:100%;margin-top:6px;">{}</textarea></details>
-    <input type="hidden" id="m_met"/>
-    <button class="btn" onclick="saveMonitor()">Lưu Monitor</button>
-  </div>
-</div>
-
-<div class="drawer-bg" id="drawerInc" onclick="if(event.target===this)closeDrawers()">
-  <div class="drawer">
-    <h3><span id="diTitle">Xử lý sự cố</span><button class="btn btn-sec btn-sm" onclick="closeDrawers()">Đóng</button></h3>
-    <input type="hidden" id="inc_id"/>
-    <div class="field"><label>Hành động</label>
-      <select id="inc_act" onchange="toggleIncFields()">
-        <option value="ack">Tiếp nhận (đã tiếp nhận)</option>
-        <option value="assign">Giao người xử lý (đã giao)</option>
-        <option value="close">Đóng &amp; gắn nhãn phản hồi (đã xử lý)</option>
-      </select>
-    </div>
-    <div class="field hidden" id="f_assignee"><label>Giao cho</label><input id="inc_assignee" value="de_long"/></div>
-    <div class="field hidden" id="f_reason"><label>Lý do đóng</label>
-      <select id="inc_reason">
-        <option value="đã sửa">đã sửa (loại điểm lỗi khỏi lịch sử học)</option>
-        <option value="báo động giả">báo động giả (giữ điểm)</option>
-        <option value="thay đổi có chủ đích">thay đổi có chủ đích (đặt lại baseline)</option>
-        <option value="không xử lý">không xử lý</option>
-      </select>
-    </div>
-    <div class="field"><label>Ghi chú / Nguyên nhân gốc</label><textarea id="inc_note" rows="3"></textarea></div>
-    <button class="btn" onclick="submitIncAction()">Xác nhận</button>
-  </div>
-</div>
-
 <div id="chartTip"></div>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
-const TITLES = {
-  drill: 'Giám sát Drill-Down 3 tầng — Nhận diện lỗi ngay lập tức',
-  aiops: 'AI Ops Workbench — ML Xử lý · LLM Chẩn đoán · Agent Khắc phục',
-  ops: 'Sơ đồ Lineage 6 tầng, Nạp nối tiếp & Trạng thái ML',
-  tables: 'Danh mục Bảng, Lineage & Phân hạng Tier',
-  monitors: 'Cấu hình Monitors (31/31 Metric)',
-  defaults: 'Tham số DEC-xx, Bảo trì chủ động, Ngày lễ & Lịch chạy',
-  incidents: 'Vòng đời Sự cố & Lịch sử thay đổi cấu hình',
+const ICON = {
+  FAIL:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm2.7 10.4L8 8.7l-2.7 2.7-.7-.7L7.3 8 4.6 5.3l.7-.7L8 7.3l2.7-2.7.7.7L8.7 8l2.7 2.7z"/></svg>',
+  WARN:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 .5 15h15zM7.4 5.5h1.2v5H7.4zM8 13.2a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6z"/></svg>',
+  PASS:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM7 11 4 8l.7-.7L7 9.6l4.3-4.3.7.7z"/></svg>',
+  SKIP:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2m0-1a7 7 0 1 0 0 14A7 7 0 0 0 8 1z"/></svg>',
+  SHADOW:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2a6 6 0 1 1 0 12A6 6 0 0 1 8 2m0-1a7 7 0 1 0 0 14A7 7 0 0 0 8 1z"/></svg>',
+  ACTIVE:'<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM7 11 4 8l.7-.7L7 9.6l4.3-4.3.7.7z"/></svg>'
 };
-let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], defaults:{}, holidays:[], maint:[], schedules:[], incidents:[], audit:[] };
-let DD = { table:'src_hoso_trogiup', category:'' };
-
-function toggleTheme() {
-  const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-  document.documentElement.setAttribute('data-theme', cur);
-  localStorage.setItem('dq_theme', cur);
+const LBL = { FAIL:'Lỗi', WARN:'Cảnh báo', PASS:'Đạt', SKIP:'Đang học', SHADOW:'Đang học', ACTIVE:'Hoạt động', NONE:'Không áp dụng' };
+const nfInt = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 });
+const nfDec = new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function fmtDate(s) {
+  if (!s) return '–';
+  const d = String(s).slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(d)) return d.split('-').reverse().join('/');
+  return esc(s);
 }
-if (localStorage.getItem('dq_theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+function fmtDateTime(s) {
+  if (!s) return '–';
+  const str = String(s);
+  if (str.length >= 16 && str[10] === 'T') return `${fmtDate(str)} ${str.slice(11, 16)}`;
+  return fmtDate(str);
+}
+function stHtml(status, count=null) {
+  if (status === 'NONE') return '<span class="st NONE" aria-label="Không áp dụng">–</span>';
+  const lbl = LBL[status] || status;
+  return `<span class="st ${status}">${ICON[status] || ''}${lbl}${count != null ? ' · ' + nfInt.format(count) : ''}</span>`;
+}
 
-function toast(msg) {
-  const el = document.getElementById('toast'); el.textContent = msg; el.style.display = 'block';
-  clearTimeout(window._tt); window._tt = setTimeout(() => el.style.display = 'none', 3000);
+let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[] };
+let DD = { table:'src_hoso_trogiup', category:'' };
+let LINEAGE_ZOOM = 1.0;
+
+function applyTheme(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.textContent = t === 'dark' ? 'Chủ đề sáng' : 'Chủ đề tối';
+  localStorage.setItem('dq_theme', t);
+}
+function toggleTheme() {
+  applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+}
+applyTheme(localStorage.getItem('dq_theme') === 'dark' ? 'dark' : 'light');
+
+function toast(msg, kind='info') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = kind === 'err' ? 'err' : kind === 'ok' ? 'ok' : '';
+  el.style.display = 'block';
+  clearTimeout(window._tt);
+  if (kind !== 'err') window._tt = setTimeout(() => { el.style.display = 'none'; }, 5000);
 }
 async function api(url, method='GET', body=null) {
   const opt = { method, headers: {'Content-Type':'application/json'} };
-  if (body) opt.body = JSON.stringify(body);
+  if (body !== null) opt.body = JSON.stringify(body);
   const r = await fetch(url, opt);
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || 'Lỗi API');
   return data;
 }
-function go(name, btn) {
-  Object.keys(TITLES).forEach(k => document.getElementById('v-'+k).classList.toggle('hidden', k!==name));
-  document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-  document.getElementById('pageTitle').textContent = TITLES[name];
+
+/* Điều hướng 3 nhóm & hash routing (DS-11) */
+function go(page) {
+  const target = document.getElementById('p-' + page) ? page : 'overview';
+  document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 'p-' + target));
+  document.querySelectorAll('nav.side a[data-page]').forEach(a => a.classList.toggle('active', a.dataset.page === target));
 }
-function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
+document.querySelectorAll('nav.side a[data-page]').forEach(a => {
+  a.addEventListener('click', e => {
+    e.preventDefault();
+    history.replaceState(null, '', '#' + a.dataset.page);
+    go(a.dataset.page);
+  });
+});
+window.addEventListener('hashchange', () => go((location.hash || '#overview').slice(1)));
+go((location.hash || '#overview').slice(1));
+
+/* Ngăn kéo dùng chung 480px (DS-14) */
+function openDrawer(kicker, title, bodyHtml, footHtml='') {
+  document.getElementById('dwKicker').textContent = kicker;
+  document.getElementById('dwTitle').textContent = title;
+  document.getElementById('dwBody').innerHTML = bodyHtml;
+  document.getElementById('dwFoot').innerHTML = footHtml;
+  document.getElementById('drawer').classList.add('open');
+  document.getElementById('overlay').classList.add('open');
+  document.getElementById('dwClose').focus();
+}
+function closeDrawer() {
+  document.getElementById('drawer').classList.remove('open');
+  document.getElementById('overlay').classList.remove('open');
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeDrawer();
+  if (e.key === 'Enter' && e.target.matches('tr[tabindex]')) e.target.click();
+});
 
 async function refreshAll() {
   const [ov, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs] = await Promise.all([
@@ -712,13 +818,11 @@ async function refreshAll() {
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
   S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
-  renderRunSelectors();
-  document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
-  document.getElementById('np_tbl').textContent = tbls.length;
-  document.getElementById('np_mon').textContent = mons.length;
-  document.getElementById('np_inc').textContent = ov.open_incidents;
-  document.getElementById('lastSync').textContent = `Dữ liệu đến ${ov.warehouse_max_day} · ${new Date().toLocaleTimeString('vi-VN')}`;
-  renderKpis(); renderLineage(); renderMlStatus(); renderAiOps(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderSources(); renderIncidents();
+  const openRoots = (incs || []).filter(i => i.parent_id == null && i.status !== 'đã xử lý').length;
+  document.getElementById('navCount').textContent = nfInt.format(openRoots);
+  document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(ov.warehouse_max_day)}`;
+  document.getElementById('ovSub').textContent = `${nfInt.format(ov.tables_count)} bảng · ${nfInt.format(ov.monitors_enabled)} monitor đang bật · ${ov.distinct_metrics} loại metric · ${ov.warehouse_days} ngày dữ liệu`;
+  renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
   await loadHealthMatrix();
   await loadUnitHeatmap();
   await loadTableDrilldown(DD.table, DD.category, true);
@@ -726,38 +830,35 @@ async function refreshAll() {
 
 function renderKpis() {
   const o = S.ov;
+  const openRoots = S.incidents.filter(i => i.parent_id == null && i.status !== 'đã xử lý');
+  const openKids = S.incidents.filter(i => i.parent_id != null && i.status !== 'đã xử lý');
+  const rootP1 = openRoots.filter(i => i.priority === 'P1').length;
   const cards = [
-    { lbl:'Sự cố P1 đang mở', val:o.open_p1, sub:`Tổng đang mở: ${o.open_incidents} / ${o.total_incidents}`, crit: o.open_p1 > 0 },
-    { lbl:'Gom theo Lineage 6 tầng', val:`${o.root_incidents} gốc / ${o.child_incidents} con`, sub:'Chống báo động dây chuyền' },
-    { lbl:'Kho thật (12 bảng)', val:o.warehouse_rows.toLocaleString('vi-VN'), sub:`${o.warehouse_days} ngày (đến ${o.warehouse_max_day})` },
-    { lbl:'Độ phủ Metric & Monitor', val:`${o.distinct_metrics} loại · ${o.monitors_enabled} mon`, sub:`${o.metric_points.toLocaleString('vi-VN')} điểm SQL đã thu` },
+    { lbl:'Sự cố gốc đang mở', val:nfInt.format(openRoots.length), sub:`Trong đó mức P1: ${nfInt.format(rootP1)}`, alert:rootP1 > 0 },
+    { lbl:'Sự cố con đang mở', val:nfInt.format(openKids.length), sub:'Phát sinh ở bảng hạ nguồn, không gửi thông báo' },
+    { lbl:'Bản ghi trong kho (12 bảng)', val:nfInt.format(o.warehouse_rows || 0), sub:`${o.warehouse_days || 0} ngày dữ liệu (đến ${fmtDate(o.warehouse_max_day)})` },
+    { lbl:'Monitor đang bật', val:`${nfInt.format(o.monitors_enabled || 0)} / ${nfInt.format(o.monitors_count || 0)}`, sub:`${nfInt.format(o.metric_points || 0)} điểm metric · ${o.distinct_metrics || 0} loại` },
   ];
   document.getElementById('kpis').innerHTML = cards.map(c =>
-    `<div class="kpi ${c.crit?'crit':''}"><div class="lbl">${c.lbl}</div><div class="val num">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');
+    `<div class="kpi${c.alert ? ' alert' : ''}"><div class="lbl">${c.lbl}</div><div class="val">${c.val}</div><div class="sub">${c.sub}</div></div>`).join('');
 }
 
-/* LEVEL 1: HEALTH MATRIX */
 async function loadHealthMatrix() {
   const days = document.getElementById('mxWindow').value;
   S.mx = await api('/api/health-matrix?days=' + days);
   const { categories, rows } = S.mx;
-  const totalFail = rows.reduce((a, r) => a + r.fail, 0);
-  document.getElementById('np_fail').textContent = totalFail;
-  document.getElementById('np_fail').classList.toggle('alert', totalFail > 0);
-  const th = '<th>Bảng (xếp lỗi lên đầu)</th><th>Tier</th>' + categories.map(c => `<th style="text-align:center">${c.label}</th>`).join('');
-  const body = rows.map(r => {
+  document.getElementById('mxHead').innerHTML = '<tr><th scope="col">Bảng</th><th scope="col">Tier</th>' + categories.map(c => `<th scope="col">${esc(c.label)}</th>`).join('') + '</tr>';
+  document.getElementById('mxBody').innerHTML = rows.map(r => {
     const tds = categories.map(c => {
-      const cell = r.cells[c.id];
-      const lbl = cell.status==='FAIL' ? `FAIL ${cell.fail}` : cell.status==='WARN' ? `WARN ${cell.warn}` : cell.status==='PASS' ? `OK (${cell.pass})` : '—';
-      const sel = (DD.table===r.table_name && DD.category===c.id) ? 'mx-selected' : '';
-      const click = cell.status==='NONE' ? '' : `onclick="drillCell('${r.table_name}','${c.id}')"`;
-      return `<td><div class="mx-cell mx-${cell.status} ${sel}" ${click} title="${cell.hint||lbl}">${lbl}</div></td>`;
+      const cell = r.cells[c.id] || { status:'NONE' };
+      const n = cell.status === 'FAIL' ? cell.fail : cell.status === 'WARN' ? cell.warn : null;
+      const sel = (DD.table === r.table_name && DD.category === c.id) ? ' selected' : '';
+      const click = cell.status === 'NONE' ? '' : `onclick="drillCell('${esc(r.table_name)}','${c.id}')"`;
+      return `<td class="cell ${cell.status}${sel}" ${click} title="${esc(cell.hint || LBL[cell.status])}">${stHtml(cell.status, n)}</td>`;
     }).join('');
-    return `<tr><td class="mono"><b>${r.table_name}</b></td><td><span class="badge T${r.tier}">T${r.tier}</span></td>${tds}</tr>`;
+    return `<tr><td><b>${esc(r.table_name)}</b></td><td><span class="tag tier">T${r.tier}</span></td>${tds}</tr>`;
   }).join('');
-  document.getElementById('matrixBox').innerHTML = `<table><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`;
 }
-
 async function drillCell(table, category) {
   DD = { table, category };
   loadHealthMatrix();
@@ -769,104 +870,93 @@ async function drillCell(table, category) {
 }
 function clearCatFilter() { DD.category = ''; loadHealthMatrix(); loadTableDrilldown(DD.table, '', true); }
 
-/* LEVEL 2A: 34-PROVINCE HEATMAP */
 async function loadUnitHeatmap(dayOverride=null) {
   const tbl = document.getElementById('unitTable').value;
   const url = `/api/unit-heatmap?table=${encodeURIComponent(tbl)}` + (dayOverride ? `&day=${encodeURIComponent(dayOverride)}` : '');
   const data = await api(url);
   const daySel = document.getElementById('unitDay');
-  daySel.innerHTML = (data.available_days||[]).map(d => `<option value="${d}" ${d===data.day?'selected':''}>Kỳ ${d}</option>`).join('');
+  daySel.innerHTML = (data.available_days||[]).map(d => `<option value="${d}" ${d===data.day?'selected':''}>Kỳ ${fmtDate(d)}</option>`).join('');
   document.getElementById('unitGrid').innerHTML = (data.units||[]).map(u => {
-    const pct = u.pct_diff != null ? `${u.pct_diff > 0 ? '+' : ''}${u.pct_diff}%` : '—';
-    const z = u.score != null ? `z=${Number(u.score).toFixed(1)}` : '';
-    return `<div class="unit-tile u-${u.status}" onclick="loadLevel3Chart('${u.monitor_id}','${u.segment_key}')">
-      <div class="u-name"><span>${u.segment_key}</span><span class="badge ${u.status==='FAIL'?'b-err':u.status==='WARN'?'b-warn':'b-ok'}">${u.status}</span></div>
-      <div class="u-val mono">${Number(u.value).toLocaleString('vi-VN')} dòng</div>
-      <div class="u-diff mono">lệch ${pct} ${z}</div>
+    const pct = u.pct_diff != null ? `${u.pct_diff > 0 ? '+' : ''}${nfDec.format(u.pct_diff)}%` : '–';
+    const z = u.score != null ? `z = ${nfDec.format(u.score)}` : '';
+    return `<div class="unit-tile u-${u.status}" onclick="loadLevel3Chart('${esc(u.monitor_id)}','${esc(u.segment_key)}')">
+      <div class="u-hd"><span>${esc(u.segment_key)}</span>${stHtml(u.status)}</div>
+      <div class="u-val">${nfInt.format(u.value)} dòng</div>
+      <div class="u-diff">Lệch ${pct} · ${z}</div>
     </div>`;
-  }).join('') || '<div style="color:var(--muted)">Chưa có dữ liệu phân đoạn cho bảng này.</div>';
+  }).join('') || '<div class="muted">Chưa có dữ liệu phân đoạn cho bảng này.</div>';
 }
 
-/* LEVEL 2B: TABLE METRICS LIST */
 async function loadTableDrilldown(table, category='', autoOpenFirst=false) {
   const days = document.getElementById('mxWindow').value;
-  document.getElementById('ddTitle').textContent = `Tầng 2 — Monitor của ${table}` + (category ? ` [${category}]` : ' [Tất cả nhóm]');
+  document.getElementById('ddTitle').textContent = `Tầng 2B — Monitor của ${table}` + (category ? ` (${category})` : '');
   const rows = await api(`/api/table-drilldown?table=${encodeURIComponent(table)}&category=${encodeURIComponent(category||'')}&days=${days}`);
-  document.getElementById('ddBody').innerHTML = rows.map(r => {
-    const cls = r.worst==='FAIL'?'b-err':r.worst==='WARN'?'b-warn':'b-ok';
-    const valStr = r.latest_value != null ? Number(r.latest_value.toPrecision(4)) : '—';
-    const scStr = r.score != null ? Number(r.score).toFixed(2) : '—';
-    return `<tr style="cursor:pointer" onclick="loadLevel3Chart('${r.monitor_id}','${r.segment_key}')">
-      <td><span class="badge ${cls}">${r.worst}${r.fail_cnt>1?' ×'+r.fail_cnt:''}</span></td>
-      <td class="mono"><b>${r.monitor_id}</b>${r.segment_key?' ['+r.segment_key+']':''}</td>
-      <td class="mono">${(r.latest_day||'').slice(0,10)}</td>
-      <td class="mono">${valStr}</td>
-      <td class="mono">${scStr}</td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px;">Không có dữ liệu đánh giá trong cửa sổ này.</td></tr>';
+  document.getElementById('ddBody').innerHTML = rows.map(r => `
+    <tr class="clickable" onclick="loadLevel3Chart('${esc(r.monitor_id)}','${esc(r.segment_key)}')">
+      <td>${stHtml(r.worst, r.fail_cnt > 1 ? r.fail_cnt : null)}</td>
+      <td><span class="code">${esc(r.monitor_id)}</span>${r.segment_key ? ` <span class="muted">[${esc(r.segment_key)}]</span>` : ''}</td>
+      <td class="nowrap">${fmtDate(r.latest_day)}</td>
+      <td class="num">${r.latest_value != null ? nfDec.format(r.latest_value) : '–'}</td>
+      <td class="num">${r.score != null ? nfDec.format(r.score) : '–'}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;">Không có dữ liệu đánh giá trong cửa sổ này.</td></tr>';
   if (autoOpenFirst && rows.length) loadLevel3Chart(rows[0].monitor_id, rows[0].segment_key);
 }
 
-/* LEVEL 3: LIVE FORECAST CHART (HÌNH 6) */
 async function loadLevel3Chart(mid, seg='') {
   document.getElementById('c3Title').textContent = `${mid}${seg ? ' [' + seg + ']' : ''}`;
   const pts = await api(`/api/series?monitor_id=${encodeURIComponent(mid)}&segment_key=${encodeURIComponent(seg)}`);
-  if (!pts.length) { document.getElementById('liveChartBox').innerHTML = '<p>Chưa có dữ liệu.</p>'; return; }
-  const fails = pts.filter(p=>p.status==='FAIL').length, warns = pts.filter(p=>p.status==='WARN').length;
-  document.getElementById('c3Sub').textContent = `${pts.length} kỳ gần nhất · FAIL: ${fails} · WARN: ${warns} · Di chuột vào điểm để xem dải dự báo`;
+  if (!pts.length) { document.getElementById('liveChartBox').innerHTML = '<p class="muted">Chưa có dữ liệu.</p>'; return; }
+  const fails = pts.filter(p => p.status === 'FAIL').length, warns = pts.filter(p => p.status === 'WARN').length;
+  document.getElementById('c3Sub').textContent = `${pts.length} kỳ gần nhất · Lỗi: ${fails} · Cảnh báo: ${warns}`;
   document.getElementById('trackerBar').innerHTML = pts.slice(-45).map(p => {
-    const col = p.status==='FAIL'?'var(--err)':p.status==='WARN'?'var(--warn)':p.status==='SKIP'?'var(--border)':'var(--ok)';
-    return `<div class="tr-cell" style="background:${col}" title="${p.observed_for}: ${p.status} (${p.value})"></div>`;
+    const col = p.status==='FAIL'?'var(--support-error)':p.status==='WARN'?'var(--support-warning)':p.status==='SKIP'?'var(--support-neutral)':'var(--support-success)';
+    return `<div class="tr-cell" style="background:${col}" title="${fmtDate(p.observed_for)}: ${LBL[p.status]||p.status}"></div>`;
   }).join('');
-
   const numPts = pts.filter(p => p.value != null);
-  if (!numPts.length) {
-    document.getElementById('liveChartBox').innerHTML = '<p class="mono" style="color:var(--muted)">Monitor dạng snapshot (STATE_DIFF) — xem trạng thái trên thanh Tracker phía trên.</p>';
-    return;
-  }
-  const W = 680, H = 260, pL = 62, pR = 16, pT = 16, pB = 32;
+  if (!numPts.length) { document.getElementById('liveChartBox').innerHTML = '<p class="muted">Monitor dạng snapshot (STATE_DIFF).</p>'; return; }
+  const W = 680, H = 260, pL = 66, pR = 16, pT = 16, pB = 32;
   const vals = [];
-  numPts.forEach(p => { vals.push(p.value); if (p.lo!=null) vals.push(p.lo); if (p.hi!=null) vals.push(p.hi); });
+  numPts.forEach(p => { vals.push(p.value); if (p.lo != null) vals.push(p.lo); if (p.hi != null) vals.push(p.hi); });
   let mn = Math.min(...vals), mx = Math.max(...vals);
   if (mn === mx) { mn -= 1; mx += 1; }
-  const sp = mx - mn; mn -= sp*0.1; mx += sp*0.1;
-  const x = i => pL + (numPts.length===1?0.5:i/(numPts.length-1))*(W-pL-pR);
-  const y = v => pT + (1-(v-mn)/(mx-mn))*(H-pT-pB);
-  const vb = numPts.map((p,i)=>[i,p]).filter(([,p])=>p.lo!=null && p.hi!=null);
+  const sp = mx - mn; mn -= sp * 0.1; mx += sp * 0.1;
+  const x = i => pL + (numPts.length === 1 ? 0.5 : i / (numPts.length - 1)) * (W - pL - pR);
+  const y = v => pT + (1 - (v - mn) / (mx - mn)) * (H - pT - pB);
+  const vb = numPts.map((p,i) => [i,p]).filter(([,p]) => p.lo != null && p.hi != null);
   let band = '';
   if (vb.length >= 2) {
-    const top = vb.map(([i,p])=>`${x(i).toFixed(1)},${y(p.hi).toFixed(1)}`).join(' ');
-    const bot = vb.slice().reverse().map(([i,p])=>`${x(i).toFixed(1)},${y(p.lo).toFixed(1)}`).join(' ');
-    band = `<polygon points="${top} ${bot}" fill="var(--accent-soft)" opacity="0.85"/>`;
+    const top = vb.map(([i,p]) => `${x(i).toFixed(1)},${y(p.hi).toFixed(1)}`).join(' ');
+    const bot = vb.slice().reverse().map(([i,p]) => `${x(i).toFixed(1)},${y(p.lo).toFixed(1)}`).join(' ');
+    band = `<polygon points="${top} ${bot}" fill="var(--chart-band)"/>`;
   }
-  const line = numPts.map((p,i)=>`${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
-  const grid = [0,0.25,0.5,0.75,1].map(f=>{
-    const v = mn+f*(mx-mn), yy = y(v);
-    return `<line x1="${pL}" y1="${yy}" x2="${W-pR}" y2="${yy}" stroke="var(--border-soft)" stroke-dasharray="3,3"/>`+
-           `<text x="${pL-6}" y="${yy+4}" text-anchor="end" font-size="10.5" fill="var(--muted)" class="mono">${Number(v.toPrecision(4))}</text>`;
+  const line = numPts.map((p,i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+  const grid = [0,0.25,0.5,0.75,1].map(f => {
+    const v = mn + f * (mx - mn), yy = y(v);
+    return `<line x1="${pL}" y1="${yy}" x2="${W-pR}" y2="${yy}" stroke="var(--border-subtle)" stroke-dasharray="3,3"/>` +
+           `<text x="${pL-6}" y="${yy+4}" text-anchor="end" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${nfDec.format(v)}</text>`;
   }).join('');
-  const step = Math.max(1, Math.floor(numPts.length/6));
-  const xLbl = numPts.map((p,i)=>(i%step===0||i===numPts.length-1)?`<text x="${x(i).toFixed(1)}" y="${H-10}" text-anchor="middle" font-size="10.5" fill="var(--muted)" class="mono">${p.observed_for.slice(5,10)}</text>`:'').join('');
+  const step = Math.max(1, Math.floor(numPts.length / 5));
+  const xLbl = numPts.map((p,i) => (i % step === 0 || i === numPts.length - 1) ? `<text x="${x(i).toFixed(1)}" y="${H-10}" text-anchor="middle" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtDate(p.observed_for).slice(0,5)}</text>` : '').join('');
   window._chartPts = numPts;
-  const dots = numPts.map((p,i)=>{
-    const fill = p.status==='FAIL'?'var(--err)':p.status==='WARN'?'var(--warn)':'var(--ink)';
-    const r = (p.status==='FAIL'||p.status==='WARN')?4.8:2.4;
+  const dots = numPts.map((p,i) => {
+    const fill = p.status==='FAIL'?'var(--support-error)':p.status==='WARN'?'var(--support-warning)':'var(--interactive)';
+    const r = (p.status==='FAIL'||p.status==='WARN') ? 5 : 2.5;
     return `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="${r}" fill="${fill}" style="cursor:pointer" onmousemove="showTip(event,${i})" onmouseleave="hideTip()"/>`;
   }).join('');
-  document.getElementById('liveChartBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;">${grid}${band}<polyline fill="none" stroke="var(--accent)" stroke-width="1.8" points="${line}"/>${dots}${xLbl}</svg>`;
-  const last = numPts[numPts.length-1];
-  document.getElementById('liveChartMeta').textContent = `Điểm cuối ${last.observed_for}: value=${last.value} (${last.status}) · ${last.detail||''}`;
+  document.getElementById('liveChartBox').innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;">${grid}${band}<polyline fill="none" stroke="var(--interactive)" stroke-width="2" points="${line}"/>${dots}${xLbl}</svg>`;
+  const last = numPts[numPts.length - 1];
+  document.getElementById('liveChartMeta').textContent = `Điểm cuối ${fmtDate(last.observed_for)}: ${nfDec.format(last.value)} (${LBL[last.status]||last.status}) · ${last.detail||''}`;
 }
 function showTip(ev, idx) {
   const p = window._chartPts[idx], tip = document.getElementById('chartTip');
-  tip.innerHTML = `<b>${p.observed_for}</b> (${p.status})<br/>Giá trị: <span class="mono">${p.value}</span>`+
-    (p.lo!=null?`<br/>Dải dự báo: <span class="mono">[${Number(p.lo.toPrecision(4))}, ${Number(p.hi.toPrecision(4))}]</span>`:'')+
-    (p.detail?`<br/><span style="color:#8b949e">${p.detail}</span>`:'');
+  tip.innerHTML = `<b>${fmtDate(p.observed_for)}</b> (${LBL[p.status]||p.status})<br>Giá trị: ${nfDec.format(p.value)}` +
+    (p.lo != null ? `<br>Dải dự báo: [${nfDec.format(p.lo)}, ${nfDec.format(p.hi)}]` : '') +
+    (p.detail ? `<br><span style="opacity:.85">${esc(p.detail)}</span>` : '');
   tip.style.left = (ev.clientX + 14) + 'px'; tip.style.top = (ev.clientY - 12) + 'px'; tip.style.display = 'block';
 }
 function hideTip() { document.getElementById('chartTip').style.display = 'none'; }
 
-/* VIEW 2: LINEAGE & ADVANCE */
+/* LINEAGE */
 function renderLineage() {
   const { nodes, edges } = S.lineage;
   if (!nodes.length) return;
@@ -884,12 +974,12 @@ function renderLineage() {
   const cols = {};
   nodes.forEach(n => { const d = depth[n.name]; (cols[d] = cols[d] || []).push(n); });
   const maxCol = Math.max(...Object.keys(cols).map(Number));
-  const colW = 205, nodeW = 168, nodeH = 62, gapY = 18;
+  const colW = 200, nodeW = 166, nodeH = 66, gapY = 18;
   const maxRows = Math.max(...Object.values(cols).map(a => a.length));
-  const W = (maxCol + 1) * colW + 40, H = Math.max(220, maxRows * (nodeH + gapY) + 36);
+  const W = (maxCol + 1) * colW + 24, H = Math.max(240, maxRows * (nodeH + gapY) + 32);
   const pos = {};
   Object.entries(cols).forEach(([c, list]) => {
-    const x = 20 + Number(c) * colW;
+    const x = 16 + Number(c) * colW;
     const startY = (H - (list.length * nodeH + (list.length - 1) * gapY)) / 2;
     list.forEach((n, idx) => { pos[n.name] = { x, y: startY + idx * (nodeH + gapY) }; });
   });
@@ -897,181 +987,207 @@ function renderLineage() {
     const a = pos[e.from], b = pos[e.to];
     if (!a || !b) return '';
     const x1 = a.x + nodeW, y1 = a.y + nodeH/2, x2 = b.x, y2 = b.y + nodeH/2, mx = (x1+x2)/2;
-    return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="var(--border)" stroke-width="1.6"/>`;
+    return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="var(--border-strong)" stroke-width="1.5"/>`;
   }).join('');
   const nodeSvg = nodes.map(n => {
     const p = pos[n.name];
-    const stroke = n.health==='critical' ? 'var(--err)' : n.health==='warning' ? 'var(--warn)' : 'var(--ok)';
-    return `<g style="cursor:pointer" onclick="jumpToDrill('${n.name}')">
-      <rect x="${p.x}" y="${p.y}" width="${nodeW}" height="${nodeH}" rx="7" fill="var(--surface)" stroke="${stroke}" stroke-width="1.8"/>
-      <circle cx="${p.x+12}" cy="${p.y+18}" r="4" fill="${stroke}"/>
-      <text x="${p.x+22}" y="${p.y+21}" font-size="11.5" font-weight="600" fill="var(--ink)">${n.name.length>20?n.name.slice(0,19)+'…':n.name}</text>
-      <text x="${p.x+12}" y="${p.y+39}" font-size="10.5" fill="var(--muted)" class="mono">T${n.tier} · ${n.rows.toLocaleString('vi-VN')} dòng</text>
-      <text x="${p.x+12}" y="${p.y+53}" font-size="10" fill="var(--muted)">${n.monitors} mon${n.open_incidents?' · '+n.open_incidents+' sự cố':''}</text>
+    const stroke = n.health==='critical'?'var(--support-error)':n.health==='warning'?'var(--support-warning)':'var(--support-success)';
+    const fill = n.health==='critical'?'var(--bg-error)':n.health==='warning'?'var(--bg-warning)':'var(--layer-01)';
+    return `<g transform="translate(${p.x},${p.y})" style="cursor:pointer" onclick="inspectTableFromLineage('${esc(n.name)}')">
+      <rect width="${nodeW}" height="${nodeH}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
+      <text x="10" y="22" fill="var(--text-primary)" font-weight="600" style="font-size:var(--fs-label)">${esc(n.name)}</text>
+      <text x="10" y="40" fill="var(--text-secondary)" style="font-size:var(--fs-label)">T${n.tier} · ${n.monitors} monitor</text>
+      <text x="10" y="56" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${nfInt.format(n.rows)} dòng${n.open_incidents?' · '+n.open_incidents+' SC':''}</text>
     </g>`;
   }).join('');
-  document.getElementById('lineageSvg').innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${edgeSvg}${nodeSvg}</svg>`;
+  window._lineageBaseW = W;
+  document.getElementById('lineageSvgBox').innerHTML = `<svg id="lineageSvg" viewBox="0 0 ${W} ${H}" style="width:${Math.round(W * LINEAGE_ZOOM)}px;max-width:none;height:auto;display:block;">${edgeSvg}${nodeSvg}</svg>`;
 }
-function jumpToDrill(name) {
+function zoomLineage(delta) {
+  LINEAGE_ZOOM = delta === 0 ? 1.0 : Math.max(0.5, Math.min(1.6, LINEAGE_ZOOM + delta));
+  const svg = document.getElementById('lineageSvg');
+  if (svg && window._lineageBaseW) svg.style.width = Math.round(window._lineageBaseW * LINEAGE_ZOOM) + 'px';
+}
+function fitLineage() {
+  const wrap = document.getElementById('lineageWrap'), svg = document.getElementById('lineageSvg');
+  if (wrap && svg && window._lineageBaseW) {
+    LINEAGE_ZOOM = Math.min(1.0, (wrap.clientWidth - 32) / window._lineageBaseW);
+    svg.style.width = '100%';
+  }
+}
+function inspectTableFromLineage(name) {
   DD = { table: name, category: '' };
-  go('drill', document.querySelectorAll('.nav-item')[0]);
+  location.hash = '#overview';
+  go('overview');
   loadTableDrilldown(name, '', true);
-  toast('Đang khoan sâu vào bảng ' + name);
-}
-function renderMlStatus() {
-  const m = S.ml || {};
-  document.getElementById('mlStatusBox').innerHTML = `
-    <div><b>1. AlertClassifier (phân loại sự cố thật):</b> ${JSON.stringify(m.alert_classifier||{})}</div>
-    <div><b>2. MultivariateDetector (Mahalanobis Tier 1):</b> ${JSON.stringify(m.multivariate_src||{})}</div>
-    <div><b>3. CrossSeriesForecaster (cold-start 34 tỉnh):</b> ${m.cross_series_enabled ? '<span class="badge b-ok">ĐANG BẬT</span>' : 'Tắt'}</div>
-    <div><b>4. MLEtaPredictor (so MAE tuyến tính):</b> ${JSON.stringify(m.ml_eta_raw||{})}</div>
-    <div><b>5. Tách xu hướng (HOLT_WINTERS / STL):</b> ${(m.trend_methods_active||[]).join(', ') || '—'}</div>
-  `;
-}
-function renderLogs() {
-  document.getElementById('logsBody').innerHTML = (S.ov.logs || []).map(x => {
-    const sum = Object.entries(x).filter(([k]) => !['at','mode','table_counts','run_dir'].includes(k))
-      .map(([k,v]) => `${k}=${typeof v==='object'?JSON.stringify(v):v}`).join(' · ');
-    return `<tr><td class="mono">${x.at}</td><td><span class="badge b-info">${x.mode}</span></td><td class="mono">${sum}</td></tr>`;
-  }).join('');
-}
-async function triggerAdvance(days) {
-  toast(`Đang nạp nối tiếp +${days} ngày dữ liệu thật...`);
-  try {
-    const res = await api('/api/run', 'POST', {
-      mode: 'advance', days,
-      fault: document.getElementById('faultPick').value || null,
-      slow_batch: document.getElementById('slowBatch').checked,
-    });
-    document.getElementById('runSummary').textContent = `Đã nạp +${res.n_days} ngày (đến ${res.days_loaded[res.days_loaded.length-1]}) trong ${res.elapsed_ms} ms · +${res.metric_points_added} điểm metric`;
-    toast(`Đã nạp +${days} ngày mới (${res.elapsed_ms} ms)`);
-    await refreshAll();
-  } catch(e) { toast('Lỗi: ' + e.message); }
-}
-async function triggerRun(mode) {
-  const res = await api('/api/run', 'POST', { mode });
-  document.getElementById('runSummary').textContent = `Hoàn tất [${mode}] (${res.elapsed_ms} ms): ` + JSON.stringify(res);
-  toast(`Hoàn tất ${mode}`); await refreshAll();
 }
 
-/* VIEWS 3-6 (TABLES, MONITORS, DEFAULTS/MAINT, INCIDENTS) */
+async function triggerAdvance() {
+  const days = +document.getElementById('advDays').value || 1;
+  const fault = document.getElementById('advFault').value || null;
+  try {
+    const res = await api('/api/run', 'POST', { mode:'advance', days, fault });
+    document.getElementById('runSummary').textContent = JSON.stringify(res, null, 2);
+    toast(`Đã nạp thêm ${days} ngày dữ liệu`, 'ok');
+    refreshAll();
+  } catch (e) { toast('Lỗi nạp nối tiếp: ' + e.message, 'err'); }
+}
+async function triggerRun(mode) {
+  try {
+    const res = await api('/api/run', 'POST', { mode });
+    document.getElementById('runSummary').textContent = JSON.stringify(res, null, 2);
+    toast(`Hoàn tất chu kỳ ${mode}`, 'ok');
+    refreshAll();
+  } catch (e) { toast('Lỗi chạy ' + mode + ': ' + e.message, 'err'); }
+}
+function renderLogs() {
+  document.getElementById('logBody').innerHTML = (S.ov.logs || []).map(l => `<tr>
+    <td class="nowrap">${fmtDateTime(l.at)}</td><td><span class="tag role">${esc(l.mode)}</span></td>
+    <td class="code">${esc(JSON.stringify(l).slice(0, 120))}</td>
+  </tr>`).join('') || '<tr><td colspan="3" class="muted">Chưa có nhật ký lập lịch.</td></tr>';
+}
+
+/* BẢNG & TIER */
 function renderTables() {
   document.getElementById('tablesBody').innerHTML = S.tables.map(t => `<tr>
-    <td class="mono"><b>${t.table_name}</b></td>
-    <td class="mono">${t.tier_score ?? 0}</td>
-    <td><span class="badge T${t.auto_tier ?? t.computed_tier}">T${t.auto_tier ?? t.computed_tier}</span></td>
-    <td><span class="badge T${t.effective_tier ?? t.computed_tier}">T${t.effective_tier ?? t.computed_tier}</span></td>
-    <td>${t.tier_reason||'—'}</td>
-    <td>${t.owner||'—'}</td><td class="mono">${t.upstream||'—'}</td><td class="mono">${t.deadline||'—'}</td>
-    <td style="white-space:nowrap;">
-      <button class="btn btn-sec btn-sm" onclick='openTableDrawer(${JSON.stringify(t)})'>Sửa</button>
-      <button class="btn btn-ok btn-sm" onclick="suggestFor('${t.table_name}',${t.effective_tier ?? t.computed_tier})">Gợi ý Mon</button>
-      <button class="btn btn-danger btn-sm" onclick="delTable('${t.table_name}')">Xóa</button>
-    </td>
+    <td><b>${esc(t.table_name)}</b></td>
+    <td class="num">${t.tier_score ?? 0}</td>
+    <td><span class="tag tier">T${t.auto_tier ?? t.computed_tier}</span></td>
+    <td><span class="tag tier">T${t.effective_tier ?? t.computed_tier}</span></td>
+    <td>${esc(t.tier_reason || '–')}</td>
+    <td>${esc(t.owner || '–')}</td>
+    <td>${esc(t.upstream || '–')}</td>
+    <td class="nowrap">${esc(t.deadline || '–')}</td>
+    <td><button type="button" class="btn ghost" onclick='openTableDrawer(${JSON.stringify(t)})' aria-label="Thao tác với bảng ${esc(t.table_name)}">⋯</button></td>
   </tr>`).join('');
 }
 function openTableDrawer(t=null) {
-  document.getElementById('dtTitle').textContent = t ? `Sửa: ${t.table_name}` : 'Thêm bảng';
-  document.getElementById('t_name').value = t ? t.table_name : '';
-  document.getElementById('t_owner').value = t ? (t.owner||'') : '';
-  document.getElementById('t_dl').value = t ? (t.deadline||'') : '';
-  document.getElementById('t_up').value = t ? (t.upstream||'') : '';
-  document.getElementById('t_reg').value = t ? t.regulator : 0;
-  document.getElementById('t_core').value = t ? t.core : 0;
-  document.getElementById('t_c1').value = t ? (t.c_downstream_user||0) : 0;
-  document.getElementById('t_c2').value = t ? (t.c_data_type||0) : 0;
-  document.getElementById('t_c3').value = t ? (t.c_deadline||0) : 0;
-  document.getElementById('t_c4').value = t ? (t.c_downstream_count||0) : 0;
-  document.getElementById('t_c5').value = t ? (t.c_usage||0) : 0;
-  document.getElementById('t_ovr').value = t ? (t.tier_override||'') : '';
-  document.getElementById('drawerTable').classList.add('open');
+  const isEdit = !!t;
+  const body = `
+    <div class="field"><label>Tên bảng<input id="t_name" type="text" value="${esc(t?t.table_name:'')}"></label></div>
+    <div class="grid2">
+      <div class="field"><label>Chủ sở hữu<input id="t_owner" type="text" value="${esc(t?t.owner:'')}"></label></div>
+      <div class="field"><label>Hạn SLA (HH:MM)<input id="t_dl" type="text" value="${esc(t?t.deadline:'')}"></label></div>
+    </div>
+    <div class="field"><label>Upstream Lineage (ngăn cách |)<input id="t_up" type="text" value="${esc(t?t.upstream:'')}"></label></div>
+    <div class="grid2">
+      <div class="field"><label>Cơ quan quản lý (regulator)<select id="t_reg"><option value="0" ${!t||!t.regulator?'selected':''}>0 — Không</option><option value="1" ${t&&t.regulator?'selected':''}>1 — Có (Tier 1)</option></select></label></div>
+      <div class="field"><label>Dữ liệu cốt lõi (core)<select id="t_core"><option value="0" ${!t||!t.core?'selected':''}>0 — Không</option><option value="1" ${t&&t.core?'selected':''}>1 — Có (Tier 1)</option></select></label></div>
+    </div>
+    <div class="muted" style="font-size:var(--fs-label);margin:var(--sp-03) 0;">5 tiêu chí tính điểm Tier (DEC-16: ≥11 T1, 7–10 T2, 3–6 T3, &lt;3 T4)</div>
+    <div class="grid2">
+      <div class="field"><label>Người dùng hạ nguồn (0–3)<input id="t_c1" type="number" min="0" max="5" value="${t?(t.c_downstream_user||0):0}"></label></div>
+      <div class="field"><label>Loại dữ liệu (0–3)<input id="t_c2" type="number" min="0" max="5" value="${t?(t.c_data_type||0):0}"></label></div>
+      <div class="field"><label>Độ gấp hạn SLA (0–3)<input id="t_c3" type="number" min="0" max="5" value="${t?(t.c_deadline||0):0}"></label></div>
+      <div class="field"><label>Số bảng hạ nguồn (0–3)<input id="t_c4" type="number" min="0" max="5" value="${t?(t.c_downstream_count||0):0}"></label></div>
+      <div class="field"><label>Tần suất sử dụng (0–3)<input id="t_c5" type="number" min="0" max="5" value="${t?(t.c_usage||0):0}"></label></div>
+      <div class="field"><label>Tier Override<input id="t_ovr" type="text" placeholder="Trống = tự tính" value="${esc(t?t.tier_override:'')}"></label></div>
+    </div>
+    ${isEdit ? `<div style="margin-top:var(--sp-04);"><button type="button" class="btn secondary sm" onclick="suggestFor('${esc(t.table_name)}',${t.effective_tier??t.computed_tier})">Gợi ý monitor theo Tier</button></div>` : ''}
+  `;
+  const foot = (isEdit ? `<button type="button" class="btn danger" onclick="delTable('${esc(t.table_name)}')">Xóa bảng</button>` : `<button type="button" class="btn secondary" onclick="closeDrawer()">Hủy</button>`) +
+    `<button type="button" class="btn primary" onclick="saveTable()">Lưu cấu hình bảng</button>`;
+  openDrawer('Bảng dữ liệu', isEdit ? t.table_name : 'Tạo bảng mới', body, foot);
 }
 async function saveTable() {
-  await api('/api/tables', 'POST', {
-    table_name: document.getElementById('t_name').value, owner: document.getElementById('t_owner').value,
-    deadline: document.getElementById('t_dl').value, upstream: document.getElementById('t_up').value,
-    regulator: +document.getElementById('t_reg').value, core: +document.getElementById('t_core').value,
-    c_downstream_user: +document.getElementById('t_c1').value, c_data_type: +document.getElementById('t_c2').value,
-    c_deadline: +document.getElementById('t_c3').value, c_downstream_count: +document.getElementById('t_c4').value,
-    c_usage: +document.getElementById('t_c5').value,
-    tier_override: document.getElementById('t_ovr').value,
-  });
-  closeDrawers(); toast('Đã lưu bảng'); refreshAll();
+  try {
+    await api('/api/tables', 'POST', {
+      table_name: document.getElementById('t_name').value, owner: document.getElementById('t_owner').value,
+      deadline: document.getElementById('t_dl').value, upstream: document.getElementById('t_up').value,
+      regulator: +document.getElementById('t_reg').value, core: +document.getElementById('t_core').value,
+      c_downstream_user: +document.getElementById('t_c1').value, c_data_type: +document.getElementById('t_c2').value,
+      c_deadline: +document.getElementById('t_c3').value, c_downstream_count: +document.getElementById('t_c4').value,
+      c_usage: +document.getElementById('t_c5').value, tier_override: document.getElementById('t_ovr').value,
+    });
+    closeDrawer(); toast('Đã lưu cấu hình bảng', 'ok'); refreshAll();
+  } catch (e) { toast('Lỗi lưu bảng: ' + e.message, 'err'); }
 }
-async function delTable(n) { if(confirm('Xóa '+n+'?')){ await api('/api/tables?name='+encodeURIComponent(n),'DELETE'); refreshAll(); } }
-async function suggestFor(n,t) { const r = await api('/api/tables/suggest','POST',{table_name:n,tier:t}); toast(`Đã sinh thêm ${r.added} monitor`); refreshAll(); }
+async function delTable(n) {
+  if (!confirm(`Xác nhận xóa bảng '${n}' khỏi config.db?`)) return;
+  try { await api('/api/tables?name=' + encodeURIComponent(n), 'DELETE'); closeDrawer(); toast('Đã xóa bảng ' + n, 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi xóa bảng: ' + e.message, 'err'); }
+}
+async function suggestFor(n, t) {
+  try { const r = await api('/api/tables/suggest', 'POST', { table_name:n, tier:t }); toast(`Đã sinh thêm ${r.added} monitor cho ${n}`, 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi gợi ý monitor: ' + e.message, 'err'); }
+}
 
+/* MONITORS */
 function populateMonFilters() {
   const sel = document.getElementById('monTblFilter'), prev = sel.value;
   const tbls = [...new Set(S.monitors.map(m => m.table_name))].sort();
-  sel.innerHTML = '<option value="">Tất cả bảng</option>' + tbls.map(t => `<option value="${t}">${t}</option>`).join('');
+  sel.innerHTML = '<option value="">Tất cả bảng</option>' + tbls.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
   if (prev) sel.value = prev;
 }
 function renderMonitors() {
   const tf = document.getElementById('monTblFilter').value, mf = document.getElementById('monMethodFilter').value;
-  const q = (document.getElementById('monSearch').value||'').toLowerCase();
-  const rows = S.monitors.filter(m => (!tf||m.table_name===tf) && (!mf||m.method===mf) && (!q||`${m.monitor_id} ${m.met_id} ${m.metric} ${m.column_name}`.toLowerCase().includes(q)));
+  const q = (document.getElementById('monSearch').value || '').toLowerCase();
+  const rows = S.monitors.filter(m => (!tf || m.table_name === tf) && (!mf || m.method === mf) && (!q || `${m.monitor_id} ${m.met_id} ${m.alert_codes} ${m.metric} ${m.column_name}`.toLowerCase().includes(q)));
+  document.getElementById('monCountSub').textContent = `Hiển thị ${rows.length} / ${S.monitors.length} monitor`;
   document.getElementById('monsBody').innerHTML = rows.map(m => {
-    const st = (S.monStates && S.monStates[m.monitor_id]) || { mode: 'ACTIVE', learned_points: 0, false_alarms_in_window: 0 };
-    const stCls = st.mode === 'SHADOW' ? 'b-warn' : 'b-pass';
+    const st = (S.monStates && S.monStates[m.monitor_id]) || { mode:'ACTIVE', learned_points:0, false_alarms_in_window:0 };
     return `<tr>
-    <td><input type="checkbox" ${m.enabled?'checked':''} onchange="toggleMon('${m.monitor_id}',this.checked)"/></td>
-    <td class="mono"><b>${m.monitor_id}</b></td><td class="mono">${m.met_id}</td>
-    <td class="mono">${m.alert_codes||'—'}</td>
-    <td class="mono">${m.table_name}${m.column_name?'.'+m.column_name:''}</td>
-    <td><span class="badge b-info">${m.method}</span></td>
-    <td class="mono">${m.seasonality||'none'}</td>
-    <td class="mono">${m.tiers||'—'}</td>
-    <td class="mono">${m.consecutive_n||'mặc định'}</td>
-    <td><span class="badge ${stCls}">${st.mode}</span> <span style="font-size:11px;color:var(--muted)">(${st.learned_points}đ · FA:${st.false_alarms_in_window})</span></td>
-    <td>${m.severity}</td><td class="mono">${m.params_json}</td>
-    <td style="white-space:nowrap;">
-      <button class="btn btn-sec btn-sm" onclick='openMonDrawer(${JSON.stringify(m)})'>Sửa</button>
-      <button class="btn btn-danger btn-sm" onclick="delMon('${m.monitor_id}')">Xóa</button>
-    </td>
-  </tr>`; }).join('');
+      <td><input type="checkbox" ${m.enabled?'checked':''} onchange="toggleMon('${esc(m.monitor_id)}',this.checked)" aria-label="Bật tắt ${esc(m.monitor_id)}"></td>
+      <td class="code"><b>${esc(m.monitor_id)}</b></td>
+      <td class="code">${esc(m.met_id)}</td>
+      <td class="code">${esc(m.alert_codes || '–')}</td>
+      <td>${esc(m.table_name)}${m.column_name ? '.' + esc(m.column_name) : ''}</td>
+      <td><span class="tag role">${esc(m.method)}</span></td>
+      <td>${esc(m.seasonality || 'none')}</td>
+      <td>${esc(m.tiers || '–')}</td>
+      <td class="num">${esc(m.consecutive_n || 'Mặc định')}</td>
+      <td>${stHtml(st.mode)} <span class="muted" style="font-size:var(--fs-label)">(${st.learned_points} điểm · FA ${st.false_alarms_in_window})</span></td>
+      <td>${esc(m.severity)}</td>
+      <td><button type="button" class="btn ghost" onclick='openMonDrawer(${JSON.stringify(m)})' aria-label="Chỉnh sửa ${esc(m.monitor_id)}">⋯</button></td>
+    </tr>`;
+  }).join('');
 }
 function renderMonParamFields(vals=null) {
   const method = document.getElementById('m_method').value;
   const schema = (S.monSchema && S.monSchema[method]) || {};
   let cur = vals;
-  if (!cur) {
-    try { cur = JSON.parse(document.getElementById('m_params').value || '{}'); } catch { cur = {}; }
-  }
+  if (!cur) { try { cur = JSON.parse(document.getElementById('m_params').value || '{}'); } catch { cur = {}; } }
   const box = document.getElementById('m_param_fields');
   const entries = Object.entries(schema);
   if (!entries.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div style="font-size:12px;color:var(--muted);margin:8px 0 4px;">Tham số riêng cho ${method}</div>` +
+  box.innerHTML = `<div class="muted" style="font-size:var(--fs-label);margin:var(--sp-03) 0;">Tham số cho phương pháp ${esc(method)}</div>` +
     entries.map(([k, spec]) => {
       const v = cur[k];
-      if (spec.type === 'bool') {
-        return `<div class="field"><label><input type="checkbox" data-mpk="${k}" data-mpt="bool" ${v?'checked':''}/> ${spec.label} (${k})</label></div>`;
-      }
+      if (spec.type === 'bool') return `<div class="field"><label style="flex-direction:row;align-items:center;gap:var(--sp-03);"><input type="checkbox" data-mpk="${k}" data-mpt="bool" ${v?'checked':''}> ${esc(spec.label)} (${k})</label></div>`;
       if (spec.type === 'enum') {
         const opts = (spec.required ? [] : ['']).concat(spec.choices);
-        return `<div class="field"><label>${spec.label} (${k})</label><select data-mpk="${k}" data-mpt="enum">${opts.map(c=>`<option value="${c}" ${v===c?'selected':''}>${c||'— mặc định —'}</option>`).join('')}</select></div>`;
+        return `<div class="field"><label>${esc(spec.label)} (${k})<select data-mpk="${k}" data-mpt="enum">${opts.map(c => `<option value="${c}" ${v===c?'selected':''}>${c || '— Mặc định —'}</option>`).join('')}</select></label></div>`;
       }
-      if (spec.type === 'int_list') {
-        return `<div class="field"><label>${spec.label} (${k}, cách bằng dấu phẩy)</label><input data-mpk="${k}" data-mpt="int_list" class="mono" value="${Array.isArray(v)?v.join(','):''}"/></div>`;
-      }
-      const itype = (spec.type === 'number' || spec.type === 'int') ? 'number' : 'text';
-      const step = spec.type === 'int' ? '1' : 'any';
-      return `<div class="field"><label>${spec.label} (${k})${spec.required?' *':''}</label><input type="${itype}" step="${step}" data-mpk="${k}" data-mpt="${spec.type}" value="${v ?? ''}"/></div>`;
+      if (spec.type === 'int_list') return `<div class="field"><label>${esc(spec.label)} (${k})<input type="text" data-mpk="${k}" data-mpt="int_list" value="${Array.isArray(v)?v.join(','):''}"></label></div>`;
+      return `<div class="field"><label>${esc(spec.label)} (${k})${spec.required?' *':''}<input type="${spec.type==='str'?'text':'number'}" step="${spec.type==='int'?'1':'any'}" data-mpk="${k}" data-mpt="${spec.type}" value="${v ?? ''}"></label></div>`;
     }).join('');
 }
 function openMonDrawer(m=null) {
-  const p = m ? JSON.parse(m.params_json||'{}') : {};
-  document.getElementById('dmTitle').textContent = m ? `Sửa: ${m.monitor_id}` : 'Thêm Monitor';
-  document.getElementById('m_id').value = m?m.monitor_id:''; document.getElementById('m_met').value = m?(m.met_id||''):'';
-  document.getElementById('m_acodes').value = m?(m.alert_codes||''):'';
-  document.getElementById('m_tbl').value = m?m.table_name:''; document.getElementById('m_col').value = m?(m.column_name||''):'';
-  document.getElementById('m_metric').value = m?m.metric:''; document.getElementById('m_seg').value = m?(m.segment_key||''):'';
-  document.getElementById('m_method').value = m?m.method:'MAD'; document.getElementById('m_season').value = m?m.seasonality:'dow';
-  document.getElementById('m_sev').value = m?m.severity:'Cao'; document.getElementById('m_tiers').value = m?m.tiers:'1|2';
-  document.getElementById('m_consec').value = m?(m.consecutive_n||''):'';
-  document.getElementById('m_params').value = JSON.stringify(p, null, 2);
+  const isEdit = !!m;
+  const p = m ? JSON.parse(m.params_json || '{}') : {};
+  const methods = ['MAD','HOLT_WINTERS','STL','CUSUM','PSI','ETA','DAYS_LEFT','RULE','STATE_DIFF'];
+  const body = `
+    <div class="field"><label>Monitor ID<input id="m_id" type="text" class="code" value="${esc(m?m.monitor_id:'')}"></label></div>
+    <div class="grid2">
+      <div class="field"><label>Bảng<input id="m_tbl" type="text" value="${esc(m?m.table_name:'')}"></label></div>
+      <div class="field"><label>Cột<input id="m_col" type="text" value="${esc(m?m.column_name:'')}"></label></div>
+      <div class="field"><label>Metric<input id="m_metric" type="text" value="${esc(m?m.metric:'')}"></label></div>
+      <div class="field"><label>Segment Key<input id="m_seg" type="text" value="${esc(m?m.segment_key:'')}"></label></div>
+      <div class="field"><label>Phương pháp<select id="m_method" onchange="renderMonParamFields()">${methods.map(x=>`<option ${m&&m.method===x?'selected':''}>${x}</option>`).join('')}</select></label></div>
+      <div class="field"><label>Mùa vụ<select id="m_season"><option value="dow" ${!m||m.seasonality==='dow'?'selected':''}>dow</option><option value="how" ${m&&m.seasonality==='how'?'selected':''}>how</option><option value="none" ${m&&m.seasonality==='none'?'selected':''}>none</option></select></label></div>
+      <div class="field"><label>Mức độ nghiêm trọng<select id="m_sev">${['Rất cao','Cao','Trung bình','Thấp'].map(x=>`<option ${m&&m.severity===x?'selected':''}>${x}</option>`).join('')}</select></label></div>
+      <div class="field"><label>Tier áp dụng<input id="m_tiers" type="text" value="${esc(m?m.tiers:'1|2')}"></label></div>
+      <div class="field"><label>Mã cảnh báo (alert_codes)<input id="m_acodes" type="text" value="${esc(m?m.alert_codes:'')}"></label></div>
+      <div class="field"><label>Kỳ liên tiếp (consecutive_n)<input id="m_consec" type="number" step="1" value="${esc(m?m.consecutive_n:'')}"></label></div>
+    </div>
+    <input type="hidden" id="m_met" value="${esc(m?m.met_id:'')}">
+    <div id="m_param_fields"></div>
+    <details style="margin-top:var(--sp-03);"><summary class="muted" style="cursor:pointer;font-size:var(--fs-label);">Chế độ nâng cao (JSON)</summary><textarea id="m_params" class="code" rows="4" style="margin-top:var(--sp-02);">${esc(JSON.stringify(p, null, 2))}</textarea></details>
+  `;
+  const foot = (isEdit ? `<button type="button" class="btn danger" onclick="delMon('${esc(m.monitor_id)}')">Xóa monitor</button>` : `<button type="button" class="btn secondary" onclick="closeDrawer()">Hủy</button>`) +
+    `<button type="button" class="btn primary" onclick="saveMonitor()">Lưu monitor</button>`;
+  openDrawer('Monitor', isEdit ? m.monitor_id : 'Tạo monitor mới', body, foot);
   renderMonParamFields(p);
-  document.getElementById('drawerMon').classList.add('open');
 }
 async function saveMonitor() {
   const p = {};
@@ -1088,52 +1204,54 @@ async function saveMonitor() {
   try {
     await api('/api/monitors', 'POST', {
       monitor_id: document.getElementById('m_id').value, met_id: document.getElementById('m_met').value,
-      alert_codes: document.getElementById('m_acodes').value,
-      table_name: document.getElementById('m_tbl').value, column_name: document.getElementById('m_col').value,
-      metric: document.getElementById('m_metric').value, segment_key: document.getElementById('m_seg').value,
-      method: document.getElementById('m_method').value, seasonality: document.getElementById('m_season').value,
-      severity: document.getElementById('m_sev').value, tiers: document.getElementById('m_tiers').value,
-      consecutive_n: document.getElementById('m_consec').value, params_json: JSON.stringify(p), enabled: 1,
+      alert_codes: document.getElementById('m_acodes').value, table_name: document.getElementById('m_tbl').value,
+      column_name: document.getElementById('m_col').value, metric: document.getElementById('m_metric').value,
+      segment_key: document.getElementById('m_seg').value, method: document.getElementById('m_method').value,
+      seasonality: document.getElementById('m_season').value, severity: document.getElementById('m_sev').value,
+      tiers: document.getElementById('m_tiers').value, consecutive_n: document.getElementById('m_consec').value,
+      params_json: JSON.stringify(p), enabled: 1,
     });
-    closeDrawers(); toast('Đã lưu Monitor'); refreshAll();
-  } catch (e) { toast('Lỗi cấu hình Monitor: ' + e.message); }
+    closeDrawer(); toast('Đã lưu monitor', 'ok'); refreshAll();
+  } catch (e) { toast('Lỗi monitor: ' + e.message, 'err'); }
 }
-async function toggleMon(mid, en) { const m = S.monitors.find(x=>x.monitor_id===mid); await api('/api/monitors','POST',{...m,enabled:en?1:0}); refreshAll(); }
-async function delMon(mid) { if(confirm('Xóa '+mid+'?')){ await api('/api/monitors?id='+encodeURIComponent(mid),'DELETE'); refreshAll(); } }
+async function toggleMon(mid, en) { const m = S.monitors.find(x => x.monitor_id === mid); await api('/api/monitors', 'POST', { ...m, enabled: en ? 1 : 0 }); refreshAll(); }
+async function delMon(mid) {
+  if (!confirm(`Xác nhận xóa monitor '${mid}'?`)) return;
+  await api('/api/monitors?id=' + encodeURIComponent(mid), 'DELETE'); closeDrawer(); toast('Đã xóa monitor', 'ok'); refreshAll();
+}
 
+/* THAM SỐ DEC */
 function renderDefaults() {
   const diffs = S.defDiff || [];
-  const banner = document.getElementById('decDiffBanner');
-  if (banner) {
-    banner.innerHTML = diffs.length ? `<div style="margin-bottom:12px;padding:10px 12px;border-left:3px solid var(--warn);background:var(--bg2);font-size:13px;">
-      <b>Cảnh báo lệch cấu hình giữa live_lab và dq_ew/defaults.json:</b>
-      ${diffs.map(d => `<div class="mono" style="margin-top:4px;">• <b>${d.dec_id} (${d.key})</b>: live_lab = <b>${JSON.stringify(d.live_lab_value)}</b> · dq_ew = <b>${JSON.stringify(d.dq_ew_value)}</b> — ${d.note}</div>`).join('')}
-    </div>` : '';
-  }
+  document.getElementById('decDiffBanner').innerHTML = diffs.length ? `<div class="banner warn">
+    <b>Cảnh báo lệch cấu hình giữa live_lab và dq_ew/defaults.json:</b>
+    ${diffs.map(d => `<div class="code" style="margin-top:var(--sp-02);">• ${esc(d.dec_id)} (${esc(d.key)}): live_lab = ${esc(JSON.stringify(d.live_lab_value))} · dq_ew = ${esc(JSON.stringify(d.dq_ew_value))} — ${esc(d.note)}</div>`).join('')}
+  </div>` : '';
   const keys = Object.keys(S.defaults).filter(k => !k.startsWith('_') && k !== 'priority' && k !== 'segment_sets');
   const meta = S.decMeta || {};
   document.getElementById('defBody').innerHTML = keys.map(k => {
-    const m = meta[k] || { dec_id: '—', description: '', source: 'Tự đặt', range_text: 'Chưa xác định', range_status: 'Chưa xác định' };
+    const m = meta[k] || { dec_id:'–', description:'', source:'Tự đặt', range_text:'Chưa xác định' };
     return `<tr>
-    <td class="mono"><b>${m.dec_id}</b></td>
-    <td class="mono">${k}</td>
-    <td>${m.description||'—'}</td>
-    <td><span class="badge b-mut">${m.source}</span></td>
-    <td>${m.range_text || 'Chưa xác định'}</td>
-    <td><input id="def_${k}" class="mono" style="width:100%;" value='${JSON.stringify(S.defaults[k]).replace(/'/g,"&#39;")}'/></td>
-    <td><button class="btn btn-sm" onclick="saveDef('${k}')">Lưu</button></td>
-  </tr>`; }).join('');
+      <td class="code"><b>${esc(m.dec_id)}</b></td>
+      <td class="code">${esc(k)}</td>
+      <td>${esc(m.description || '–')}</td>
+      <td><span class="tag role">${esc(m.source)}</span></td>
+      <td>${esc(m.range_text || 'Chưa xác định')}</td>
+      <td><input id="def_${esc(k)}" type="text" class="code" style="width:100%;" value='${esc(JSON.stringify(S.defaults[k])).replace(/'/g,"&#39;")}'></td>
+      <td><button type="button" class="btn secondary sm" onclick="saveDef('${esc(k)}')">Lưu</button></td>
+    </tr>`;
+  }).join('');
   const pri = S.defaults.priority || {};
-  const sevs = Object.keys(pri);
   const pOpts = ['P1','P2','P3','P4'];
-  document.getElementById('priorityEditor').innerHTML = `<table><thead><tr><th>Severity</th><th>Tier 1</th><th>Tier 2</th><th>Tier 3</th><th>Tier 4</th></tr></thead><tbody>` +
-    sevs.map(sv => `<tr><td><b>${sv}</b></td>` + [0,1,2,3].map(ti =>
-      `<td><select data-pri-sev="${sv}" data-pri-ti="${ti}">${pOpts.map(p=>`<option ${pri[sv][ti]===p?'selected':''}>${p}</option>`).join('')}</select></td>`
-    ).join('') + `</tr>`).join('') + `</tbody></table>`;
+  document.getElementById('priorityEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Mức độ</th><th scope="col">T1</th><th scope="col">T2</th><th scope="col">T3</th><th scope="col">T4</th></tr></thead><tbody>` +
+    Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0,1,2,3].map(ti => `<td><select data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti]===p?'selected':''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
   const segs = S.defaults.segment_sets || {};
-  document.getElementById('segmentEditor').innerHTML = `<table><thead><tr><th>Tên tập</th><th>Danh sách giá trị (mỗi dòng 1 mục)</th></tr></thead><tbody>` +
-    Object.entries(segs).map(([sn, arr]) => `<tr><td class="mono"><b>${sn}</b> (${arr.length})</td><td><textarea data-seg-name="${sn}" rows="4" style="width:100%;">${arr.join('\n')}</textarea></td></tr>`).join('') +
-    `</tbody></table>`;
+  document.getElementById('segmentEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Tên tập</th><th scope="col">Danh sách giá trị (mỗi dòng một mục)</th></tr></thead><tbody>` +
+    Object.entries(segs).map(([sn, arr]) => `<tr><td class="code"><b>${esc(sn)}</b> (${arr.length})</td><td><textarea data-seg-name="${esc(sn)}" rows="5">${esc(arr.join('\n'))}</textarea></td></tr>`).join('') + `</tbody></table>`;
+}
+async function saveDef(k) {
+  try { await api('/api/defaults', 'POST', { key:k, value:JSON.parse(document.getElementById('def_' + k).value) }); toast('Đã lưu ' + k, 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi tham số ' + k + ': ' + e.message, 'err'); }
 }
 async function savePriorityMatrix() {
   const mat = {};
@@ -1142,90 +1260,335 @@ async function savePriorityMatrix() {
     if (!mat[sv]) mat[sv] = ['P4','P4','P4','P4'];
     mat[sv][ti] = el.value;
   });
-  try { await api('/api/defaults','POST',{key:'priority',value:mat}); toast('Đã lưu ma trận ưu tiên'); refreshAll(); }
-  catch (e) { toast('Lỗi: ' + e.message); }
+  try { await api('/api/defaults', 'POST', { key:'priority', value:mat }); toast('Đã lưu ma trận ưu tiên', 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi: ' + e.message, 'err'); }
 }
 async function saveSegmentSets() {
   const obj = {};
   document.querySelectorAll('#segmentEditor textarea[data-seg-name]').forEach(el => {
-    obj[el.dataset.segName] = el.value.split('\n').map(s=>s.trim()).filter(Boolean);
+    obj[el.dataset.segName] = el.value.split('\n').map(s => s.trim()).filter(Boolean);
   });
-  try { await api('/api/defaults','POST',{key:'segment_sets',value:obj}); toast('Đã lưu segment_sets'); refreshAll(); }
-  catch (e) { toast('Lỗi: ' + e.message); }
+  try { await api('/api/defaults', 'POST', { key:'segment_sets', value:obj }); toast('Đã lưu segment_sets', 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi: ' + e.message, 'err'); }
 }
-async function saveDef(k) {
-  try {
-    await api('/api/defaults','POST',{key:k,value:JSON.parse(document.getElementById('def_'+k).value)});
-    toast('Đã lưu '+k); refreshAll();
-  } catch (e) { toast('Lỗi tham số ' + k + ': ' + e.message); }
-}
+
+/* BẢO TRÌ, NGÀY LỄ, LỊCH, KÊNH, NGUỒN */
 function renderSched() {
-  document.getElementById('mwBody').innerHTML = (S.maint||[]).map(m => `<tr>
-    <td class="mono">${m.start_date}</td><td class="mono">${m.end_date}</td><td class="mono">${m.table_name}</td><td>${m.reason}</td>
-    <td><button class="btn btn-danger btn-sm" onclick="delMaint(${m.id})">Xóa</button></td>
-  </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted);text-align:center;">Chưa có cửa sổ bảo trì nào được khai báo.</td></tr>';
-  document.getElementById('holBody').innerHTML = S.holidays.map(h => `<tr><td class="mono">${h.date}</td><td>${h.label}</td><td><button class="btn btn-danger btn-sm" onclick="delHol('${h.date}')">Xóa</button></td></tr>`).join('');
-  document.getElementById('schBody').innerHTML = S.schedules.map(s => `<tr><td class="mono"><b>${s.job_name}</b></td><td>${s.schedule_type}</td><td><input id="sch_${s.job_name}" class="mono" value="${s.run_time}" style="width:72px;"/></td><td><button class="btn btn-sm" onclick='saveSch(${JSON.stringify(s)})'>Lưu</button></td></tr>`).join('');
-  const chEl = document.getElementById('chBody');
-  if (chEl) chEl.innerHTML = (S.channels||[]).map(c => `<tr>
-    <td><span class="badge ${c.priority}">${c.priority}</span></td><td class="mono">${c.channel_type}</td>
-    <td>${c.owner_pattern}</td><td class="mono">${c.target}</td><td class="mono">${c.secret_env_var||'—'}</td>
-    <td class="mono">${c.dedup_minutes}</td>
-    <td><button class="btn btn-danger btn-sm" onclick="delChannel(${c.id})">Xóa</button></td>
+  document.getElementById('mwBody').innerHTML = (S.maint || []).map(m => `<tr>
+    <td class="nowrap">${fmtDate(m.start_date)}</td><td class="nowrap">${fmtDate(m.end_date)}</td>
+    <td>${esc(m.table_name)}</td><td>${esc(m.reason)}</td>
+    <td><button type="button" class="btn ghost" onclick="delMaint(${m.id})">Xóa</button></td>
+  </tr>`).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;">Chưa có cửa sổ bảo trì nào.</td></tr>';
+  document.getElementById('holBody').innerHTML = S.holidays.map(h => `<tr>
+    <td class="nowrap">${fmtDate(h.date)}</td><td>${esc(h.label)}</td>
+    <td><button type="button" class="btn ghost" onclick="delHol('${esc(h.date)}')">Xóa</button></td>
   </tr>`).join('');
-}
-async function saveChannel() {
-  try {
-    await api('/api/channels','POST',{
-      priority: document.getElementById('ch_pri').value,
-      channel_type: document.getElementById('ch_type').value,
-      owner_pattern: document.getElementById('ch_owner').value || '*',
-      target: document.getElementById('ch_target').value,
-      secret_env_var: document.getElementById('ch_env').value,
-      dedup_minutes: +document.getElementById('ch_dedup').value || 0,
-      enabled: 1,
-    });
-    toast('Đã lưu kênh thông báo'); refreshAll();
-  } catch (e) { toast('Lỗi kênh: ' + e.message); }
-}
-async function delChannel(id) { await api('/api/channels?id='+id,'DELETE'); toast('Đã xóa kênh'); refreshAll(); }
-function renderSources() {
-  const box = document.getElementById('sourcesJson'), sum = document.getElementById('sourcesSummary');
-  if (!box) return;
-  const srcs = S.sources || {};
-  box.value = JSON.stringify(srcs, null, 2);
-  const tbls = Object.entries(srcs).filter(([k]) => !k.startsWith('_'));
-  if (sum) sum.innerHTML = tbls.length ? `<table><thead><tr><th>Bảng</th><th>Schema</th><th>Partition</th><th>Khóa</th><th>sync_fields</th></tr></thead><tbody>` +
-    tbls.map(([t, s]) => `<tr><td class="mono"><b>${t}</b></td><td class="mono">${s.schema||'—'}</td><td class="mono">${s.partition_column||'—'}</td><td class="mono">${s.key_column||'—'}</td><td class="mono">${Object.values(s.sync_fields||{}).join(', ')||'—'}</td></tr>`).join('') + `</tbody></table>` : '';
-}
-async function saveSources() {
-  try {
-    const parsed = JSON.parse(document.getElementById('sourcesJson').value);
-    await api('/api/sources', 'POST', parsed);
-    toast('Đã lưu dq_ew/sources.json'); refreshAll();
-  } catch (e) { toast('Lỗi sources.json: ' + e.message); }
+  document.getElementById('schBody').innerHTML = S.schedules.map(s => `<tr>
+    <td><b>${esc(s.job_name)}</b></td><td>${esc(s.schedule_type)}</td>
+    <td><input id="sch_${esc(s.job_name)}" type="text" value="${esc(s.run_time)}" style="width:90px;"></td>
+    <td><button type="button" class="btn secondary sm" onclick='saveSch(${JSON.stringify(s)})'>Lưu</button></td>
+  </tr>`).join('');
 }
 async function saveMaint() {
   const s = document.getElementById('mw_start').value, e = document.getElementById('mw_end').value, t = document.getElementById('mw_tbl').value, r = document.getElementById('mw_reason').value;
-  if (!s || !e || !r) return toast('Nhập đủ từ ngày, đến ngày và lý do');
+  if (!s || !e || !r) return toast('Vui lòng nhập đủ từ ngày, đến ngày và lý do', 'err');
   await api('/api/maintenance', 'POST', { start_date:s, end_date:e, table_name:t||'*', reason:r });
-  toast('Đã khai báo cửa sổ bảo trì chủ động'); refreshAll();
+  toast('Đã khai báo cửa sổ bảo trì', 'ok'); refreshAll();
 }
-async function delMaint(id) { await api('/api/maintenance?id='+id,'DELETE'); toast('Đã xóa cửa sổ bảo trì'); refreshAll(); }
+async function delMaint(id) { if (!confirm('Xác nhận xóa cửa sổ bảo trì này?')) return; await api('/api/maintenance?id=' + id, 'DELETE'); toast('Đã xóa cửa sổ bảo trì', 'ok'); refreshAll(); }
 async function saveHoliday() {
   const d = document.getElementById('h_date').value, l = document.getElementById('h_label').value;
-  if (!d || !l) return;
-  await api('/api/holidays','POST',{date:d,label:l}); toast('Đã thêm ngày lễ'); refreshAll();
+  if (!d || !l) return toast('Nhập ngày và tên ngày lễ', 'err');
+  await api('/api/holidays', 'POST', { date:d, label:l }); toast('Đã thêm ngày lễ', 'ok'); refreshAll();
 }
-async function delHol(d) { await api('/api/holidays?date='+encodeURIComponent(d),'DELETE'); refreshAll(); }
-async function saveSch(s) { s.run_time = document.getElementById('sch_'+s.job_name).value; await api('/api/schedules','POST',s); toast('Đã lưu lịch'); refreshAll(); }
+async function delHol(d) { if (!confirm('Xác nhận xóa ngày lễ ' + fmtDate(d) + '?')) return; await api('/api/holidays?date=' + encodeURIComponent(d), 'DELETE'); refreshAll(); }
+async function saveSch(s) { s.run_time = document.getElementById('sch_' + s.job_name).value; await api('/api/schedules', 'POST', s); toast('Đã lưu lịch chạy', 'ok'); refreshAll(); }
 
+function renderChannels() {
+  document.getElementById('chBody').innerHTML = (S.channels || []).map(c => `<tr>
+    <td><span class="tag ${c.priority}">${c.priority}</span></td>
+    <td><span class="tag role">${esc(c.channel_type)}</span></td>
+    <td>${esc(c.owner_pattern)}</td>
+    <td>${esc(c.target)}</td>
+    <td class="code">${esc(c.secret_env_var || '–')}</td>
+    <td class="num">${nfInt.format(c.dedup_minutes)}</td>
+    <td><button type="button" class="btn ghost" onclick="delChannel(${c.id})">Xóa</button></td>
+  </tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có kênh thông báo nào.</td></tr>';
+}
+async function saveChannel() {
+  try {
+    await api('/api/channels', 'POST', {
+      priority: document.getElementById('ch_pri').value, channel_type: document.getElementById('ch_type').value,
+      owner_pattern: document.getElementById('ch_owner').value || '*', target: document.getElementById('ch_target').value,
+      secret_env_var: document.getElementById('ch_env').value, dedup_minutes: +document.getElementById('ch_dedup').value || 0, enabled: 1,
+    });
+    toast('Đã lưu kênh thông báo', 'ok'); refreshAll();
+  } catch (e) { toast('Lỗi kênh thông báo: ' + e.message, 'err'); }
+}
+async function delChannel(id) { if (!confirm('Xác nhận xóa kênh thông báo này?')) return; await api('/api/channels?id=' + id, 'DELETE'); toast('Đã xóa kênh', 'ok'); refreshAll(); }
+
+function renderSources() {
+  const srcs = S.sources || {};
+  document.getElementById('sourcesJson').value = JSON.stringify(srcs, null, 2);
+  const tbls = Object.entries(srcs).filter(([k]) => !k.startsWith('_'));
+  document.getElementById('sourcesSummary').innerHTML = tbls.length ? `<table><thead><tr><th scope="col">Bảng</th><th scope="col">Schema</th><th scope="col">Cột phân vùng</th><th scope="col">Cột khóa</th><th scope="col">Trường đồng bộ (sync_fields)</th></tr></thead><tbody>` +
+    tbls.map(([t, s]) => `<tr><td><b>${esc(t)}</b></td><td>${esc(s.schema||'–')}</td><td>${esc(s.partition_column||'–')}</td><td>${esc(s.key_column||'–')}</td><td class="code">${esc(Object.values(s.sync_fields||{}).join(', ')||'–')}</td></tr>`).join('') + `</tbody></table>` : '<div class="tile-bd muted">Chưa khai báo bảng nguồn nào.</div>';
+}
+async function saveSources() {
+  try { await api('/api/sources', 'POST', JSON.parse(document.getElementById('sourcesJson').value)); toast('Đã lưu sources.json', 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi sources.json: ' + e.message, 'err'); }
+}
+
+/* SỰ CỐ */
+function renderIncidents() {
+  const sf = document.getElementById('incStatusFilter').value, pf = document.getElementById('incPriFilter').value;
+  const q = (document.getElementById('incSearch').value || '').toLowerCase();
+  const rows = S.incidents.filter(i => {
+    const c = i.status === 'đã xử lý';
+    if (sf === 'open' && c) return false;
+    if (sf === 'closed' && !c) return false;
+    if (sf === 'suggest_close' && (c || !i.suggest_close)) return false;
+    if (sf === 'overdue' && (c || !i.overdue)) return false;
+    if (pf && i.priority !== pf) return false;
+    if (q && !(i.table_name + ' ' + i.monitor_ids).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  document.getElementById('incSub').textContent = `${rows.filter(r=>!r.parent_id).length} sự cố gốc, ${rows.filter(r=>r.parent_id).length} sự cố con`;
+  document.getElementById('incBody').innerHTML = rows.map(i => {
+    const mons = JSON.parse(i.monitor_ids || '[]');
+    return `<tr class="clickable" tabindex="0" onclick="openIncDrawer(${i.id})">
+      <td class="nowrap">#${i.id}</td>
+      <td>${esc(i.table_name)} ${i.parent_id ? `<span class="tag role">Con #${i.parent_id}</span>` : '<span class="tag role">Gốc</span>'}</td>
+      <td><span class="tag ${i.priority}">${i.priority}</span></td>
+      <td>${esc(i.status)}${i.close_reason ? ' · <b>' + esc(i.close_reason) + '</b>' : ''}${i.suggest_close ? ' <span class="tag ok">Đề xuất đóng</span>' : ''}${i.overdue ? ' <span class="tag err">Quá hạn</span>' : ''}</td>
+      <td class="nowrap">${fmtDate(i.last_anomaly_for)}</td>
+      <td class="num">${nfInt.format(i.alert_cnt || 0)}</td>
+      <td><span class="code">${esc(mons[0] || '')}</span>${mons.length > 1 ? ` <span class="muted">+${mons.length - 1}</span>` : ''}</td>
+      <td><button type="button" class="btn ghost" onclick="event.stopPropagation();openIncDrawer(${i.id})" aria-label="Thao tác với sự cố ${i.id}">⋯</button></td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="8" class="muted" style="text-align:center;">Không có sự cố phù hợp bộ lọc.</td></tr>';
+}
+function openIncDrawer(id) {
+  const i = S.incidents.find(x => x.id === id);
+  if (!i) return;
+  const mons = JSON.parse(i.monitor_ids || '[]');
+  const body = `
+    <dl class="kv">
+      <dt>Mức ưu tiên</dt><dd><span class="tag ${i.priority}">${i.priority}</span> · ${esc(i.severity)}</dd>
+      <dt>Trạng thái</dt><dd>${esc(i.status)}${i.close_reason ? ' · ' + esc(i.close_reason) : ''}</dd>
+      <dt>Kỳ bất thường</dt><dd class="nowrap">${fmtDate(i.last_anomaly_for)}</dd>
+      <dt>Mở lúc</dt><dd class="nowrap">${fmtDateTime(i.opened_at)}</dd>
+      <dt>Người xử lý</dt><dd>${esc(i.assignee) || '<span class="muted">Chưa giao</span>'}</dd>
+      <dt>Bất thường</dt><dd>${nfInt.format(i.alert_cnt || 0)}</dd>
+    </dl>
+    <div style="margin-bottom:var(--sp-05);"><div class="muted" style="font-size:var(--fs-label);margin-bottom:var(--sp-02);">Monitor liên quan</div>${mons.map(m => `<div class="code">${esc(m)}</div>`).join('')}</div>
+    ${i.status !== 'đã xử lý' ? `
+      <div class="field"><label>Hành động<select id="inc_act" onchange="toggleIncFields()">
+        <option value="ack">Tiếp nhận sự cố</option>
+        <option value="assign">Giao người xử lý</option>
+        <option value="close">Đóng sự cố và gắn nhãn phản hồi</option>
+      </select></label></div>
+      <div class="field hidden" id="f_assignee"><label>Người xử lý<input id="inc_assignee" type="text" value="de_long"></label></div>
+      <div class="field hidden" id="f_reason"><label>Lý do đóng (nhãn phản hồi)<select id="inc_reason">
+        <option value="đã sửa">đã sửa (loại điểm lỗi khỏi lịch sử học)</option>
+        <option value="báo động giả">báo động giả (giữ điểm, tính DEC-15)</option>
+        <option value="thay đổi có chủ đích">thay đổi có chủ đích (đặt lại baseline)</option>
+        <option value="không xử lý">không xử lý</option>
+      </select></label></div>
+      <div class="field"><label>Ghi chú / Nguyên nhân gốc<textarea id="inc_note" rows="3"></textarea></label></div>
+    ` : ''}
+  `;
+  const foot = `<button type="button" class="btn secondary" onclick="closeDrawer();inspectIncidentWithAi(${i.id})">Mở trong ML &amp; chẩn đoán</button>` +
+    (i.status !== 'đã xử lý' ? `<button type="button" class="btn primary" id="incSubmitBtn" onclick="submitIncAction(${i.id})">Xác nhận cập nhật</button>` : '');
+  openDrawer(i.parent_id ? `Sự cố con của #${i.parent_id}` : 'Sự cố gốc', `#${i.id} · ${i.table_name}`, body, foot);
+}
+function toggleIncFields() {
+  const act = document.getElementById('inc_act')?.value;
+  document.getElementById('f_assignee')?.classList.toggle('hidden', act !== 'assign');
+  document.getElementById('f_reason')?.classList.toggle('hidden', act !== 'close');
+  const btn = document.getElementById('incSubmitBtn');
+  if (btn) {
+    btn.className = act === 'close' ? 'btn danger' : 'btn primary';
+    btn.textContent = act === 'close' ? 'Đóng sự cố' : 'Xác nhận cập nhật';
+  }
+}
+async function submitIncAction(id) {
+  const act = document.getElementById('inc_act').value;
+  if (act === 'close' && !confirm(`Xác nhận đóng sự cố #${id} với nhãn "${document.getElementById('inc_reason').value}"?`)) return;
+  try {
+    await api('/api/incidents/action', 'POST', {
+      id, action:act,
+      assignee: document.getElementById('inc_assignee')?.value || 'de_long',
+      reason: document.getElementById('inc_reason')?.value || 'đã sửa',
+      note: document.getElementById('inc_note')?.value || '',
+    });
+    closeDrawer(); toast('Đã cập nhật sự cố #' + id, 'ok'); refreshAll();
+  } catch (e) { toast('Lỗi cập nhật sự cố: ' + e.message, 'err'); }
+}
+
+/* AI OPS */
+function renderAiOps() {
+  const c = S.llmCfg || {};
+  document.getElementById('llm_url').value = c.api_url || '';
+  document.getElementById('llm_model').value = c.model || 'qwen2.5:14b';
+  document.getElementById('zeroPiiBadge')?.classList.toggle('hidden', !c.zero_raw_pii_verified);
+  document.getElementById('llmStatus').textContent = c.api_url
+    ? `Kết nối LLM API (${c.model})${c.api_key_set ? ' · đã bật DQ_LLM_API_KEY' : ' · chưa đặt DQ_LLM_API_KEY'}`
+    : 'Chế độ cục bộ (Hybrid Local Diagnostician, không gửi dữ liệu ra ngoài)';
+  const sel = document.getElementById('aiIncSelect'), prev = sel.value;
+  const roots = S.incidents.filter(i => !i.parent_id);
+  const opts = roots.length ? roots : S.incidents;
+  sel.innerHTML = opts.map(i => `<option value="${i.id}">#${i.id} [${i.priority}] ${esc(i.table_name)} (${fmtDate(i.last_anomaly_for)}) — ${esc(i.status)}</option>`).join('');
+  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+  const h = S.aiHist || { plans:[], diagnoses:[], agent_runs:[] };
+  window._plansById = Object.fromEntries((h.plans || []).map(p => [p.id, p]));
+  window._agentRunsById = Object.fromEntries((h.agent_runs || []).map(a => [a.id, a]));
+  const stTag = st => st==='EXECUTED'?'ok':st==='APPROVED'?'info':st==='REJECTED'?'err':'warn';
+  document.getElementById('planQueueBody').innerHTML = (h.plans || []).map(p => `<tr class="clickable" onclick="openPlanEditor(${p.id})">
+    <td class="code"><b>#${p.id}</b></td><td class="code">#${p.incident_id}</td>
+    <td><span class="tag ${stTag(p.status)}">${esc(p.status)}</span></td>
+    <td>${esc(p.category)}</td><td>${esc(p.assignee)} · ${esc(p.close_reason)}</td><td>${esc(p.reviewed_by || 'Chờ duyệt')}</td>
+    <td><button type="button" class="btn ghost" onclick="event.stopPropagation();openPlanEditor(${p.id})">Mở</button></td>
+  </tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có kế hoạch nào.</td></tr>';
+  document.getElementById('aiHistBody').innerHTML = (h.agent_runs || []).slice(0, 20).map(a => `<tr class="clickable" onclick="openAiHistory(${a.id})">
+    <td class="nowrap">${fmtDateTime(a.created_at)}</td><td class="code">#${a.incident_id}</td><td class="code">${esc(a.mode)}</td><td>${esc(a.summary)}</td>
+  </tr>`).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;">Chưa có phiên thực thi Agent nào.</td></tr>';
+}
+function openPlanEditor(planId) {
+  const p = window._plansById[planId]; if (!p) return;
+  window._activePlan = p;
+  const ro = p.status === 'EXECUTED' ? 'disabled' : '';
+  const stepsHtml = (p.steps || []).map((s, idx) => `<tr>
+    <td><input type="checkbox" id="ps_en_${idx}" ${s.enabled?'checked':''} ${ro}></td>
+    <td class="code">${esc(s.tool)}</td>
+    <td><input type="text" id="ps_title_${idx}" value="${esc(s.title||'')}" style="width:100%" ${ro}></td>
+    <td><input type="text" id="ps_det_${idx}" class="code" value="${esc(s.detail||'')}" style="width:100%" ${ro}></td>
+  </tr>`).join('');
+  document.getElementById('aiPlanEditor').innerHTML = `<div class="tile" style="margin-bottom:0;">
+    <div class="tile-hd"><div><h2>Kế hoạch #${p.id} cho sự cố #${p.incident_id}</h2><p>${esc(p.category)} · ${esc(p.engine_mode)} (${esc(p.model_name)}) · Tin cậy ${Math.round(p.confidence*100)}%</p></div><span class="tag info">${esc(p.status)}</span></div>
+    <div class="tile-bd">
+      <div class="field"><label>Nguyên nhân gốc<textarea id="pe_root" rows="2" ${ro}>${esc(p.root_cause||'')}</textarea></label></div>
+      <div class="grid2">
+        <div class="field"><label>Người xử lý<input id="pe_assignee" type="text" value="${esc(p.assignee||'')}" ${ro}></label></div>
+        <div class="field"><label>Nhãn đóng sự cố<select id="pe_close" ${ro}>${['đã sửa','báo động giả','thay đổi có chủ đích','không xử lý'].map(x=>`<option value="${x}" ${p.close_reason===x?'selected':''}>${x}</option>`).join('')}</select></label></div>
+      </div>
+      <div class="field"><label>Câu SQL kiểm chứng (chỉ đọc)<textarea id="pe_sql" class="code" rows="2" ${ro}>${esc(p.sql_verify||'')}</textarea></label></div>
+      <div class="tbl-wrap" style="margin-bottom:var(--sp-04);"><table class="compact"><thead><tr><th scope="col">Chọn</th><th scope="col">Công cụ</th><th scope="col">Mô tả</th><th scope="col">Chi tiết</th></tr></thead><tbody>${stepsHtml}</tbody></table></div>
+      <div class="grid2">
+        <div class="field"><label>Người phê duyệt<input id="pe_reviewer" type="text" value="${esc(p.reviewed_by||'coe_long')}" ${ro}></label></div>
+        <div class="field"><label>Ghi chú phê duyệt<input id="pe_note" type="text" value="${esc(p.review_note||'')}" ${ro}></label></div>
+      </div>
+      <div class="toolbar">
+        ${p.status !== 'EXECUTED' ? `<button type="button" class="btn primary ai-btn" onclick="submitPlanReview(${p.id},'APPROVED')">2a. Phê duyệt kế hoạch</button><button type="button" class="btn danger ai-btn" onclick="submitPlanReview(${p.id},'REJECTED')">2b. Từ chối kế hoạch</button>` : ''}
+        <button type="button" class="btn secondary ai-btn" onclick="executeApprovedPlan(${p.id})" ${p.status!=='APPROVED'?'disabled':''}>3. Giao Agent thực thi kế hoạch đã duyệt</button>
+      </div>
+    </div>
+  </div>`;
+}
+function setAiBusy(busy, msg='') {
+  document.querySelectorAll('.ai-btn').forEach(b => b.disabled = busy);
+  document.getElementById('aiProgressBanner').classList.toggle('hidden', !busy);
+  if (busy) {
+    document.getElementById('aiProgressMsg').textContent = msg;
+    const t0 = Date.now();
+    clearInterval(window._aiTimer);
+    window._aiTimer = setInterval(() => { document.getElementById('aiElapsed').textContent = ((Date.now()-t0)/1000).toFixed(1)+'s'; }, 200);
+  } else clearInterval(window._aiTimer);
+}
+function showAiBanner(ok, text) {
+  const b = document.getElementById('aiResultBanner');
+  b.className = 'banner ' + (ok ? 'ok' : 'err');
+  b.textContent = (ok ? 'Hoàn tất: ' : 'Lỗi: ') + text;
+}
+function showAiConsole(lines) {
+  document.getElementById('aiConsoleWrap').classList.remove('hidden');
+  document.getElementById('aiConsole').textContent = (lines || []).join('\n');
+}
+async function saveLlmCfg() {
+  try {
+    await api('/api/ai/llm-config', 'POST', { api_url: document.getElementById('llm_url').value, model: document.getElementById('llm_model').value });
+    toast('Đã lưu cấu hình LLM', 'ok'); refreshAll();
+  } catch (e) { toast('Lỗi lưu LLM: ' + e.message, 'err'); }
+}
+async function runMlNow() {
+  try {
+    const r = await api('/api/ai/ml-run', 'POST', {});
+    document.getElementById('aiMlBox').innerHTML = `
+      <div><b>AlertClassifier:</b> active=${r.alert_classifier.active}, mẫu=${r.alert_classifier.n}</div>
+      <div><b>Multivariate Tier 1 (${fmtDate(r.latest_day)}):</b> ${Object.entries(r.multivariate_tier1||{}).map(([t,v])=>`${esc(t)}: ${v.status}`).join(' · ')}</div>
+      <div><b>CrossSeriesForecaster:</b> <span class="code">${esc((r.cross_series.monitors||[]).join(', '))}</span></div>
+      <div><b>MLEtaPredictor:</b> active=${r.ml_eta.active} (ML MAE=${r.ml_eta.ml_mae_min??'–'} · Linear MAE=${r.ml_eta.linear_mae_min??'–'})</div>`;
+    toast('Đã hoàn tất chạy 4 thành phần ML', 'ok');
+  } catch (e) { toast('Lỗi chạy ML: ' + e.message, 'err'); }
+}
+async function draftPlanForIncident() {
+  const id = +document.getElementById('aiIncSelect').value; if (!id) return;
+  setAiBusy(true, `Đang gợi ý kế hoạch cho sự cố #${id}`);
+  try {
+    const plan = await api('/api/ai/plan/draft', 'POST', { incident_id: id });
+    showAiBanner(true, `Đã tạo bản nháp Kế hoạch #${plan.id} cho sự cố #${id}`);
+    await refreshAll(); openPlanEditor(plan.id);
+  } catch (e) { showAiBanner(false, e.message); } finally { setAiBusy(false); }
+}
+async function submitPlanReview(planId, decision) {
+  const p = window._activePlan;
+  const editedSteps = (p.steps || []).map((s, idx) => ({ ...s, enabled: document.getElementById('ps_en_'+idx).checked, title: document.getElementById('ps_title_'+idx).value, detail: document.getElementById('ps_det_'+idx).value }));
+  try {
+    await api('/api/ai/plan/review', 'POST', {
+      plan_id: planId, decision, reviewer: document.getElementById('pe_reviewer').value || 'user_ops',
+      review_note: document.getElementById('pe_note').value || '',
+      edits: { root_cause: document.getElementById('pe_root').value, assignee: document.getElementById('pe_assignee').value, close_reason: document.getElementById('pe_close').value, sql_verify: document.getElementById('pe_sql').value, steps: editedSteps }
+    });
+    showAiBanner(decision === 'APPROVED', `Kế hoạch #${planId} đã chuyển sang ${decision}`);
+    await refreshAll(); openPlanEditor(planId);
+  } catch (e) { showAiBanner(false, e.message); }
+}
+async function executeApprovedPlan(planId) {
+  if (!confirm(`Xác nhận cho Agent thực thi các bước đã duyệt trong Kế hoạch #${planId}?`)) return;
+  setAiBusy(true, `Agent đang thực thi Kế hoạch #${planId}`);
+  try {
+    const res = await api('/api/ai/plan/execute', 'POST', { plan_id: planId });
+    showAiBanner(true, res.summary); showAiConsole(res.trace || [res.summary]);
+    await refreshAll(); openPlanEditor(planId);
+  } catch (e) { showAiBanner(false, e.message); } finally { setAiBusy(false); }
+}
+async function runLlmDiag() {
+  const id = +document.getElementById('aiIncSelect').value; if (!id) return;
+  setAiBusy(true, `Đang chẩn đoán sự cố #${id}`);
+  try {
+    const diag = await api('/api/ai/diagnose', 'POST', { incident_id: id });
+    showAiBanner(true, `${diag.category}: ${diag.root_cause}`);
+    document.getElementById('aiWorkBox').innerHTML = `<div class="banner"><b>${esc(diag.category)}</b> (${Math.round(diag.confidence*100)}%)<br>${esc(diag.root_cause)}<br><span class="code">${esc(diag.sql_verify||'')}</span></div>`;
+    await refreshAll();
+  } catch (e) { showAiBanner(false, e.message); } finally { setAiBusy(false); }
+}
+async function runAgent() {
+  const id = +document.getElementById('aiIncSelect').value; if (!id) return;
+  setAiBusy(true, `Chạy thử kiểm chứng SQL cho sự cố #${id}`);
+  try {
+    const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute: false, allow_backfill: false });
+    showAiBanner(true, res.summary); showAiConsole(res.trace || [res.summary]);
+    await refreshAll();
+  } catch (e) { showAiBanner(false, e.message); } finally { setAiBusy(false); }
+}
+function openAiHistory(refId) {
+  const a = window._agentRunsById[refId]; if (!a) return;
+  const blob = JSON.parse(a.steps_json || '{}');
+  showAiBanner(true, a.summary);
+  showAiConsole(blob.trace || [a.summary]);
+}
+function inspectIncidentWithAi(id) {
+  location.hash = '#aiops'; go('aiops');
+  document.getElementById('aiIncSelect').value = String(id);
+  draftPlanForIncident();
+}
+
+/* BÁO CÁO LẦN CHẠY & AUDIT */
 function renderRunSelectors() {
   const rs = document.getElementById('runSelect'), cs = document.getElementById('runCompareSelect');
-  if (!rs || !cs) return;
   const prevR = rs.value, prevC = cs.value;
-  rs.innerHTML = (S.runs || []).map(r => `<option value="${r.id}">${r.id}</option>`).join('') || '<option value="">(chưa có)</option>';
-  cs.innerHTML = '<option value="">So sánh lần trước</option>' + (S.runs || []).map(r => `<option value="${r.id}">${r.id}</option>`).join('');
+  rs.innerHTML = (S.runs || []).map(r => `<option value="${esc(r.id)}">${esc(r.id)}</option>`).join('') || '<option value="">(chưa có)</option>';
+  cs.innerHTML = '<option value="">Lần chạy liền trước</option>' + (S.runs || []).map(r => `<option value="${esc(r.id)}">${esc(r.id)}</option>`).join('');
   if (prevR && (S.runs || []).some(r => r.id === prevR)) rs.value = prevR;
   if (prevC && (S.runs || []).some(r => r.id === prevC)) cs.value = prevC;
   if (rs.value) loadRunReport();
@@ -1235,378 +1598,23 @@ async function loadRunReport() {
   const cid = document.getElementById('runCompareSelect')?.value || '';
   if (!rid) return;
   try {
-    const q = cid ? `?compare=${encodeURIComponent(cid)}` : '';
-    const d = await api(`/api/runs/${encodeURIComponent(rid)}/report${q}`);
+    const d = await api(`/api/runs/${encodeURIComponent(rid)}/report` + (cid ? `?compare=${encodeURIComponent(cid)}` : ''));
     document.getElementById('runReportBox').textContent = d.report_md || '(trống)';
-    document.getElementById('runDiffBox').textContent = d.config_diff || '(không đổi so với ' + (d.compare_id || 'lần trước') + ')';
-  } catch (e) {
-    document.getElementById('runReportBox').textContent = 'Lỗi tải báo cáo: ' + e.message;
-  }
+    document.getElementById('runDiffBox').textContent = d.config_diff || `(không đổi so với ${d.compare_id || 'lần trước'})`;
+  } catch (e) { document.getElementById('runReportBox').textContent = 'Lỗi tải báo cáo: ' + e.message; }
 }
-function renderIncidents() {
-  const sf = document.getElementById('incStatusFilter').value, pf = document.getElementById('incPriFilter').value;
-  const rows = S.incidents.filter(i => {
-    const c = i.status === 'đã xử lý';
-    if (sf==='open' && c) return false;
-    if (sf==='closed' && !c) return false;
-    if (sf==='suggest_close' && (c || !i.suggest_close)) return false;
-    if (sf==='overdue' && (c || !i.overdue)) return false;
-    if (pf && i.priority!==pf) return false;
-    return true;
-  });
-  document.getElementById('incBody').innerHTML = rows.map(i => `<tr>
-    <td class="mono"><b>#${i.id}</b></td>
-    <td>${i.parent_id ? `<span class="badge b-mut">Con #${i.parent_id}</span>` : '<span class="badge b-err">Gốc</span>'}</td>
-    <td class="mono">${i.table_name}</td><td class="mono">${i.last_anomaly_for||'—'}</td>
-    <td><span class="badge ${i.priority}">${i.priority}</span></td>
-    <td>${i.status}${i.close_reason?' · <b>'+i.close_reason+'</b>':''}${i.suggest_close?' <span class="badge b-pass">đề xuất đóng</span>':''}${i.overdue?' <span class="badge b-err">quá hạn</span>':''}</td>
-    <td class="mono">${JSON.parse(i.monitor_ids||'[]').slice(0,3).join(', ')}</td>
-    <td style="white-space:nowrap;">
-      <button class="btn btn-sec btn-sm" onclick="inspectIncidentWithAi(${i.id})">LLM &amp; Agent</button>
-      ${i.status!=='đã xử lý'?`<button class="btn btn-sm" onclick="openIncDrawer(${i.id})">Xử lý</button>`:''}
-    </td>
-  </tr>`).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:16px;">Không có sự cố.</td></tr>';
-  document.getElementById('auditBody').innerHTML = S.audit.map(a => `<tr><td class="mono">${a.at}</td><td>${a.actor||'unknown'}</td><td>${a.entity}</td><td class="mono">${a.entity_id}</td><td><span class="badge b-info">${a.action}</span></td><td class="mono">${(a.after_json||'').slice(0,100)}</td><td>${a.before_json ? `<button class="btn btn-sec btn-sm" onclick="restoreAudit(${a.id})">Khôi phục</button>` : '—'}</td></tr>`).join('');
+function renderAudit() {
+  document.getElementById('auditBody').innerHTML = S.audit.map(a => `<tr>
+    <td class="nowrap">${fmtDateTime(a.at)}</td><td>${esc(a.actor || 'unknown')}</td><td>${esc(a.entity)}</td>
+    <td class="code">${esc(a.entity_id)}</td><td><span class="tag role">${esc(a.action)}</span></td>
+    <td class="code">${esc((a.after_json || '').slice(0, 90))}</td>
+    <td>${a.before_json ? `<button type="button" class="btn ghost" onclick="restoreAudit(${a.id})">Khôi phục</button>` : '–'}</td>
+  </tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có lịch sử thay đổi.</td></tr>';
 }
 async function restoreAudit(aid) {
-  if (!confirm('Khôi phục giá trị trước thay đổi của bản ghi audit #' + aid + '?')) return;
-  try { await api('/api/audit/restore', 'POST', { audit_id: aid }); toast('Đã khôi phục bản ghi #' + aid); refreshAll(); }
-  catch (e) { toast('Lỗi khôi phục: ' + e.message); }
-}
-function openIncDrawer(id) {
-  document.getElementById('diTitle').textContent = `Xử lý sự cố #${id}`;
-  document.getElementById('inc_id').value = id; document.getElementById('inc_act').value = 'ack'; document.getElementById('inc_note').value = '';
-  toggleIncFields(); document.getElementById('drawerInc').classList.add('open');
-}
-function toggleIncFields() {
-  const act = document.getElementById('inc_act').value;
-  document.getElementById('f_assignee').classList.toggle('hidden', act !== 'assign');
-  document.getElementById('f_reason').classList.toggle('hidden', act !== 'close');
-}
-async function submitIncAction() {
-  await api('/api/incidents/action', 'POST', {
-    id:+document.getElementById('inc_id').value, action:document.getElementById('inc_act').value,
-    assignee:document.getElementById('inc_assignee').value, reason:document.getElementById('inc_reason').value,
-    note:document.getElementById('inc_note').value,
-  });
-  closeDrawers(); toast('Đã cập nhật sự cố'); refreshAll();
-}
-
-/* AI OPS: ML + LLM + AGENT */
-function renderAiOps() {
-  const c = S.llmCfg || {};
-  document.getElementById('llm_url').value = c.api_url || '';
-  document.getElementById('llm_model').value = c.model || 'qwen2.5:14b';
-  const zBadge = document.getElementById('zeroPiiBadge');
-  if (zBadge) zBadge.classList.toggle('hidden', !c.zero_raw_pii_verified);
-  document.getElementById('llmStatus').textContent = c.api_url
-    ? `Đang nối LLM API (${c.model})${c.api_key_set?' · DQ_LLM_API_KEY đã bật':' · chưa đặt DQ_LLM_API_KEY'}`
-    : 'Đang chạy chế độ Hybrid Local Diagnostician (offline, không gửi dữ liệu ra ngoài)';
-  const sel = document.getElementById('aiIncSelect'), prev = sel.value;
-  const roots = S.incidents.filter(i => !i.parent_id);
-  const opts = roots.length ? roots : S.incidents;
-  sel.innerHTML = opts.map(i => `<option value="${i.id}">#${i.id} [${i.priority}] ${i.table_name} (${i.last_anomaly_for}) — ${i.status}</option>`).join('');
-  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
-
-  const h = S.aiHist || { plans:[], diagnoses:[], agent_runs:[] };
-  window._plansById = Object.fromEntries((h.plans||[]).map(p => [p.id, p]));
-  window._agentRunsById = Object.fromEntries((h.agent_runs||[]).map(a => [a.id, a]));
-  window._diagsById = Object.fromEntries((h.diagnoses||[]).map(d => [d.id, d]));
-
-  // Bảng Hàng đợi Kế hoạch từng Case (ai_action_plan)
-  const stBadge = st => st==='EXECUTED'?'b-ok':st==='APPROVED'?'b-info':st==='REJECTED'?'b-err':'b-warn';
-  document.getElementById('planQueueBody').innerHTML = (h.plans||[]).map(p => `<tr style="cursor:pointer" onclick="openPlanEditor(${p.id})">
-    <td class="mono"><b>Plan #${p.id}</b></td>
-    <td class="mono">#${p.incident_id}</td>
-    <td><span class="badge ${stBadge(p.status)}">${p.status}</span></td>
-    <td>${p.category} <small style="color:var(--muted)">(${Math.round(p.confidence*100)}% · ${p.model_name})</small></td>
-    <td class="mono">${p.assignee} · ${p.close_reason}</td>
-    <td>${p.reviewed_by||'Chờ duyệt'}</td>
-    <td><button class="btn btn-sec btn-sm" onclick="event.stopPropagation();openPlanEditor(${p.id})">${p.status==='DRAFT'?'Duyệt / Sửa':p.status==='APPROVED'?'Cho Agent chạy':'Xem lại'}</button></td>
-  </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:14px;">Chưa có kế hoạch nào — chọn sự cố phía trên và bấm "1. LLM Gợi ý kế hoạch xử lý".</td></tr>';
-
-  const merged = [
-    ...h.agent_runs.map(a => ({ at:a.created_at, kind:'Agent Xử lý', refType:'agent', refId:a.id, inc:'#'+a.incident_id, mode:a.mode, text:a.summary })),
-  ].sort((a,b) => b.at.localeCompare(a.at)).slice(0, 25);
-  document.getElementById('aiHistBody').innerHTML = merged.map(x => `<tr style="cursor:pointer" onclick="openAiHistory('${x.refType}',${x.refId})">
-    <td class="mono">${x.at}</td><td><span class="badge b-ok">${x.kind}</span></td>
-    <td class="mono"><b>${x.inc}</b></td><td class="mono">${x.mode}</td><td>${x.text}</td>
-  </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px;">Chưa có phiên thực thi Agent nào.</td></tr>';
-}
-
-function openPlanEditor(planId) {
-  const p = window._plansById[planId];
-  if (!p) return;
-  window._activePlan = p;
-  const ro = p.status === 'EXECUTED' ? 'disabled' : '';
-  const stBadge = p.status==='EXECUTED'?'b-ok':p.status==='APPROVED'?'b-info':p.status==='REJECTED'?'b-err':'b-warn';
-  const evHtml = (p.evidence||[]).map(x => `<li>${x}</li>`).join('');
-  const stepsHtml = (p.steps||[]).map((s, idx) => `<tr>
-    <td style="text-align:center"><input type="checkbox" id="ps_en_${idx}" ${s.enabled?'checked':''} ${ro}/></td>
-    <td class="mono">${s.tool}</td>
-    <td><input id="ps_title_${idx}" value="${String(s.title||'').replace(/"/g,'&quot;')}" style="width:100%" ${ro}/></td>
-    <td><input id="ps_det_${idx}" class="mono" value="${String(s.detail||'').replace(/"/g,'&quot;')}" style="width:100%" ${ro}/></td>
-  </tr>`).join('');
-  document.getElementById('aiPlanEditor').innerHTML = `
-    <div style="border:1.5px solid var(--accent);border-radius:8px;padding:16px;background:var(--bg);">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-        <div>
-          <b>Kế hoạch #${p.id} cho sự cố #${p.incident_id}</b>
-          <span class="badge ${stBadge}" style="margin-left:6px">${p.status}</span>
-          <span class="badge b-info">${p.engine_mode} (${p.model_name})</span>
-          <span class="badge b-warn">${p.category} · ${Math.round(p.confidence*100)}%</span>
-        </div>
-        <small class="mono" style="color:var(--muted)">${p.reviewed_by ? 'Duyệt bởi ' + p.reviewed_by + ' lúc ' + p.reviewed_at : 'Đang chờ người dùng duyệt & chỉnh sửa'}</small>
-      </div>
-
-      <div class="field" style="margin-bottom:8px;">
-        <label>Nguyên nhân gốc (LLM đề xuất — User có thể sửa trực tiếp):</label>
-        <textarea id="pe_root" rows="2" ${ro}>${p.root_cause||''}</textarea>
-      </div>
-      ${p.business_impact ? `<div style="margin-bottom:8px;font-size:12.5px;"><b>Tác động nghiệp vụ:</b> ${p.business_impact}</div>` : ''}
-      ${evHtml ? `<details style="margin-bottom:10px;"><summary style="cursor:pointer;font-size:12px;color:var(--muted)">Xem bằng chứng số liệu (${(p.evidence||[]).length} dòng)</summary><ul style="margin:6px 0 0 18px;padding:0;font-size:12px;">${evHtml}</ul></details>` : ''}
-
-      <div class="row2" style="margin-bottom:8px;">
-        <div class="field"><label>Người xử lý được giao (Assignee):</label><input id="pe_assignee" class="mono" value="${p.assignee||''}" ${ro}/></div>
-        <div class="field"><label>Hướng chốt nhãn đóng sự cố:</label>
-          <select id="pe_close" ${ro}>
-            ${['đã sửa','báo động giả','thay đổi có chủ đích','không xử lý'].map(x => `<option value="${x}" ${p.close_reason===x?'selected':''}>${x}</option>`).join('')}
-          </select>
-        </div>
-      </div>
-      <div class="field" style="margin-bottom:10px;">
-        <label>Câu SQL kiểm chứng Read-Only (User có thể chỉnh lại trước khi duyệt):</label>
-        <textarea id="pe_sql" class="mono" rows="2" ${ro}>${p.sql_verify||''}</textarea>
-      </div>
-
-      <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;">Bước 2 — Tích chọn các hành động cho phép Agent thực thi:</div>
-      <div class="tbl-wrap" style="margin-bottom:12px;">
-        <table><thead><tr><th style="width:55px;text-align:center">Duyệt</th><th style="width:155px">Tool</th><th>Mô tả bước</th><th>Chi tiết / Tham số</th></tr></thead><tbody>${stepsHtml}</tbody></table>
-      </div>
-
-      <div class="row2" style="margin-bottom:12px;">
-        <div class="field"><label>Người phê duyệt:</label><input id="pe_reviewer" value="${p.reviewed_by||'coe_long'}" ${ro}/></div>
-        <div class="field"><label>Ghi chú phê duyệt / chỉ đạo thêm:</label><input id="pe_note" value="${String(p.review_note||'').replace(/"/g,'&quot;')}" placeholder="vd: Chấp nhận chạy verify SQL và giao owner, chưa nạp bù" ${ro}/></div>
-      </div>
-
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        ${p.status !== 'EXECUTED' ? `
-          <button class="btn ai-btn" onclick="submitPlanReview(${p.id},'APPROVED')">2a. Lưu chỉnh sửa &amp; Phê duyệt (Approve)</button>
-          <button class="btn btn-danger ai-btn" onclick="submitPlanReview(${p.id},'REJECTED')">2b. Từ chối kế hoạch (Reject)</button>
-        ` : ''}
-        <button class="btn btn-ok ai-btn" onclick="executeApprovedPlan(${p.id})" ${p.status!=='APPROVED'?'disabled':''} title="${p.status!=='APPROVED'?'Chỉ mở khóa sau khi bạn bấm Phê duyệt (Approve)':'Cho Agent thực thi đúng các bước đã duyệt'}">
-          3. Giao Agent thực thi kế hoạch ĐÃ DUYỆT
-        </button>
-        ${p.status==='DRAFT'?'<small style="color:var(--warn)">⚠ Nút 3 đang khóa — hãy chỉnh sửa và bấm "2a. Phê duyệt" trước.</small>':''}
-        ${p.status==='EXECUTED' && p.agent_run_id ? `<button class="btn btn-sec btn-sm" onclick="openAiHistory('agent',${p.agent_run_id})">Xem kết quả Agent đã chạy (#${p.agent_run_id})</button>` : ''}
-      </div>
-    </div>`;
-}
-
-async function draftPlanForIncident() {
-  const id = +document.getElementById('aiIncSelect').value;
-  if (!id) return toast('Chưa có sự cố nào');
-  const t0 = new Date().toLocaleTimeString('vi-VN');
-  setAiBusy(true, `Bước 1: Đang gửi sự cố #${id} tới LLM để gợi ý kế hoạch xử lý (chưa thực thi gì)...`);
-  showAiConsole([`[${t0}] Bước 1 (DRAFT): POST /api/ai/plan/draft cho sự cố #${id} (Zero Raw PII)...`]);
-  try {
-    const plan = await api('/api/ai/plan/draft', 'POST', { incident_id: id });
-    showAiBanner(true, `Đã tạo bản nháp Kế hoạch #${plan.id} (${plan.model_name}) cho sự cố #${id} — Hãy kiểm tra, chỉnh sửa và Phê duyệt trước khi giao Agent!`);
-    showAiConsole([`[${t0}] LLM đã sinh bản nháp Kế hoạch #${plan.id} (${plan.steps.length} bước đề xuất, trạng thái DRAFT — chờ user duyệt).`]);
-    await refreshAll();
-    openPlanEditor(plan.id);
-    toast(`Đã tạo Kế hoạch #${plan.id} (chờ duyệt)`);
-  } catch(e) {
-    showAiBanner(false, `Lỗi tạo kế hoạch cho sự cố #${id}: ${e.message}`);
-    showAiConsole([`[${t0}] LỖI: ${e.message}`]);
-  } finally { setAiBusy(false); }
-}
-
-async function submitPlanReview(planId, decision) {
-  const p = window._activePlan;
-  const editedSteps = (p.steps||[]).map((s, idx) => ({
-    ...s,
-    enabled: document.getElementById('ps_en_'+idx).checked,
-    title: document.getElementById('ps_title_'+idx).value,
-    detail: document.getElementById('ps_det_'+idx).value,
-  }));
-  const body = {
-    plan_id: planId, decision,
-    reviewer: document.getElementById('pe_reviewer').value || 'user_ops',
-    review_note: document.getElementById('pe_note').value || '',
-    edits: {
-      root_cause: document.getElementById('pe_root').value,
-      assignee: document.getElementById('pe_assignee').value,
-      close_reason: document.getElementById('pe_close').value,
-      sql_verify: document.getElementById('pe_sql').value,
-      steps: editedSteps,
-    },
-  };
-  try {
-    const updated = await api('/api/ai/plan/review', 'POST', body);
-    const enCnt = editedSteps.filter(x => x.enabled).length;
-    showAiBanner(decision==='APPROVED', decision==='APPROVED'
-      ? `Đã PHÊ DUYỆT Kế hoạch #${planId} (${enCnt}/${editedSteps.length} bước được bật) bởi ${updated.reviewed_by}. Bạn có thể bấm nút "3. Giao Agent thực thi" ngay bây giờ!`
-      : `Đã TỪ CHỐI Kế hoạch #${planId}. Agent sẽ không thực thi kế hoạch này.`);
-    await refreshAll();
-    openPlanEditor(planId);
-    toast(`Kế hoạch #${planId} -> ${decision}`);
-  } catch(e) { showAiBanner(false, 'Lỗi lưu duyệt: ' + e.message); }
-}
-
-async function executeApprovedPlan(planId) {
-  const t0 = new Date().toLocaleTimeString('vi-VN');
-  setAiBusy(true, `Bước 3: Agent đang thực thi các bước ĐÃ ĐƯỢC DUYỆT trong Kế hoạch #${planId}...`);
-  showAiConsole([`[${t0}] Bước 3 (EXECUTE): POST /api/ai/plan/execute cho Kế hoạch ĐÃ DUYỆT #${planId}...`]);
-  try {
-    const res = await api('/api/ai/plan/execute', 'POST', { plan_id: planId });
-    showAiBanner(true, res.summary);
-    renderAiResult(res.plan, res.steps, res.stats);
-    showAiConsole(res.trace || [res.summary]);
-    await refreshAll();
-    openPlanEditor(planId);
-    toast(res.summary);
-  } catch(e) {
-    showAiBanner(false, `Agent từ chối / gặp lỗi: ${e.message}`);
-    showAiConsole([`[${t0}] LỖI: ${e.message}`]);
-  } finally { setAiBusy(false); }
-}
-function openAiHistory(refType, refId) {
-  if (refType === 'agent') {
-    const a = window._agentRunsById[refId];
-    if (!a) return;
-    const blob = JSON.parse(a.steps_json || '[]');
-    const steps = Array.isArray(blob) ? blob : (blob.steps || []);
-    const stats = Array.isArray(blob) ? null : (blob.stats || null);
-    const trace = Array.isArray(blob) ? [a.summary] : (blob.trace || [a.summary]);
-    showAiBanner(true, a.summary);
-    renderAiResult({ engine_mode:a.mode, model_name:'saved_log', category:'Lịch sử Agent #' + a.id, confidence:1, root_cause:a.summary, business_impact:'', evidence:[], sql_verify:'', suggested_close_reason:'' }, steps, stats);
-    showAiConsole(trace);
-  } else {
-    const d = window._diagsById[refId];
-    if (!d) return;
-    showAiBanner(true, `Đã mở lại bản chẩn đoán LLM #${d.id} cho sự cố #${d.incident_id}`);
-    renderAiResult({ ...d, evidence: JSON.parse(d.evidence_json||'[]') }, null, null);
-    document.getElementById('aiConsoleWrap').classList.add('hidden');
-  }
-}
-function setAiBusy(busy, msg='') {
-  document.querySelectorAll('.ai-btn').forEach(b => b.disabled = busy);
-  const pb = document.getElementById('aiProgressBanner');
-  if (busy) {
-    pb.classList.remove('hidden');
-    document.getElementById('aiProgressMsg').textContent = msg;
-    const t0 = Date.now();
-    clearInterval(window._aiTimer);
-    window._aiTimer = setInterval(() => {
-      document.getElementById('aiElapsed').textContent = ((Date.now() - t0)/1000).toFixed(1) + 's';
-    }, 200);
-  } else {
-    clearInterval(window._aiTimer);
-    pb.classList.add('hidden');
-  }
-}
-function showAiBanner(ok, text) {
-  const b = document.getElementById('aiResultBanner');
-  b.classList.remove('hidden');
-  b.style.border = ok ? '1px solid var(--ok)' : '1px solid var(--err)';
-  b.style.background = ok ? 'var(--ok-bg)' : 'var(--err-bg)';
-  b.style.color = ok ? 'var(--ok)' : 'var(--err)';
-  b.innerHTML = `<b>${ok ? 'HOÀN TẤT:' : 'LỖI:'}</b> ${text}`;
-}
-function showAiConsole(lines) {
-  document.getElementById('aiConsoleWrap').classList.remove('hidden');
-  document.getElementById('aiConsole').textContent = (lines||[]).join('\n');
-}
-async function saveLlmCfg() {
-  await api('/api/ai/llm-config', 'POST', {
-    api_url: document.getElementById('llm_url').value,
-    model: document.getElementById('llm_model').value,
-  });
-  toast('Đã lưu cấu hình LLM (api_key đọc từ env DQ_LLM_API_KEY)'); refreshAll();
-}
-async function runMlNow() {
-  toast('Đang chạy 4 thành phần ML trên metrics.db...');
-  try {
-    const r = await api('/api/ai/ml-run', 'POST', {});
-    const scores = (r.alert_classifier.open_incident_scores||[]).map(x =>
-      `#${x.incident_id} (${x.table_name}, ${x.priority}): p_real=${x.p_real} ${x.can_demote?'[đề xuất hạ digest]':''}`).join('<br/>');
-    document.getElementById('aiMlBox').innerHTML = `
-      <div><b>• AlertClassifier:</b> active=${r.alert_classifier.active} (n=${r.alert_classifier.n})<br/><div style="margin-left:12px;color:var(--muted)">${scores||'Không có sự cố mở'}</div></div>
-      <div><b>• Multivariate Tier 1 (${r.latest_day}):</b> ${Object.entries(r.multivariate_tier1||{}).map(([t,v])=>`${t}:${v.status}${v.mahalanobis_sq?' (D²='+v.mahalanobis_sq+')':''}`).join(' · ')}</div>
-      <div><b>• CrossSeriesForecaster:</b> ${(r.cross_series.monitors||[]).join(', ')}</div>
-      <div><b>• MLEtaPredictor:</b> active=${r.ml_eta.active} (ML MAE=${r.ml_eta.ml_mae_min??'—'} vs Linear MAE=${r.ml_eta.linear_mae_min??'—'})</div>
-    `;
-    toast('Đã hoàn tất chạy ML');
-  } catch(e) { toast('Lỗi chạy ML: ' + e.message); }
-}
-function renderAiResult(diag, steps=null, stats=null) {
-  const ev = (diag.evidence||[]).map(x => `<li>${x}</li>`).join('');
-  const statsHtml = stats ? `<div class="kpis" style="margin:10px 0 12px;">
-    <div class="kpi"><div class="lbl">Bước đã thực thi</div><div class="val num">${stats.done_steps} / ${stats.total_steps}</div><div class="sub">Chờ duyệt: ${stats.planned_steps} · Lỗi: ${stats.error_steps}</div></div>
-    <div class="kpi"><div class="lbl">Sự cố đã cập nhật</div><div class="val num">${stats.incidents_updated}</div><div class="sub">Trạng thái: <b>${stats.new_status}</b>${stats.assignee?' ('+stats.assignee+')':''}</div></div>
-    <div class="kpi"><div class="lbl">Bản ghi nạp bù</div><div class="val num">${(stats.rows_backfilled||0).toLocaleString('vi-VN')}</div><div class="sub">SQL verify trả về: ${stats.sql_rows_returned} dòng</div></div>
-    <div class="kpi"><div class="lbl">Thời gian xử lý</div><div class="val num">${stats.elapsed_s}s</div><div class="sub">Độ tin cậy: ${Math.round((diag.confidence||0.85)*100)}%</div></div>
-  </div>` : '';
-  const stHtml = steps ? `<div style="margin-top:12px;"><b>Bảng từng bước thực thi của Agent:</b><table style="margin-top:6px;"><thead><tr><th>Giờ</th><th>Trạng thái</th><th>Tool</th><th>Bước</th><th>Kết quả thực tế</th></tr></thead><tbody>` +
-    steps.map(s => `<tr><td class="mono">${s.at||'—'}</td><td><span class="badge ${s.status==='EXECUTED'||s.status==='VERIFIED'?'b-ok':s.status==='ERROR'||s.status==='BLOCKED'?'b-err':'b-warn'}">${s.status}</span></td><td class="mono">${s.tool}</td><td>${s.title}</td><td class="mono">${s.output}</td></tr>`).join('') +
-    `</tbody></table></div>` : '';
-  document.getElementById('aiWorkBox').innerHTML = `${statsHtml}
-    <div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--bg);">
-      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-        <div><span class="badge b-info">${diag.engine_mode} (${diag.model_name})</span> <span class="badge b-warn">${diag.category}</span> <span class="badge b-ok">Tin cậy ${Math.round((diag.confidence||0.85)*100)}%</span></div>
-        ${diag.suggested_close_reason?`<div class="mono" style="color:var(--muted)">Đề xuất nhãn đóng: <b>${diag.suggested_close_reason}</b></div>`:''}
-      </div>
-      <div style="margin-bottom:6px;"><b>Nguyên nhân gốc (LLM):</b> ${diag.root_cause}</div>
-      ${diag.business_impact?`<div style="margin-bottom:6px;"><b>Tác động nghiệp vụ:</b> ${diag.business_impact}</div>`:''}
-      ${diag.sql_verify?`<div style="margin-bottom:6px;"><b>SQL kiểm chứng (Read-Only):</b> <code class="mono">${diag.sql_verify}</code></div>`:''}
-      ${ev?`<div><b>Bằng chứng:</b><ul style="margin:4px 0 0 18px;padding:0;">${ev}</ul></div>`:''}
-      ${stHtml}
-    </div>`;
-}
-async function runLlmDiag() {
-  const id = +document.getElementById('aiIncSelect').value;
-  if (!id) return toast('Chưa có sự cố nào');
-  const t0 = new Date().toLocaleTimeString('vi-VN');
-  setAiBusy(true, `Đang gửi ngữ cảnh tổng hợp sự cố #${id} tới LLM (có thể mất 15–70s với model reasoning)...`);
-  showAiConsole([`[${t0}] Gửi POST /api/ai/diagnose cho sự cố #${id} (Zero Raw PII)...`]);
-  try {
-    const diag = await api('/api/ai/diagnose', 'POST', { incident_id: id });
-    showAiBanner(true, `LLM (${diag.model_name}) chẩn đoán xong sự cố #${id} — ${diag.category} (tin cậy ${Math.round(diag.confidence*100)}%)`);
-    renderAiResult(diag, null, null);
-    showAiConsole([`[${t0}] Gửi POST /api/ai/diagnose cho sự cố #${id}`, `[${new Date().toLocaleTimeString('vi-VN')}] Nhận kết quả (${diag.engine_mode}): ${diag.root_cause}`]);
-    toast('Đã hoàn tất chẩn đoán sự cố #' + id);
-    await refreshAll();
-  } catch(e) {
-    showAiBanner(false, `Không thể chẩn đoán sự cố #${id}: ${e.message}`);
-    showAiConsole([`[${t0}] LỖI: ${e.message}`]);
-    toast('Lỗi LLM: ' + e.message);
-  } finally { setAiBusy(false); }
-}
-async function runAgent() {
-  const id = +document.getElementById('aiIncSelect').value;
-  if (!id) return toast('Chưa có sự cố nào');
-  const label = 'DRY-RUN (Verify SQL)';
-  const t0 = new Date().toLocaleTimeString('vi-VN');
-  setAiBusy(true, `Agent [${label}] đang phân tích LLM + chạy SQL kiểm chứng cho sự cố #${id}...`);
-  showAiConsole([`[${t0}] Khởi chạy Agent [${label}] cho sự cố #${id}...`, `[${t0}] Đang chờ LLM phân tích nguyên nhân gốc & sinh kế hoạch thực thi...`]);
-  try {
-    const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute: false, allow_backfill: false });
-    showAiBanner(true, res.summary);
-    renderAiResult(res.diagnosis, res.steps, res.stats);
-    showAiConsole(res.trace || [res.summary]);
-    toast(res.summary);
-    await refreshAll();
-  } catch(e) {
-    showAiBanner(false, `Agent gặp lỗi trên sự cố #${id}: ${e.message}`);
-    showAiConsole([`[${t0}] LỖI AGENT: ${e.message}`]);
-    toast('Lỗi Agent: ' + e.message);
-  } finally { setAiBusy(false); }
-}
-function inspectIncidentWithAi(id) {
-  go('aiops', document.querySelectorAll('.nav-item')[1]);
-  document.getElementById('aiIncSelect').value = String(id);
-  draftPlanForIncident();
+  if (!confirm(`Xác nhận khôi phục giá trị trước thay đổi của bản ghi audit #${aid}?`)) return;
+  try { await api('/api/audit/restore', 'POST', { audit_id: aid }); toast('Đã khôi phục bản ghi #' + aid, 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi khôi phục: ' + e.message, 'err'); }
 }
 
 refreshAll();
