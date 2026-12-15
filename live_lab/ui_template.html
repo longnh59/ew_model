@@ -749,6 +749,7 @@ function stHtml(status, count=null) {
 
 let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[] };
 let DD = { table:'src_hoso_trogiup', category:'' };
+let LINEAGE_MODE = 'fit';
 let LINEAGE_ZOOM = 1.0;
 
 function applyTheme(t) {
@@ -959,7 +960,7 @@ function showTip(ev, idx) {
 }
 function hideTip() { document.getElementById('chartTip').style.display = 'none'; }
 
-/* LINEAGE */
+/* LINEAGE (UI-04: tự vừa khung ở 1440px/1280px + cuộn ngang & thu phóng, đủ 12 bảng) */
 function renderLineage() {
   const { nodes, edges } = S.lineage;
   if (!nodes.length) return;
@@ -976,46 +977,62 @@ function renderLineage() {
   nodes.forEach(n => getD(n.name));
   const cols = {};
   nodes.forEach(n => { const d = depth[n.name]; (cols[d] = cols[d] || []).push(n); });
+  Object.values(cols).forEach(arr => arr.sort((a, b) => a.name.localeCompare(b.name)));
   const maxCol = Math.max(...Object.keys(cols).map(Number));
-  const colW = 200, nodeW = 166, nodeH = 66, gapY = 18;
+  const colW = 198, nodeW = 172, nodeH = 74, gapY = 18, padX = 16, padTop = 36;
   const maxRows = Math.max(...Object.values(cols).map(a => a.length));
-  const W = (maxCol + 1) * colW + 24, H = Math.max(240, maxRows * (nodeH + gapY) + 32);
+  const W = padX * 2 + maxCol * colW + nodeW;
+  const H = Math.max(260, padTop + maxRows * (nodeH + gapY) + 12);
   const pos = {};
+  const colHeaders = Object.keys(cols).map(Number).sort((a,b)=>a-b).map(c => {
+    const x = padX + c * colW;
+    return `<text x="${x}" y="20" fill="var(--text-secondary)" font-weight="600" style="font-size:var(--fs-label)">Tầng ${c + 1} (${cols[c].length} bảng)</text>`;
+  }).join('');
   Object.entries(cols).forEach(([c, list]) => {
-    const x = 16 + Number(c) * colW;
-    const startY = (H - (list.length * nodeH + (list.length - 1) * gapY)) / 2;
+    const x = padX + Number(c) * colW;
+    const availH = H - padTop - 12;
+    const blockH = list.length * nodeH + (list.length - 1) * gapY;
+    const startY = padTop + Math.max(0, (availH - blockH) / 2);
     list.forEach((n, idx) => { pos[n.name] = { x, y: startY + idx * (nodeH + gapY) }; });
   });
   const edgeSvg = edges.map(e => {
     const a = pos[e.from], b = pos[e.to];
     if (!a || !b) return '';
-    const x1 = a.x + nodeW, y1 = a.y + nodeH/2, x2 = b.x, y2 = b.y + nodeH/2, mx = (x1+x2)/2;
+    const x1 = a.x + nodeW, y1 = a.y + nodeH / 2, x2 = b.x, y2 = b.y + nodeH / 2, mx = (x1 + x2) / 2;
     return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="var(--border-strong)" stroke-width="1.5"/>`;
   }).join('');
   const nodeSvg = nodes.map(n => {
     const p = pos[n.name];
     const stroke = n.health==='critical'?'var(--support-error)':n.health==='warning'?'var(--support-warning)':'var(--support-success)';
     const fill = n.health==='critical'?'var(--bg-error)':n.health==='warning'?'var(--bg-warning)':'var(--layer-01)';
+    const stSym = n.health==='critical'?'✕ Lỗi P1':n.health==='warning'?'! Sự cố mở':'✓ Đạt';
     return `<g transform="translate(${p.x},${p.y})" style="cursor:pointer" onclick="inspectTableFromLineage('${esc(n.name)}')">
       <rect width="${nodeW}" height="${nodeH}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
-      <text x="10" y="22" fill="var(--text-primary)" font-weight="600" style="font-size:var(--fs-label)">${esc(n.name)}</text>
-      <text x="10" y="40" fill="var(--text-secondary)" style="font-size:var(--fs-label)">T${n.tier} · ${n.monitors} monitor</text>
-      <text x="10" y="56" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${nfInt.format(n.rows)} dòng${n.open_incidents?' · '+n.open_incidents+' SC':''}</text>
+      <text x="10" y="20" fill="var(--text-primary)" font-weight="600" style="font-size:var(--fs-label)">${esc(n.name)}</text>
+      <text x="10" y="38" fill="var(--text-secondary)" style="font-size:var(--fs-label)">T${n.tier} · ${n.monitors} mon · ${stSym}</text>
+      <text x="10" y="56" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${nfInt.format(n.rows)} dòng${n.open_incidents ? ' · ' + n.open_incidents + ' SC' : ''}</text>
     </g>`;
   }).join('');
   window._lineageBaseW = W;
-  document.getElementById('lineageSvgBox').innerHTML = `<svg id="lineageSvg" viewBox="0 0 ${W} ${H}" style="width:${Math.round(W * LINEAGE_ZOOM)}px;max-width:none;height:auto;display:block;">${edgeSvg}${nodeSvg}</svg>`;
+  const wStyle = LINEAGE_MODE === 'fit' ? 'width:100%;max-width:100%;' : `width:${Math.round(W * LINEAGE_ZOOM)}px;max-width:none;`;
+  document.getElementById('lineageSvgBox').innerHTML = `<svg id="lineageSvg" viewBox="0 0 ${W} ${H}" style="${wStyle}height:auto;display:block;" role="img" aria-label="Sơ đồ lineage 6 tầng gồm ${nodes.length} bảng">${colHeaders}${edgeSvg}${nodeSvg}</svg>`;
 }
 function zoomLineage(delta) {
-  LINEAGE_ZOOM = delta === 0 ? 1.0 : Math.max(0.5, Math.min(1.6, LINEAGE_ZOOM + delta));
+  LINEAGE_MODE = 'zoom';
+  LINEAGE_ZOOM = delta === 0 ? 1.0 : Math.max(0.55, Math.min(1.6, LINEAGE_ZOOM + delta));
   const svg = document.getElementById('lineageSvg');
-  if (svg && window._lineageBaseW) svg.style.width = Math.round(window._lineageBaseW * LINEAGE_ZOOM) + 'px';
+  if (svg && window._lineageBaseW) {
+    svg.style.maxWidth = 'none';
+    svg.style.width = Math.round(window._lineageBaseW * LINEAGE_ZOOM) + 'px';
+  }
 }
 function fitLineage() {
-  const wrap = document.getElementById('lineageWrap'), svg = document.getElementById('lineageSvg');
-  if (wrap && svg && window._lineageBaseW) {
-    LINEAGE_ZOOM = Math.min(1.0, (wrap.clientWidth - 32) / window._lineageBaseW);
+  LINEAGE_MODE = 'fit';
+  LINEAGE_ZOOM = 1.0;
+  const svg = document.getElementById('lineageSvg');
+  if (svg) {
     svg.style.width = '100%';
+    svg.style.maxWidth = '100%';
   }
 }
 function inspectTableFromLineage(name) {
