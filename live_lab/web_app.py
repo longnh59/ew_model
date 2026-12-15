@@ -18,6 +18,7 @@ ROOT = LAB_DIR.parent
 sys.path.insert(0, str(ROOT / "dq_ew"))
 sys.path.insert(0, str(LAB_DIR))
 
+import ai_ops
 import catalog
 import config_store
 import engine
@@ -354,6 +355,12 @@ class Handler(BaseHTTPRequestHandler):
             ))
         if u.path == "/api/series":
             return self._send(200, _get_series(qs.get("monitor_id", [""])[0], qs.get("segment_key", [""])[0]))
+        if u.path == "/api/ai/history":
+            return self._send(200, ai_ops.list_ai_history(MET_DB))
+        if u.path == "/api/ai/llm-config":
+            cfg = STORE.get_defaults().get("llm_config", {"api_url": "", "model": "qwen2.5:14b", "api_key": ""})
+            safe = {**cfg, "api_key_set": bool(cfg.get("api_key")), "api_key": ""}
+            return self._send(200, safe)
         routes = {
             "/api/overview": _get_overview,
             "/api/lineage-health": _get_lineage_health,
@@ -375,6 +382,28 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         try:
             data = self._body()
+            if u.path == "/api/ai/llm-config":
+                old = STORE.get_defaults().get("llm_config", {})
+                new_cfg = {
+                    "api_url": data.get("api_url", "").strip(),
+                    "model": data.get("model", "qwen2.5:14b").strip(),
+                    "api_key": data.get("api_key", "").strip() or old.get("api_key", ""),
+                }
+                STORE.set_default("llm_config", new_cfg)
+                return self._send(200, {"ok": True})
+            if u.path == "/api/ai/ml-run":
+                return self._send(200, ai_ops.run_ml_pipeline(MET_DB, CFG_DIR))
+            if u.path == "/api/ai/diagnose":
+                llm_cfg = STORE.get_defaults().get("llm_config", {})
+                return self._send(200, ai_ops.diagnose_incident(MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]), llm_cfg=llm_cfg))
+            if u.path == "/api/ai/agent-run":
+                llm_cfg = STORE.get_defaults().get("llm_config", {})
+                return self._send(200, ai_ops.run_remediation_agent(
+                    MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]),
+                    execute=bool(data.get("execute", False)),
+                    allow_backfill=bool(data.get("allow_backfill", False)),
+                    llm_cfg=llm_cfg,
+                ))
             if u.path == "/api/tables":
                 STORE.upsert_table(data)
                 return self._send(200, {"ok": True})

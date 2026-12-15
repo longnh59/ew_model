@@ -126,11 +126,12 @@
   </div>
   <nav>
     <button class="nav-item active" onclick="go('drill',this)"><span>1. Giám sát Drill-Down</span><span class="nav-pill alert" id="np_fail">0</span></button>
-    <button class="nav-item" onclick="go('ops',this)"><span>2. Lineage &amp; Nạp tiến nhanh</span></button>
-    <button class="nav-item" onclick="go('tables',this)"><span>3. Bảng &amp; Tier</span><span class="nav-pill" id="np_tbl">0</span></button>
-    <button class="nav-item" onclick="go('monitors',this)"><span>4. Cấu hình Monitors</span><span class="nav-pill" id="np_mon">0</span></button>
-    <button class="nav-item" onclick="go('defaults',this)"><span>5. DEC-xx, Bảo trì &amp; Lịch</span></button>
-    <button class="nav-item" onclick="go('incidents',this)"><span>6. Sự cố &amp; Audit Log</span><span class="nav-pill" id="np_inc">0</span></button>
+    <button class="nav-item" onclick="go('aiops',this)"><span>2. AI Ops: ML · LLM · Agent</span></button>
+    <button class="nav-item" onclick="go('ops',this)"><span>3. Lineage &amp; Nạp tiến nhanh</span></button>
+    <button class="nav-item" onclick="go('tables',this)"><span>4. Bảng &amp; Tier</span><span class="nav-pill" id="np_tbl">0</span></button>
+    <button class="nav-item" onclick="go('monitors',this)"><span>5. Cấu hình Monitors</span><span class="nav-pill" id="np_mon">0</span></button>
+    <button class="nav-item" onclick="go('defaults',this)"><span>6. DEC-xx, Bảo trì &amp; Lịch</span></button>
+    <button class="nav-item" onclick="go('incidents',this)"><span>7. Sự cố &amp; Audit Log</span><span class="nav-pill" id="np_inc">0</span></button>
   </nav>
   <div class="aside-foot">
     <button onclick="toggleTheme()">Đổi giao diện Sáng / Tối</button>
@@ -227,7 +228,70 @@
       </div>
     </section>
 
-    <!-- VIEW 2: LINEAGE & ADVANCE SIMULATION -->
+    <!-- VIEW 2: AI OPS (ML + LLM ROOT-CAUSE + REMEDIATION AGENT) -->
+    <section id="v-aiops" class="hidden">
+      <div class="row2">
+        <!-- PANEL A: ML PROCESSING -->
+        <div class="card">
+          <div class="card-hd">
+            <div>
+              <h3>1. Tầng ML Xử lý (4 thành phần song song)</h3>
+              <small>Chấm điểm p_real, Mahalanobis đa chiều Tier 1, Cross-Series 34 tỉnh &amp; ML ETA</small>
+            </div>
+            <button class="btn btn-sm" onclick="runMlNow()">Chạy &amp; Huấn luyện ML ngay</button>
+          </div>
+          <div id="aiMlBox" class="mono" style="font-size:12px;display:flex;flex-direction:column;gap:8px;">Nhấn "Chạy &amp; Huấn luyện ML ngay" để xem kết quả chấm điểm trực tiếp.</div>
+        </div>
+
+        <!-- PANEL B: LLM ENDPOINT CONFIG -->
+        <div class="card">
+          <div class="card-hd">
+            <div>
+              <h3>Cấu hình LLM (Zero Raw PII — chỉ gửi metric &amp; lineage)</h3>
+              <small>Hỗ trợ self-hosted Ollama / vLLM trên Datamind hoặc OpenAI-compatible API; để trống = chạy bộ suy luận cục bộ</small>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <input id="llm_url" class="mono" placeholder="API URL (vd: http://vllm.data-ai-ml:8000/v1/chat/completions)"/>
+            <div class="row2">
+              <input id="llm_model" class="mono" placeholder="Model (vd: qwen2.5:14b)"/>
+              <input id="llm_key" type="password" class="mono" placeholder="API Key (tùy chọn)"/>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <small id="llmStatus" style="color:var(--muted)"></small>
+              <button class="btn btn-sm" onclick="saveLlmCfg()">Lưu cấu hình LLM vào config.db</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANEL C: LLM DIAGNOSIS + AGENT EXECUTION WORKBENCH -->
+      <div class="card">
+        <div class="card-hd">
+          <div>
+            <h3>2. LLM Xác định nguyên nhân gốc &amp; 3. Agent Xử lý sự cố (Guardrailed Tool-Use)</h3>
+            <small>Chọn sự cố → LLM phân tích chuỗi Lineage 6 tầng → Agent chạy SQL kiểm chứng thật &amp; đề xuất / thực thi khắc phục</small>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select id="aiIncSelect" style="min-width:300px;"></select>
+            <button class="btn btn-sec" onclick="runLlmDiag()">LLM Chẩn đoán</button>
+            <button class="btn" onclick="runAgent(false,false)">Agent Dry-Run (Verify SQL)</button>
+            <button class="btn btn-ok" onclick="runAgent(true,false)">Agent Thực thi (Ack/Assign)</button>
+            <button class="btn btn-danger" onclick="runAgent(true,true)">Agent Tự nạp bù &amp; Đóng</button>
+          </div>
+        </div>
+        <div id="aiWorkBox" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd"><h3>Nhật ký Chẩn đoán LLM &amp; Thực thi Agent (ai_diagnosis / agent_run_log)</h3></div>
+        <div class="tbl-wrap">
+          <table><thead><tr><th>Thời điểm</th><th>Loại</th><th>Sự cố</th><th>Chế độ</th><th>Tóm tắt kết quả</th></tr></thead><tbody id="aiHistBody"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: LINEAGE & ADVANCE SIMULATION -->
     <section id="v-ops" class="hidden">
       <div class="card">
         <div class="card-hd">
@@ -497,6 +561,7 @@
 <script>
 const TITLES = {
   drill: 'Giám sát Drill-Down 3 tầng — Nhận diện lỗi ngay lập tức',
+  aiops: 'AI Ops Workbench — ML Xử lý · LLM Chẩn đoán · Agent Khắc phục',
   ops: 'Sơ đồ Lineage 6 tầng, Nạp nối tiếp & Trạng thái ML',
   tables: 'Danh mục Bảng, Lineage & Phân hạng Tier',
   monitors: 'Cấu hình Monitors (31/31 Metric)',
@@ -534,18 +599,19 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, defs, hols, mw, schs, incs, aud] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, defs, hols, mw, schs, incs, aud, aih, llmc] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/defaults'),
-    api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit')
+    api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
+    api('/api/ai/history'), api('/api/ai/llm-config')
   ]);
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc };
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
   document.getElementById('np_mon').textContent = mons.length;
   document.getElementById('np_inc').textContent = ov.open_incidents;
   document.getElementById('lastSync').textContent = `Dữ liệu đến ${ov.warehouse_max_day} · ${new Date().toLocaleTimeString('vi-VN')}`;
-  renderKpis(); renderLineage(); renderMlStatus(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderIncidents();
+  renderKpis(); renderLineage(); renderMlStatus(); renderAiOps(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderIncidents();
   await loadHealthMatrix();
   await loadUnitHeatmap();
   await loadTableDrilldown(DD.table, DD.category, true);
@@ -913,7 +979,10 @@ function renderIncidents() {
     <td><span class="badge ${i.priority}">${i.priority}</span></td>
     <td>${i.status}${i.close_reason?' · <b>'+i.close_reason+'</b>':''}</td>
     <td class="mono">${JSON.parse(i.monitor_ids||'[]').slice(0,3).join(', ')}</td>
-    <td>${i.status!=='đã xử lý'?`<button class="btn btn-sm" onclick="openIncDrawer(${i.id})">Xử lý</button>`:'—'}</td>
+    <td style="white-space:nowrap;">
+      <button class="btn btn-sec btn-sm" onclick="inspectIncidentWithAi(${i.id})">LLM &amp; Agent</button>
+      ${i.status!=='đã xử lý'?`<button class="btn btn-sm" onclick="openIncDrawer(${i.id})">Xử lý</button>`:''}
+    </td>
   </tr>`).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:16px;">Không có sự cố.</td></tr>';
   document.getElementById('auditBody').innerHTML = S.audit.map(a => `<tr><td class="mono">${a.at}</td><td>${a.entity}</td><td class="mono">${a.entity_id}</td><td><span class="badge b-info">${a.action}</span></td><td class="mono">${(a.after_json||'').slice(0,110)}</td></tr>`).join('');
 }
@@ -934,6 +1003,93 @@ async function submitIncAction() {
     note:document.getElementById('inc_note').value,
   });
   closeDrawers(); toast('Đã cập nhật sự cố'); refreshAll();
+}
+
+/* AI OPS: ML + LLM + AGENT */
+function renderAiOps() {
+  const c = S.llmCfg || {};
+  document.getElementById('llm_url').value = c.api_url || '';
+  document.getElementById('llm_model').value = c.model || 'qwen2.5:14b';
+  document.getElementById('llmStatus').textContent = c.api_url
+    ? `Đang nối LLM API (${c.model})${c.api_key_set?' · đã có key':''}`
+    : 'Đang chạy chế độ Hybrid Local Diagnostician (offline, không gửi dữ liệu ra ngoài)';
+  const sel = document.getElementById('aiIncSelect'), prev = sel.value;
+  const roots = S.incidents.filter(i => !i.parent_id);
+  const opts = roots.length ? roots : S.incidents;
+  sel.innerHTML = opts.map(i => `<option value="${i.id}">#${i.id} [${i.priority}] ${i.table_name} (${i.last_anomaly_for}) — ${i.status}</option>`).join('');
+  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+
+  const h = S.aiHist || { diagnoses:[], agent_runs:[] };
+  const merged = [
+    ...h.diagnoses.map(d => ({ at:d.created_at, kind:'LLM Chẩn đoán', inc:'#'+d.incident_id, mode:d.engine_mode, text:`[${Math.round(d.confidence*100)}%] ${d.category} — ${d.root_cause}` })),
+    ...h.agent_runs.map(a => ({ at:a.created_at, kind:'Agent Xử lý', inc:'#'+a.incident_id, mode:a.mode, text:a.summary })),
+  ].sort((a,b) => b.at.localeCompare(a.at)).slice(0, 20);
+  document.getElementById('aiHistBody').innerHTML = merged.map(x => `<tr>
+    <td class="mono">${x.at}</td><td><span class="badge ${x.kind.startsWith('Agent')?'b-ok':'b-info'}">${x.kind}</span></td>
+    <td class="mono"><b>${x.inc}</b></td><td class="mono">${x.mode}</td><td>${x.text}</td>
+  </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:14px;">Chưa có phiên chẩn đoán LLM / Agent nào.</td></tr>';
+}
+async function saveLlmCfg() {
+  await api('/api/ai/llm-config', 'POST', {
+    api_url: document.getElementById('llm_url').value,
+    model: document.getElementById('llm_model').value,
+    api_key: document.getElementById('llm_key').value,
+  });
+  document.getElementById('llm_key').value = '';
+  toast('Đã lưu cấu hình LLM vào config.db'); refreshAll();
+}
+async function runMlNow() {
+  toast('Đang chạy 4 thành phần ML trên metrics.db...');
+  const r = await api('/api/ai/ml-run', 'POST', {});
+  const scores = (r.alert_classifier.open_incident_scores||[]).map(x =>
+    `#${x.incident_id} (${x.table_name}, ${x.priority}): p_real=${x.p_real} ${x.can_demote?'[đề xuất hạ digest]':''}`).join('<br/>');
+  document.getElementById('aiMlBox').innerHTML = `
+    <div><b>• AlertClassifier:</b> active=${r.alert_classifier.active} (n=${r.alert_classifier.n})<br/><div style="margin-left:12px;color:var(--muted)">${scores||'Không có sự cố mở'}</div></div>
+    <div><b>• Multivariate Tier 1 (${r.latest_day}):</b> ${Object.entries(r.multivariate_tier1||{}).map(([t,v])=>`${t}:${v.status}${v.mahalanobis_sq?' (D²='+v.mahalanobis_sq+')':''}`).join(' · ')}</div>
+    <div><b>• CrossSeriesForecaster:</b> ${(r.cross_series.monitors||[]).join(', ')}</div>
+    <div><b>• MLEtaPredictor:</b> active=${r.ml_eta.active} (ML MAE=${r.ml_eta.ml_mae_min??'—'} vs Linear MAE=${r.ml_eta.linear_mae_min??'—'})</div>
+  `;
+  toast('Đã hoàn tất chạy ML');
+}
+function renderAiResult(diag, steps=null) {
+  const ev = (diag.evidence||[]).map(x => `<li>${x}</li>`).join('');
+  const stHtml = steps ? `<div style="margin-top:12px;"><b>Kết quả các bước thực thi của Agent:</b><table style="margin-top:6px;"><thead><tr><th>Trạng thái</th><th>Tool</th><th>Bước</th><th>Kết quả thực tế</th></tr></thead><tbody>` +
+    steps.map(s => `<tr><td><span class="badge ${s.status==='EXECUTED'||s.status==='VERIFIED'?'b-ok':s.status==='ERROR'||s.status==='BLOCKED'?'b-err':'b-warn'}">${s.status}</span></td><td class="mono">${s.tool}</td><td>${s.title}</td><td class="mono">${s.output}</td></tr>`).join('') +
+    `</tbody></table></div>` : '';
+  document.getElementById('aiWorkBox').innerHTML = `
+    <div style="border:1px solid var(--border);border-radius:8px;padding:14px;background:var(--bg);">
+      <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+        <div><span class="badge b-info">${diag.engine_mode} (${diag.model_name})</span> <span class="badge b-warn">${diag.category}</span> <span class="badge b-ok">Tin cậy ${Math.round((diag.confidence||0.85)*100)}%</span></div>
+        <div class="mono" style="color:var(--muted)">Đề xuất nhãn đóng: <b>${diag.suggested_close_reason}</b></div>
+      </div>
+      <div style="margin-bottom:6px;"><b>Nguyên nhân gốc (LLM):</b> ${diag.root_cause}</div>
+      <div style="margin-bottom:6px;"><b>Tác động nghiệp vụ:</b> ${diag.business_impact}</div>
+      <div style="margin-bottom:6px;"><b>SQL kiểm chứng (Read-Only):</b> <code class="mono">${diag.sql_verify||''}</code></div>
+      <div><b>Bằng chứng:</b><ul style="margin:4px 0 0 18px;padding:0;">${ev}</ul></div>
+      ${stHtml}
+    </div>`;
+}
+async function runLlmDiag() {
+  const id = +document.getElementById('aiIncSelect').value;
+  if (!id) return toast('Chưa có sự cố nào');
+  toast('LLM đang phân tích sự cố #' + id + '...');
+  const diag = await api('/api/ai/diagnose', 'POST', { incident_id: id });
+  renderAiResult(diag, null);
+  toast('Đã hoàn tất chẩn đoán sự cố #' + id); refreshAll();
+}
+async function runAgent(execute, allowBackfill) {
+  const id = +document.getElementById('aiIncSelect').value;
+  if (!id) return toast('Chưa có sự cố nào');
+  if (allowBackfill && !confirm(`Xác nhận cho Agent tự nạp bù dữ liệu sạch và đóng sự cố #${id} cùng các sự cố con?`)) return;
+  toast(`Agent đang chạy (${execute?'EXECUTE':'DRY-RUN'}) cho sự cố #${id}...`);
+  const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute, allow_backfill: allowBackfill });
+  renderAiResult(res.diagnosis, res.steps);
+  toast(res.summary); refreshAll();
+}
+function inspectIncidentWithAi(id) {
+  go('aiops', document.querySelectorAll('.nav-item')[1]);
+  document.getElementById('aiIncSelect').value = String(id);
+  runAgent(false, false);
 }
 
 refreshAll();
