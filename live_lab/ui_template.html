@@ -41,7 +41,7 @@
 body { margin:0; font-family:var(--font-sans); font-size:var(--fs-body); line-height:var(--lh-body); color:var(--text-primary); background:var(--background); font-variant-numeric:tabular-nums; }
 .code { font-family:var(--font-mono); font-size:var(--fs-label); line-height:var(--lh-label); }
 .muted { color:var(--text-secondary); }
-.nowrap { white-space:nowrap; }
+.nowrap { white-space:nowrap !important; word-break:normal !important; }
 .num { text-align:right; font-variant-numeric:tabular-nums; }
 .hidden { display:none !important; }
 
@@ -85,7 +85,8 @@ main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-06) var(--sp-07) var(--sp
 table { width:100%; border-collapse:collapse; }
 th { background:var(--layer-02); text-align:left; font-size:var(--fs-h1); line-height:var(--lh-h1); font-weight:600; height:40px; padding:var(--sp-03) var(--sp-04); white-space:nowrap; }
 td { min-height:40px; padding:var(--sp-03) var(--sp-04); border-top:1px solid var(--border-subtle); font-size:var(--fs-body); vertical-align:middle; }
-table.compact th, table.compact td { padding:var(--sp-02) var(--sp-03); }
+table.compact th, table.compact td { padding:var(--sp-02) var(--sp-03); white-space:normal; word-break:break-word; }
+.wrap-cell { white-space:normal; word-break:break-word; }
 tbody tr:hover td { background:var(--layer-hover); }
 tbody tr.clickable { cursor:pointer; }
 tr.child td:first-child { padding-left:var(--sp-07); }
@@ -453,7 +454,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
       </div>
       <div class="tbl-wrap">
         <table class="compact">
-          <thead><tr><th scope="col">Bật</th><th scope="col">Monitor ID</th><th scope="col">MET</th><th scope="col">Mã cảnh báo</th><th scope="col">Bảng / Cột</th><th scope="col">Phương pháp</th><th scope="col">Mùa vụ</th><th scope="col">Tier áp dụng</th><th scope="col" class="num">Kỳ liên tiếp</th><th scope="col">Chế độ (DEC-14/15)</th><th scope="col">Mức độ</th><th scope="col" aria-label="Thao tác"></th></tr></thead>
+          <thead><tr><th scope="col">Bật</th><th scope="col">Monitor ID</th><th scope="col">MET / Mã cảnh báo</th><th scope="col">Bảng / Cột</th><th scope="col">Phương pháp</th><th scope="col">Mùa vụ</th><th scope="col">Tier</th><th scope="col" class="num">Kỳ LT</th><th scope="col">Chế độ (DEC-14/15)</th><th scope="col">Mức độ</th><th scope="col" aria-label="Thao tác"></th></tr></thead>
           <tbody id="monsBody"></tbody>
         </table>
       </div>
@@ -775,7 +776,9 @@ function applyTheme(t) {
 function toggleTheme() {
   applyTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
 }
-applyTheme(localStorage.getItem('dq_theme') === 'dark' ? 'dark' : 'light');
+const _urlParams = new URLSearchParams(location.search);
+const _initTheme = _urlParams.get('theme');
+applyTheme(_initTheme === 'dark' || _initTheme === 'light' ? _initTheme : (localStorage.getItem('dq_theme') === 'dark' ? 'dark' : 'light'));
 
 function toast(msg, kind='info') {
   const el = document.getElementById('toast');
@@ -843,6 +846,10 @@ async function refreshAll() {
   document.getElementById('navCount').textContent = nfInt.format(summary.open_root_incidents || 0);
   document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(summary.warehouse_max_day)}`;
   document.getElementById('ovSub').textContent = `${nfInt.format(summary.monitored_tables_count)} bảng được giám sát · ${nfInt.format(summary.monitors_enabled)} monitor đang bật · ${summary.distinct_metrics} loại metric · ${summary.warehouse_days} ngày dữ liệu`;
+  if (_urlParams.get('expand') === '1' && EXPANDED_INC.size === 0) {
+    const firstParent = (incs || []).find(i => i.parent_id == null && (incs || []).some(c => c.parent_id === i.id));
+    if (firstParent) EXPANDED_INC.add(firstParent.id);
+  }
   renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
   await loadHealthMatrix();
   await loadUnitHeatmap();
@@ -939,7 +946,7 @@ async function loadLevel3Chart(mid, seg='') {
   // UI-07 / DS-53: Kẹp miền trục Y cho tỷ lệ trong [0, 1] và số đếm bắt đầu từ 0
   const clampLo = v => v == null ? null : (isRate ? Math.max(0, Math.min(1, v)) : isCount ? Math.max(0, v) : v);
   const clampHi = v => v == null ? null : (isRate ? Math.max(0, Math.min(1, v)) : v);
-  const W = 680, H = 264, pL = 74, pR = 16, pT = 16, pB = 34;
+  const W = 680, H = 264, pL = 74, pR = 40, pT = 16, pB = 34;
   const vals = [];
   numPts.forEach(p => {
     vals.push(p.value);
@@ -974,7 +981,11 @@ async function loadLevel3Chart(mid, seg='') {
            `<text x="${pL-8}" y="${yy+4}" text-anchor="end" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtMetricVal(v, metric)}</text>`;
   }).join('');
   const step = Math.max(1, Math.floor(numPts.length / 5));
-  const xLbl = numPts.map((p,i) => (i % step === 0 || i === numPts.length - 1) ? `<text x="${x(i).toFixed(1)}" y="${H-10}" text-anchor="middle" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtDate(p.observed_for)}</text>` : '').join('');
+  const xLbl = numPts.map((p,i) => {
+    if (!(i % step === 0 || i === numPts.length - 1)) return '';
+    const anc = i === numPts.length - 1 ? 'end' : (i === 0 ? 'start' : 'middle');
+    return `<text x="${x(i).toFixed(1)}" y="${H-10}" text-anchor="${anc}" fill="var(--text-secondary)" style="font-size:var(--fs-label)">${fmtDate(p.observed_for)}</text>`;
+  }).join('');
   window._chartPts = numPts;
   window._chartMetric = metric;
   const dots = numPts.map((p,i) => {
@@ -1103,10 +1114,15 @@ async function triggerRun(mode) {
   } catch (e) { toast('Lỗi chạy ' + mode + ': ' + e.message, 'err'); }
 }
 function renderLogs() {
-  document.getElementById('logBody').innerHTML = (S.ov.logs || []).map(l => `<tr>
-    <td class="nowrap">${fmtDateTime(l.at)}</td><td><span class="tag role">${esc(l.mode)}</span></td>
-    <td class="code">${esc(JSON.stringify(l).slice(0, 120))}</td>
-  </tr>`).join('') || '<tr><td colspan="3" class="muted">Chưa có nhật ký lập lịch.</td></tr>';
+  document.getElementById('logBody').innerHTML = (S.ov.logs || []).map(l => {
+    const info = l.range ? `Kỳ ${l.range} · ${nfInt.format(l.total_warehouse_rows || 0)} dòng · ${l.root_incidents || 0} gốc / ${l.child_incidents || 0} con`
+      : l.day ? `Kỳ ${fmtDate(l.day)}${l.metric_points ? ' · +' + l.metric_points + ' điểm' : ''}${l.heartbeat ? ' · heartbeat ' + l.heartbeat : ''}`
+      : JSON.stringify(l).slice(0, 80);
+    return `<tr>
+      <td class="nowrap">${fmtDateTime(l.at)}</td><td><span class="tag role">${esc(l.mode)}</span></td>
+      <td class="wrap-cell">${esc(info)}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="3" class="muted">Chưa có nhật ký lập lịch.</td></tr>';
 }
 
 /* BẢNG & TIER */
@@ -1116,9 +1132,9 @@ function renderTables() {
     <td class="num">${t.tier_score ?? 0}</td>
     <td><span class="tag tier">T${t.auto_tier ?? t.computed_tier}</span></td>
     <td><span class="tag tier">T${t.effective_tier ?? t.computed_tier}</span></td>
-    <td>${esc(t.tier_reason || '–')}</td>
+    <td class="wrap-cell">${esc(t.tier_reason || '–')}</td>
     <td>${esc(t.owner || '–')}</td>
-    <td>${esc(t.upstream || '–')}</td>
+    <td class="wrap-cell">${esc((t.upstream || '–').replace(/\|/g, ', '))}</td>
     <td class="nowrap">${esc(t.deadline || '–')}</td>
     <td><button type="button" class="btn ghost" onclick='openTableDrawer(${JSON.stringify(t)})' aria-label="Thao tác với bảng ${esc(t.table_name)}">⋯</button></td>
   </tr>`).join('');
@@ -1191,14 +1207,13 @@ function renderMonitors() {
     return `<tr>
       <td><input type="checkbox" ${m.enabled?'checked':''} onchange="toggleMon('${esc(m.monitor_id)}',this.checked)" aria-label="Bật tắt ${esc(m.monitor_id)}"></td>
       <td class="code"><b>${esc(m.monitor_id)}</b></td>
-      <td class="code">${esc(m.met_id)}</td>
-      <td class="code">${esc(m.alert_codes || '–')}</td>
-      <td>${esc(m.table_name)}${m.column_name ? '.' + esc(m.column_name) : ''}</td>
+      <td class="code"><div>${esc(m.met_id)}</div><div class="muted">${esc(m.alert_codes || '–')}</div></td>
+      <td><div>${esc(m.table_name)}</div>${m.column_name ? `<div class="muted" style="font-size:var(--fs-label)">.${esc(m.column_name)}</div>` : ''}</td>
       <td><span class="tag role">${esc(m.method)}</span></td>
       <td>${esc(m.seasonality || 'none')}</td>
       <td>${esc(m.tiers || '–')}</td>
       <td class="num">${esc(m.consecutive_n || 'Mặc định')}</td>
-      <td>${stHtml(st.mode)} <span class="muted" style="font-size:var(--fs-label)">(${st.learned_points} điểm · FA ${st.false_alarms_in_window})</span></td>
+      <td><div>${stHtml(st.mode)}</div><div class="muted" style="font-size:var(--fs-label)">${st.learned_points} điểm · FA ${st.false_alarms_in_window}</div></td>
       <td>${esc(m.severity)}</td>
       <td><button type="button" class="btn ghost" onclick='openMonDrawer(${JSON.stringify(m)})' aria-label="Chỉnh sửa ${esc(m.monitor_id)}">⋯</button></td>
     </tr>`;
