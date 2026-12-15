@@ -156,6 +156,7 @@ def build_incident_context(met_db, wh_db, cfg_dir, incident_id):
     eng.con.close()
 
     etl_logs = []
+    table_columns = []
     if Path(wh_db).exists():
         wh = sqlite3.connect(str(wh_db))
         wh.row_factory = sqlite3.Row
@@ -165,12 +166,32 @@ def build_incident_context(met_db, wh_db, cfg_dir, incident_id):
                 "SELECT job_name, table_name, rows_in, rows_out, runtime_ms, status FROM etl_job_log WHERE ngay_du_lieu=? ORDER BY id",
                 (day_s,),
             )]
+        try:
+            table_columns = [r[1] for r in wh.execute(f"PRAGMA table_info({inc['table_name']})")]
+        except Exception:
+            pass
         wh.close()
 
     return {
         "incident": inc, "root_id": root_id, "owner": owner, "tier": tier,
+        "table_columns": table_columns,
         "child_incidents": children, "anomalies": anomalies, "etl_logs": etl_logs,
     }
+
+
+def _extract_json(text):
+    """Bóc tách JSON an toàn ngay cả khi LLM trả kèm <think>...</think> hoặc ```json ... ```."""
+    import re
+    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        s, e = cleaned.find("{"), cleaned.rfind("}")
+        if s != -1 and e > s:
+            return json.loads(cleaned[s:e + 1])
+        raise
 
 
 def _call_llm_api(context, llm_cfg):
@@ -178,21 +199,36 @@ def _call_llm_api(context, llm_cfg):
     url = (llm_cfg.get("api_url") or os.environ.get("DQ_LLM_API_URL", "")).strip()
     model = (llm_cfg.get("model") or os.environ.get("DQ_LLM_MODEL", "qwen2.5:14b")).strip()
     api_key = (llm_cfg.get("api_key") or os.environ.get("DQ_LLM_API_KEY", "")).strip()
+    timeout = int(llm_cfg.get("timeout", 90))
     if not url:
         return None
+    # Rút gọn context để LLM phản hồi nhanh (<15s) và không thừa token
+    compact = {
+        "incident": {k: context["incident"].get(k) for k in ("id", "table_name", "priority", "severity", "status", "last_anomaly_for", "monitor_ids")},
+        "owner": context["owner"],
+        "tier": context["tier"],
+        "table_columns": context.get("table_columns", []),
+        "child_tables": sorted({c["table_name"] for c in context["child_incidents"]}),
+        "top_anomalies": [
+            {k: a.get(k) for k in ("monitor_id", "table_name", "segment_key", "observed_for", "status", "value", "score", "detail")}
+            for a in context["anomalies"][:10]
+        ],
+        "etl_logs": context["etl_logs"][:8],
+    }
     prompt = (
         "Bạn là chuyên gia Data Quality & Observability cho kho dữ liệu quốc gia Việt Nam. "
-        "Phân tích ngữ cảnh sự cố sau (chỉ gồm chỉ số tổng hợp, không có PII) và trả về DUY NHẤT JSON hợp lệ với các khóa: "
-        "root_cause, confidence (0..1), category, business_impact, evidence (list string), "
-        "recommended_actions (list {tool, title, detail, safe_auto}), sql_verify, suggested_close_reason.\n\n"
-        f"CONTEXT:\n{json.dumps(context, ensure_ascii=False)}"
+        "Phân tích ngữ cảnh sự cố sau (chỉ gồm chỉ số tổng hợp, không có PII) và trả về DUY NHẤT 1 đối tượng JSON hợp lệ (không giải thích ngoài JSON) với đúng các khóa: "
+        '{"root_cause": str, "confidence": float 0..1, "category": str, "business_impact": str, '
+        '"evidence": [str], "recommended_actions": [{"tool": "verify_source_sql"|"auto_ack_assign"|"gate_downstream_p1"|"remediate_backfill_day", "title": str, "detail": str, "safe_auto": bool}], '
+        '"sql_verify": str (chỉ 1 câu SELECT/PRAGMA đọc kiểm chứng trên SQLite), "suggested_close_reason": "đã sửa"|"báo động giả"|"thay đổi có chủ đích"|"không xử lý"}.\n\n'
+        f"CONTEXT:\n{json.dumps(compact, ensure_ascii=False)}"
     )
     body = {
         "model": model,
         "temperature": 0.1,
-        "response_format": {"type": "json_object"},
+        "max_tokens": 1200,
         "messages": [
-            {"role": "system", "content": "Trả lời ngắn gọn, chính xác bằng tiếng Việt dưới dạng JSON thuần."},
+            {"role": "system", "content": "Trả lời ngắn gọn, chính xác bằng tiếng Việt dưới dạng JSON thuần, không bọc markdown."},
             {"role": "user", "content": prompt},
         ],
     }
@@ -200,10 +236,20 @@ def _call_llm_api(context, llm_cfg):
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
-    with urllib.request.urlopen(req, timeout=25) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = json.loads(resp.read().decode("utf-8"))
-    text = raw["choices"][0]["message"]["content"]
-    parsed = json.loads(text)
+    msg = raw["choices"][0]["message"]
+    text = msg.get("content") or ""
+    parsed = _extract_json(text)
+    # Chuẩn hóa khóa mặc định phòng trường hợp LLM bỏ sót trường phụ
+    parsed.setdefault("root_cause", "Chưa xác định rõ nguyên nhân gốc")
+    parsed.setdefault("confidence", 0.85)
+    parsed.setdefault("category", "Phân tích LLM")
+    parsed.setdefault("business_impact", "")
+    parsed.setdefault("evidence", [])
+    parsed.setdefault("recommended_actions", [])
+    parsed.setdefault("sql_verify", "")
+    parsed.setdefault("suggested_close_reason", "đã sửa")
     return {"mode": "llm_api", "model": model, "parsed": parsed, "raw": text}
 
 
@@ -396,8 +442,11 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
         step_rec = {"tool": tool, "title": act.get("title"), "mode": "execute" if execute else "dry_run", "status": "PLANNED", "output": ""}
 
         if tool == "verify_source_sql":
-            # Luôn được phép chạy SQL Read-Only (SELECT / PRAGMA) để thu thập bằng chứng thật!
-            sql = (act.get("detail") or diag.get("sql_verify") or "").strip()
+            # Ưu tiên lấy câu SQL hợp lệ từ act["detail"] nếu nó bắt đầu bằng SELECT/PRAGMA, ngược lại lấy diag["sql_verify"]
+            cand = (act.get("detail") or "").strip()
+            if not (cand.lower().startswith("select") or cand.lower().startswith("pragma")):
+                cand = (diag.get("sql_verify") or "").strip()
+            sql = cand
             low = sql.lower()
             if (low.startswith("select") or low.startswith("pragma")) and ";" not in low[:-1]:
                 try:
