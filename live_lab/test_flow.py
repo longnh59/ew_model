@@ -1,16 +1,58 @@
 """Bộ test luồng xử lý live_lab & engine theo KE_HOACH_SUA_LOI.md (FIX-01..FIX-08)."""
+import json
+import sqlite3
 import sys
+import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "dq_ew"))
 sys.path.insert(0, str(ROOT / "live_lab"))
 
+import ai_ops
+import config_store
 import engine
+import web_app
 
 TZ_VN = timezone(timedelta(hours=7))
+
+
+def _make_sample_lab(tmp_dir):
+    """Tạo bộ metrics.db + warehouse.db + config.db tối giản, tự khép kín cho unit test."""
+    tmp = Path(tmp_dir)
+    met_db = tmp / "metrics.db"
+    wh_db = tmp / "warehouse.db"
+    cfg_db = tmp / "config.db"
+    cfg_dir = ROOT / "live_lab" / "config"
+
+    wh = sqlite3.connect(str(wh_db))
+    wh.execute("CREATE TABLE src_hoso_trogiup (id_banghi TEXT, ma_tinh TEXT, ngay_du_lieu TEXT)")
+    wh.execute("CREATE TABLE etl_job_log (id INTEGER PRIMARY KEY, ngay_du_lieu TEXT, job_name TEXT, table_name TEXT, rows_in INT, rows_out INT, runtime_ms INT, status TEXT)")
+    wh.execute("INSERT INTO src_hoso_trogiup VALUES ('1','Hà Nội','2026-11-10')")
+    wh.commit()
+    wh.close()
+
+    e = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+    try:
+        e.ingest({
+            "table_name": "src_hoso_trogiup",
+            "column_name": "id_banghi",
+            "metric": "duplicate_count",
+            "observed_for": "2026-11-10",
+            "collected_at": "2026-11-11T05:05:00+07:00",
+            "value": 25.0,
+        })
+        e.replay()
+        inc_id = e.con.execute("SELECT id FROM incident ORDER BY id LIMIT 1").fetchone()[0]
+    finally:
+        e.con.close()
+    return met_db, wh_db, cfg_db, cfg_dir, inc_id
 
 
 class FlowFixTests(unittest.TestCase):
@@ -46,6 +88,77 @@ class FlowFixTests(unittest.TestCase):
         e.replay()
         roots = e.con.execute("SELECT id, first_anomaly_at, last_anomaly_for FROM incident WHERE parent_id IS NULL ORDER BY id").fetchall()
         self.assertGreaterEqual(len(roots), 2)
+
+    def test_FIX04_agent_run_dry_run_only_and_unapproved_plan_rejected(self):
+        """FIX-04: /api/ai/agent-run với execute=true không sửa DB; execute_approved_plan chặn kế hoạch chưa duyệt."""
+        with tempfile.TemporaryDirectory() as tmp:
+            met_db, wh_db, cfg_db, cfg_dir, inc_id = _make_sample_lab(tmp)
+
+            def snap():
+                c = sqlite3.connect(str(met_db))
+                try:
+                    incs = c.execute("SELECT * FROM incident ORDER BY id").fetchall()
+                    evts = c.execute("SELECT * FROM incident_event ORDER BY rowid").fetchall()
+                finally:
+                    c.close()
+                w = sqlite3.connect(str(wh_db))
+                try:
+                    wh_rows = w.execute("SELECT * FROM src_hoso_trogiup ORDER BY id_banghi").fetchall()
+                finally:
+                    w.close()
+                return incs, evts, wh_rows
+
+            before = snap()
+
+            # Test qua HTTP endpoint POST /api/ai/agent-run với execute=true & allow_backfill=true
+            orig = (web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE)
+            web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR = met_db, wh_db, cfg_dir
+            web_app.STORE = config_store.ConfigStore(cfg_db, cfg_dir)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/ai/agent-run",
+                    data=json.dumps({"incident_id": inc_id, "execute": True, "allow_backfill": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["mode"], "dry_run")
+                self.assertTrue(body["dry_run_only"])
+                self.assertEqual(body["stats"]["incidents_updated"], 0)
+                self.assertEqual(body["stats"]["rows_backfilled"], 0)
+                self.assertEqual(snap(), before, "Gọi /api/ai/agent-run với execute=true không được thay đổi DB")
+
+                # Kiểm tra execute_approved_plan chặn DRAFT và REJECTED
+                plan = ai_ops.create_action_plan(met_db, wh_db, cfg_dir, inc_id)
+                self.assertEqual(plan["status"], "DRAFT")
+                with self.assertRaises(ValueError):
+                    ai_ops.execute_approved_plan(met_db, wh_db, cfg_dir, plan["id"])
+
+                # Kiểm tra qua HTTP POST /api/ai/plan/execute trả 400
+                req2 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/ai/plan/execute",
+                    data=json.dumps({"plan_id": plan["id"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                    urllib.request.urlopen(req2, timeout=10)
+                self.assertEqual(ctx_err.exception.code, 400)
+
+                ai_ops.review_action_plan(met_db, plan["id"], "REJECTED", reviewer="tester")
+                with self.assertRaises(ValueError):
+                    ai_ops.execute_approved_plan(met_db, wh_db, cfg_dir, plan["id"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                if hasattr(web_app.STORE, "con") and web_app.STORE.con:
+                    web_app.STORE.con.close()
+                web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
 
 if __name__ == "__main__":

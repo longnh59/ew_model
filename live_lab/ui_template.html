@@ -1320,16 +1320,15 @@ async function runLlmDiag() {
     toast('Lỗi LLM: ' + e.message);
   } finally { setAiBusy(false); }
 }
-async function runAgent(execute, allowBackfill) {
+async function runAgent() {
   const id = +document.getElementById('aiIncSelect').value;
   if (!id) return toast('Chưa có sự cố nào');
-  if (allowBackfill && !confirm(`Xác nhận cho Agent tự nạp bù dữ liệu sạch và đóng sự cố #${id} cùng các sự cố con?`)) return;
-  const label = execute ? (allowBackfill ? 'EXECUTE + BACKFILL' : 'EXECUTE (Ack/Assign)') : 'DRY-RUN (Verify SQL)';
+  const label = 'DRY-RUN (Verify SQL)';
   const t0 = new Date().toLocaleTimeString('vi-VN');
   setAiBusy(true, `Agent [${label}] đang phân tích LLM + chạy SQL kiểm chứng cho sự cố #${id}...`);
   showAiConsole([`[${t0}] Khởi chạy Agent [${label}] cho sự cố #${id}...`, `[${t0}] Đang chờ LLM phân tích nguyên nhân gốc & sinh kế hoạch thực thi...`]);
   try {
-    const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute, allow_backfill: allowBackfill });
+    const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute: false, allow_backfill: false });
     showAiBanner(true, res.summary);
     renderAiResult(res.diagnosis, res.steps, res.stats);
     showAiConsole(res.trace || [res.summary]);

@@ -408,11 +408,13 @@ class Handler(BaseHTTPRequestHandler):
                 llm_cfg = STORE.get_defaults().get("llm_config", {})
                 return self._send(200, ai_ops.diagnose_incident(MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]), llm_cfg=llm_cfg))
             if u.path == "/api/ai/agent-run":
+                # FIX-04: /api/ai/agent-run chỉ chạy ở chế độ thử (dry-run);
+                # mọi thao tác thay đổi trạng thái phải đi qua /api/ai/plan/* đã duyệt.
                 llm_cfg = STORE.get_defaults().get("llm_config", {})
                 return self._send(200, ai_ops.run_remediation_agent(
                     MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]),
-                    execute=bool(data.get("execute", False)),
-                    allow_backfill=bool(data.get("allow_backfill", False)),
+                    execute=False,
+                    allow_backfill=False,
                     llm_cfg=llm_cfg,
                 ))
             if u.path == "/api/tables":

@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS ai_action_plan (
 
 
 def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return engine.now_vn_iso()
 
 
 def ensure_ai_tables(con):
@@ -449,10 +449,20 @@ def diagnose_incident(met_db, wh_db, cfg_dir, incident_id, llm_cfg=None):
 # 3. TẦNG AGENT XỬ LÝ SỰ CỐ (Guardrailed Tool-Use Remediation Agent)
 # ==============================================================================
 def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, allow_backfill=False, llm_cfg=None):
-    """Agent thực thi xử lý sự cố theo vòng lặp: Diagnose -> Verify SQL -> Plan/Execute -> Audit Log."""
+    """Agent chạy thử (DRY-RUN ONLY): Diagnose -> Verify SQL (Read-Only) -> Plan -> Audit Log.
+
+    FIX-04: Mọi thao tác thay đổi trạng thái sự cố hoặc dữ liệu kho chỉ được chạy qua
+    execute_approved_plan() sau khi người dùng phê duyệt (status='APPROVED').
+    """
     import time as _time
     t_start = _time.perf_counter()
-    trace = [f"[{_now()[11:19]}] Khởi chạy Agent ({'EXECUTE' if execute else 'DRY-RUN'}{'+BACKFILL' if allow_backfill else ''}) cho sự cố #{incident_id}"]
+    requested_mutate = bool(execute or allow_backfill)
+    trace = [f"[{_now()[11:19]}] Khởi chạy Agent (DRY-RUN) cho sự cố #{incident_id}"]
+    if requested_mutate:
+        trace.append(
+            f"[{_now()[11:19]}] [GUARDRAIL] /api/ai/agent-run bị khóa ở chế độ DRY-RUN; "
+            "bỏ qua cờ execute/allow_backfill. Dùng quy trình 3 bước /api/ai/plan/* để duyệt trước khi thực thi."
+        )
 
     diag = diagnose_incident(met_db, wh_db, cfg_dir, incident_id, llm_cfg=llm_cfg)
     trace.append(f"[{_now()[11:19]}] Chẩn đoán xong ({diag['engine_mode']} / {diag['model_name']}, tin cậy {round(diag['confidence']*100)}%): {diag['category']}")
@@ -468,7 +478,7 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
     for act in diag.get("recommended_actions", []):
         tool = act.get("tool")
         step_at = _now()[11:19]
-        step_rec = {"at": step_at, "tool": tool, "title": act.get("title"), "mode": "execute" if execute else "dry_run", "status": "PLANNED", "output": ""}
+        step_rec = {"at": step_at, "tool": tool, "title": act.get("title"), "mode": "dry_run", "status": "PLANNED", "output": ""}
 
         if tool == "verify_source_sql":
             cand = (act.get("detail") or "").strip()
@@ -495,53 +505,20 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
                 trace.append(f"[{step_at}] [BLOCKED] verify_source_sql (không phải SELECT/PRAGMA)")
 
         elif tool == "auto_ack_assign":
-            if execute:
-                eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
-                eng.ack(int(incident_id), actor="dq_agent", note=f"Agent chẩn đoán: {diag['category']}")
-                eng.assign(int(incident_id), ctx["owner"], actor="dq_agent", note=diag["root_cause"][:140])
-                eng.con.commit()
-                eng.con.close()
-                incidents_updated += 1
-                step_rec["status"] = "EXECUTED"
-                step_rec["output"] = f"Đã cập nhật sự cố #{incident_id}: mới -> đã tiếp nhận -> đã giao cho {ctx['owner']}"
-                trace.append(f"[{step_at}] [EXECUTED] auto_ack_assign -> giao #{incident_id} cho {ctx['owner']}")
-            else:
-                step_rec["output"] = f"(Dry-Run) Đề xuất giao sự cố #{incident_id} cho {ctx['owner']}"
-                trace.append(f"[{step_at}] [PLANNED] auto_ack_assign -> {ctx['owner']}")
+            step_rec["output"] = f"(Dry-Run) Đề xuất giao sự cố #{incident_id} cho {ctx['owner']} (cần lập & duyệt kế hoạch qua /api/ai/plan/*)"
+            trace.append(f"[{step_at}] [PLANNED] auto_ack_assign -> {ctx['owner']}")
 
         elif tool == "gate_downstream_p1":
-            if execute:
-                step_rec["status"] = "EXECUTED"
-                step_rec["output"] = f"Đã bật cổng chặn P1 cho {inc['table_name']} và {len(ctx['child_incidents'])} bảng downstream."
-                trace.append(f"[{step_at}] [EXECUTED] gate_downstream_p1 ({len(ctx['child_incidents'])} bảng con)")
-            else:
-                step_rec["output"] = f"(Dry-Run) Đề xuất bật cổng chặn P1 ({len(ctx['child_incidents'])} bảng downstream)"
-                trace.append(f"[{step_at}] [PLANNED] gate_downstream_p1")
+            step_rec["output"] = f"(Dry-Run) Đề xuất bật cổng chặn P1 ({len(ctx['child_incidents'])} bảng downstream)"
+            trace.append(f"[{step_at}] [PLANNED] gate_downstream_p1")
 
         elif tool == "remediate_backfill_day":
-            if execute and allow_backfill and day_s:
-                res = scheduler.run_daily(day_s=day_s, fault=None, advance_if_exists=False)
-                etl_c = res.get("etl_counts") or res.get("last_etl_counts") or {}
-                rows_backfilled = sum(int(v) for v in etl_c.values())
-                eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
-                eng.close(int(incident_id), "đã sửa", root_cause=f"[Agent auto-remediated] {diag['root_cause'][:120]}", actor="dq_agent")
-                closed_cnt = 1
-                for ch in ctx["child_incidents"]:
-                    eng.close(int(ch["id"]), "đã sửa", root_cause=f"[Agent closed child of #{incident_id}]", actor="dq_agent")
-                    closed_cnt += 1
-                eng.con.commit()
-                eng.con.close()
-                incidents_updated = max(incidents_updated, closed_cnt)
-                step_rec["status"] = "EXECUTED"
-                step_rec["output"] = f"Đã nạp bù sạch kỳ {day_s} ({rows_backfilled:,} bản ghi qua 6 tầng) và đóng {closed_cnt} sự cố (1 gốc + {closed_cnt - 1} con) với nhãn 'đã sửa'."
-                trace.append(f"[{step_at}] [EXECUTED] remediate_backfill_day -> +{rows_backfilled:,} dòng, đóng {closed_cnt} sự cố")
-            else:
-                step_rec["output"] = f"(Chờ duyệt) Nhấn 'Agent Tự nạp bù & Đóng' để chạy lại kỳ {day_s} và đóng 1 sự cố gốc + {len(ctx['child_incidents'])} sự cố con."
-                trace.append(f"[{step_at}] [PLANNED] remediate_backfill_day (chờ duyệt)")
+            step_rec["output"] = f"(Chờ duyệt) Lập và phê duyệt kế hoạch để nạp bù kỳ {day_s} và đóng 1 sự cố gốc + {len(ctx['child_incidents'])} sự cố con."
+            trace.append(f"[{step_at}] [PLANNED] remediate_backfill_day (chờ duyệt qua HITL)")
 
         steps.append(step_rec)
 
-    # Đọc trạng thái mới nhất của sự cố sau khi chạy
+    # Đọc trạng thái hiện tại của sự cố (không thay đổi)
     con = sqlite3.connect(str(met_db))
     con.row_factory = sqlite3.Row
     ensure_ai_tables(con)
@@ -561,23 +538,25 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
         "rows_backfilled": rows_backfilled,
         "new_status": new_status,
         "assignee": cur_inc["assignee"] if cur_inc else None,
+        "dry_run_only": True,
     }
-    trace.append(f"[{_now()[11:19]}] Hoàn tất sau {elapsed_s}s: {done_steps}/{len(steps)} bước thực thi | {incidents_updated} sự cố cập nhật | trạng thái hiện tại: {new_status}")
+    trace.append(f"[{_now()[11:19]}] Hoàn tất sau {elapsed_s}s: {done_steps}/{len(steps)} bước đọc kiểm chứng | 0 sự cố thay đổi | trạng thái hiện tại: {new_status}")
     summary = (
-        f"Agent [{'EXECUTE' if execute else 'DRY-RUN'}] #{incident_id} ({diag['category']}): "
-        f"{done_steps}/{len(steps)} bước xong · {incidents_updated} sự cố cập nhật · "
-        f"{rows_backfilled:,} bản ghi nạp bù · trạng thái={new_status} ({elapsed_s}s)"
+        f"Agent [DRY-RUN] #{incident_id} ({diag['category']}): "
+        f"{done_steps}/{len(steps)} bước kiểm chứng · 0 sự cố thay đổi · trạng thái={new_status} ({elapsed_s}s)"
     )
     cur = con.execute(
         "INSERT INTO agent_run_log(incident_id,created_at,mode,status,steps_json,summary) VALUES(?,?,?,?,?,?)",
-        (int(incident_id), _now(), "execute" if execute else "dry_run", "DONE",
+        (int(incident_id), _now(), "dry_run", "DONE",
          json.dumps({"steps": steps, "stats": stats, "trace": trace}, ensure_ascii=False), summary),
     )
     run_id = cur.lastrowid
     con.commit()
     con.close()
     return {
-        "agent_run_id": run_id, "incident_id": int(incident_id),
+        "agent_run_id": run_id, "incident_id": int(incident_id), "mode": "dry_run",
+        "dry_run_only": True,
+        "warning": "Chế độ chạy thử (dry-run only): dùng /api/ai/plan/draft -> review -> execute để thực thi." if requested_mutate else "",
         "diagnosis": diag, "steps": steps, "stats": stats, "trace": trace, "summary": summary,
     }
 
