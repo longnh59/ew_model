@@ -169,8 +169,10 @@ class ConfigStore:
     def export_to_cfg_dir(self):
         """Đồng bộ toàn bộ cấu hình đang bật từ config.db ra thư mục config/ cho Engine và Scheduler."""
         self.cfg_dir.mkdir(parents=True, exist_ok=True)
-        # 1. defaults.json
+        # 1. defaults.json (KHÔNG xuất secret/api_key ra file JSON để tránh lộ khóa khi commit git)
         d = {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
+        if isinstance(d.get("llm_config"), dict):
+            d["llm_config"] = {k: v for k, v in d["llm_config"].items() if k != "api_key"}
         (self.cfg_dir / "defaults.json").write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
 
         # 2. tables.csv

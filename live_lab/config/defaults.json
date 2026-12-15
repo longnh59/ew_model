@@ -146,5 +146,9 @@
       "Cà Mau",
       "An Giang"
     ]
+  },
+  "llm_config": {
+    "api_url": "https://api.xah.io/v1/chat/completions",
+    "model": "rouyea98/qwen3.8-max"
   }
 }
