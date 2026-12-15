@@ -268,6 +268,46 @@ class FlowFixTests(unittest.TestCase):
             finally:
                 scheduler.WH_DB, scheduler.MET_DB, scheduler.LOG_FILE = orig
 
+    def test_FIX07_outbox_dispatch_and_p1_gate(self):
+        """FIX-07: outbox có đúng số dòng bằng bảng notification; --mode gate trả exit 1 khi có P1 mở và 0 khi đã đóng."""
+        import subprocess
+        import scheduler
+        with tempfile.TemporaryDirectory() as tmp:
+            met_db, _, _, cfg_dir, inc_id = _make_sample_lab(tmp)
+            outbox_dir = Path(tmp) / "outbox"
+            eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            try:
+                notif_cnt = eng.con.execute("SELECT COUNT(*) FROM notification").fetchone()[0]
+                self.assertGreaterEqual(notif_cnt, 1)
+                res1 = scheduler.dispatch_outbox(eng, outbox_dir=outbox_dir)
+                self.assertEqual(res1["dispatched"], notif_cnt)
+                # Gọi lại lần 2 không gửi trùng
+                res2 = scheduler.dispatch_outbox(eng, outbox_dir=outbox_dir)
+                self.assertEqual(res2["dispatched"], 0)
+            finally:
+                eng.con.close()
+
+            lines = []
+            for fp in outbox_dir.glob("*.jsonl"):
+                lines.extend([ln for ln in fp.read_text("utf-8").splitlines() if ln.strip()])
+            self.assertEqual(len(lines), notif_cnt, "Số dòng outbox phải bằng đúng số bản ghi notification")
+
+            # Kiểm tra CLI --mode gate cho bảng downstream khi P1 đang mở -> exit code 1
+            with self.assertRaises(SystemExit) as cm_blk:
+                scheduler.main(["--mode", "gate", "--table", "rpt_tonghop_tinh_ngay", "--met-db", str(met_db)])
+            self.assertEqual(cm_blk.exception.code, 1)
+
+            # Đóng sự cố P1 -> --mode gate trả exit code 0
+            eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            try:
+                eng.close(inc_id, "đã sửa", actor="tester")
+                eng.con.commit()
+            finally:
+                eng.con.close()
+            with self.assertRaises(SystemExit) as cm_ok:
+                scheduler.main(["--mode", "gate", "--table", "rpt_tonghop_tinh_ngay", "--met-db", str(met_db)])
+            self.assertEqual(cm_ok.exception.code, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

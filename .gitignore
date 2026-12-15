@@ -12,6 +12,7 @@ venv/
 
 # Generated run outputs & logs
 runs/
+outbox/
 scheduler_log.jsonl
 ground_truth.csv
 .DS_Store
