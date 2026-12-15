@@ -497,6 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/ml-status": _get_ml_status,
             "/api/tables": STORE.list_tables,
             "/api/monitors": STORE.list_monitors,
+            "/api/monitor-schema": lambda: config_store.MONITOR_PARAMS_SCHEMA,
             "/api/monitor-state": _list_monitor_states,
             "/api/defaults": STORE.get_defaults,
             "/api/holidays": STORE.list_holidays,

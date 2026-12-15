@@ -419,7 +419,7 @@
         </div>
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>Bật</th><th>Monitor ID</th><th>MET</th><th>Bảng / Cột</th><th>Method</th><th>Chế độ (DEC-14/15)</th><th>Severity</th><th>Params</th><th>Thao tác</th></tr></thead>
+            <thead><tr><th>Bật</th><th>Monitor ID</th><th>MET</th><th>Mã cảnh báo</th><th>Bảng / Cột</th><th>Method</th><th>Mùa vụ</th><th>Tiers</th><th>N liên tiếp</th><th>Chế độ (DEC-14/15)</th><th>Severity</th><th>Params</th><th>Thao tác</th></tr></thead>
             <tbody id="monsBody"></tbody>
           </table>
         </div>
@@ -570,7 +570,7 @@
     </div>
     <div class="row2">
       <div class="field"><label>Method</label>
-        <select id="m_method"><option>MAD</option><option>HOLT_WINTERS</option><option>STL</option><option>CUSUM</option><option>PSI</option><option>ETA</option><option>DAYS_LEFT</option><option>RULE</option><option>STATE_DIFF</option></select>
+        <select id="m_method" onchange="renderMonParamFields()"><option>MAD</option><option>HOLT_WINTERS</option><option>STL</option><option>CUSUM</option><option>PSI</option><option>ETA</option><option>DAYS_LEFT</option><option>RULE</option><option>STATE_DIFF</option></select>
       </div>
       <div class="field"><label>Seasonality</label><select id="m_season"><option>dow</option><option>how</option><option>none</option></select></div>
     </div>
@@ -579,10 +579,11 @@
       <div class="field"><label>Tiers</label><input id="m_tiers" value="1|2"/></div>
     </div>
     <div class="row2">
-      <div class="field"><label>Ngưỡng k_fail</label><input id="m_kfail" type="number" step="0.1"/></div>
+      <div class="field"><label>Mã cảnh báo (alert_codes)</label><input id="m_acodes" class="mono" placeholder="VD: VO-01|LW-01"/></div>
       <div class="field"><label>consecutive_n</label><input id="m_consec" type="number" step="1"/></div>
     </div>
-    <details><summary style="cursor:pointer;font-size:12px;color:var(--muted);">params JSON nâng cao</summary><textarea id="m_params" class="mono" rows="4" style="width:100%;margin-top:6px;">{}</textarea></details>
+    <div id="m_param_fields"></div>
+    <details style="margin:8px 0;"><summary style="cursor:pointer;font-size:12px;color:var(--muted);">Chế độ nâng cao (JSON)</summary><textarea id="m_params" class="mono" rows="4" style="width:100%;margin-top:6px;">{}</textarea></details>
     <input type="hidden" id="m_met"/>
     <button class="btn" onclick="saveMonitor()">Lưu Monitor</button>
   </div>
@@ -657,14 +658,14 @@ function go(name, btn) {
 function closeDrawers() { document.querySelectorAll('.drawer-bg').forEach(d => d.classList.remove('open')); }
 
 async function refreshAll() {
-  const [ov, lin, ml, tbls, mons, mstates, defs, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
+  const [ov, lin, ml, tbls, mons, mschema, mstates, defs, hols, mw, schs, incs, aud, aih, llmc, runs] = await Promise.all([
     api('/api/overview'), api('/api/lineage-health'), api('/api/ml-status'),
-    api('/api/tables'), api('/api/monitors'), api('/api/monitor-state'), api('/api/defaults'),
+    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monStates:monStateMap, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
+  S = { ...S, ov, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, holidays:hols, maint:mw, schedules:schs, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [] };
   renderRunSelectors();
   document.getElementById('brandSub').textContent = `${ov.warehouse_days} ngày · ${ov.distinct_metrics} loại metric`;
   document.getElementById('np_tbl').textContent = tbls.length;
@@ -970,8 +971,12 @@ function renderMonitors() {
     return `<tr>
     <td><input type="checkbox" ${m.enabled?'checked':''} onchange="toggleMon('${m.monitor_id}',this.checked)"/></td>
     <td class="mono"><b>${m.monitor_id}</b></td><td class="mono">${m.met_id}</td>
+    <td class="mono">${m.alert_codes||'—'}</td>
     <td class="mono">${m.table_name}${m.column_name?'.'+m.column_name:''}</td>
     <td><span class="badge b-info">${m.method}</span></td>
+    <td class="mono">${m.seasonality||'none'}</td>
+    <td class="mono">${m.tiers||'—'}</td>
+    <td class="mono">${m.consecutive_n||'mặc định'}</td>
     <td><span class="badge ${stCls}">${st.mode}</span> <span style="font-size:11px;color:var(--muted)">(${st.learned_points}đ · FA:${st.false_alarms_in_window})</span></td>
     <td>${m.severity}</td><td class="mono">${m.params_json}</td>
     <td style="white-space:nowrap;">
@@ -980,31 +985,72 @@ function renderMonitors() {
     </td>
   </tr>`; }).join('');
 }
+function renderMonParamFields(vals=null) {
+  const method = document.getElementById('m_method').value;
+  const schema = (S.monSchema && S.monSchema[method]) || {};
+  let cur = vals;
+  if (!cur) {
+    try { cur = JSON.parse(document.getElementById('m_params').value || '{}'); } catch { cur = {}; }
+  }
+  const box = document.getElementById('m_param_fields');
+  const entries = Object.entries(schema);
+  if (!entries.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div style="font-size:12px;color:var(--muted);margin:8px 0 4px;">Tham số riêng cho ${method}</div>` +
+    entries.map(([k, spec]) => {
+      const v = cur[k];
+      if (spec.type === 'bool') {
+        return `<div class="field"><label><input type="checkbox" data-mpk="${k}" data-mpt="bool" ${v?'checked':''}/> ${spec.label} (${k})</label></div>`;
+      }
+      if (spec.type === 'enum') {
+        const opts = (spec.required ? [] : ['']).concat(spec.choices);
+        return `<div class="field"><label>${spec.label} (${k})</label><select data-mpk="${k}" data-mpt="enum">${opts.map(c=>`<option value="${c}" ${v===c?'selected':''}>${c||'— mặc định —'}</option>`).join('')}</select></div>`;
+      }
+      if (spec.type === 'int_list') {
+        return `<div class="field"><label>${spec.label} (${k}, cách bằng dấu phẩy)</label><input data-mpk="${k}" data-mpt="int_list" class="mono" value="${Array.isArray(v)?v.join(','):''}"/></div>`;
+      }
+      const itype = (spec.type === 'number' || spec.type === 'int') ? 'number' : 'text';
+      const step = spec.type === 'int' ? '1' : 'any';
+      return `<div class="field"><label>${spec.label} (${k})${spec.required?' *':''}</label><input type="${itype}" step="${step}" data-mpk="${k}" data-mpt="${spec.type}" value="${v ?? ''}"/></div>`;
+    }).join('');
+}
 function openMonDrawer(m=null) {
   const p = m ? JSON.parse(m.params_json||'{}') : {};
   document.getElementById('dmTitle').textContent = m ? `Sửa: ${m.monitor_id}` : 'Thêm Monitor';
   document.getElementById('m_id').value = m?m.monitor_id:''; document.getElementById('m_met').value = m?(m.met_id||''):'';
+  document.getElementById('m_acodes').value = m?(m.alert_codes||''):'';
   document.getElementById('m_tbl').value = m?m.table_name:''; document.getElementById('m_col').value = m?(m.column_name||''):'';
   document.getElementById('m_metric').value = m?m.metric:''; document.getElementById('m_seg').value = m?(m.segment_key||''):'';
   document.getElementById('m_method').value = m?m.method:'MAD'; document.getElementById('m_season').value = m?m.seasonality:'dow';
   document.getElementById('m_sev').value = m?m.severity:'Cao'; document.getElementById('m_tiers').value = m?m.tiers:'1|2';
-  document.getElementById('m_consec').value = m?(m.consecutive_n||''):''; document.getElementById('m_kfail').value = p.k_fail??'';
+  document.getElementById('m_consec').value = m?(m.consecutive_n||''):'';
   document.getElementById('m_params').value = JSON.stringify(p, null, 2);
+  renderMonParamFields(p);
   document.getElementById('drawerMon').classList.add('open');
 }
 async function saveMonitor() {
-  const p = JSON.parse(document.getElementById('m_params').value||'{}');
-  const kf = document.getElementById('m_kfail').value;
-  if (kf !== '') p.k_fail = parseFloat(kf); else delete p.k_fail;
-  await api('/api/monitors', 'POST', {
-    monitor_id: document.getElementById('m_id').value, met_id: document.getElementById('m_met').value,
-    table_name: document.getElementById('m_tbl').value, column_name: document.getElementById('m_col').value,
-    metric: document.getElementById('m_metric').value, segment_key: document.getElementById('m_seg').value,
-    method: document.getElementById('m_method').value, seasonality: document.getElementById('m_season').value,
-    severity: document.getElementById('m_sev').value, tiers: document.getElementById('m_tiers').value,
-    consecutive_n: document.getElementById('m_consec').value, params_json: JSON.stringify(p), enabled: 1,
+  const p = {};
+  document.querySelectorAll('#m_param_fields [data-mpk]').forEach(el => {
+    const k = el.dataset.mpk, t = el.dataset.mpt;
+    if (t === 'bool') { if (el.checked) p[k] = true; }
+    else if (el.value !== '') {
+      if (t === 'int') p[k] = parseInt(el.value, 10);
+      else if (t === 'number') p[k] = parseFloat(el.value);
+      else if (t === 'int_list') p[k] = el.value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => !Number.isNaN(x));
+      else p[k] = el.value;
+    }
   });
-  closeDrawers(); toast('Đã lưu Monitor'); refreshAll();
+  try {
+    await api('/api/monitors', 'POST', {
+      monitor_id: document.getElementById('m_id').value, met_id: document.getElementById('m_met').value,
+      alert_codes: document.getElementById('m_acodes').value,
+      table_name: document.getElementById('m_tbl').value, column_name: document.getElementById('m_col').value,
+      metric: document.getElementById('m_metric').value, segment_key: document.getElementById('m_seg').value,
+      method: document.getElementById('m_method').value, seasonality: document.getElementById('m_season').value,
+      severity: document.getElementById('m_sev').value, tiers: document.getElementById('m_tiers').value,
+      consecutive_n: document.getElementById('m_consec').value, params_json: JSON.stringify(p), enabled: 1,
+    });
+    closeDrawers(); toast('Đã lưu Monitor'); refreshAll();
+  } catch (e) { toast('Lỗi cấu hình Monitor: ' + e.message); }
 }
 async function toggleMon(mid, en) { const m = S.monitors.find(x=>x.monitor_id===mid); await api('/api/monitors','POST',{...m,enabled:en?1:0}); refreshAll(); }
 async function delMon(mid) { if(confirm('Xóa '+mid+'?')){ await api('/api/monitors?id='+encodeURIComponent(mid),'DELETE'); refreshAll(); } }

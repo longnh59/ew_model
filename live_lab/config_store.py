@@ -106,6 +106,116 @@ MONITOR_FIELDS = [
     "segment_key", "method", "seasonality", "severity", "tiers", "consecutive_n", "params",
 ]
 
+# CFG-02: Schema kiểm tra params theo từng method
+MONITOR_PARAMS_SCHEMA = {
+    "MAD": {
+        "k_fail": {"type": "number", "min": 0.1, "label": "Ngưỡng k_fail"},
+        "min_points": {"type": "int", "min": 1, "label": "Số điểm tối thiểu"},
+        "min_denominator": {"type": "int", "min": 0, "label": "Mẫu số tối thiểu"},
+        "sigma_mode": {"type": "enum", "choices": ["pooled", "same_season"], "label": "Chế độ tính σ"},
+        "transform": {"type": "enum", "choices": ["delta", "none"], "label": "Biến đổi chuỗi"},
+        "segment_set": {"type": "str", "label": "Tập phân đoạn (segment_set)"},
+        "cross_series": {"type": "bool", "label": "Dự báo chéo nhiều chuỗi"},
+    },
+    "CUSUM": {
+        "k": {"type": "number", "min": 0.01, "label": "Tham số k"},
+        "h": {"type": "number", "min": 0.1, "label": "Ngưỡng h"},
+        "clip": {"type": "number", "min": 0.1, "label": "Giới hạn clip"},
+        "window_days": {"type": "int", "min": 1, "label": "Cửa sổ (ngày)"},
+        "min_denominator": {"type": "int", "min": 0, "label": "Mẫu số tối thiểu"},
+    },
+    "PSI": {
+        "warn": {"type": "number", "min": 0.0, "label": "Ngưỡng WARN"},
+        "fail": {"type": "number", "min": 0.0, "label": "Ngưỡng FAIL"},
+        "merge_below": {"type": "number", "min": 0.0, "max": 0.99, "label": "Gộp nhóm dưới"},
+        "ref_points": {"type": "int", "min": 1, "label": "Số kỳ tham chiếu"},
+    },
+    "ETA": {
+        "expected_metric": {"type": "str", "label": "Metric khối lượng dự kiến"},
+        "alpha": {"type": "number", "min": 0.01, "max": 1.0, "label": "Hệ số EWMA alpha"},
+        "cv_trigger": {"type": "number", "min": 0.0, "label": "Ngưỡng CV kích hoạt"},
+        "deadline_day_offset": {"type": "int", "min": 0, "label": "Độ lệch ngày hạn"},
+    },
+    "DAYS_LEFT": {
+        "limit": {"type": "number", "min": 1, "label": "Giới hạn dung lượng"},
+        "warn": {"type": "number", "min": 0.1, "label": "Cảnh báo WARN (ngày)"},
+        "fail": {"type": "number", "min": 0.0, "label": "Cảnh báo FAIL (ngày)"},
+        "windows": {"type": "int_list", "min": 1, "label": "Cửa sổ hồi quy (ngày)"},
+    },
+    "RULE": {
+        "op": {"type": "enum", "choices": ["gt", "ge", "lt", "le", "eq", "ne"], "required": True, "label": "Toán tử so sánh (op)"},
+        "fail": {"type": "number", "label": "Ngưỡng FAIL"},
+        "warn": {"type": "number", "label": "Ngưỡng WARN"},
+        "abs": {"type": "bool", "label": "Lấy trị tuyệt đối"},
+        "min_denominator": {"type": "int", "min": 0, "label": "Mẫu số tối thiểu"},
+    },
+    "STATE_DIFF": {
+        "reset_columns": {"type": "bool", "label": "Đặt lại baseline cột khi đổi schema"},
+    },
+    "HOLT_WINTERS": {
+        "season_len": {"type": "int", "min": 2, "label": "Độ dài mùa vụ (season_len)"},
+        "alpha": {"type": "number", "min": 0.01, "max": 1.0, "label": "Hệ số mức alpha"},
+        "beta": {"type": "number", "min": 0.0, "max": 1.0, "label": "Hệ số xu hướng beta"},
+        "gamma": {"type": "number", "min": 0.0, "max": 1.0, "label": "Hệ số mùa vụ gamma"},
+        "seasonal": {"type": "enum", "choices": ["add", "mul"], "label": "Kiểu mùa vụ"},
+        "k_fail": {"type": "number", "min": 0.1, "label": "Ngưỡng k_fail"},
+    },
+    "STL": {
+        "season_len": {"type": "int", "min": 2, "label": "Độ dài mùa vụ (season_len)"},
+        "k_fail": {"type": "number", "min": 0.1, "label": "Ngưỡng k_fail"},
+    },
+}
+
+
+def validate_monitor_params(method, params):
+    """CFG-02: Kiểm tra tính hợp lệ của params theo schema từng method; báo lỗi rõ tên trường."""
+    if method not in MONITOR_PARAMS_SCHEMA:
+        raise ValueError(f"method '{method}' không hợp lệ; phải thuộc {sorted(MONITOR_PARAMS_SCHEMA)}")
+    if not isinstance(params, dict):
+        raise ValueError("params phải là một đối tượng JSON (object)")
+    schema = MONITOR_PARAMS_SCHEMA[method]
+    errors = []
+    for k, spec in schema.items():
+        if spec.get("required") and k not in params:
+            errors.append(f"params.{k}: bắt buộc đối với phương pháp {method}")
+    for k, v in params.items():
+        if k not in schema:
+            errors.append(f"params.{k}: khóa không được hỗ trợ cho phương pháp {method}")
+            continue
+        spec = schema[k]
+        t = spec["type"]
+        if t == "number":
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                errors.append(f"params.{k}: phải là số thực/nguyên")
+                continue
+            if "min" in spec and v < spec["min"]:
+                errors.append(f"params.{k}: giá trị {v} phải >= {spec['min']}")
+            if "max" in spec and v > spec["max"]:
+                errors.append(f"params.{k}: giá trị {v} phải <= {spec['max']}")
+        elif t == "int":
+            if isinstance(v, bool) or not isinstance(v, int):
+                errors.append(f"params.{k}: phải là số nguyên")
+                continue
+            if "min" in spec and v < spec["min"]:
+                errors.append(f"params.{k}: giá trị {v} phải >= {spec['min']}")
+            if "max" in spec and v > spec["max"]:
+                errors.append(f"params.{k}: giá trị {v} phải <= {spec['max']}")
+        elif t == "bool":
+            if not isinstance(v, bool):
+                errors.append(f"params.{k}: phải là kiểu boolean (true/false)")
+        elif t == "str":
+            if not isinstance(v, str) or not v.strip():
+                errors.append(f"params.{k}: phải là chuỗi không rỗng")
+        elif t == "enum":
+            if v not in spec["choices"]:
+                errors.append(f"params.{k}: giá trị '{v}' phải thuộc {spec['choices']}")
+        elif t == "int_list":
+            if not isinstance(v, list) or not v or any(isinstance(x, bool) or not isinstance(x, int) or x < spec.get("min", 1) for x in v):
+                errors.append(f"params.{k}: phải là danh sách số nguyên >= {spec.get('min', 1)}")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return params
+
 
 def _now():
     return datetime.now(TZ_VN).isoformat(timespec="seconds")
@@ -306,17 +416,23 @@ class ConfigStore:
         mid = data["monitor_id"].strip()
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         before = dict(old) if old else None
+        method = str(data["method"]).strip()
         prm = data.get("params_json", data.get("params", "{}"))
         if isinstance(prm, dict):
-            prm = json.dumps(prm, ensure_ascii=False)
+            parsed_prm = prm
         else:
-            json.loads(prm or "{}")  # validate JSON
+            try:
+                parsed_prm = json.loads(prm or "{}")
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"params_json: JSON không hợp lệ ({exc})") from exc
+        validate_monitor_params(method, parsed_prm)
+        prm_str = json.dumps(parsed_prm, ensure_ascii=False)
         vals = (
             mid, str(data.get("met_id", "")), str(data.get("alert_codes", "")),
             str(data["table_name"]), str(data.get("column_name", "")), str(data["metric"]),
-            str(data.get("segment_key", "")), str(data["method"]), str(data.get("seasonality", "dow")),
+            str(data.get("segment_key", "")), method, str(data.get("seasonality", "dow")),
             str(data.get("severity", "Trung bình")), str(data.get("tiers", "1|2")),
-            str(data.get("consecutive_n", "")), prm or "{}", int(data.get("enabled", 1)), _now(),
+            str(data.get("consecutive_n", "")), prm_str, int(data.get("enabled", 1)), _now(),
         )
         self.con.execute("INSERT OR REPLACE INTO cfg_monitors VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
         self._audit("monitor", mid, "update" if old else "create", before, data, actor)

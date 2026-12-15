@@ -74,6 +74,42 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG02_monitor_params_schema_validation(self):
+        """CFG-02: Mọi monitor hiện có đều hợp lệ; lưu params sai kiểu/khóa bị từ chối với lỗi rõ tên trường."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                # Tất cả 54 monitor hiện tại phải vượt qua validate_monitor_params
+                for m in store.list_monitors():
+                    import json as _j
+                    config_store.validate_monitor_params(m["method"], _j.loads(m["params_json"] or "{}"))
+
+                # Sai kiểu k_fail (chuỗi thay vì số)
+                with self.assertRaises(ValueError) as cm1:
+                    store.upsert_monitor({
+                        "monitor_id": "BAD.mad", "table_name": "src_hoso_trogiup", "metric": "rows_inserted",
+                        "method": "MAD", "params_json": '{"k_fail": "abc"}',
+                    })
+                self.assertIn("params.k_fail", str(cm1.exception))
+
+                # Thiếu op bắt buộc cho RULE
+                with self.assertRaises(ValueError) as cm2:
+                    store.upsert_monitor({
+                        "monitor_id": "BAD.rule", "table_name": "src_hoso_trogiup", "metric": "duplicate_count",
+                        "method": "RULE", "params_json": '{"fail": 0}',
+                    })
+                self.assertIn("params.op", str(cm2.exception))
+
+                # Khóa lạ cho STATE_DIFF
+                with self.assertRaises(ValueError) as cm3:
+                    store.upsert_monitor({
+                        "monitor_id": "BAD.sd", "table_name": "src_hoso_trogiup", "metric": "schema_snapshot",
+                        "method": "STATE_DIFF", "params_json": '{"unknown_key": 1}',
+                    })
+                self.assertIn("params.unknown_key", str(cm3.exception))
+            finally:
+                store.con.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
