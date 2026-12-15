@@ -2,17 +2,30 @@
 import csv
 import difflib
 import json
+import logging
 import math
 import shutil
 import sqlite3
 import statistics as st
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import detect
 import dashboard
 import ml_layer
+
+logger = logging.getLogger("dq_ew")
+TZ_VN = timezone(timedelta(hours=7))
+
+
+def now_vn():
+    """Thời điểm hiện tại theo múi giờ +07:00 (RB-07)."""
+    return datetime.now(TZ_VN)
+
+
+def now_vn_iso():
+    return now_vn().isoformat(timespec="seconds")
 
 HERE = Path(__file__).parent
 CRITERIA = ["c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage"]
@@ -29,7 +42,14 @@ CREATE TABLE IF NOT EXISTS metric_point(
   excluded INTEGER DEFAULT 0, is_final INTEGER DEFAULT 0, injected INTEGER DEFAULT 0, evaluated INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_mp_key ON metric_point(table_name, column_name, metric, segment_key, observed_for);
 CREATE INDEX IF NOT EXISTS ix_mp_col ON metric_point(evaluated, collected_at);
-CREATE TABLE IF NOT EXISTS monitor_state(monitor_id TEXT PRIMARY KEY, mode TEXT DEFAULT 'ACTIVE', baseline_reset_at TEXT);
+CREATE TABLE IF NOT EXISTS monitor_state(
+  monitor_id TEXT PRIMARY KEY,
+  mode TEXT DEFAULT 'ACTIVE',
+  baseline_reset_at TEXT,
+  learned_points INTEGER DEFAULT 0,
+  last_evaluated_at TEXT,
+  false_alarms_in_window INTEGER DEFAULT 0,
+  shadow_forced INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS result(
   monitor_id TEXT, point_id INTEGER, table_name TEXT, column_name TEXT, metric TEXT, segment_key TEXT,
   observed_for TEXT, collected_at TEXT, status TEXT, mode TEXT, value REAL, lo REAL, hi REAL, score REAL,
@@ -38,7 +58,8 @@ CREATE INDEX IF NOT EXISTS ix_res ON result(monitor_id, segment_key, collected_a
 CREATE TABLE IF NOT EXISTS incident(
   id INTEGER PRIMARY KEY, table_name TEXT, monitor_ids TEXT, parent_id INTEGER, severity TEXT, priority TEXT,
   status TEXT, opened_at TEXT, first_anomaly_at TEXT, last_anomaly_for TEXT,
-  closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT);
+  closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT,
+  suggest_close INTEGER DEFAULT 0, overdue INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS incident_event(
   incident_id INTEGER, at TEXT, action TEXT, actor TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS notification(incident_id INTEGER, at TEXT, priority TEXT, channel TEXT, owner TEXT, message TEXT);
@@ -60,16 +81,35 @@ class Engine:
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
+        self._migrate_schema()
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
+        extra_def_path = self.cfg_dir / "extra_defaults.json"
+        if extra_def_path.exists():
+            extra_def = json.loads(extra_def_path.read_text("utf-8"))
+            if isinstance(extra_def.get("segment_sets"), dict):
+                self.d.setdefault("segment_sets", {}).update(extra_def["segment_sets"])
         self.tables = {r["table_name"]: r for r in read_csv(self.cfg_dir / "tables.csv")}
+        extra_tbl_path = self.cfg_dir / "extra_tables.csv"
+        if extra_tbl_path.exists():
+            for r in read_csv(extra_tbl_path):
+                if r["table_name"] not in self.tables:
+                    self.tables[r["table_name"]] = r
         for name in self.tables:
             self.tables[name]["tier"] = self.tier(name)
         self.holidays = {r["date"] for r in read_csv(self.cfg_dir / "holidays.csv")}
         maint_path = self.cfg_dir / "maintenance.csv"
         self.maintenance = read_csv(maint_path) if maint_path.exists() else []
         self.monitors, self.inactive = [], []
-        for m in read_csv(self.cfg_dir / "monitors.csv"):
+        seen_mids = set()
+        mon_rows = read_csv(self.cfg_dir / "monitors.csv")
+        extra_mon_path = self.cfg_dir / "extra_monitors.csv"
+        if extra_mon_path.exists():
+            mon_rows.extend(read_csv(extra_mon_path))
+        for m in mon_rows:
+            if m["monitor_id"] in seen_mids or m["table_name"] not in self.tables:
+                continue
+            seen_mids.add(m["monitor_id"])
             m["params"] = json.loads(m["params"] or "{}")
             tier = self.tables[m["table_name"]]["tier"]
             (self.monitors if str(tier) in m["tiers"].split("|") else self.inactive).append(m)
@@ -80,6 +120,27 @@ class Engine:
         self._sigma_cache = {}
         self._ml_clf = None
         self._ml_eta = {}
+        self._in_replay = False
+        self._last_eval_state = {}
+
+    def _migrate_schema(self):
+        """Bổ sung cột mới cho CSDL cũ một cách an toàn (idempotent)."""
+        ms_cols = {r[1] for r in self.con.execute("PRAGMA table_info(monitor_state)")}
+        for col, ddl in (
+            ("learned_points", "INTEGER DEFAULT 0"),
+            ("last_evaluated_at", "TEXT"),
+            ("false_alarms_in_window", "INTEGER DEFAULT 0"),
+            ("shadow_forced", "INTEGER DEFAULT 0"),
+        ):
+            if col not in ms_cols:
+                self.con.execute(f"ALTER TABLE monitor_state ADD COLUMN {col} {ddl}")
+        inc_cols = {r[1] for r in self.con.execute("PRAGMA table_info(incident)")}
+        for col, ddl in (
+            ("suggest_close", "INTEGER DEFAULT 0"),
+            ("overdue", "INTEGER DEFAULT 0"),
+        ):
+            if col not in inc_cols:
+                self.con.execute(f"ALTER TABLE incident ADD COLUMN {col} {ddl}")
 
     # ---------- Tier (DEC-16) ----------
     def tier(self, name):
@@ -116,9 +177,24 @@ class Engine:
         return False
 
     # ---------- Kho chỉ số ----------
+    def _clamp_ts(self, ts_str, context=""):
+        """FIX-02: kẹp mọi thời điểm lớn hơn hiện tại (+07:00) và ghi cảnh báo log."""
+        if not ts_str:
+            return now_vn_iso()
+        cur_now = now_vn()
+        parsed = dt(ts_str)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=TZ_VN)
+        if parsed > cur_now:
+            clamped = cur_now.isoformat(timespec="seconds")
+            logger.warning("FIX-02: clamped future timestamp %s -> %s (%s)", ts_str, clamped, context)
+            return clamped
+        return ts_str
+
     def ingest(self, p):
         p = {"column_name": "", "segment_key": "", "numerator": None, "denominator": None,
              "payload": None, "injected": 0, **p}
+        p["collected_at"] = self._clamp_ts(p["collected_at"], f"{p.get('table_name')}.{p.get('metric')}")
         d10 = p["observed_for"][:10]
         excluded = 1 if (d10 in self.holidays or self.is_in_maintenance(p["table_name"], d10)) else p.get("excluded", 0)
         payload = p["payload"] if p["payload"] is None or isinstance(p["payload"], str) else json.dumps(p["payload"], ensure_ascii=False)
@@ -144,14 +220,124 @@ class Engine:
             "ORDER BY collected_at DESC, rowid DESC) AS rn FROM metric_point WHERE metric != 'load_progress') r "
             "WHERE r.id = metric_point.rowid", (cutoff,))
 
+    def _state_row(self, mid):
+        return self.con.execute(
+            "SELECT mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced "
+            "FROM monitor_state WHERE monitor_id=?", (mid,)
+        ).fetchone()
+
     def state(self, mid):
-        r = self.con.execute("SELECT mode, baseline_reset_at FROM monitor_state WHERE monitor_id=?", (mid,)).fetchone()
-        return (r["mode"], r["baseline_reset_at"]) if r else ("ACTIVE", None)
+        r = self._state_row(mid)
+        if not r:
+            return ("ACTIVE", None)
+        eff = "SHADOW" if r["shadow_forced"] else "ACTIVE"
+        return (eff, r["baseline_reset_at"])
 
     def set_state(self, mid, mode=None, reset=None):
         self._sigma_cache.clear()
-        old_mode, old_reset = self.state(mid)
-        self.con.execute("INSERT OR REPLACE INTO monitor_state VALUES(?,?,?)", (mid, mode or old_mode, reset or old_reset))
+        r = self._state_row(mid)
+        old_mode = r["mode"] if r else "ACTIVE"
+        old_reset = r["baseline_reset_at"] if r else None
+        old_learned = r["learned_points"] if r else 0
+        old_eval = r["last_evaluated_at"] if r else None
+        old_fa = r["false_alarms_in_window"] if r else 0
+        old_forced = r["shadow_forced"] if r else 0
+        new_mode = mode or old_mode
+        new_forced = 1 if mode == "SHADOW" else (0 if mode == "ACTIVE" else old_forced)
+        self.con.execute(
+            "INSERT INTO monitor_state(monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced) "
+            "VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(monitor_id) DO UPDATE SET mode=excluded.mode, baseline_reset_at=excluded.baseline_reset_at, "
+            "shadow_forced=excluded.shadow_forced",
+            (mid, new_mode, reset or old_reset, old_learned, old_eval, old_fa, new_forced),
+        )
+
+    def _compute_monitor_stats(self, mon, reset_at):
+        mid = mon["monitor_id"]
+        if mon["segment_key"] in ("", "*"):
+            if reset_at:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND is_final=1 AND excluded=0 AND observed_for>=?",
+                    (mon["table_name"], mon["column_name"], mon["metric"], reset_at),
+                ).fetchone()[0]
+            else:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND is_final=1 AND excluded=0",
+                    (mon["table_name"], mon["column_name"], mon["metric"]),
+                ).fetchone()[0]
+        else:
+            if reset_at:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? AND is_final=1 AND excluded=0 AND observed_for>=?",
+                    (mon["table_name"], mon["column_name"], mon["metric"], mon["segment_key"], reset_at),
+                ).fetchone()[0]
+            else:
+                learned = self.con.execute(
+                    "SELECT COUNT(DISTINCT observed_for) FROM metric_point "
+                    "WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? AND is_final=1 AND excluded=0",
+                    (mon["table_name"], mon["column_name"], mon["metric"], mon["segment_key"]),
+                ).fetchone()[0]
+        sb = self.d["shadow_back"]
+        fa = self.con.execute(
+            "SELECT COUNT(DISTINCT i.id) FROM (SELECT incident_id FROM result WHERE monitor_id=? ORDER BY collected_at DESC LIMIT ?) r "
+            "JOIN incident i ON i.id=r.incident_id WHERE i.close_reason='báo động giả'",
+            (mid, sb["window"]),
+        ).fetchone()[0]
+        return int(learned or 0), int(fa or 0)
+
+    def _record_monitor_state(self, mon, res_mode, collected_at):
+        mid = mon["monitor_id"]
+        if self._in_replay:
+            self._last_eval_state[mid] = (res_mode, collected_at)
+            return
+        r = self._state_row(mid)
+        reset_at = r["baseline_reset_at"] if r else None
+        forced = int(r["shadow_forced"]) if r else 0
+        learned, fa = self._compute_monitor_stats(mon, reset_at)
+        eff_mode = "SHADOW" if forced else res_mode
+        self.con.execute(
+            "INSERT INTO monitor_state(monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced) "
+            "VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(monitor_id) DO UPDATE SET mode=excluded.mode, learned_points=excluded.learned_points, "
+            "last_evaluated_at=excluded.last_evaluated_at, false_alarms_in_window=excluded.false_alarms_in_window",
+            (mid, eff_mode, reset_at, learned, collected_at, fa, forced),
+        )
+
+    def refresh_monitor_states(self):
+        """FIX-05: đồng bộ bảng monitor_state cho toàn bộ monitor (kể cả chưa có điểm hoặc inactive theo Tier)."""
+        all_mons = list(self.monitors) + list(self.inactive)
+        for mon in all_mons:
+            mid = mon["monitor_id"]
+            r = self._state_row(mid)
+            reset_at = r["baseline_reset_at"] if r else None
+            forced = int(r["shadow_forced"]) if r else 0
+            learned, fa = self._compute_monitor_stats(mon, reset_at)
+            if mid in self._last_eval_state:
+                last_mode, last_at = self._last_eval_state[mid]
+            else:
+                last_res = self.con.execute(
+                    "SELECT mode, collected_at FROM result WHERE monitor_id=? ORDER BY collected_at DESC, rowid DESC LIMIT 1",
+                    (mid,),
+                ).fetchone()
+                if last_res:
+                    last_mode, last_at = last_res["mode"], last_res["collected_at"]
+                else:
+                    default_mode = "SHADOW" if mon["method"] in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") else "ACTIVE"
+                    last_mode = r["mode"] if r else default_mode
+                    last_at = r["last_evaluated_at"] if r else None
+            eff_mode = "SHADOW" if forced else last_mode
+            self.con.execute(
+                "INSERT INTO monitor_state(monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced) "
+                "VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(monitor_id) DO UPDATE SET mode=excluded.mode, learned_points=excluded.learned_points, "
+                "last_evaluated_at=COALESCE(excluded.last_evaluated_at, monitor_state.last_evaluated_at), "
+                "false_alarms_in_window=excluded.false_alarms_in_window",
+                (mid, eff_mode, reset_at, learned, last_at, fa, forced),
+            )
+        self._last_eval_state.clear()
 
     def _final_series(self, table, column, metric, segment, before):
         return self.con.execute(
@@ -400,6 +586,7 @@ class Engine:
                  p["observed_for"], p["collected_at"], res["status"], res["mode"], res["value"], res["lo"], res["hi"],
                  None if res["score"] is None or math.isinf(res["score"]) else res["score"], res["detail"], p["injected"])).lastrowid
             res["incident_id"] = self._handle(mon, res, p)
+            self._record_monitor_state(mon, res["mode"], p["collected_at"])
             out.append({**res, "monitor_id": mon["monitor_id"], "rowid": rid})
         if p.get("rowid"):
             self.con.execute("UPDATE metric_point SET evaluated=1 WHERE rowid=?", (p["rowid"],))
@@ -423,19 +610,22 @@ class Engine:
         ids = [x["rowid"] for x in recent]
         table = mon["table_name"]
 
-        # Chỉ gộp vào sự cố đang mở cùng bảng nếu:
-        # (a) cùng kỳ dữ liệu (nhiều monitor lệch cùng 1 ngày), HOẶC
-        # (b) tiếp nối cùng monitor đã có trong sự cố trong vòng attach_periods (tránh xâu chuỗi 20 ngày nhiều lỗi khác nhau)
+        # FIX-01: cửa sổ gắn (DEC-12) và giới hạn tổng thời lượng tính từ first_anomaly_at (QF-01), không trượt theo last_anomaly_for
+        max_attach = d.get("max_attach_periods")
+        if max_attach is None:
+            max_attach = d["attach_periods"]
+        cur_ts = p["collected_at"][:19]
         cands = self.con.execute(
-            "SELECT * FROM incident WHERE table_name=? AND status!=? AND ABS(julianday(?) - julianday(last_anomaly_for)) <= ? "
-            "ORDER BY id DESC", (table, CLOSED, p["observed_for"], d["attach_periods"])).fetchall()
+            "SELECT * FROM incident WHERE table_name=? AND status!=? "
+            "AND ABS(julianday(?) - julianday(substr(first_anomaly_at,1,19))) <= ? "
+            "ORDER BY id DESC", (table, CLOSED, cur_ts, max_attach)).fetchall()
         inc = None
         for c_inc in cands:
             existing_mids = set(json.loads(c_inc["monitor_ids"]))
             if p["observed_for"][:10] == (c_inc["last_anomaly_for"] or "")[:10] or mon["monitor_id"] in existing_mids:
                 inc = c_inc
                 break
-        if inc:  # DEC-12: gắn vào sự cố đang mở, không gửi thông báo mới
+        if inc:  # DEC-12: gắn vào sự cố đang mở trong cửa sổ từ first_anomaly_at, không gửi thông báo mới
             mids = sorted(set(json.loads(inc["monitor_ids"])) | {mon["monitor_id"]})
             sev = max(sev, inc["severity"], key=order.index)
             self.con.execute("UPDATE incident SET monitor_ids=?, severity=?, priority=?, last_anomaly_for=MAX(last_anomaly_for, ?) WHERE id=?",
@@ -445,11 +635,11 @@ class Engine:
             up = self.upstream(table)
             parent = None
             if up:
-                # Bắt buộc sự cố upstream cũng phải thuộc cùng cửa sổ kỳ (<= attach_periods) — sửa lỗi nuốt sự cố cũ nhiều tuần trước
+                # FIX-01: kiểm tra khoảng cách tính từ first_anomaly_at của sự cố cha upstream (<= max_attach)
                 row = self.con.execute(
                     f"SELECT id, parent_id FROM incident WHERE status!=? AND table_name IN ({','.join('?' * len(up))}) "
-                    "AND ABS(julianday(?) - julianday(last_anomaly_for)) <= ? ORDER BY id DESC LIMIT 1",
-                    (CLOSED, *up, p["observed_for"], d["attach_periods"])).fetchone()
+                    "AND ABS(julianday(?) - julianday(substr(first_anomaly_at,1,19))) <= ? ORDER BY id DESC LIMIT 1",
+                    (CLOSED, *up, cur_ts, max_attach)).fetchone()
                 parent = row and (row["parent_id"] or row["id"])
             iid = self.con.execute(
                 "INSERT INTO incident(table_name,monitor_ids,parent_id,severity,priority,status,opened_at,first_anomaly_at,last_anomaly_for) "
@@ -490,15 +680,15 @@ class Engine:
 
     def ack(self, iid, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã tiếp nhận' (vòng đời 4 trạng thái)."""
-        ts_now = at or datetime.now().astimezone().isoformat()
-        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=? WHERE id=? AND status!=?",
+        ts_now = self._clamp_ts(at, "ack") if at else now_vn_iso()
+        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=?, overdue=0 WHERE id=? AND status!=?",
                          (ts_now, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, "ack", actor, note))
 
     def assign(self, iid, assignee, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã giao' cho người xử lý."""
-        ts_now = at or datetime.now().astimezone().isoformat()
-        self.con.execute("UPDATE incident SET status='đã giao', assignee=? WHERE id=? AND status!=?",
+        ts_now = self._clamp_ts(at, "assign") if at else now_vn_iso()
+        self.con.execute("UPDATE incident SET status='đã giao', assignee=?, overdue=0 WHERE id=? AND status!=?",
                          (assignee, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)",
                          (iid, ts_now, "assign", actor, f"assignee={assignee}" + (f"; {note}" if note else "")))
@@ -506,8 +696,8 @@ class Engine:
     def close(self, iid, reason, root_cause="", at=None, actor=""):
         if reason not in CLOSE_REASONS:
             raise ValueError(f"lý do đóng phải thuộc {CLOSE_REASONS}")
-        ts_now = at or datetime.now().astimezone().isoformat()
-        self.con.execute("UPDATE incident SET status=?, close_reason=?, root_cause=?, closed_at=? WHERE id=?",
+        ts_now = self._clamp_ts(at, "close") if at else now_vn_iso()
+        self.con.execute("UPDATE incident SET status=?, close_reason=?, root_cause=?, closed_at=?, suggest_close=0, overdue=0 WHERE id=?",
                          (CLOSED, reason, root_cause, ts_now, iid))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, f"close:{reason}", actor, root_cause))
         mids = json.loads(self.con.execute("SELECT monitor_ids FROM incident WHERE id=?", (iid,)).fetchone()[0])
@@ -525,6 +715,11 @@ class Engine:
                     "JOIN incident i ON i.id=r.incident_id WHERE i.close_reason='báo động giả'", (mid, sb["window"])).fetchone()[0]
                 if n >= sb["false_alarms"]:
                     self.set_state(mid, mode="SHADOW")
+                self.con.execute(
+                    "INSERT INTO monitor_state(monitor_id, mode, false_alarms_in_window, shadow_forced) VALUES(?,?,?,?) "
+                    "ON CONFLICT(monitor_id) DO UPDATE SET false_alarms_in_window=excluded.false_alarms_in_window",
+                    (mid, "SHADOW" if n >= sb["false_alarms"] else "ACTIVE", int(n), 1 if n >= sb["false_alarms"] else 0),
+                )
 
     def auto_label(self, day):
         """Chỉ dùng với dữ liệu giả lập: đóng sự cố theo ground truth như người xử lý thật."""
@@ -536,6 +731,65 @@ class Engine:
             elif all(e == 0 or ends.get(e, "9999") < day for e in eps):
                 self.close(inc["id"], "đã sửa", at=day)
 
+    def refresh_incident_flags(self, now=None):
+        """FIX-03: cập nhật cờ 'đề xuất đóng' (QF-02) và 'quá hạn' (QF-03). Engine KHÔNG bao giờ tự đóng sự cố."""
+        n_pass_raw = self.d.get("suggest_close_pass_n")
+        n_pass = int(n_pass_raw) if (n_pass_raw is not None and str(n_pass_raw).strip() != "") else None
+        sla = self.d.get("ack_sla_minutes")
+        has_sla = isinstance(sla, dict) and len(sla) > 0
+        if not n_pass and not has_sla:
+            return
+        ref_now = dt(now) if now else now_vn()
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=TZ_VN)
+
+        open_incs = self.con.execute(
+            "SELECT id, monitor_ids, priority, status, opened_at, acked_at, suggest_close, overdue "
+            "FROM incident WHERE status != ?", (CLOSED,)
+        ).fetchall()
+        for inc in open_incs:
+            sc_val = int(inc["suggest_close"] or 0)
+            ov_val = int(inc["overdue"] or 0)
+            if n_pass and n_pass > 0:
+                pairs = self.con.execute(
+                    "SELECT DISTINCT monitor_id, segment_key FROM result WHERE incident_id=? AND status IN ('WARN','FAIL')",
+                    (inc["id"],),
+                ).fetchall()
+                if not pairs:
+                    mids = json.loads(inc["monitor_ids"] or "[]")
+                    pairs = [{"monitor_id": m, "segment_key": ""} for m in mids]
+                if pairs:
+                    all_ok = True
+                    for pr in pairs:
+                        recent = self.con.execute(
+                            "SELECT status FROM result WHERE monitor_id=? AND segment_key=? AND status!='SKIP' "
+                            "ORDER BY collected_at DESC, rowid DESC LIMIT ?",
+                            (pr["monitor_id"], pr["segment_key"], n_pass),
+                        ).fetchall()
+                        if len(recent) < n_pass or any(r["status"] != "PASS" for r in recent):
+                            all_ok = False
+                            break
+                    sc_val = 1 if all_ok else 0
+                else:
+                    sc_val = 0
+            if has_sla:
+                if inc["status"] == "mới" and not inc["acked_at"] and inc["opened_at"]:
+                    limit_min = sla.get(inc["priority"])
+                    if limit_min is not None:
+                        op_dt = dt(inc["opened_at"])
+                        if op_dt.tzinfo is None:
+                            op_dt = op_dt.replace(tzinfo=TZ_VN)
+                        elapsed_min = (ref_now - op_dt).total_seconds() / 60.0
+                        ov_val = 1 if elapsed_min > float(limit_min) else 0
+                    else:
+                        ov_val = 0
+                else:
+                    ov_val = 0
+            self.con.execute(
+                "UPDATE incident SET suggest_close=?, overdue=? WHERE id=?",
+                (sc_val, ov_val, inc["id"]),
+            )
+
     def replay(self, auto_label=False, now=None):
         """Đánh giá mọi điểm chưa đánh giá theo thứ tự thu."""
         self.finalize(now)
@@ -543,15 +797,21 @@ class Engine:
             self.refresh_ml_models()
         day = None
         enforce_settle = now is not None
-        for row in self.con.execute("SELECT rowid, * FROM metric_point WHERE evaluated=0 ORDER BY collected_at, rowid").fetchall():
-            if auto_label and day and row["collected_at"][:10] != day:
+        self._in_replay = True
+        try:
+            for row in self.con.execute("SELECT rowid, * FROM metric_point WHERE evaluated=0 ORDER BY collected_at, rowid").fetchall():
+                if auto_label and day and row["collected_at"][:10] != day:
+                    self.auto_label(day)
+                day = row["collected_at"][:10]
+                p = dict(row)
+                p["_enforce_settle"] = enforce_settle
+                self.evaluate(p)
+            if auto_label and day:
                 self.auto_label(day)
-            day = row["collected_at"][:10]
-            p = dict(row)
-            p["_enforce_settle"] = enforce_settle
-            self.evaluate(p)
-        if auto_label and day:
-            self.auto_label(day)
+        finally:
+            self._in_replay = False
+        self.refresh_monitor_states()
+        self.refresh_incident_flags(now=now)
         self.con.commit()
 
     def refresh_ml_models(self):
@@ -579,7 +839,7 @@ class Engine:
                     self.con.execute(
                         "INSERT INTO result(monitor_id,point_id,table_name,column_name,metric,segment_key,observed_for,collected_at,"
                         "status,mode,value,lo,hi,score,detail,injected) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (mid, None, tbl, "", "multivariate_z", "", observed_for, f"{observed_for}T23:59:00+07:00",
+                        (mid, None, tbl, "", "multivariate_z", "", observed_for, self._clamp_ts(f"{observed_for}T23:59:00+07:00", mid),
                          res["status"], "ACTIVE", res["mahalanobis_sq"], None, res["fail_th"], res["mahalanobis_sq"],
                          f"D²={res['mahalanobis_sq']} (df={res['df']}) top={res['top_contributors']}", 0),
                     )

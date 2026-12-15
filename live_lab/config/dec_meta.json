@@ -1,0 +1,296 @@
+{
+  "k_fail": {
+    "dec_id": "DEC-01",
+    "description": "Hệ số k_fail theo Tier (T1..T4) dùng cho dải dự báo MAD/HW/STL",
+    "source": "Tài liệu (chờ xác nhận)",
+    "range_text": "Mỗi giá trị > 0 (khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "dict_number",
+    "min": 0.5,
+    "max": null
+  },
+  "k_warn_offset": {
+    "dec_id": "DEC-02",
+    "description": "Độ chênh lệch giữa k_fail và k_warn (k_warn = k_fail - k_warn_offset)",
+    "source": "Tự đặt",
+    "range_text": ">= 0 (khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "number",
+    "min": 0.0,
+    "max": null
+  },
+  "sigma_mode": {
+    "dec_id": "DEC-21",
+    "description": "Cách tính độ lệch chuẩn σ cho MAD: pooled (gộp phần dư) hoặc same_season",
+    "source": "Tự đặt (khác tài liệu)",
+    "range_text": "pooled | same_season",
+    "range_status": "Xác định",
+    "type": "enum",
+    "choices": ["pooled", "same_season"]
+  },
+  "consecutive": {
+    "dec_id": "DEC-03",
+    "description": "Số kỳ liên tiếp WARN/FAIL để mở sự cố mới",
+    "source": "Tự đặt",
+    "range_text": "FAIL >= 1, WARN >= 1 (nguyên dương)",
+    "range_status": "Chưa xác định",
+    "type": "dict_int",
+    "min": 1,
+    "max": null
+  },
+  "min_points": {
+    "dec_id": "DEC-04",
+    "description": "Số điểm lịch sử tối thiểu cùng mùa vụ để thoát SHADOW sang ACTIVE (DEC-14)",
+    "source": "Tài liệu",
+    "range_text": ">= 1 (nguyên dương; khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "int",
+    "min": 1,
+    "max": null
+  },
+  "max_points": {
+    "dec_id": "DEC-05",
+    "description": "Độ dài cửa sổ học lịch sử (số điểm cùng mùa vụ tối đa)",
+    "source": "Tài liệu",
+    "range_text": ">= 1 (nguyên dương; khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "int",
+    "min": 1,
+    "max": null
+  },
+  "min_denominator": {
+    "dec_id": "DEC-06",
+    "description": "Mẫu số tối thiểu để đánh giá metric dạng tỷ lệ (nhỏ hơn thì SKIP)",
+    "source": "Tự đặt (chờ QF-05)",
+    "range_text": ">= 0 (nguyên không âm; khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "int",
+    "min": 0,
+    "max": null
+  },
+  "cusum": {
+    "dec_id": "DEC-07",
+    "description": "Tham số CUSUM phát hiện dịch chuyển dần (k, h, clip, window_days)",
+    "source": "Tài liệu",
+    "range_text": "k > 0, h > 0, clip > 0, window_days >= 1",
+    "range_status": "Chưa xác định",
+    "type": "object",
+    "fields": {
+      "k": {"type": "number", "min": 0.01},
+      "h": {"type": "number", "min": 0.1},
+      "clip": {"type": "number", "min": 0.1},
+      "window_days": {"type": "int", "min": 1}
+    }
+  },
+  "psi": {
+    "dec_id": "DEC-08",
+    "description": "Tham số PSI phân phối danh mục (warn, fail, merge_below, ref_points)",
+    "source": "Tài liệu",
+    "range_text": "warn >= 0, fail >= warn, 0 <= merge_below < 1, ref_points >= 1",
+    "range_status": "Xác định",
+    "type": "object",
+    "fields": {
+      "warn": {"type": "number", "min": 0.0},
+      "fail": {"type": "number", "min": 0.0},
+      "merge_below": {"type": "number", "min": 0.0, "max": 0.99},
+      "ref_points": {"type": "int", "min": 1}
+    }
+  },
+  "eta": {
+    "dec_id": "DEC-09",
+    "description": "Tham số EWMA dự báo ETA batch (alpha, cv_trigger, deadline_day_offset)",
+    "source": "Tự đặt",
+    "range_text": "0 < alpha <= 1, cv_trigger >= 0, deadline_day_offset >= 0",
+    "range_status": "Xác định",
+    "type": "object",
+    "fields": {
+      "alpha": {"type": "number", "min": 0.01, "max": 1.0},
+      "cv_trigger": {"type": "number", "min": 0.0},
+      "deadline_day_offset": {"type": "int", "min": 0}
+    }
+  },
+  "days_left": {
+    "dec_id": "DEC-10",
+    "description": "Tham số dự báo số ngày còn lại dung lượng (warn, fail, windows)",
+    "source": "Tài liệu",
+    "range_text": "warn > 0, fail >= 0, windows là danh sách số nguyên >= 1",
+    "range_status": "Chưa xác định",
+    "type": "object",
+    "fields": {
+      "warn": {"type": "number", "min": 0.1},
+      "fail": {"type": "number", "min": 0.0}
+    }
+  },
+  "holt_winters": {
+    "dec_id": "EXT-HW",
+    "description": "Tham số Holt-Winters cho chuỗi có xu hướng và mùa vụ",
+    "source": "Tự đặt",
+    "range_text": "season_len >= 2; alpha, beta, gamma trong [0, 1]",
+    "range_status": "Xác định",
+    "type": "object",
+    "fields": {
+      "season_len": {"type": "int", "min": 2},
+      "alpha": {"type": "number", "min": 0.01, "max": 1.0},
+      "beta": {"type": "number", "min": 0.0, "max": 1.0},
+      "gamma": {"type": "number", "min": 0.0, "max": 1.0}
+    }
+  },
+  "stl": {
+    "dec_id": "EXT-STL",
+    "description": "Tham số phân rã STL (độ dài mùa vụ season_len)",
+    "source": "Tự đặt",
+    "range_text": "season_len >= 2",
+    "range_status": "Chưa xác định",
+    "type": "object",
+    "fields": {
+      "season_len": {"type": "int", "min": 2}
+    }
+  },
+  "ml": {
+    "dec_id": "EXT-ML",
+    "description": "Cấu hình lớp học máy tầng 2 (AlertClassifier, Multivariate, CrossSeries, MLEta)",
+    "source": "Tự đặt",
+    "range_text": "demote_threshold trong [0, 1]; các ngưỡng mẫu >= 1",
+    "range_status": "Chưa xác định",
+    "type": "object",
+    "fields": {
+      "classifier_min_samples": {"type": "int", "min": 1},
+      "demote_threshold": {"type": "number", "min": 0.0, "max": 1.0},
+      "multivariate_min_history": {"type": "int", "min": 2},
+      "cross_series_min_own": {"type": "int", "min": 1},
+      "eta_min_batches": {"type": "int", "min": 1}
+    }
+  },
+  "settle_minutes": {
+    "dec_id": "DEC-11",
+    "description": "Khoảng thời gian ổn định (settle window, phút) trước khi chốt is_final=1",
+    "source": "Tự đặt",
+    "range_text": ">= 0 phút (khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "int",
+    "min": 0,
+    "max": null
+  },
+  "attach_periods": {
+    "dec_id": "DEC-12",
+    "description": "Cửa sổ gắn bất thường vào sự cố đang mở (số kỳ)",
+    "source": "Tài liệu",
+    "range_text": ">= 0 (khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "int",
+    "min": 0,
+    "max": null
+  },
+  "max_attach_periods": {
+    "dec_id": "QF-01",
+    "description": "Tổng thời lượng tối đa tính từ first_anomaly_at một sự cố gốc được nhận gắn thêm (FIX-01)",
+    "source": "Chờ xác nhận (QF-01)",
+    "range_text": ">= 0 (mặc định bằng attach_periods; chờ QF-01)",
+    "range_status": "Chưa xác định",
+    "type": "int",
+    "min": 0,
+    "max": null
+  },
+  "suggest_close_pass_n": {
+    "dec_id": "QF-02",
+    "description": "Số kỳ PASS liên tiếp để đánh dấu sự cố 'đề xuất đóng' (null = tắt luật)",
+    "source": "Chờ xác nhận (QF-02)",
+    "range_text": "null hoặc số nguyên >= 1 (chờ QF-02)",
+    "range_status": "Chưa xác định",
+    "type": "nullable_int",
+    "min": 1,
+    "max": null
+  },
+  "ack_sla_minutes": {
+    "dec_id": "QF-03",
+    "description": "Thời hạn tiếp nhận (phút) theo mức ưu tiên P1/P2/P3 (null = tắt luật)",
+    "source": "Chờ xác nhận (QF-03)",
+    "range_text": "null hoặc object {P1, P2, P3} > 0 phút (chờ QF-03)",
+    "range_status": "Chưa xác định",
+    "type": "nullable_dict_number",
+    "min": 1,
+    "max": null
+  },
+  "big_deviation_factor": {
+    "dec_id": "DEC-13",
+    "description": "Hệ số nhân k_fail để nâng severity lên 1 bậc khi độ lệch |z| quá lớn",
+    "source": "Tự đặt",
+    "range_text": ">= 1 (khoảng trên: Chưa xác định)",
+    "range_status": "Chưa xác định",
+    "type": "number",
+    "min": 1.0,
+    "max": null
+  },
+  "shadow_back": {
+    "dec_id": "DEC-15",
+    "description": "Ngưỡng chuyển monitor từ ACTIVE về SHADOW khi báo động giả nhiều (false_alarms / window)",
+    "source": "Tự đặt",
+    "range_text": "false_alarms >= 1, window >= false_alarms",
+    "range_status": "Chưa xác định",
+    "type": "object",
+    "fields": {
+      "false_alarms": {"type": "int", "min": 1},
+      "window": {"type": "int", "min": 1}
+    }
+  },
+  "tier_thresholds": {
+    "dec_id": "DEC-16",
+    "description": "Ngưỡng tổng điểm 5 tiêu chí để xếp hạng Tier 1 / Tier 2 / Tier 3",
+    "source": "Tài liệu",
+    "range_text": "Mỗi ngưỡng >= 0 (T1 >= T2 >= T3)",
+    "range_status": "Chưa xác định",
+    "type": "dict_int",
+    "min": 0,
+    "max": null
+  },
+  "fp_tolerance": {
+    "dec_id": "DEC-20",
+    "description": "Tỷ lệ FAIL sai chấp nhận được trên dữ liệu sạch",
+    "source": "Tự đặt",
+    "range_text": "[0, 1] (mặc định 0,01 = 1%)",
+    "range_status": "Xác định",
+    "type": "number",
+    "min": 0.0,
+    "max": 1.0
+  },
+  "severity_order": {
+    "dec_id": "DEC-SEV",
+    "description": "Thứ tự mức độ nghiêm trọng từ thấp đến cao",
+    "source": "Tự đặt",
+    "range_text": "Danh sách chuỗi không rỗng",
+    "range_status": "Xác định",
+    "type": "str_list"
+  },
+  "priority": {
+    "dec_id": "DEC-PRI",
+    "description": "Ma trận ánh xạ (Severity × Tier 1..4) sang mức ưu tiên P1..P4",
+    "source": "Tài liệu",
+    "range_text": "Mỗi ô thuộc P1 | P2 | P3 | P4",
+    "range_status": "Xác định",
+    "type": "priority_matrix"
+  },
+  "channels": {
+    "dec_id": "DEC-CH",
+    "description": "Chuỗi mô tả kênh mặc định theo mức ưu tiên P1..P4",
+    "source": "Tài liệu",
+    "range_text": "Chưa xác định",
+    "range_status": "Chưa xác định",
+    "type": "dict_str"
+  },
+  "segment_sets": {
+    "dec_id": "DEC-SEG",
+    "description": "Danh mục phân đoạn kỳ vọng (ví dụ 34 tỉnh/thành cho LW-02)",
+    "source": "Tài liệu",
+    "range_text": "Object ánh xạ tên tập -> danh sách giá trị không rỗng",
+    "range_status": "Xác định",
+    "type": "segment_sets"
+  },
+  "llm_config": {
+    "dec_id": "AI-LLM",
+    "description": "Cấu hình endpoint LLM tùy chọn (để trống api_url để chạy cục bộ 100%)",
+    "source": "Tự đặt",
+    "range_text": "Chưa xác định",
+    "range_status": "Chưa xác định",
+    "type": "object"
+  }
+}

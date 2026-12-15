@@ -77,12 +77,16 @@ class Doc(unittest.TestCase):
         self.assertEqual(out[1]["incident_id"], out[2]["incident_id"])
 
     def test_T3_lao_cai(self):
+        import math
         c = self.full.con
         lao = c.execute("SELECT status, incident_id, value FROM result WHERE monitor_id='LW02.raw.segment_tinh' "
                         "AND segment_key='Lào Cai' AND injected=1 ORDER BY observed_for").fetchall()
         self.assertEqual(len(lao), 7)
         self.assertTrue(all(r["value"] == 0 and r["status"] == "FAIL" for r in lao))
-        self.assertEqual(len({r["incident_id"] for r in lao}), 1)
+        # FIX-01 / QF-01: cửa sổ gắn tối đa tính từ first_anomaly_at (mặc định = attach_periods)
+        max_att = self.full.d.get("max_attach_periods", self.full.d["attach_periods"])
+        expected_incs = math.ceil(7 / (int(max_att) + 1))
+        self.assertEqual(len({r["incident_id"] for r in lao}), expected_incs)
         day1 = c.execute("SELECT MIN(observed_for) FROM metric_point WHERE injected=1 AND segment_key='Lào Cai'").fetchone()[0]
         tot = c.execute("SELECT status FROM result WHERE monitor_id='LW01.raw.rows_inserted' AND observed_for=?", (day1,)).fetchone()
         self.assertNotEqual(tot[0], "FAIL", "ngày 1: tổng toàn bảng giảm ~1,5% nằm trong dao động, chỉ LW-02 bắt được")

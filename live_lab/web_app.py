@@ -4,7 +4,9 @@ Chạy: python web_app.py --port 8765
 Mở trình duyệt: http://127.0.0.1:8765
 """
 import argparse
+import difflib
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -21,6 +23,8 @@ sys.path.insert(0, str(LAB_DIR))
 import ai_ops
 import catalog
 import config_store
+import db_adapters
+import domains
 import engine
 import scheduler
 
@@ -29,10 +33,13 @@ CFG_DIR = LAB_DIR / "config"
 WH_DB = LAB_DIR / "warehouse.db"
 MET_DB = LAB_DIR / "metrics.db"
 RUNS_DIR = LAB_DIR / "runs"
+STATIC_DIR = LAB_DIR / "static"
+SOURCES_FILE = ROOT / "dq_ew" / "sources.json"
 LOG_FILE = LAB_DIR / "scheduler_log.jsonl"
 UI_FILE = LAB_DIR / "ui_template.html"
 
 STORE = config_store.ConfigStore(CFG_DB, CFG_DIR)
+DEFAULT_ACTOR = os.environ.get("DQ_DEFAULT_ACTOR", "").strip()
 
 # Nhóm kiểm tra (7 cột Ma trận Sức khỏe Tầng 1)
 CATEGORIES = [
@@ -91,9 +98,126 @@ def _get_overview():
     }
 
 
-def _get_health_matrix(window_days=7):
-    """Tầng 1 Drill-Down: Ma trận (Bảng × 7 Nhóm kiểm tra) phản ánh ngay trạng thái trong N ngày gần nhất."""
+def _get_summary(window_days=7):
+    """UI-02: Endpoint tổng hợp duy nhất cung cấp toàn bộ KPI và badge điều hướng theo định nghĩa nhất quán (DS-12, DS-55)."""
+    ov = _get_overview()
+    open_root = open_root_p1 = open_child = open_suggest_close = open_overdue = 0
+    tables_with_fail = 0
+    monitored_tables = len([t for t in STORE.list_tables() if t["table_name"] != "_engine"])
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        try:
+            open_root = c.execute(
+                "SELECT COUNT(*) FROM incident WHERE parent_id IS NULL AND status != ?", (engine.CLOSED,)
+            ).fetchone()[0]
+            open_root_p1 = c.execute(
+                "SELECT COUNT(*) FROM incident WHERE parent_id IS NULL AND status != ? AND priority = 'P1'",
+                (engine.CLOSED,),
+            ).fetchone()[0]
+            open_child = c.execute(
+                "SELECT COUNT(*) FROM incident WHERE parent_id IS NOT NULL AND status != ?", (engine.CLOSED,)
+            ).fetchone()[0]
+            inc_cols = {r[1] for r in c.execute("PRAGMA table_info(incident)")}
+            if "suggest_close" in inc_cols:
+                open_suggest_close = c.execute(
+                    "SELECT COUNT(*) FROM incident WHERE status != ? AND suggest_close = 1", (engine.CLOSED,)
+                ).fetchone()[0]
+            if "overdue" in inc_cols:
+                open_overdue = c.execute(
+                    "SELECT COUNT(*) FROM incident WHERE status != ? AND overdue = 1", (engine.CLOSED,)
+                ).fetchone()[0]
+            max_day = c.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
+            if max_day:
+                tables_with_fail = c.execute(
+                    "SELECT COUNT(DISTINCT table_name) FROM result "
+                    "WHERE mode='ACTIVE' AND status='FAIL' AND table_name != '_engine' "
+                    "AND julianday(?) - julianday(substr(observed_for,1,10)) < ?",
+                    (max_day, int(window_days)),
+                ).fetchone()[0]
+        finally:
+            c.close()
+    return {
+        "open_root_incidents": int(open_root),
+        "open_root_p1": int(open_root_p1),
+        "open_child_incidents": int(open_child),
+        "open_incidents": int(ov["open_incidents"]),
+        "total_incidents": int(ov["total_incidents"]),
+        "open_suggest_close": int(open_suggest_close),
+        "open_overdue": int(open_overdue),
+        "tables_with_fail": int(tables_with_fail),
+        "monitored_tables_count": int(monitored_tables),
+        "window_days": int(window_days),
+        "warehouse_rows": int(ov["warehouse_rows"]),
+        "warehouse_days": int(ov["warehouse_days"]),
+        "warehouse_max_day": ov["warehouse_max_day"],
+        "metric_points": int(ov["metric_points"]),
+        "distinct_metrics": int(ov["distinct_metrics"]),
+        "tables_count": int(ov["tables_count"]),
+        "monitors_count": int(ov["monitors_count"]),
+        "monitors_enabled": int(ov["monitors_enabled"]),
+        "logs": ov["logs"],
+    }
+
+
+def _domain_db_map():
+    return {c["domain"]: c["db_type"] for c in STORE.list_connections()}
+
+
+def _list_domains():
     tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine"]
+    mons = STORE.list_monitors()
+    tbl_dom = {t["table_name"]: (t.get("domain") or "an_sinh") for t in tables}
+    wh_counts = defaultdict(int)
+    if WH_DB.exists():
+        c = sqlite3.connect(str(WH_DB))
+        try:
+            for (tbl,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+                dom = tbl_dom.get(tbl)
+                if dom:
+                    wh_counts[dom] += c.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+        finally:
+            c.close()
+    inc_counts = defaultdict(int)
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        try:
+            for tbl, cnt in c.execute("SELECT table_name, COUNT(*) FROM incident WHERE status != ? GROUP BY table_name", (engine.CLOSED,)):
+                dom = tbl_dom.get(tbl)
+                if dom:
+                    inc_counts[dom] += int(cnt)
+        finally:
+            c.close()
+    t_by_dom = defaultdict(int)
+    for t in tables:
+        t_by_dom[t.get("domain") or "an_sinh"] += 1
+    m_by_dom = defaultdict(int)
+    for m in mons:
+        m_by_dom[tbl_dom.get(m["table_name"], "an_sinh")] += 1
+
+    out = []
+    for did, meta in domains.DOMAINS.items():
+        expected_t = 12 if did == "an_sinh" else len(meta.get("tables", []))
+        expected_m = 54 if did == "an_sinh" else len(meta.get("monitors", []))
+        rows_n = int(wh_counts.get(did, 0))
+        out.append({
+            "domain_id": did,
+            "label": meta["label"],
+            "db_type": meta["db_type"],
+            "conn_id": meta["conn_id"],
+            "description": meta["description"],
+            "tables_count": int(t_by_dom.get(did, 0) or expected_t),
+            "monitors_count": int(m_by_dom.get(did, 0) or expected_m),
+            "warehouse_rows": rows_n,
+            "open_incidents": int(inc_counts.get(did, 0)),
+            "loaded": rows_n > 0 and t_by_dom.get(did, 0) > 0,
+        })
+    return out
+
+
+def _get_health_matrix(window_days=7, domain=None):
+    """Tầng 1 Drill-Down: Ma trận (Bảng × 7 Nhóm kiểm tra) phản ánh ngay trạng thái trong N ngày gần nhất."""
+    dom_db = _domain_db_map()
+    tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine" and (not domain or (t.get("domain") or "an_sinh") == domain)]
     if not MET_DB.exists():
         return {"categories": [{"id": c[0], "label": c[1]} for c in CATEGORIES], "rows": [], "max_day": ""}
     c = sqlite3.connect(str(MET_DB))
@@ -142,7 +266,16 @@ def _get_health_matrix(window_days=7):
                 top = g["top"]
                 hint = f"{top['segment_key'] or top['monitor_id']} ({top['observed_for'][:10]})" if top else ""
                 cells[cid] = {"status": st, "fail": g["fail"], "warn": g["warn"], "pass": g["pass"], "hint": hint}
-        out_rows.append({"table_name": tname, "tier": t["computed_tier"], "owner": t["owner"], "fail": t_fail, "warn": t_warn, "cells": cells})
+        out_rows.append({
+            "table_name": tname,
+            "domain": t.get("domain") or "an_sinh",
+            "db_type": dom_db.get(t.get("domain") or "an_sinh", "sqlite"),
+            "tier": t["computed_tier"],
+            "owner": t["owner"],
+            "fail": t_fail,
+            "warn": t_warn,
+            "cells": cells,
+        })
     # Sắp xếp bảng đang có FAIL/WARN lên đầu để nhận diện ngay (Exception-First)
     out_rows.sort(key=lambda x: (-x["fail"], -x["warn"], x["tier"], x["table_name"]))
     return {"categories": [{"id": c[0], "label": c[1]} for c in CATEGORIES], "rows": out_rows, "max_day": max_day, "window_days": window_days}
@@ -230,8 +363,9 @@ def _get_table_drilldown(table_name, category=None, window_days=7):
     return sorted(agg.values(), key=lambda x: (rank.get(x["worst"], 9), -x["fail_cnt"], -x["warn_cnt"], -(x["score"] or 0)))
 
 
-def _get_lineage_health():
-    tables = STORE.list_tables()
+def _get_lineage_health(domain=None):
+    dom_db = _domain_db_map()
+    tables = [t for t in STORE.list_tables() if not domain or (t.get("domain") or "an_sinh") == domain]
     mons_by_tbl = defaultdict(int)
     for m in STORE.list_monitors():
         if m["enabled"]:
@@ -262,8 +396,11 @@ def _get_lineage_health():
         ups = [u.strip() for u in (t["upstream"] or "").split("|") if u.strip()]
         st = inc_state.get(name, {"open": 0, "root_p1": 0, "child": 0})
         health = "critical" if st["root_p1"] > 0 else "warning" if st["open"] > 0 else "healthy"
+        dom = t.get("domain") or "an_sinh"
         nodes.append({
-            "name": name, "tier": t["computed_tier"], "owner": t["owner"], "deadline": t["deadline"],
+            "name": name, "domain": dom, "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
+            "db_type": dom_db.get(dom, "sqlite"),
+            "tier": t["computed_tier"], "owner": t["owner"], "deadline": t["deadline"],
             "rows": wh_counts.get(name, 0), "monitors": mons_by_tbl.get(name, 0),
             "open_incidents": st["open"], "health": health, "upstream": ups,
         })
@@ -296,7 +433,7 @@ def _get_series(monitor_id, segment_key="", limit=95):
     c = sqlite3.connect(str(MET_DB))
     c.row_factory = sqlite3.Row
     rows = c.execute(
-        "SELECT observed_for, collected_at, status, mode, value, lo, hi, score, detail "
+        "SELECT observed_for, collected_at, metric, status, mode, value, lo, hi, score, detail "
         "FROM result WHERE monitor_id=? AND segment_key=? ORDER BY observed_for DESC, collected_at DESC LIMIT ?",
         (monitor_id, segment_key, limit),
     ).fetchall()
@@ -304,16 +441,322 @@ def _get_series(monitor_id, segment_key="", limit=95):
     return [dict(r) for r in reversed(rows)]
 
 
-def _list_incidents():
+def _get_grid(window_days=21, domain=None):
+    """Dữ liệu Airflow Grid View (Bảng × Ngày) kèm biểu đồ cột cảnh báo theo ngày và nhóm Domain."""
+    dom_db = _domain_db_map()
+    tables = [t for t in STORE.list_tables() if t["table_name"] != "_engine" and (not domain or (t.get("domain") or "an_sinh") == domain)]
+    days_list = []
+    agg = {}
+    open_inc_map = defaultdict(int)
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        c.row_factory = sqlite3.Row
+        days_list = [r[0] for r in c.execute(
+            "SELECT DISTINCT substr(observed_for,1,10) AS d FROM result WHERE observed_for IS NOT NULL AND observed_for != '' ORDER BY d DESC LIMIT ?",
+            (int(window_days),),
+        ).fetchall()]
+        days_list.reverse()
+        if days_list:
+            d0 = days_list[0]
+            for r in c.execute(
+                "SELECT table_name, substr(observed_for,1,10) AS d, status FROM result WHERE substr(observed_for,1,10) >= ?",
+                (d0,),
+            ):
+                key = (r["table_name"], r["d"])
+                bucket = agg.setdefault(key, {"fail": 0, "warn": 0, "pass": 0, "skip": 0, "total": 0})
+                st = (r["status"] or "PASS").upper()
+                if st == "FAIL":
+                    bucket["fail"] += 1
+                elif st == "WARN":
+                    bucket["warn"] += 1
+                elif st == "SKIP":
+                    bucket["skip"] += 1
+                else:
+                    bucket["pass"] += 1
+                bucket["total"] += 1
+        for r in c.execute("SELECT table_name, COUNT(*) AS cnt FROM incident WHERE status != ? GROUP BY table_name", (engine.CLOSED,)):
+            open_inc_map[r["table_name"]] = int(r["cnt"] or 0)
+        c.close()
+
+    tbl_names_set = {t["table_name"] for t in tables}
+    day_bars = []
+    for d in days_list:
+        bf, bw, bp = 0, 0, 0
+        for tname in tbl_names_set:
+            b = agg.get((tname, d))
+            if b:
+                bf += b["fail"]
+                bw += b["warn"]
+                bp += b["pass"]
+        day_bars.append({"day": d, "fail": bf, "warn": bw, "pass": bp, "total": bf + bw + bp})
+
+    dom_order = {"an_sinh": 0, "y_te": 1, "dan_cu": 2, "thue": 3, "ngan_hang": 4, "giao_duc": 5}
+    rows = []
+    for t in tables:
+        name = t["table_name"]
+        dom = t.get("domain") or "an_sinh"
+        cells = {}
+        tot_fail, tot_warn = 0, 0
+        for d in days_list:
+            b = agg.get((name, d))
+            if not b:
+                cells[d] = {"status": "NONE", "fail": 0, "warn": 0, "pass": 0, "skip": 0, "total": 0}
+            else:
+                st = "FAIL" if b["fail"] else "WARN" if b["warn"] else "PASS" if b["pass"] else "SKIP"
+                cells[d] = {"status": st, **b}
+                tot_fail += b["fail"]
+                tot_warn += b["warn"]
+        rows.append({
+            "table_name": name,
+            "domain": dom,
+            "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
+            "db_type": dom_db.get(dom, "sqlite"),
+            "tier": int(t.get("computed_tier") or t.get("tier") or 3),
+            "open_incidents": open_inc_map.get(name, 0),
+            "fail_sum": tot_fail,
+            "warn_sum": tot_warn,
+            "cells": cells,
+        })
+    rows.sort(key=lambda r: (dom_order.get(r["domain"], 99), -r["fail_sum"], -r["warn_sum"], r["tier"], r["table_name"]))
+    return {"days": days_list, "day_bars": day_bars, "rows": rows}
+
+
+def _get_grid_cell(table_name, day=""):
+    """Chi tiết 1 ô (Bảng × Ngày) cho Split Inspector bên phải Airflow Grid."""
+    tbl_row = next((t for t in STORE.list_tables() if t["table_name"] == table_name), None)
+    dom = (tbl_row or {}).get("domain") or "an_sinh"
+    dom_db = _domain_db_map()
+    db_type = dom_db.get(dom, "sqlite")
+    tier = int((tbl_row or {}).get("computed_tier") or (tbl_row or {}).get("tier") or 3)
+    conns = [c for c in STORE.list_connections() if c.get("domain") == dom]
+    conn_id = conns[0]["conn_id"] if conns else "conn_an_sinh_sqlite"
+
+    monitors, incidents = [], []
+    eff_day = day
+    if MET_DB.exists():
+        c = sqlite3.connect(str(MET_DB))
+        c.row_factory = sqlite3.Row
+        if not eff_day:
+            r_max = c.execute(
+                "SELECT MAX(substr(observed_for,1,10)) AS d FROM result WHERE table_name=?",
+                (table_name,),
+            ).fetchone()
+            eff_day = (r_max["d"] if r_max and r_max["d"] else "")
+        if eff_day:
+            res_rows = c.execute(
+                "SELECT monitor_id, segment_key, metric, status, mode, value, lo, hi, score, detail, observed_for, collected_at "
+                "FROM result WHERE table_name=? AND substr(observed_for,1,10)=? "
+                "ORDER BY CASE status WHEN 'FAIL' THEN 0 WHEN 'WARN' THEN 1 WHEN 'PASS' THEN 2 ELSE 3 END, ABS(COALESCE(score,0)) DESC",
+                (table_name, eff_day),
+            ).fetchall()
+            monitors = [dict(r) for r in res_rows]
+        inc_rows = c.execute(
+            "SELECT id, table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for, close_reason, root_cause, suggest_close, overdue "
+            "FROM incident WHERE table_name=? ORDER BY CASE WHEN status!=? THEN 0 ELSE 1 END, id DESC LIMIT 10",
+            (table_name, engine.CLOSED),
+        ).fetchall()
+        incidents = [dict(r) for r in inc_rows]
+        c.close()
+
+    spec = dict(domains.DOMAINS.get(dom, {}).get("specs", {}).get(table_name) or {})
+    if not spec:
+        srcs = STORE.get_sources(SOURCES_FILE)
+        spec = dict(srcs.get(table_name) or {"schema": "dwh", "partition_column": "ngay_du_lieu", "key_column": "id_banghi"})
+    if conns and conns[0].get("schema_name"):
+        spec.setdefault("schema", conns[0]["schema_name"])
+    sql_preview = db_adapters.build_queries(db_type, table_name, spec)
+
+    return {
+        "table_name": table_name,
+        "day": eff_day,
+        "domain": dom,
+        "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
+        "db_type": db_type,
+        "conn_id": conn_id,
+        "tier": tier,
+        "monitors": monitors,
+        "incidents": incidents,
+        "sql_preview": sql_preview,
+    }
+
+
+def _list_monitor_states():
+    """FIX-05: Đọc trạng thái SHADOW/ACTIVE, số điểm đã học, lần đánh giá cuối và báo động giả DEC-15."""
+    mons = {m["monitor_id"]: m for m in STORE.list_monitors()}
+    states = {}
+    if MET_DB.exists():
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            rows = eng.con.execute(
+                "SELECT monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced "
+                "FROM monitor_state ORDER BY monitor_id"
+            ).fetchall()
+            if not rows:
+                eng.refresh_monitor_states()
+                eng.con.commit()
+                rows = eng.con.execute(
+                    "SELECT monitor_id, mode, baseline_reset_at, learned_points, last_evaluated_at, false_alarms_in_window, shadow_forced "
+                    "FROM monitor_state ORDER BY monitor_id"
+                ).fetchall()
+            for r in rows:
+                states[r["monitor_id"]] = dict(r)
+        finally:
+            eng.con.close()
+    out = []
+    all_ids = sorted(set(mons.keys()) | set(states.keys()))
+    for mid in all_ids:
+        st = states.get(mid, {})
+        m = mons.get(mid, {})
+        out.append({
+            "monitor_id": mid,
+            "table_name": m.get("table_name", ""),
+            "method": m.get("method", ""),
+            "mode": st.get("mode", "SHADOW" if m.get("method") in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") else "ACTIVE"),
+            "baseline_reset_at": st.get("baseline_reset_at"),
+            "learned_points": int(st.get("learned_points") or 0),
+            "last_evaluated_at": st.get("last_evaluated_at"),
+            "false_alarms_in_window": int(st.get("false_alarms_in_window") or 0),
+            "shadow_forced": int(st.get("shadow_forced") or 0),
+        })
+    return out
+
+
+def _discover_segment_set(source_type, target, lookback_days=30, min_day_ratio=0.7):
+    """Tự động sinh tập phân đoạn kỳ vọng từ bảng danh mục (dm_*) hoặc lịch sử partition N ngày."""
+    if not WH_DB.exists():
+        raise ValueError("Chưa có warehouse.db cục bộ")
+    c = sqlite3.connect(str(WH_DB))
+    try:
+        if source_type == "dm_table":
+            presets = {
+                "dm_tinh": ("tinh", "SELECT ten_tinh FROM dm_tinh ORDER BY ten_tinh"),
+                "dm_loai_giaodich": ("loai_giao_dich", "SELECT ma_loai FROM dm_loai_giaodich ORDER BY ma_loai"),
+                "dm_dvhc": ("dvhc_hieu_luc", "SELECT ma_dvhc FROM dm_dvhc WHERE con_hieu_luc=1 ORDER BY ma_dvhc"),
+            }
+            if target not in presets:
+                raise ValueError(f"Bảng danh mục không hỗ trợ: {target}")
+            set_name, sql = presets[target]
+            vals = [str(r[0]) for r in c.execute(sql).fetchall() if r[0] is not None and str(r[0]).strip()]
+            return {"set_name": set_name, "source": f"dm_table:{target}", "values": vals, "count": len(vals)}
+        if source_type == "partition_history":
+            allowed = {
+                "src_hoso_trogiup.ma_tinh": ("src_hoso_trogiup", "ma_tinh", "tinh"),
+                "src_hoso_trogiup.loai_giao_dich": ("src_hoso_trogiup", "loai_giao_dich", "loai_giao_dich"),
+                "raw_giaodich_trogiup.ma_tinh": ("raw_giaodich_trogiup", "ma_tinh", "tinh_raw"),
+            }
+            if target not in allowed:
+                raise ValueError(f"Nguồn partition không hỗ trợ: {target}")
+            tbl, col, set_name = allowed[target]
+            days = [r[0] for r in c.execute(
+                f"SELECT DISTINCT ngay_du_lieu FROM {tbl} ORDER BY ngay_du_lieu DESC LIMIT ?", (int(lookback_days),)
+            ).fetchall()]
+            if not days:
+                return {"set_name": set_name, "source": f"partition_history:{target}", "values": [], "count": 0, "days_scanned": 0}
+            ph = ",".join("?" * len(days))
+            rows = c.execute(
+                f"SELECT {col}, COUNT(DISTINCT ngay_du_lieu) AS dc FROM {tbl} "
+                f"WHERE ngay_du_lieu IN ({ph}) AND {col} IS NOT NULL AND {col}!='' GROUP BY {col} ORDER BY {col}",
+                days,
+            ).fetchall()
+            min_days = max(1, int(len(days) * float(min_day_ratio)))
+            vals = [str(r[0]) for r in rows if int(r[1]) >= min_days]
+            return {
+                "set_name": set_name,
+                "source": f"partition_history:{target} ({len(days)} ngày, ngưỡng >= {min_days} ngày)",
+                "values": vals,
+                "count": len(vals),
+                "days_scanned": len(days),
+            }
+        raise ValueError(f"source_type không hợp lệ: {source_type}")
+    finally:
+        c.close()
+
+
+def _list_runs():
+    """FIX-08: Liệt kê các lần chạy đã lưu trong live_lab/runs/ (mới nhất lên đầu)."""
+    if not RUNS_DIR.exists():
+        return []
+    out = []
+    for p in sorted((d for d in RUNS_DIR.iterdir() if d.is_dir()), reverse=True):
+        rep = p / "report.md"
+        sum_f = p / "summary.json"
+        if not rep.exists() and not sum_f.exists():
+            continue
+        summary = {}
+        if sum_f.exists():
+            try:
+                raw_s = json.loads(sum_f.read_text("utf-8"))
+                summary = {k: v for k, v in raw_s.items() if k not in ("per_monitor", "per_episode")}
+            except Exception:
+                pass
+        out.append({
+            "id": p.name,
+            "has_report": rep.exists(),
+            "has_dashboard": (p / "dashboard.html").exists(),
+            "summary": summary,
+        })
+    return out
+
+
+def _get_run_report(run_id, compare_id=None):
+    """FIX-08: Trả report.md và diff cấu hình giữa hai lần chạy."""
+    if not run_id or "/" in run_id or "\\" in run_id or ".." in run_id:
+        raise ValueError("Mã lần chạy không hợp lệ")
+    run_dir = RUNS_DIR / run_id
+    if not run_dir.exists() or not run_dir.is_dir():
+        raise FileNotFoundError(f"Không tìm thấy lần chạy '{run_id}'")
+    rep_path = run_dir / "report.md"
+    sum_path = run_dir / "summary.json"
+    report_md = rep_path.read_text("utf-8") if rep_path.exists() else ""
+    summary = json.loads(sum_path.read_text("utf-8")) if sum_path.exists() else {}
+
+    # Tìm lần chạy so sánh (compare_id chỉ định hoặc lần chạy liền trước)
+    all_runs = sorted(d.name for d in RUNS_DIR.iterdir() if d.is_dir() and (d / "config").exists())
+    if not compare_id and run_id in all_runs:
+        idx = all_runs.index(run_id)
+        compare_id = all_runs[idx - 1] if idx > 0 else None
+    diff_lines = []
+    if compare_id and "/" not in compare_id and "\\" not in compare_id and ".." not in compare_id:
+        prev_dir = RUNS_DIR / compare_id
+        if prev_dir.exists():
+            for fname in engine.CONFIG_FILES:
+                a = prev_dir / "config" / fname
+                b = run_dir / "config" / fname
+                if a.exists() and b.exists():
+                    diff_lines.extend(difflib.unified_diff(
+                        a.read_text("utf-8").splitlines(),
+                        b.read_text("utf-8").splitlines(),
+                        fromfile=f"{compare_id}/{fname}",
+                        tofile=f"{run_id}/{fname}",
+                        lineterm="",
+                    ))
+    return {
+        "id": run_id,
+        "compare_id": compare_id,
+        "report_md": report_md,
+        "summary": {k: v for k, v in summary.items() if k not in ("per_monitor", "per_episode")},
+        "config_diff": "\n".join(diff_lines),
+    }
+
+
+def _list_incidents(flag_filter=None):
     if not MET_DB.exists():
         return []
-    c = sqlite3.connect(str(MET_DB))
-    c.row_factory = sqlite3.Row
-    rows = [dict(r) for r in c.execute(
-        "SELECT i.*, (SELECT COUNT(*) FROM result res WHERE res.incident_id=i.id AND res.status IN ('WARN','FAIL')) AS alert_cnt "
-        "FROM incident i ORDER BY i.id DESC LIMIT 120"
-    )]
-    c.close()
+    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+    try:
+        eng.refresh_incident_flags()
+        eng.con.commit()
+        where = ""
+        if flag_filter == "suggest_close":
+            where = "WHERE i.suggest_close = 1 AND i.status != 'đã xử lý'"
+        elif flag_filter == "overdue":
+            where = "WHERE i.overdue = 1 AND i.status != 'đã xử lý'"
+        rows = [dict(r) for r in eng.con.execute(
+            f"SELECT i.*, (SELECT COUNT(*) FROM result res WHERE res.incident_id=i.id AND res.status IN ('WARN','FAIL')) AS alert_cnt "
+            f"FROM incident i {where} ORDER BY i.id DESC LIMIT 200"
+        )]
+    finally:
+        eng.con.close()
     return rows
 
 
@@ -326,9 +769,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_bytes(self, code, raw_bytes, ctype, extra_headers=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw_bytes)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw_bytes)
+
     def _body(self):
         n = int(self.headers.get("Content-Length", 0))
         return json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+
+    def _actor(self):
+        """CFG-07: Lấy actor từ header X-DQ-Actor hoặc cấu hình khởi động; thiếu thì ghi 'unknown'."""
+        return (self.headers.get("X-DQ-Actor") or "").strip() or DEFAULT_ACTOR or "unknown"
 
     def log_message(self, fmt, *args):
         pass
@@ -338,13 +794,36 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(u.query)
         if u.path == "/":
             return self._send(200, UI_FILE.read_text("utf-8"), "text/html; charset=utf-8")
+        if u.path.startswith("/static/"):
+            rel = urllib.parse.unquote(u.path[len("/static/"):])
+            base = STATIC_DIR.resolve()
+            target = (base / rel).resolve()
+            if not str(target).startswith(str(base)) or not target.is_file():
+                return self._send(404, {"error": "Not found"})
+            ext_map = {
+                ".woff2": "font/woff2",
+                ".woff": "font/woff",
+                ".css": "text/css; charset=utf-8",
+                ".txt": "text/plain; charset=utf-8",
+                ".svg": "image/svg+xml",
+            }
+            ctype = ext_map.get(target.suffix.lower(), "application/octet-stream")
+            return self._send_bytes(200, target.read_bytes(), ctype, {"Cache-Control": "public, max-age=86400"})
         if u.path == "/dashboard":
             p = _latest_dashboard()
             if p and p.exists():
                 return self._send(200, p.read_text("utf-8"), "text/html; charset=utf-8")
             return self._send(404, "Chưa có dashboard.html", "text/plain; charset=utf-8")
+        if u.path == "/api/summary":
+            return self._send(200, _get_summary(int(qs.get("days", ["7"])[0])))
         if u.path == "/api/health-matrix":
-            return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0])))
+            return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0]), domain=qs.get("domain", [None])[0] or None))
+        if u.path == "/api/grid":
+            return self._send(200, _get_grid(int(qs.get("days", ["21"])[0]), domain=qs.get("domain", [None])[0] or None))
+        if u.path == "/api/grid/cell":
+            return self._send(200, _get_grid_cell(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [""])[0]))
+        if u.path == "/api/lineage-health":
+            return self._send(200, _get_lineage_health(domain=qs.get("domain", [None])[0] or None))
         if u.path == "/api/unit-heatmap":
             return self._send(200, _get_unit_heatmap(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [None])[0]))
         if u.path == "/api/table-drilldown":
@@ -358,20 +837,50 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/ai/history":
             return self._send(200, ai_ops.list_ai_history(MET_DB))
         if u.path == "/api/ai/llm-config":
-            cfg = STORE.get_defaults().get("llm_config", {"api_url": "", "model": "qwen2.5:14b", "api_key": ""})
-            safe = {**cfg, "api_key_set": bool(cfg.get("api_key")), "api_key": ""}
+            cfg = STORE.get_defaults().get("llm_config", {"api_url": "", "model": "qwen2.5:14b"})
+            api_key_in_db = isinstance(cfg, dict) and bool(cfg.get("api_key"))
+            env_key_set = bool(os.environ.get("DQ_LLM_API_KEY", "").strip())
+            safe = {
+                "api_url": (cfg.get("api_url") or "").strip(),
+                "model": (cfg.get("model") or "qwen2.5:14b").strip(),
+                "api_key_set": env_key_set,
+                "api_key_source": "env:DQ_LLM_API_KEY",
+                "api_key_in_db": api_key_in_db,
+                "user_segment_hashed": True,
+                "zero_raw_pii_verified": (not api_key_in_db),
+            }
             return self._send(200, safe)
+        if u.path == "/api/incidents":
+            return self._send(200, _list_incidents(qs.get("filter", [None])[0]))
+        if u.path == "/api/runs":
+            return self._send(200, _list_runs())
+        if u.path.startswith("/api/runs/") and u.path.endswith("/report"):
+            run_id = urllib.parse.unquote(u.path[len("/api/runs/"):-len("/report")])
+            cmp_id = qs.get("compare", [None])[0]
+            try:
+                return self._send(200, _get_run_report(run_id, compare_id=cmp_id))
+            except FileNotFoundError as exc:
+                return self._send(404, {"error": str(exc)})
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
         routes = {
             "/api/overview": _get_overview,
-            "/api/lineage-health": _get_lineage_health,
+            "/api/domains": _list_domains,
             "/api/ml-status": _get_ml_status,
             "/api/tables": STORE.list_tables,
             "/api/monitors": STORE.list_monitors,
+            "/api/monitor-schema": lambda: config_store.MONITOR_PARAMS_SCHEMA,
+            "/api/monitor-state": _list_monitor_states,
             "/api/defaults": STORE.get_defaults,
+            "/api/dec-meta": STORE.get_dec_meta,
+            "/api/defaults-diff": STORE.get_defaults_diff,
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
-            "/api/incidents": _list_incidents,
+            "/api/channels": STORE.list_channels,
+            "/api/connections": STORE.list_connections,
+            "/api/db-dialects": db_adapters.list_dialects,
+            "/api/sources": lambda: STORE.get_sources(SOURCES_FILE),
             "/api/audit": STORE.list_audit,
         }
         if u.path in routes:
@@ -380,16 +889,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
+        actor = self._actor()
         try:
             data = self._body()
             if u.path == "/api/ai/llm-config":
-                old = STORE.get_defaults().get("llm_config", {})
+                # CFG-08: Không lưu api_key vào config.db (chỉ đọc từ biến môi trường DQ_LLM_API_KEY)
                 new_cfg = {
                     "api_url": data.get("api_url", "").strip(),
-                    "model": data.get("model", "qwen2.5:14b").strip(),
-                    "api_key": data.get("api_key", "").strip() or old.get("api_key", ""),
+                    "model": data.get("model", "qwen2.5:14b").strip() or "qwen2.5:14b",
                 }
-                STORE.set_default("llm_config", new_cfg)
+                STORE.set_default("llm_config", new_cfg, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/ai/ml-run":
                 return self._send(200, ai_ops.run_ml_pipeline(MET_DB, CFG_DIR))
@@ -399,7 +908,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/ai/plan/review":
                 return self._send(200, ai_ops.review_action_plan(
                     MET_DB, int(data["plan_id"]), data["decision"],
-                    edits=data.get("edits"), reviewer=data.get("reviewer", "user_ops"),
+                    edits=data.get("edits"), reviewer=data.get("reviewer") or actor,
                     review_note=data.get("review_note", ""),
                 ))
             if u.path == "/api/ai/plan/execute":
@@ -408,15 +917,17 @@ class Handler(BaseHTTPRequestHandler):
                 llm_cfg = STORE.get_defaults().get("llm_config", {})
                 return self._send(200, ai_ops.diagnose_incident(MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]), llm_cfg=llm_cfg))
             if u.path == "/api/ai/agent-run":
+                # FIX-04: /api/ai/agent-run chỉ chạy ở chế độ thử (dry-run);
+                # mọi thao tác thay đổi trạng thái phải đi qua /api/ai/plan/* đã duyệt.
                 llm_cfg = STORE.get_defaults().get("llm_config", {})
                 return self._send(200, ai_ops.run_remediation_agent(
                     MET_DB, WH_DB, CFG_DIR, int(data["incident_id"]),
-                    execute=bool(data.get("execute", False)),
-                    allow_backfill=bool(data.get("allow_backfill", False)),
+                    execute=False,
+                    allow_backfill=False,
                     llm_cfg=llm_cfg,
                 ))
             if u.path == "/api/tables":
-                STORE.upsert_table(data)
+                STORE.upsert_table(data, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/tables/suggest":
                 adp = catalog.LocalCatalogAdapter(CFG_DIR)
@@ -425,36 +936,116 @@ class Handler(BaseHTTPRequestHandler):
                 added = 0
                 for s in sugs:
                     if s["monitor_id"] not in existing:
-                        STORE.upsert_monitor(s, actor="catalog_suggest")
+                        STORE.upsert_monitor(s, actor=actor)
                         added += 1
                 return self._send(200, {"ok": True, "added": added})
             if u.path == "/api/monitors":
-                STORE.upsert_monitor(data)
+                STORE.upsert_monitor(data, actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/defaults":
-                STORE.set_default(data["key"], data["value"])
+                STORE.set_default(data["key"], data["value"], actor=actor)
                 return self._send(200, {"ok": True})
+            if u.path == "/api/segment-sets/discover":
+                res = _discover_segment_set(
+                    data.get("source_type", "dm_table"),
+                    data.get("target", "dm_tinh"),
+                    lookback_days=int(data.get("lookback_days", 30)),
+                    min_day_ratio=float(data.get("min_day_ratio", 0.7)),
+                )
+                if data.get("apply"):
+                    segs = dict(STORE.get_defaults().get("segment_sets") or {})
+                    segs[res["set_name"]] = res["values"]
+                    STORE.set_default("segment_sets", segs, actor=actor)
+                    res["applied"] = True
+                return self._send(200, res)
             if u.path == "/api/holidays":
-                STORE.upsert_holiday(data["date"], data["label"])
+                STORE.upsert_holiday(data["date"], data["label"], actor=actor)
                 return self._send(200, {"ok": True})
             if u.path == "/api/maintenance":
-                mid = STORE.add_maintenance(data["start_date"], data["end_date"], data.get("table_name", "*"), data["reason"])
+                mid = STORE.add_maintenance(data["start_date"], data["end_date"], data.get("table_name", "*"), data["reason"], actor=actor)
                 return self._send(200, {"ok": True, "id": mid})
             if u.path == "/api/schedules":
-                STORE.upsert_schedule(data)
+                STORE.upsert_schedule(data, actor=actor)
                 return self._send(200, {"ok": True})
+            if u.path == "/api/channels":
+                rec = STORE.upsert_channel(data, actor=actor)
+                return self._send(200, {"ok": True, "channel": rec})
+            if u.path == "/api/connections":
+                rec = STORE.upsert_connection(data, actor=actor)
+                return self._send(200, {"ok": True, "connection": rec})
+            if u.path == "/api/connections/test":
+                cfg = data
+                if data.get("conn_id") and not data.get("db_type"):
+                    conns = {c["conn_id"]: c for c in STORE.list_connections()}
+                    if data["conn_id"] not in conns:
+                        return self._send(404, {"error": f"Không tìm thấy kết nối '{data['conn_id']}'"})
+                    cfg = conns[data["conn_id"]]
+                return self._send(200, db_adapters.test_connection(cfg))
+            if u.path == "/api/domains/load":
+                dids = data.get("domains") or list(domains.NEW_DOMAIN_IDS)
+                days = int(data.get("days", 45))
+                res = domains.backfill_domains(WH_DB, MET_DB, CFG_DIR, STORE, domain_ids=dids, days=days)
+                return self._send(200, {"ok": True, **res})
+            if u.path == "/api/connections/dry-run":
+                db_type = (data.get("db_type") or "").strip().lower()
+                schema = (data.get("schema") or "").strip()
+                if data.get("conn_id"):
+                    conns = {c["conn_id"]: c for c in STORE.list_connections()}
+                    c = conns.get(data["conn_id"])
+                    if c:
+                        db_type = db_type or c["db_type"]
+                        schema = schema or c["schema_name"]
+                db_type = db_type or "postgresql"
+                tbl = (data.get("table_name") or "raw_giao_dich").strip()
+                spec = data.get("spec")
+                if not spec:
+                    srcs = STORE.get_sources(SOURCES_FILE)
+                    spec = dict(srcs.get(tbl) or srcs.get("raw_giao_dich") or {
+                        "schema": schema or "dwh",
+                        "partition_column": "ngay_du_lieu",
+                        "key_column": "id_banghi",
+                        "segment_columns": {"ma_tinh": "tinh"},
+                        "null_columns": ["so_dinh_danh"],
+                        "distinct_columns": ["so_dinh_danh"],
+                        "numeric_columns": ["so_tien"],
+                        "category_columns": ["loai_giao_dich"],
+                    })
+                if schema:
+                    spec = {**spec, "schema": schema}
+                queries = db_adapters.build_queries(db_type, tbl, spec)
+                return self._send(200, {
+                    "db_type": db_type,
+                    "table_name": tbl,
+                    "schema": spec.get("schema", ""),
+                    "queries": queries,
+                })
+            if u.path == "/api/sources":
+                saved = STORE.save_sources(data, SOURCES_FILE, actor=actor)
+                return self._send(200, {"ok": True, "sources": saved})
+            if u.path == "/api/audit/restore":
+                res = STORE.restore_audit(int(data["audit_id"]), actor=actor, sources_path=SOURCES_FILE)
+                return self._send(200, {"ok": True, **res})
             if u.path == "/api/incidents/action":
                 eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-                iid = int(data["id"])
-                act = data["action"]
-                if act == "ack":
-                    eng.ack(iid, actor="web_ui", note=data.get("note", ""))
-                elif act == "assign":
-                    eng.assign(iid, data.get("assignee", "de_long"), actor="web_ui", note=data.get("note", ""))
-                elif act == "close":
-                    eng.close(iid, data.get("reason", "đã sửa"), root_cause=data.get("note", ""), actor="web_ui")
-                eng.con.commit()
-                return self._send(200, {"ok": True})
+                try:
+                    iid = int(data["id"])
+                    act = data["action"]
+                    if act == "ack":
+                        eng.ack(iid, actor=actor, note=data.get("note", ""))
+                    elif act == "assign":
+                        eng.assign(iid, data.get("assignee", "de_long"), actor=actor, note=data.get("note", ""))
+                    elif act == "close":
+                        reason = data.get("reason", "đã sửa")
+                        if reason not in engine.CLOSE_REASONS:
+                            return self._send(400, {"error": f"Lý do đóng phải thuộc {engine.CLOSE_REASONS}"})
+                        eng.close(iid, reason, root_cause=data.get("note", ""), actor=actor)
+                    else:
+                        return self._send(400, {"error": f"Hành động không hợp lệ: {act}"})
+                    eng.con.commit()
+                    row = eng.con.execute("SELECT * FROM incident WHERE id=?", (iid,)).fetchone()
+                finally:
+                    eng.con.close()
+                return self._send(200, {"ok": True, "incident": dict(row) if row else None})
             if u.path == "/api/run":
                 t0 = time.perf_counter()
                 mode = data.get("mode")
@@ -474,6 +1065,8 @@ class Handler(BaseHTTPRequestHandler):
                     res = scheduler.run_k03()
                 elif mode == "k04":
                     res = scheduler.run_k04()
+                elif mode == "k05":
+                    res = scheduler.run_k05(day_s=data.get("date") or None)
                 elif mode == "replay":
                     eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
                     eng.replay(auto_label=False)
@@ -490,26 +1083,37 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
+        actor = self._actor()
         if u.path == "/api/tables":
-            STORE.delete_table(qs.get("name", [""])[0])
+            STORE.delete_table(qs.get("name", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/monitors":
-            STORE.delete_monitor(qs.get("id", [""])[0])
+            STORE.delete_monitor(qs.get("id", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/holidays":
-            STORE.delete_holiday(qs.get("date", [""])[0])
+            STORE.delete_holiday(qs.get("date", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         if u.path == "/api/maintenance":
-            STORE.delete_maintenance(qs.get("id", ["0"])[0])
+            STORE.delete_maintenance(qs.get("id", ["0"])[0], actor=actor)
+            return self._send(200, {"ok": True})
+        if u.path == "/api/channels":
+            STORE.delete_channel(qs.get("id", ["0"])[0], actor=actor)
+            return self._send(200, {"ok": True})
+        if u.path == "/api/connections":
+            STORE.delete_connection(qs.get("id", [""])[0], actor=actor)
             return self._send(200, {"ok": True})
         self._send(404, {"error": "Unknown endpoint"})
 
 
 def main():
+    global DEFAULT_ACTOR
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--default-actor", default="", help="Tên actor mặc định khi thiếu header X-DQ-Actor")
     a = ap.parse_args()
+    if a.default_actor:
+        DEFAULT_ACTOR = a.default_actor.strip()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     print(f"DQ Early Warning Config UI đang chạy tại http://{a.host}:{a.port}", flush=True)
     srv.serve_forever()

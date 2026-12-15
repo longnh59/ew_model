@@ -1,9 +1,10 @@
-"""Bộ lập lịch chạy thực tế theo đúng chu kỳ K-01..K-06 của plan trên máy cục bộ.
+"""Bộ lập lịch chạy thực tế theo đúng chu kỳ K-01..K-05 của plan trên máy cục bộ.
 
 Nâng cấp theo báo cáo rà soát:
 - Backfill mặc định 91 ngày (13 tuần — đủ cửa sổ học 12 tuần + 5 tuần warm-up SHADOW) với ~4.000 dòng/ngày (~2 triệu dòng/12 bảng).
 - Hỗ trợ `--mode advance --days N`: nạp nối tiếp N ngày liên tiếp từ MAX(ngay_du_lieu)+1 thay vì ghi đè mãi 1 ngày.
 - `--mode daily`: tự động phát hiện và nạp bù ngày bị hổng (nếu máy tắt cuối tuần) hoặc tiến sang ngày kế tiếp nếu `advance_if_exists=True`.
+- `--mode k03`, `--mode k04`, `--mode k05` (MET-28 truy cập theo giờ). Chu kỳ K-06 chưa áp dụng (chờ QF-04).
 - Chạy đầy đủ 31/31 MET + quét đa chiều ML #2 (`run_multivariate_sweep`).
 """
 import argparse
@@ -19,21 +20,109 @@ LAB_DIR = Path(__file__).resolve().parent
 ROOT = LAB_DIR.parent
 sys.path.insert(0, str(ROOT / "dq_ew"))
 sys.path.insert(0, str(LAB_DIR))
+sys.path.insert(0, str(ROOT / "datamind_deploy"))
 
 import collect_local
 import engine
+import notifiers
 import warehouse_etl
 
 WH_DB = LAB_DIR / "warehouse.db"
 MET_DB = LAB_DIR / "metrics.db"
 CFG_DIR = LAB_DIR / "config"
 RUNS_DIR = LAB_DIR / "runs"
+OUTBOX_DIR = LAB_DIR / "outbox"
 LOG_FILE = LAB_DIR / "scheduler_log.jsonl"
 TZ = "+07:00"
 
 
+def dispatch_outbox(eng, outbox_dir=None, channels_cfg=None):
+    """FIX-07: Gửi mọi bản ghi notification mới ra live_lab/outbox/*.jsonl (và webhook/SMTP nếu đã cấu hình)."""
+    obox = Path(outbox_dir or OUTBOX_DIR)
+    obox.mkdir(parents=True, exist_ok=True)
+    eng.con.execute(
+        "CREATE TABLE IF NOT EXISTS notification_delivery("
+        "notification_rowid INTEGER PRIMARY KEY, dispatched_at TEXT NOT NULL, "
+        "transport TEXT NOT NULL, status TEXT NOT NULL, target TEXT)"
+    )
+    rows = eng.con.execute(
+        "SELECT n.rowid, n.incident_id, n.at, n.priority, n.channel, n.owner, n.message "
+        "FROM notification n LEFT JOIN notification_delivery d ON d.notification_rowid = n.rowid "
+        "WHERE d.notification_rowid IS NULL ORDER BY n.rowid ASC"
+    ).fetchall()
+    sent = 0
+    for r in rows:
+        day_tag = (r["at"] or engine.now_vn_iso())[:10]
+        target_file = obox / f"notifications_{day_tag}.jsonl"
+        now_iso = engine.now_vn_iso()
+        rec = {
+            "notification_rowid": r["rowid"],
+            "incident_id": r["incident_id"],
+            "at": r["at"],
+            "dispatched_at": now_iso,
+            "priority": r["priority"],
+            "channel": r["channel"],
+            "owner": r["owner"],
+            "message": r["message"],
+            "transport": "local_outbox",
+        }
+        with open(target_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+        # Kênh ngoài (webhook/SMTP) chỉ bật khi có cấu hình rõ ràng (CFG-05 / env)
+        extra_transports = []
+        if channels_cfg:
+            for ch in channels_cfg:
+                if not ch.get("enabled") or ch.get("priority") != r["priority"]:
+                    continue
+                ctype = ch.get("channel_type")
+                if ctype == "webhook" and ch.get("target"):
+                    try:
+                        notifiers.send_webhook(r["message"], priority=r["priority"], metadata=rec, webhook_url=ch["target"])
+                        extra_transports.append("webhook")
+                    except Exception:
+                        pass
+                elif ctype == "email" and ch.get("target"):
+                    try:
+                        notifiers.send_email_digest(f"[{r['priority']}] DQ Alert #{r['incident_id']}", r["message"], to_addrs=[ch["target"]])
+                        extra_transports.append("email")
+                    except Exception:
+                        pass
+        elif r["priority"] in ("P1", "P2") and os.environ.get("DQ_WEBHOOK_URL"):
+            try:
+                notifiers.send_webhook(r["message"], priority=r["priority"], metadata=rec)
+                extra_transports.append("webhook")
+            except Exception:
+                pass
+        elif r["priority"] == "P3" and os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO"):
+            try:
+                notifiers.send_email_digest(f"[P3] DQ Alert #{r['incident_id']}", r["message"])
+                extra_transports.append("email")
+            except Exception:
+                pass
+
+        transport = "+".join(["local_outbox"] + extra_transports)
+        eng.con.execute(
+            "INSERT INTO notification_delivery(notification_rowid, dispatched_at, transport, status, target) VALUES(?,?,?,?,?)",
+            (r["rowid"], now_iso, transport, "SENT", str(target_file.name)),
+        )
+        sent += 1
+    eng.con.commit()
+    return {"dispatched": sent, "outbox_dir": str(obox)}
+
+
+def run_gate(table_name, met_db=None, cfg_dir=None):
+    """FIX-07: Kiểm tra cổng chặn P1 downstream qua datamind_deploy/notifiers.check_table_blocked."""
+    eng = engine.Engine(str(met_db or MET_DB), cfg_dir=cfg_dir or CFG_DIR)
+    try:
+        res = notifiers.check_table_blocked(eng, table_name)
+        return {"table": table_name, **res}
+    finally:
+        eng.con.close()
+
+
 def log_event(mode, info):
-    rec = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "mode": mode, **info}
+    rec = {"at": engine.now_vn_iso(), "mode": mode, **info}
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec
@@ -48,10 +137,13 @@ def run_backfill(days=91, seed=42, end_date=None, base_rows=4000):
     for p in (WH_DB, MET_DB):
         if p.exists():
             os.remove(p)
+    if OUTBOX_DIR.exists():
+        for fp in OUTBOX_DIR.glob("*.jsonl"):
+            fp.unlink()
     wh = warehouse_etl.init_warehouse(WH_DB)
     eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
     rnd = random.Random(seed)
-    end_d = date.fromisoformat(end_date) if end_date else date.today()
+    end_d = date.fromisoformat(end_date) if end_date else (date.today() - timedelta(days=1))
     start_d = end_d - timedelta(days=days - 1)
 
     total_pts = 0
@@ -74,6 +166,7 @@ def run_backfill(days=91, seed=42, end_date=None, base_rows=4000):
     eng.replay(auto_label=False)
     eng.run_multivariate_sweep(str(end_d))
     eng.con.commit()
+    obox_info = dispatch_outbox(eng)
     out = eng.write_run(RUNS_DIR, f"backfill-{days}d")
 
     table_counts = {}
@@ -143,6 +236,7 @@ def run_advance(n_days=1, fault=None, slow_batch=False, base_rows=4000):
     eng.replay(auto_label=False)
     mv = eng.run_multivariate_sweep(days_loaded[-1])
     eng.con.commit()
+    dispatch_outbox(eng)
     out = eng.write_run(RUNS_DIR, f"advance-{days_loaded[-1]}")
     s = eng.summary()
     info = {
@@ -180,6 +274,7 @@ def run_daily(day_s=None, fault=None, slow_batch=False, advance_if_exists=True):
     eng.replay(auto_label=False)
     mv = eng.run_multivariate_sweep(day_s)
     eng.con.commit()
+    dispatch_outbox(eng)
     out = eng.write_run(RUNS_DIR, f"daily-{day_s}")
     s = eng.summary()
     info = {
@@ -201,6 +296,7 @@ def run_k03():
     collect_local.collect_k03_metadata(wh, eng, day_s, now_iso, 1)
     eng.con.commit()
     eng.replay(auto_label=False)
+    dispatch_outbox(eng)
     info = {"day": day_s, "raw_total_rows": total_rows, "heartbeat": "OK"}
     log_event("k03", info)
     return info
@@ -215,19 +311,58 @@ def run_k04():
     collect_local.collect_k04_governance(wh, eng, day_s, now_iso)
     eng.con.commit()
     eng.replay(auto_label=False)
+    dispatch_outbox(eng)
     info = {"day": day_s, "governance": "OK"}
     log_event("k04", info)
     return info
 
 
-def main():
+def run_k05(day_s=None):
+    """FIX-06: Chu kỳ K-05 — thu lưu lượng truy cập theo giờ (MET-28 access_volume)."""
+    wh = sqlite3.connect(WH_DB)
+    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+    try:
+        max_d, _ = _get_max_day(wh)
+        target_day = day_s or str(max_d or (date.today() - timedelta(days=1)))
+        pts = collect_local.collect_k05_access(wh, eng, target_day)
+        eng.con.commit()
+        eng.replay(auto_label=False)
+        dispatch_outbox(eng)
+        info = {"day": target_day, "metric_points": pts, "access_k05": "OK"}
+        log_event("k05", info)
+        print(f"[K-05] Thu MET-28 access_volume kỳ {target_day}: +{pts} điểm")
+        return info
+    finally:
+        wh.close()
+        eng.con.close()
+
+
+def run_domains_backfill(domains_arg="all", days=45, seed=101, rows_per_day=300):
+    """Dựng và nạp dữ liệu cho các domain mở rộng (y_te, dan_cu, thue, ngan_hang, giao_duc)."""
+    import config_store
+    import domains
+    store = config_store.ConfigStore(LAB_DIR / "config.db", CFG_DIR)
+    try:
+        dids = list(domains.NEW_DOMAIN_IDS) if domains_arg == "all" else [x.strip() for x in domains_arg.split(",") if x.strip()]
+        info = domains.backfill_domains(WH_DB, MET_DB, CFG_DIR, store, domain_ids=dids, days=days, seed=seed, rows_per_day=rows_per_day)
+        log_event("domains-backfill", info)
+        print(f"[DOMAINS BACKFILL] {len(info['domains'])} domain ({info['range']}) | +{info['metric_points_added']:,} điểm | DB={info['db_sizes_mb']}")
+        return info
+    finally:
+        store.con.close()
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["backfill", "daily", "advance", "k03", "k04"], required=True)
+    ap.add_argument("--mode", choices=["backfill", "daily", "advance", "k03", "k04", "k05", "gate", "domains-backfill"], required=True)
     ap.add_argument("--days", type=int, default=91)
     ap.add_argument("--date", default=None)
     ap.add_argument("--fault", default=None)
     ap.add_argument("--slow-batch", action="store_true")
-    a = ap.parse_args()
+    ap.add_argument("--table", default=None, help="Tên bảng kiểm tra cổng chặn P1 (--mode gate)")
+    ap.add_argument("--met-db", default=None, help="Đường dẫn metrics.db tùy chọn")
+    ap.add_argument("--domains", default="all", help="Danh sách domain cách bằng dấu phẩy hoặc 'all' (--mode domains-backfill)")
+    a = ap.parse_args(argv)
     if a.mode == "backfill":
         run_backfill(days=a.days, end_date=a.date)
     elif a.mode == "advance":
@@ -238,6 +373,16 @@ def main():
         run_k03()
     elif a.mode == "k04":
         run_k04()
+    elif a.mode == "k05":
+        run_k05(day_s=a.date)
+    elif a.mode == "domains-backfill":
+        run_domains_backfill(domains_arg=a.domains, days=a.days if a.days != 91 else 45)
+    elif a.mode == "gate":
+        if not a.table:
+            ap.error("--mode gate yêu cầu --table <tên_bảng>")
+        res = run_gate(a.table, met_db=a.met_db)
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(1 if res["blocked"] else 0)
 
 
 if __name__ == "__main__":

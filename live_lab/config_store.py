@@ -11,8 +11,17 @@ Bảng trong config.db:
 import csv
 import json
 import sqlite3
-from datetime import datetime
+import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+_DQ_EW_DIR = Path(__file__).resolve().parent.parent / "dq_ew"
+if str(_DQ_EW_DIR) not in sys.path:
+    sys.path.insert(0, str(_DQ_EW_DIR))
+
+import db_adapters
+
+TZ_VN = timezone(timedelta(hours=7))
 
 CONFIG_SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -36,7 +45,8 @@ CREATE TABLE IF NOT EXISTS cfg_tables (
   upstream TEXT DEFAULT '',
   owner TEXT DEFAULT '',
   deadline TEXT DEFAULT '',
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  domain TEXT DEFAULT 'an_sinh'
 );
 
 CREATE TABLE IF NOT EXISTS cfg_monitors (
@@ -83,13 +93,40 @@ CREATE TABLE IF NOT EXISTS cfg_schedules (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS cfg_channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  priority TEXT NOT NULL,
+  channel_type TEXT NOT NULL,
+  owner_pattern TEXT NOT NULL DEFAULT '*',
+  target TEXT NOT NULL,
+  secret_env_var TEXT DEFAULT '',
+  dedup_minutes INTEGER DEFAULT 60,
+  enabled INTEGER DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_connections (
+  conn_id TEXT PRIMARY KEY,
+  db_type TEXT NOT NULL,
+  host TEXT DEFAULT '',
+  port INTEGER DEFAULT 0,
+  database_name TEXT DEFAULT '',
+  schema_name TEXT DEFAULT '',
+  auth_env_var TEXT DEFAULT '',
+  domain TEXT DEFAULT 'an_sinh',
+  local_sqlite_path TEXT DEFAULT '',
+  enabled INTEGER DEFAULT 1,
+  description TEXT DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS cfg_audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   at TEXT NOT NULL,
   entity TEXT NOT NULL,
   entity_id TEXT NOT NULL,
   action TEXT NOT NULL,
-  actor TEXT DEFAULT 'web_ui',
+  actor TEXT DEFAULT 'unknown',
   before_json TEXT,
   after_json TEXT
 );
@@ -104,9 +141,194 @@ MONITOR_FIELDS = [
     "segment_key", "method", "seasonality", "severity", "tiers", "consecutive_n", "params",
 ]
 
+# CFG-02: Schema kiểm tra params theo từng method
+MONITOR_PARAMS_SCHEMA = {
+    "MAD": {
+        "k_fail": {"type": "number", "min": 0.1, "label": "Ngưỡng k_fail"},
+        "min_points": {"type": "int", "min": 1, "label": "Số điểm tối thiểu"},
+        "min_denominator": {"type": "int", "min": 0, "label": "Mẫu số tối thiểu"},
+        "sigma_mode": {"type": "enum", "choices": ["pooled", "same_season"], "label": "Chế độ tính σ"},
+        "transform": {"type": "enum", "choices": ["delta", "none"], "label": "Biến đổi chuỗi"},
+        "segment_set": {"type": "str", "label": "Tập phân đoạn (segment_set)"},
+        "cross_series": {"type": "bool", "label": "Dự báo chéo nhiều chuỗi"},
+    },
+    "CUSUM": {
+        "k": {"type": "number", "min": 0.01, "label": "Tham số k"},
+        "h": {"type": "number", "min": 0.1, "label": "Ngưỡng h"},
+        "clip": {"type": "number", "min": 0.1, "label": "Giới hạn clip"},
+        "window_days": {"type": "int", "min": 1, "label": "Cửa sổ (ngày)"},
+        "min_denominator": {"type": "int", "min": 0, "label": "Mẫu số tối thiểu"},
+    },
+    "PSI": {
+        "warn": {"type": "number", "min": 0.0, "label": "Ngưỡng WARN"},
+        "fail": {"type": "number", "min": 0.0, "label": "Ngưỡng FAIL"},
+        "merge_below": {"type": "number", "min": 0.0, "max": 0.99, "label": "Gộp nhóm dưới"},
+        "ref_points": {"type": "int", "min": 1, "label": "Số kỳ tham chiếu"},
+    },
+    "ETA": {
+        "expected_metric": {"type": "str", "label": "Metric khối lượng dự kiến"},
+        "alpha": {"type": "number", "min": 0.01, "max": 1.0, "label": "Hệ số EWMA alpha"},
+        "cv_trigger": {"type": "number", "min": 0.0, "label": "Ngưỡng CV kích hoạt"},
+        "deadline_day_offset": {"type": "int", "min": 0, "label": "Độ lệch ngày hạn"},
+    },
+    "DAYS_LEFT": {
+        "limit": {"type": "number", "min": 1, "label": "Giới hạn dung lượng"},
+        "warn": {"type": "number", "min": 0.1, "label": "Cảnh báo WARN (ngày)"},
+        "fail": {"type": "number", "min": 0.0, "label": "Cảnh báo FAIL (ngày)"},
+        "windows": {"type": "int_list", "min": 1, "label": "Cửa sổ hồi quy (ngày)"},
+    },
+    "RULE": {
+        "op": {"type": "enum", "choices": ["gt", "ge", "lt", "le", "eq", "ne"], "required": True, "label": "Toán tử so sánh (op)"},
+        "fail": {"type": "number", "label": "Ngưỡng FAIL"},
+        "warn": {"type": "number", "label": "Ngưỡng WARN"},
+        "abs": {"type": "bool", "label": "Lấy trị tuyệt đối"},
+        "min_denominator": {"type": "int", "min": 0, "label": "Mẫu số tối thiểu"},
+    },
+    "STATE_DIFF": {
+        "reset_columns": {"type": "bool", "label": "Đặt lại baseline cột khi đổi schema"},
+    },
+    "HOLT_WINTERS": {
+        "season_len": {"type": "int", "min": 2, "label": "Độ dài mùa vụ (season_len)"},
+        "alpha": {"type": "number", "min": 0.01, "max": 1.0, "label": "Hệ số mức alpha"},
+        "beta": {"type": "number", "min": 0.0, "max": 1.0, "label": "Hệ số xu hướng beta"},
+        "gamma": {"type": "number", "min": 0.0, "max": 1.0, "label": "Hệ số mùa vụ gamma"},
+        "seasonal": {"type": "enum", "choices": ["add", "mul"], "label": "Kiểu mùa vụ"},
+        "k_fail": {"type": "number", "min": 0.1, "label": "Ngưỡng k_fail"},
+    },
+    "STL": {
+        "season_len": {"type": "int", "min": 2, "label": "Độ dài mùa vụ (season_len)"},
+        "k_fail": {"type": "number", "min": 0.1, "label": "Ngưỡng k_fail"},
+    },
+}
+
+
+def _load_dec_meta(cfg_dir):
+    p = Path(cfg_dir) / "dec_meta.json"
+    if not p.exists():
+        p = Path(__file__).resolve().parent / "config" / "dec_meta.json"
+    return json.loads(p.read_text("utf-8")) if p.exists() else {}
+
+
+def _check_num(label, v, is_int=False, vmin=None, vmax=None):
+    if isinstance(v, bool) or (is_int and not isinstance(v, int)) or (not is_int and not isinstance(v, (int, float))):
+        raise ValueError(f"{label}: phải là {'số nguyên' if is_int else 'số'}")
+    if vmin is not None and v < vmin:
+        raise ValueError(f"{label}: giá trị {v} phải >= {vmin}")
+    if vmax is not None and v > vmax:
+        raise ValueError(f"{label}: giá trị {v} phải <= {vmax}")
+
+
+def validate_default_value(key, value, meta=None):
+    """CFG-03: Kiểm tra giá trị DEC-xx theo metadata dec_meta.json; từ chối nếu ngoài khoảng hợp lệ."""
+    if not meta or key not in meta:
+        return value
+    spec = meta[key]
+    t = spec.get("type")
+    if t == "int":
+        _check_num(key, value, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "number":
+        _check_num(key, value, is_int=False, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "nullable_int":
+        if value is not None:
+            _check_num(key, value, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "nullable_dict_number":
+        if value is not None:
+            if not isinstance(value, dict):
+                raise ValueError(f"{key}: phải là null hoặc object")
+            for k, v in value.items():
+                _check_num(f"{key}.{k}", v, is_int=False, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "enum":
+        if value not in spec["choices"]:
+            raise ValueError(f"{key}: giá trị '{value}' phải thuộc {spec['choices']}")
+    elif t == "dict_number":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{key}: phải là object số không rỗng")
+        for k, v in value.items():
+            _check_num(f"{key}.{k}", v, is_int=False, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "dict_int":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{key}: phải là object số nguyên không rỗng")
+        for k, v in value.items():
+            _check_num(f"{key}.{k}", v, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+    elif t == "object":
+        if not isinstance(value, dict):
+            raise ValueError(f"{key}: phải là object JSON")
+        for fk, fspec in (spec.get("fields") or {}).items():
+            if fk in value:
+                _check_num(f"{key}.{fk}", value[fk], is_int=(fspec.get("type") == "int"),
+                           vmin=fspec.get("min"), vmax=fspec.get("max"))
+        if key == "psi" and "warn" in value and "fail" in value and value["fail"] < value["warn"]:
+            raise ValueError("psi.fail: phải >= psi.warn")
+        if key == "shadow_back" and "false_alarms" in value and "window" in value and value["window"] < value["false_alarms"]:
+            raise ValueError("shadow_back.window: phải >= shadow_back.false_alarms")
+    elif t == "priority_matrix":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{key}: phải là ma trận object không rỗng")
+        valid_p = {"P1", "P2", "P3", "P4"}
+        for sev, arr in value.items():
+            if not isinstance(arr, list) or len(arr) != 4 or any(x not in valid_p for x in arr):
+                raise ValueError(f"{key}.{sev}: phải là mảng 4 phần tử thuộc P1..P4")
+    elif t == "segment_sets":
+        if not isinstance(value, dict):
+            raise ValueError(f"{key}: phải là object các tập phân đoạn")
+        for sname, items in value.items():
+            if not isinstance(items, list) or any(not isinstance(x, str) or not x.strip() for x in items):
+                raise ValueError(f"{key}.{sname}: phải là danh sách chuỗi không rỗng")
+    return value
+
+
+def validate_monitor_params(method, params):
+    """CFG-02: Kiểm tra tính hợp lệ của params theo schema từng method; báo lỗi rõ tên trường."""
+    if method not in MONITOR_PARAMS_SCHEMA:
+        raise ValueError(f"method '{method}' không hợp lệ; phải thuộc {sorted(MONITOR_PARAMS_SCHEMA)}")
+    if not isinstance(params, dict):
+        raise ValueError("params phải là một đối tượng JSON (object)")
+    schema = MONITOR_PARAMS_SCHEMA[method]
+    errors = []
+    for k, spec in schema.items():
+        if spec.get("required") and k not in params:
+            errors.append(f"params.{k}: bắt buộc đối với phương pháp {method}")
+    for k, v in params.items():
+        if k not in schema:
+            errors.append(f"params.{k}: khóa không được hỗ trợ cho phương pháp {method}")
+            continue
+        spec = schema[k]
+        t = spec["type"]
+        if t == "number":
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                errors.append(f"params.{k}: phải là số thực/nguyên")
+                continue
+            if "min" in spec and v < spec["min"]:
+                errors.append(f"params.{k}: giá trị {v} phải >= {spec['min']}")
+            if "max" in spec and v > spec["max"]:
+                errors.append(f"params.{k}: giá trị {v} phải <= {spec['max']}")
+        elif t == "int":
+            if isinstance(v, bool) or not isinstance(v, int):
+                errors.append(f"params.{k}: phải là số nguyên")
+                continue
+            if "min" in spec and v < spec["min"]:
+                errors.append(f"params.{k}: giá trị {v} phải >= {spec['min']}")
+            if "max" in spec and v > spec["max"]:
+                errors.append(f"params.{k}: giá trị {v} phải <= {spec['max']}")
+        elif t == "bool":
+            if not isinstance(v, bool):
+                errors.append(f"params.{k}: phải là kiểu boolean (true/false)")
+        elif t == "str":
+            if not isinstance(v, str) or not v.strip():
+                errors.append(f"params.{k}: phải là chuỗi không rỗng")
+        elif t == "enum":
+            if v not in spec["choices"]:
+                errors.append(f"params.{k}: giá trị '{v}' phải thuộc {spec['choices']}")
+        elif t == "int_list":
+            if not isinstance(v, list) or not v or any(isinstance(x, bool) or not isinstance(x, int) or x < spec.get("min", 1) for x in v):
+                errors.append(f"params.{k}: phải là danh sách số nguyên >= {spec.get('min', 1)}")
+    if errors:
+        raise ValueError("; ".join(errors))
+    return params
+
 
 def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    return datetime.now(TZ_VN).isoformat(timespec="seconds")
 
 
 class ConfigStore:
@@ -116,15 +338,36 @@ class ConfigStore:
         self.con = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(CONFIG_SCHEMA)
+        self._migrate_schema()
         self._seed_if_empty()
+        self._strip_llm_api_key()
 
-    def _audit(self, entity, entity_id, action, before=None, after=None, actor="web_ui"):
-        self.con.execute(
+    def _migrate_schema(self):
+        t_cols = {r[1] for r in self.con.execute("PRAGMA table_info(cfg_tables)")}
+        if "domain" not in t_cols:
+            self.con.execute("ALTER TABLE cfg_tables ADD COLUMN domain TEXT DEFAULT 'an_sinh'")
+            self.con.commit()
+
+    def _strip_llm_api_key(self):
+        """CFG-08: Đảm bảo config.db không bao giờ lưu api_key của LLM."""
+        row = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key='llm_config'").fetchone()
+        if row:
+            val = json.loads(row["value_json"])
+            if isinstance(val, dict) and "api_key" in val:
+                val.pop("api_key", None)
+                self.con.execute("UPDATE cfg_defaults SET value_json=?, updated_at=? WHERE key='llm_config'",
+                                 (json.dumps(val, ensure_ascii=False), _now()))
+                self.con.commit()
+
+    def _audit(self, entity, entity_id, action, before=None, after=None, actor="unknown"):
+        act_name = (actor or "").strip() or "unknown"
+        cur = self.con.execute(
             "INSERT INTO cfg_audit_log(at,entity,entity_id,action,actor,before_json,after_json) VALUES(?,?,?,?,?,?,?)",
-            (_now(), entity, str(entity_id), action, actor,
+            (_now(), entity, str(entity_id), action, act_name,
              None if before is None else json.dumps(before, ensure_ascii=False),
              None if after is None else json.dumps(after, ensure_ascii=False)),
         )
+        return cur.lastrowid
 
     def _seed_if_empty(self):
         now = _now()
@@ -136,12 +379,14 @@ class ConfigStore:
             with open(self.cfg_dir / "tables.csv", encoding="utf-8", newline="") as f:
                 for r in csv.DictReader(f):
                     self.con.execute(
-                        "INSERT INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+                        "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (r["table_name"], r["tier_override"], int(r["c_downstream_user"] or 0),
                          int(r["c_data_type"] or 0), int(r["c_deadline"] or 0),
                          int(r["c_downstream_count"] or 0), int(r["c_usage"] or 0),
                          int(r["regulator"] or 0), int(r["core"] or 0),
-                         r["upstream"], r["owner"], r["deadline"], now),
+                         r["upstream"], r["owner"], r["deadline"], now, "an_sinh"),
                     )
         if self.con.execute("SELECT COUNT(*) FROM cfg_monitors").fetchone()[0] == 0:
             with open(self.cfg_dir / "monitors.csv", encoding="utf-8", newline="") as f:
@@ -164,52 +409,141 @@ class ConfigStore:
             ]
             for s in defaults_sched:
                 self.con.execute("INSERT INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)", (*s, now))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_channels").fetchone()[0] == 0:
+            for pri, ctype, target, dedup in (
+                ("P1", "local_outbox", "live_lab/outbox", 60),
+                ("P1", "block_downstream", "airflow_gate", 0),
+                ("P2", "local_outbox", "live_lab/outbox", 120),
+                ("P3", "local_outbox", "live_lab/outbox", 1440),
+            ):
+                self.con.execute(
+                    "INSERT INTO cfg_channels(priority,channel_type,owner_pattern,target,secret_env_var,dedup_minutes,enabled,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (pri, ctype, "*", target, "", dedup, 1, now),
+                )
+        if self.con.execute("SELECT COUNT(*) FROM cfg_connections").fetchone()[0] == 0:
+            wh_local = str(self.db_path.parent / "warehouse.db")
+            default_conns = (
+                ("conn_singlestore_ansinh", "mysql_singlestore", "10.0.10.20", 3306, "dwh_ansinh", "dwh", "S2_PASSWORD", "an_sinh", wh_local, 1, "Kho An sinh xã hội (SingleStore/MySQL push-down)"),
+                ("conn_pg_yte", "postgresql", "10.0.10.31", 5432, "bhyt_dwh", "yte", "PG_YTE_PASSWORD", "y_te", wh_local, 1, "Hệ thống Khám chữa bệnh & BHYT (PostgreSQL)"),
+                ("conn_oracle_dancu", "oracle", "10.0.10.32", 1521, "ORCL_DANCU", "DC_CORE", "ORA_DANCU_PASSWORD", "dan_cu", wh_local, 1, "CSDL Quốc gia về Dân cư (Oracle)"),
+                ("conn_clickhouse_thue", "clickhouse", "10.0.10.33", 8123, "hddt_olap", "thue", "CH_THUE_PASSWORD", "thue", wh_local, 1, "Kho Thuế & Hóa đơn điện tử (ClickHouse)"),
+                ("conn_sqlserver_nganhang", "sqlserver", "10.0.10.34", 1433, "PaymentHub", "dbo", "MSSQL_NH_PASSWORD", "ngan_hang", wh_local, 1, "Cổng Thanh toán & Đối soát (SQL Server)"),
+                ("conn_duckdb_giaoduc", "duckdb", "local", 0, "giaoduc.duckdb", "main", "", "giao_duc", wh_local, 1, "Kho Phân tích Giáo dục (DuckDB nhúng)"),
+            )
+            for row in default_conns:
+                self.con.execute(
+                    "INSERT INTO cfg_connections(conn_id,db_type,host,port,database_name,schema_name,auth_env_var,domain,local_sqlite_path,enabled,description,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (*row, now),
+                )
         self.con.commit()
 
     def export_to_cfg_dir(self):
         """Đồng bộ toàn bộ cấu hình đang bật từ config.db ra thư mục config/ cho Engine và Scheduler."""
         self.cfg_dir.mkdir(parents=True, exist_ok=True)
-        # 1. defaults.json (KHÔNG xuất secret/api_key ra file JSON để tránh lộ khóa khi commit git)
+        # 1. defaults.json (KHÔNG xuất secret/api_key ra file JSON; tách extra_segment_sets sang extra_defaults.json để giữ RB-03)
         d = {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
         if isinstance(d.get("llm_config"), dict):
             d["llm_config"] = {k: v for k, v in d["llm_config"].items() if k != "api_key"}
+        extra_segs = d.pop("extra_segment_sets", None)
         (self.cfg_dir / "defaults.json").write_text(json.dumps(d, ensure_ascii=False, indent=2), "utf-8")
+        extra_def_path = self.cfg_dir / "extra_defaults.json"
+        if isinstance(extra_segs, dict) and extra_segs:
+            extra_def_path.write_text(json.dumps({"segment_sets": extra_segs}, ensure_ascii=False, indent=2), "utf-8")
+        elif extra_def_path.exists():
+            extra_def_path.unlink()
 
-        # 2. tables.csv
+        # 2. tables.csv (giữ nguyên tập bảng nền an_sinh để bảo toàn RB-03) + extra_tables.csv cho domain mở rộng
+        base_tbls = [r for r in self.con.execute("SELECT * FROM cfg_tables WHERE COALESCE(domain,'an_sinh')='an_sinh' ORDER BY rowid")]
+        extra_tbls = [r for r in self.con.execute("SELECT * FROM cfg_tables WHERE COALESCE(domain,'an_sinh')!='an_sinh' ORDER BY rowid")]
+        base_tbl_names = {r["table_name"] for r in base_tbls}
+
         with open(self.cfg_dir / "tables.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=TABLE_FIELDS)
+            w = csv.DictWriter(f, fieldnames=TABLE_FIELDS, lineterminator="\n")
             w.writeheader()
-            for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid"):
+            for r in base_tbls:
                 w.writerow({k: r[k] for k in TABLE_FIELDS})
+        extra_t_path = self.cfg_dir / "extra_tables.csv"
+        if extra_tbls:
+            with open(extra_t_path, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=TABLE_FIELDS, lineterminator="\n")
+                w.writeheader()
+                for r in extra_tbls:
+                    w.writerow({k: r[k] for k in TABLE_FIELDS})
+        elif extra_t_path.exists():
+            extra_t_path.unlink()
 
-        # 3. monitors.csv (chỉ xuất monitor đang enabled=1)
+        # 3. monitors.csv (54 monitor nền) + extra_monitors.csv (cho bảng ngoài an_sinh)
+        all_mons = [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors WHERE enabled=1 ORDER BY rowid")]
+        base_mons = [m for m in all_mons if m["table_name"] in base_tbl_names]
+        extra_mons = [m for m in all_mons if m["table_name"] not in base_tbl_names]
         with open(self.cfg_dir / "monitors.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
+            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS, lineterminator="\n")
             w.writeheader()
-            for r in self.con.execute("SELECT * FROM cfg_monitors WHERE enabled=1 ORDER BY rowid"):
-                row = dict(r)
+            for row in base_mons:
                 row["params"] = row["params_json"]
                 w.writerow({k: row[k] for k in MONITOR_FIELDS})
+        extra_m_path = self.cfg_dir / "extra_monitors.csv"
+        if extra_mons:
+            with open(extra_m_path, "w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS, lineterminator="\n")
+                w.writeheader()
+                for row in extra_mons:
+                    row["params"] = row["params_json"]
+                    w.writerow({k: row[k] for k in MONITOR_FIELDS})
+        elif extra_m_path.exists():
+            extra_m_path.unlink()
 
         # 4. holidays.csv
         with open(self.cfg_dir / "holidays.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.writer(f)
+            w = csv.writer(f, lineterminator="\n")
             w.writerow(["date", "label"])
             for r in self.con.execute("SELECT date, label FROM cfg_holidays ORDER BY date"):
                 w.writerow([r["date"], r["label"]])
 
         # 5. maintenance.csv (khai báo bảo trì / nạp bù chủ động)
         with open(self.cfg_dir / "maintenance.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.writer(f)
+            w = csv.writer(f, lineterminator="\n")
             w.writerow(["start_date", "end_date", "table_name", "reason"])
             for r in self.con.execute("SELECT start_date, end_date, table_name, reason FROM cfg_maintenance_windows ORDER BY start_date"):
                 w.writerow([r["start_date"], r["end_date"], r["table_name"], r["reason"]])
 
     # ---------- CRUD APIs ----------
+    def get_dec_meta(self):
+        return _load_dec_meta(self.cfg_dir)
+
+    def get_defaults_diff(self, ref_path=None):
+        """CFG-04: So sánh giá trị DEC của live_lab với dq_ew/defaults.json (không tự ý đổi giá trị, chờ QF-05)."""
+        rp = Path(ref_path) if ref_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "defaults.json")
+        if not rp.exists():
+            return []
+        ref = json.loads(rp.read_text("utf-8"))
+        cur = self.get_defaults()
+        meta = self.get_dec_meta()
+        diffs = []
+        for k, ref_v in ref.items():
+            if k.startswith("_"):
+                continue
+            if k in cur and cur[k] != ref_v:
+                m = meta.get(k, {})
+                diffs.append({
+                    "key": k,
+                    "dec_id": m.get("dec_id", "—"),
+                    "live_lab_value": cur[k],
+                    "dq_ew_value": ref_v,
+                    "note": "Khác với dq_ew/defaults.json — giữ nguyên theo QF-05 chờ xác nhận." if k == "min_denominator" else "Khác với dq_ew/defaults.json.",
+                })
+        return diffs
+
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 
-    def set_default(self, key, value, actor="web_ui"):
+    def set_default(self, key, value, actor="unknown"):
+        if key == "llm_config" and isinstance(value, dict):
+            # CFG-08: api_key chỉ đọc từ biến môi trường DQ_LLM_API_KEY, không lưu trong config.db
+            value = {k: v for k, v in value.items() if k != "api_key"}
+        validate_default_value(key, value, self.get_dec_meta())
         old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (key,)).fetchone()
         before = json.loads(old["value_json"]) if old else None
         self.con.execute("INSERT OR REPLACE INTO cfg_defaults VALUES(?,?,?)",
@@ -219,36 +553,80 @@ class ConfigStore:
         self.export_to_cfg_dir()
 
     def list_tables(self):
+        """CFG-01: Tính đủ 4 nhánh luật Tier theo dq_ew/README.md §4.3 và trả tổng điểm + lý do."""
         rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
+        by_name = {r["table_name"]: r for r in rows}
         th = self.get_defaults().get("tier_thresholds", {"1": 11, "2": 7, "3": 3})
-        for r in rows:
-            if r["tier_override"]:
-                r["computed_tier"] = int(r["tier_override"])
-            elif r["regulator"] == 1 or r["core"] == 1:
-                r["computed_tier"] = 1
+        criteria = ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage")
+
+        memo = {}
+        def calc_tier(name, visiting=None):
+            if name in memo:
+                return memo[name]
+            visiting = set() if visiting is None else set(visiting)
+            r = by_name[name]
+            sc = sum(int(r[c] or 0) for c in criteria)
+            if r["regulator"] == 1 or r["core"] == 1:
+                auto_t = 1
+                reason = "regulator/core"
             else:
-                sc = sum(int(r[c] or 0) for c in ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage"))
-                r["computed_tier"] = 1 if sc >= th["1"] else 2 if sc >= th["2"] else 3 if sc >= th["3"] else 4
+                auto_t = 1 if sc >= th["1"] else 2 if sc >= th["2"] else 3 if sc >= th["3"] else 4
+                reason = f"ngưỡng điểm ({sc}đ)"
+            if name not in visiting:
+                visiting.add(name)
+                t1_downstream = []
+                for other_name, other_row in by_name.items():
+                    if other_name == name:
+                        continue
+                    ups = [u.strip() for u in (other_row["upstream"] or "").split("|") if u.strip()]
+                    if name in ups:
+                        eff_other = calc_tier(other_name, visiting)[1]
+                        if eff_other == 1:
+                            t1_downstream.append(other_name)
+                if t1_downstream and auto_t > 2:
+                    auto_t = 2
+                    reason = f"kế thừa từ bảng hạ nguồn T1 ({', '.join(sorted(t1_downstream))})"
+            if str(r["tier_override"] or "").strip():
+                eff_t = int(str(r["tier_override"]).strip())
+                eff_reason = f"override (tự tính T{auto_t}: {reason})"
+            else:
+                eff_t = auto_t
+                eff_reason = reason
+            memo[name] = (auto_t, eff_t, sc, eff_reason)
+            return memo[name]
+
+        for r in rows:
+            auto_t, eff_t, sc, reason = calc_tier(r["table_name"])
+            r["tier_score"] = sc
+            r["auto_tier"] = auto_t
+            r["effective_tier"] = eff_t
+            r["computed_tier"] = eff_t
+            r["tier_reason"] = reason
         return rows
 
-    def upsert_table(self, data, actor="web_ui"):
+    def upsert_table(self, data, actor="unknown"):
         name = data["table_name"].strip()
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
+        domain = str(data.get("domain") or (old["domain"] if old and "domain" in old.keys() else "an_sinh")).strip() or "an_sinh"
         vals = (
             name, str(data.get("tier_override", "")),
             int(data.get("c_downstream_user", 0) or 0), int(data.get("c_data_type", 0) or 0),
             int(data.get("c_deadline", 0) or 0), int(data.get("c_downstream_count", 0) or 0),
             int(data.get("c_usage", 0) or 0), int(data.get("regulator", 0) or 0),
             int(data.get("core", 0) or 0), str(data.get("upstream", "")),
-            str(data.get("owner", "")), str(data.get("deadline", "")), _now(),
+            str(data.get("owner", "")), str(data.get("deadline", "")), _now(), domain,
         )
-        self.con.execute("INSERT OR REPLACE INTO cfg_tables VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
-        self._audit("table", name, "update" if old else "create", before, data, actor)
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
+        )
+        self._audit("table", name, "update" if old else "create", before, {**data, "domain": domain}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
-    def delete_table(self, name, actor="web_ui"):
+    def delete_table(self, name, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         if not old:
             return False
@@ -261,28 +639,34 @@ class ConfigStore:
     def list_monitors(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors ORDER BY table_name, monitor_id")]
 
-    def upsert_monitor(self, data, actor="web_ui"):
+    def upsert_monitor(self, data, actor="unknown"):
         mid = data["monitor_id"].strip()
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         before = dict(old) if old else None
+        method = str(data["method"]).strip()
         prm = data.get("params_json", data.get("params", "{}"))
         if isinstance(prm, dict):
-            prm = json.dumps(prm, ensure_ascii=False)
+            parsed_prm = prm
         else:
-            json.loads(prm or "{}")  # validate JSON
+            try:
+                parsed_prm = json.loads(prm or "{}")
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"params_json: JSON không hợp lệ ({exc})") from exc
+        validate_monitor_params(method, parsed_prm)
+        prm_str = json.dumps(parsed_prm, ensure_ascii=False)
         vals = (
             mid, str(data.get("met_id", "")), str(data.get("alert_codes", "")),
             str(data["table_name"]), str(data.get("column_name", "")), str(data["metric"]),
-            str(data.get("segment_key", "")), str(data["method"]), str(data.get("seasonality", "dow")),
+            str(data.get("segment_key", "")), method, str(data.get("seasonality", "dow")),
             str(data.get("severity", "Trung bình")), str(data.get("tiers", "1|2")),
-            str(data.get("consecutive_n", "")), prm or "{}", int(data.get("enabled", 1)), _now(),
+            str(data.get("consecutive_n", "")), prm_str, int(data.get("enabled", 1)), _now(),
         )
         self.con.execute("INSERT OR REPLACE INTO cfg_monitors VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals)
         self._audit("monitor", mid, "update" if old else "create", before, data, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
-    def delete_monitor(self, mid, actor="web_ui"):
+    def delete_monitor(self, mid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         if not old:
             return False
@@ -295,13 +679,13 @@ class ConfigStore:
     def list_holidays(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_holidays ORDER BY date")]
 
-    def upsert_holiday(self, day, label, actor="web_ui"):
+    def upsert_holiday(self, day, label, actor="unknown"):
         self.con.execute("INSERT OR REPLACE INTO cfg_holidays VALUES(?,?,?)", (day, label, _now()))
         self._audit("holiday", day, "upsert", None, {"date": day, "label": label}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
-    def delete_holiday(self, day, actor="web_ui"):
+    def delete_holiday(self, day, actor="unknown"):
         self.con.execute("DELETE FROM cfg_holidays WHERE date=?", (day,))
         self._audit("holiday", day, "delete", {"date": day}, None, actor)
         self.con.commit()
@@ -310,7 +694,7 @@ class ConfigStore:
     def list_schedules(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_schedules ORDER BY job_name")]
 
-    def upsert_schedule(self, data, actor="web_ui"):
+    def upsert_schedule(self, data, actor="unknown"):
         name = data["job_name"]
         old = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (name,)).fetchone()
         self.con.execute(
@@ -325,7 +709,7 @@ class ConfigStore:
     def list_maintenance(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_maintenance_windows ORDER BY start_date DESC")]
 
-    def add_maintenance(self, start_date, end_date, table_name, reason, actor="web_ui"):
+    def add_maintenance(self, start_date, end_date, table_name, reason, actor="unknown"):
         cur = self.con.execute(
             "INSERT INTO cfg_maintenance_windows(start_date,end_date,table_name,reason,updated_at) VALUES(?,?,?,?,?)",
             (start_date, end_date, table_name or "*", reason, _now()),
@@ -336,11 +720,284 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return cur.lastrowid
 
-    def delete_maintenance(self, mid, actor="web_ui"):
+    def delete_maintenance(self, mid, actor="unknown"):
         self.con.execute("DELETE FROM cfg_maintenance_windows WHERE id=?", (int(mid),))
         self._audit("maintenance", mid, "delete", {"id": mid}, None, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
+    # ---------- CFG-05: Kênh thông báo & chống gửi trùng ----------
+    VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "block_downstream")
+    FORBIDDEN_SECRET_KEYS = ("password", "smtp_password", "token", "webhook_token", "api_key", "secret")
+
+    def list_channels(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_channels ORDER BY priority, id")]
+
+    def upsert_channel(self, data, actor="unknown"):
+        for fk in self.FORBIDDEN_SECRET_KEYS:
+            if data.get(fk):
+                raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở secret_env_var")
+        pri = str(data.get("priority", "")).strip()
+        if pri not in ("P1", "P2", "P3", "P4"):
+            raise ValueError("priority phải thuộc P1..P4")
+        ctype = str(data.get("channel_type", "")).strip()
+        if ctype not in self.VALID_CHANNEL_TYPES:
+            raise ValueError(f"channel_type phải thuộc {self.VALID_CHANNEL_TYPES}")
+        target = str(data.get("target", "")).strip()
+        if not target:
+            raise ValueError("target không được để trống")
+        dedup = int(data.get("dedup_minutes", 60) or 0)
+        if dedup < 0:
+            raise ValueError("dedup_minutes phải >= 0")
+        env_var = str(data.get("secret_env_var", "") or "").strip()
+        if env_var and not all(ch.isalnum() or ch == "_" for ch in env_var):
+            raise ValueError("secret_env_var chỉ được chứa tên biến môi trường (A-Z, 0-9, _)")
+        owner_pat = str(data.get("owner_pattern", "*") or "*").strip()
+        enabled = int(data.get("enabled", 1))
+        now = _now()
+        cid = data.get("id")
+        if cid:
+            old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
+            before = dict(old) if old else None
+            self.con.execute(
+                "UPDATE cfg_channels SET priority=?, channel_type=?, owner_pattern=?, target=?, secret_env_var=?, "
+                "dedup_minutes=?, enabled=?, updated_at=? WHERE id=?",
+                (pri, ctype, owner_pat, target, env_var, dedup, enabled, now, int(cid)),
+            )
+            action = "update"
+        else:
+            before = None
+            cur = self.con.execute(
+                "INSERT INTO cfg_channels(priority,channel_type,owner_pattern,target,secret_env_var,dedup_minutes,enabled,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (pri, ctype, owner_pat, target, env_var, dedup, enabled, now),
+            )
+            cid = cur.lastrowid
+            action = "create"
+        after = {"id": int(cid), "priority": pri, "channel_type": ctype, "owner_pattern": owner_pat,
+                 "target": target, "secret_env_var": env_var, "dedup_minutes": dedup, "enabled": enabled}
+        self._audit("channel", cid, action, before, after, actor)
+        self.con.commit()
+        return after
+
+    def delete_channel(self, cid, actor="unknown"):
+        old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
+        if not old:
+            return False
+        self.con.execute("DELETE FROM cfg_channels WHERE id=?", (int(cid),))
+        self._audit("channel", cid, "delete", dict(old), None, actor)
+        self.con.commit()
+        return True
+
+    @staticmethod
+    def filter_dedup_channels(channels, priority, owner, dedup_history, now_iso):
+        """CFG-05: Lọc kênh khớp (priority, owner) và loại bỏ kênh đã gửi trong cửa sổ dedup_minutes."""
+        now_dt = datetime.fromisoformat(now_iso)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=TZ_VN)
+        matched = []
+        for ch in channels:
+            if not ch.get("enabled") or ch.get("priority") != priority:
+                continue
+            pat = (ch.get("owner_pattern") or "*").strip()
+            if pat != "*" and pat != owner:
+                continue
+            key = (ch.get("id"), priority, owner, ch.get("target"))
+            dedup_min = int(ch.get("dedup_minutes") or 0)
+            last_iso = dedup_history.get(key)
+            if dedup_min > 0 and last_iso:
+                last_dt = datetime.fromisoformat(last_iso)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=TZ_VN)
+                if (now_dt - last_dt).total_seconds() / 60.0 < dedup_min:
+                    continue
+            matched.append((ch, key))
+        return matched
+
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def restore_audit(self, audit_id, actor="unknown", sources_path=None):
+        """CFG-07: Khôi phục giá trị before_json của 1 bản ghi audit và ghi lại thao tác khôi phục vào audit."""
+        row = self.con.execute("SELECT * FROM cfg_audit_log WHERE id=?", (int(audit_id),)).fetchone()
+        if not row:
+            raise ValueError(f"Không tìm thấy bản ghi audit #{audit_id}")
+        if not row["before_json"]:
+            raise ValueError(f"Bản ghi audit #{audit_id} không có giá trị before_json để khôi phục")
+        before_val = json.loads(row["before_json"])
+        entity = row["entity"]
+        eid = row["entity_id"]
+        now = _now()
+
+        if entity == "monitor":
+            cur_row = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (eid,)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            method = str(before_val["method"]).strip()
+            prm = before_val.get("params_json", before_val.get("params", "{}"))
+            parsed_prm = prm if isinstance(prm, dict) else json.loads(prm or "{}")
+            validate_monitor_params(method, parsed_prm)
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_monitors VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, str(before_val.get("met_id", "")), str(before_val.get("alert_codes", "")),
+                 str(before_val["table_name"]), str(before_val.get("column_name", "")), str(before_val["metric"]),
+                 str(before_val.get("segment_key", "")), method, str(before_val.get("seasonality", "dow")),
+                 str(before_val.get("severity", "Trung bình")), str(before_val.get("tiers", "1|2")),
+                 str(before_val.get("consecutive_n", "")), json.dumps(parsed_prm, ensure_ascii=False),
+                 int(before_val.get("enabled", 1)), now),
+            )
+            new_aid = self._audit("monitor", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+            self.export_to_cfg_dir()
+        elif entity == "table":
+            cur_row = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (eid,)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
+                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, str(before_val.get("tier_override", "")),
+                 int(before_val.get("c_downstream_user", 0) or 0), int(before_val.get("c_data_type", 0) or 0),
+                 int(before_val.get("c_deadline", 0) or 0), int(before_val.get("c_downstream_count", 0) or 0),
+                 int(before_val.get("c_usage", 0) or 0), int(before_val.get("regulator", 0) or 0),
+                 int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "")),
+                 str(before_val.get("owner", "")), str(before_val.get("deadline", "")), now,
+                 str(before_val.get("domain", "an_sinh") or "an_sinh")),
+            )
+            new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+            self.export_to_cfg_dir()
+        elif entity == "default":
+            validate_default_value(eid, before_val, self.get_dec_meta())
+            cur_row = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (eid,)).fetchone()
+            cur_before = json.loads(cur_row["value_json"]) if cur_row else None
+            self.con.execute("INSERT OR REPLACE INTO cfg_defaults VALUES(?,?,?)",
+                             (eid, json.dumps(before_val, ensure_ascii=False), now))
+            new_aid = self._audit("default", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+            self.export_to_cfg_dir()
+        elif entity == "channel":
+            cur_row = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(eid),)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_channels(id,priority,channel_type,owner_pattern,target,secret_env_var,dedup_minutes,enabled,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (int(eid), before_val["priority"], before_val["channel_type"], before_val.get("owner_pattern", "*"),
+                 before_val["target"], before_val.get("secret_env_var", ""), int(before_val.get("dedup_minutes", 60)),
+                 int(before_val.get("enabled", 1)), now),
+            )
+            new_aid = self._audit("channel", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+        elif entity == "schedule":
+            cur_row = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (eid,)).fetchone()
+            cur_before = dict(cur_row) if cur_row else None
+            self.con.execute(
+                "INSERT OR REPLACE INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)",
+                (eid, before_val["mode"], before_val["schedule_type"], before_val["run_time"],
+                 int(before_val.get("interval_hours", 24)), int(before_val.get("enabled", 1)),
+                 before_val.get("description", ""), now),
+            )
+            new_aid = self._audit("schedule", eid, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+        elif entity == "sources":
+            sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
+            cur_before = json.loads(sp.read_text("utf-8")) if sp.exists() else None
+            self._reject_credentials(before_val)
+            sp.write_text(json.dumps(before_val, ensure_ascii=False, indent=2) + "\n", "utf-8")
+            new_aid = self._audit("sources", sp.name, f"restore#{audit_id}", cur_before, before_val, actor)
+            self.con.commit()
+        else:
+            raise ValueError(f"Không hỗ trợ khôi phục cho đối tượng '{entity}'")
+        return {"restored_audit_id": int(audit_id), "new_audit_id": new_aid, "entity": entity, "entity_id": eid}
+
+    # ---------- CFG-06: Khai báo nguồn dữ liệu pha 2 (dq_ew/sources.json) ----------
+    FORBIDDEN_CRED_KEYS = {"password", "passwd", "user", "username", "api_key", "token", "secret", "dsn", "connection_string"}
+
+    @classmethod
+    def _reject_credentials(cls, obj, path=""):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if str(k).lower() in cls.FORBIDDEN_CRED_KEYS:
+                    raise ValueError(f"Không được lưu thông tin đăng nhập '{path}{k}' trong sources.json")
+                cls._reject_credentials(v, f"{path}{k}.")
+        elif isinstance(obj, list):
+            for i, item in enumerate(obj):
+                cls._reject_credentials(item, f"{path}[{i}].")
+
+    def get_sources(self, sources_path=None):
+        sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
+        if not sp.exists():
+            return {}
+        return json.loads(sp.read_text("utf-8"))
+
+    def save_sources(self, data, sources_path=None, actor="unknown"):
+        if not isinstance(data, dict):
+            raise ValueError("sources.json phải là đối tượng JSON")
+        self._reject_credentials(data)
+        for tbl, spec in data.items():
+            if tbl.startswith("_"):
+                continue
+            if not isinstance(spec, dict):
+                raise ValueError(f"sources.{tbl}: phải là object khai báo bảng")
+            for list_k in ("null_columns", "distinct_columns", "numeric_columns", "category_columns"):
+                if list_k in spec and (not isinstance(spec[list_k], list) or any(not isinstance(x, str) for x in spec[list_k])):
+                    raise ValueError(f"sources.{tbl}.{list_k}: phải là danh sách tên cột (chuỗi)")
+            if "sync_fields" in spec and (not isinstance(spec["sync_fields"], dict) or any(not isinstance(v, str) for v in spec["sync_fields"].values())):
+                raise ValueError(f"sources.{tbl}.sync_fields: phải là object ánh xạ chuỗi")
+        sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
+        before = json.loads(sp.read_text("utf-8")) if sp.exists() else None
+        sp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
+        self._audit("sources", sp.name, "update", before, data, actor)
+        self.con.commit()
+        return data
+
+    # ---------- Kết nối đa CSDL (cfg_connections) ----------
+    def list_connections(self):
+        return [dict(r) for r in self.con.execute("SELECT * FROM cfg_connections ORDER BY domain, conn_id")]
+
+    def upsert_connection(self, data, actor="unknown"):
+        for fk in self.FORBIDDEN_SECRET_KEYS:
+            if data.get(fk):
+                raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở auth_env_var")
+        cid = str(data.get("conn_id", "")).strip()
+        if not cid:
+            raise ValueError("conn_id không được để trống")
+        db_type = str(data.get("db_type", "")).strip().lower()
+        db_adapters.get_adapter(db_type)  # validate dialect
+        env_var = str(data.get("auth_env_var", "") or "").strip()
+        if env_var and not all(ch.isalnum() or ch == "_" for ch in env_var):
+            raise ValueError("auth_env_var chỉ được chứa tên biến môi trường (A-Z, 0-9, _)")
+        old = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (cid,)).fetchone()
+        before = dict(old) if old else None
+        port_raw = data.get("port", db_adapters.get_adapter(db_type).default_port)
+        rec = {
+            "conn_id": cid,
+            "db_type": db_type,
+            "host": str(data.get("host", "") or "").strip(),
+            "port": int(port_raw or 0),
+            "database_name": str(data.get("database_name", "") or "").strip(),
+            "schema_name": str(data.get("schema_name", "") or "").strip(),
+            "auth_env_var": env_var,
+            "domain": str(data.get("domain", "an_sinh") or "an_sinh").strip(),
+            "local_sqlite_path": str(data.get("local_sqlite_path", "") or "").strip(),
+            "enabled": int(data.get("enabled", 1)),
+            "description": str(data.get("description", "") or "").strip(),
+            "updated_at": _now(),
+        }
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_connections(conn_id,db_type,host,port,database_name,schema_name,"
+            "auth_env_var,domain,local_sqlite_path,enabled,description,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rec["conn_id"], rec["db_type"], rec["host"], rec["port"], rec["database_name"], rec["schema_name"],
+             rec["auth_env_var"], rec["domain"], rec["local_sqlite_path"], rec["enabled"], rec["description"], rec["updated_at"]),
+        )
+        self._audit("connection", cid, "update" if old else "create", before, rec, actor)
+        self.con.commit()
+        return rec
+
+    def delete_connection(self, conn_id, actor="unknown"):
+        old = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (conn_id,)).fetchone()
+        if not old:
+            return False
+        self.con.execute("DELETE FROM cfg_connections WHERE conn_id=?", (conn_id,))
+        self._audit("connection", conn_id, "delete", dict(old), None, actor)
+        self.con.commit()
+        return True

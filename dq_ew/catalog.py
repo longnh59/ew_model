@@ -47,7 +47,7 @@ class LocalCatalogAdapter(CatalogAdapter):
 
     def _save(self, rows):
         with open(self.monitors_path, "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS)
+            w = csv.DictWriter(f, fieldnames=MONITOR_FIELDS, lineterminator="\n")
             w.writeheader()
             for r in rows:
                 row = dict(r)

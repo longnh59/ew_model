@@ -60,6 +60,9 @@
   },
   "settle_minutes": 120,
   "attach_periods": 2,
+  "max_attach_periods": 2,
+  "suggest_close_pass_n": null,
+  "ack_sla_minutes": null,
   "big_deviation_factor": 2,
   "shadow_back": {
     "false_alarms": 3,
@@ -148,7 +151,7 @@
     ]
   },
   "llm_config": {
-    "api_url": "https://api.xah.io/v1/chat/completions",
-    "model": "rouyea98/qwen3.8-max"
+    "api_url": "",
+    "model": "qwen2.5:14b"
   }
 }
