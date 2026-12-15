@@ -81,11 +81,11 @@ nav.side a.nav-item svg { width:18px; height:18px; flex-shrink:0; fill:currentCo
 nav.side .nav-foot { margin-top:auto; padding-top:var(--sp-04); border-top:1px solid var(--border-subtle); }
 .count { background:var(--support-error); color:var(--text-on-accent); font-size:var(--fs-label); line-height:var(--lh-label); padding:1px var(--sp-03); border-radius:12px; font-weight:600; flex-shrink:0; }
 
-body.side-collapsed nav.side { width:68px; padding:var(--sp-04) var(--sp-02); }
+body.side-collapsed nav.side { width:64px; padding:var(--sp-04) var(--sp-02); }
 body.side-collapsed nav.side .nav-txt, body.side-collapsed nav.side .nav-sec-lbl, body.side-collapsed nav.side .nav-foot-lbl { display:none; }
 body.side-collapsed nav.side a.nav-item { justify-content:center; padding:var(--sp-03) var(--sp-02); position:relative; }
 body.side-collapsed nav.side .count { position:absolute; top:4px; right:4px; padding:0 5px; }
-body.side-collapsed main { margin-left:68px; }
+body.side-collapsed main { margin-left:64px; }
 @media (max-width:960px) { header.shell .app span.subtitle, .qsearch { display:none; } }
 
 main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-06) var(--sp-07) var(--sp-09); max-width:1620px; transition:margin-left .18s ease; }
@@ -243,13 +243,13 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 .vtab:last-child { border-right:none; }
 .vtab.active { background:var(--layer-02); color:var(--text-primary); font-weight:600; box-shadow:inset 0 -2px 0 var(--interactive); }
 .db-pill { display:inline-block; padding:1px var(--sp-02); font-family:var(--font-mono); font-size:var(--fs-label); background:var(--layer-02); color:var(--text-secondary); border:1px solid var(--border-subtle); border-radius:3px; white-space:nowrap; }
-.af-layout { display:grid; grid-template-columns:minmax(0, 1fr) 410px; gap:var(--sp-04); align-items:start; }
-@media (max-width:1200px) { .af-layout { grid-template-columns:1fr; } }
+.af-layout { display:grid; grid-template-columns:minmax(0, 1fr) 368px; gap:var(--sp-04); align-items:start; }
+@media (max-width:1280px) { .af-layout { grid-template-columns:1fr; } }
 .af-grid-wrap { overflow-x:auto; max-width:100%; }
 .af-tbl { border-collapse:separate; border-spacing:0; width:max-content; min-width:100%; }
 .af-tbl th, .af-tbl td { border-top:1px solid var(--border-subtle); padding:var(--sp-02) 3px; text-align:center; background:var(--layer-01); }
 .af-tbl th { background:var(--layer-02); border-top:none; font-size:var(--fs-label); height:auto; padding:var(--sp-02) 3px; }
-.af-tbl .af-sticky { position:sticky; left:0; z-index:2; text-align:left; min-width:240px; max-width:280px; padding:var(--sp-02) var(--sp-03); border-right:1px solid var(--border-subtle); background:var(--layer-01); }
+.af-tbl .af-sticky { position:sticky; left:0; z-index:2; text-align:left; min-width:210px; max-width:240px; padding:var(--sp-02) var(--sp-03); border-right:1px solid var(--border-subtle); background:var(--layer-01); }
 .af-tbl th.af-sticky { background:var(--layer-02); z-index:3; }
 .af-tbl tr.af-dom-row td { background:var(--layer-02); text-align:left; padding:var(--sp-02) var(--sp-03); font-weight:600; font-size:var(--fs-label); color:var(--text-secondary); border-top:1px solid var(--border-strong); }
 .af-bar-cell { vertical-align:bottom; padding:var(--sp-02) 3px; }
@@ -274,6 +274,40 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 .dom-card { background:var(--layer-02); border:1px solid var(--border-subtle); border-left:4px solid var(--interactive); border-radius:8px; padding:var(--sp-04); display:flex; flex-direction:column; gap:var(--sp-02); }
 .dom-dot { width:8px; height:8px; border-radius:50%; display:inline-block; flex-shrink:0; }
 .view-tabs { border-radius:8px; overflow:hidden; }
+
+/* OpenMetadata Explore Tree + Breadcrumb + Asset Spec (DS-19) */
+.explore-shell { display:grid; grid-template-columns:264px minmax(0, 1fr); gap:var(--sp-04); align-items:start; }
+.explore-shell.tree-hidden { grid-template-columns:minmax(0, 1fr); }
+.explore-shell.tree-hidden .explore-tree { display:none; }
+@media (max-width:1120px) { .explore-shell { grid-template-columns:1fr; } }
+.explore-tree { background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); position:sticky; top:56px; max-height:calc(100vh - 72px); display:flex; flex-direction:column; overflow:hidden; }
+.exp-hd { padding:var(--sp-04); border-bottom:1px solid var(--border-subtle); display:flex; flex-direction:column; gap:var(--sp-03); }
+.exp-title { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-02); font-size:var(--fs-h1); font-weight:600; }
+.exp-search { width:100%; height:32px; font-size:var(--fs-label); }
+.exp-modes { display:grid; grid-template-columns:repeat(3, 1fr); background:var(--layer-02); padding:2px; border-radius:6px; border:1px solid var(--border-subtle); }
+.exp-mode { height:26px; border:none; border-radius:4px; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-label); cursor:pointer; }
+.exp-mode.active { background:var(--layer-01); color:var(--interactive); font-weight:600; box-shadow:var(--shadow-sm); }
+.exp-facets { display:flex; flex-wrap:wrap; gap:var(--sp-02); }
+.exp-facet { height:24px; padding:0 var(--sp-03); border-radius:12px; border:1px solid var(--border-subtle); background:var(--layer-02); color:var(--text-secondary); font:inherit; font-size:var(--fs-label); cursor:pointer; }
+.exp-facet.active { background:var(--interactive); color:var(--text-on-accent); border-color:var(--interactive); font-weight:600; }
+.exp-body { overflow-y:auto; flex:1; padding:var(--sp-02); }
+.exp-node { display:flex; align-items:center; gap:var(--sp-02); padding:var(--sp-02) var(--sp-03); border-radius:6px; cursor:pointer; font-size:var(--fs-label); color:var(--text-primary); }
+.exp-node:hover { background:var(--layer-hover); }
+.exp-node.active { background:var(--interactive-soft); color:var(--interactive); font-weight:600; }
+.exp-chev { width:18px; height:18px; border:none; background:transparent; color:var(--text-secondary); cursor:pointer; padding:0; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; font:inherit; font-size:var(--fs-label); }
+.exp-node-lbl { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.exp-leaf { display:flex; align-items:center; gap:var(--sp-02); padding:var(--sp-02) var(--sp-03) var(--sp-02) var(--sp-06); border-radius:6px; cursor:pointer; font-size:var(--fs-label); color:var(--text-secondary); }
+.exp-leaf:hover { background:var(--layer-hover); color:var(--text-primary); }
+.exp-leaf.active { background:var(--interactive-soft); color:var(--interactive); font-weight:600; }
+.exp-st { width:8px; height:8px; border-radius:50%; flex-shrink:0; background:var(--support-neutral); }
+.exp-st.FAIL { background:var(--support-error); }
+.exp-st.WARN { background:var(--support-warning); }
+.exp-st.PASS { background:var(--support-success); }
+.explore-main { min-width:0; }
+.explore-topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--sp-03); background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); padding:var(--sp-03) var(--sp-04); margin-bottom:var(--sp-04); }
+.exp-crumb { display:flex; align-items:center; gap:var(--sp-02); flex-wrap:wrap; font-size:var(--fs-label); color:var(--text-secondary); }
+.exp-crumb a { color:var(--interactive); text-decoration:none; font-weight:600; }
+.spec-prov { display:inline-block; padding:1px var(--sp-02); border-radius:4px; background:var(--layer-02); border:1px solid var(--border-subtle); font-family:var(--font-mono); font-size:var(--fs-label); color:var(--text-secondary); }
 </style>
 </head>
 <body>
@@ -346,14 +380,41 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 
     <div class="kpis" id="kpis"></div>
 
-    <div class="domain-bar">
-      <div class="domain-chips" id="ovDomainBar" aria-label="Lọc theo Domain"></div>
-      <div class="view-tabs" role="tablist" aria-label="Chế độ xem Tổng quan">
-        <button type="button" class="vtab active" data-ov="grid" onclick="setOvView('grid')">Grid kiểu Airflow</button>
-        <button type="button" class="vtab" data-ov="matrix" onclick="setOvView('matrix')">Ma trận nhóm kiểm tra</button>
-        <button type="button" class="vtab" data-ov="unit" onclick="setOvView('unit')">34 Tỉnh/Thành (LW-02)</button>
-      </div>
-    </div>
+    <div class="explore-shell" id="expShell">
+      <aside class="explore-tree" id="expTreePanel" aria-label="Cây khám phá tài sản theo kiểu OpenMetadata">
+        <div class="exp-hd">
+          <div class="exp-title">
+            <span>Explore Tài sản</span>
+            <span class="tag role" id="expTotalCount">0</span>
+          </div>
+          <input id="expSearch" class="exp-search" type="search" placeholder="Lọc nhanh tên bảng, domain..." oninput="EXP_QUERY=this.value;renderExploreTree()" aria-label="Lọc nhanh cây tài sản">
+          <div class="exp-modes" id="expModeTabs" role="tablist" aria-label="Nhóm cây tài sản theo">
+            <button type="button" class="exp-mode active" data-eg="domain" onclick="setExpGroup('domain')">Domain</button>
+            <button type="button" class="exp-mode" data-eg="dialect" onclick="setExpGroup('dialect')">CSDL</button>
+            <button type="button" class="exp-mode" data-eg="tier" onclick="setExpGroup('tier')">Tier</button>
+          </div>
+          <div class="exp-facets" id="expFacets" aria-label="Lọc theo trạng thái">
+            <button type="button" class="exp-facet active" data-ef="all" onclick="setExpFacet('all')">Tất cả</button>
+            <button type="button" class="exp-facet" data-ef="fail" onclick="setExpFacet('fail')">Có lỗi</button>
+            <button type="button" class="exp-facet" data-ef="warn" onclick="setExpFacet('warn')">Cảnh báo</button>
+            <button type="button" class="exp-facet" data-ef="ok" onclick="setExpFacet('ok')">Ổn định</button>
+          </div>
+        </div>
+        <div class="exp-body" id="expTreeBody"><div class="muted" style="padding:var(--sp-03);">Đang tải danh mục...</div></div>
+      </aside>
+
+      <div class="explore-main">
+        <div class="explore-topbar">
+          <div class="exp-crumb" id="expBreadcrumb"><span>Tất cả tài sản</span></div>
+          <div class="toolbar">
+            <button type="button" class="btn secondary sm" id="expTreeToggleBtn" onclick="toggleExploreTree()">Ẩn cây Explore</button>
+            <div class="view-tabs" role="tablist" aria-label="Chế độ xem Tổng quan">
+              <button type="button" class="vtab active" data-ov="grid" onclick="setOvView('grid')">Grid kiểu Airflow</button>
+              <button type="button" class="vtab" data-ov="matrix" onclick="setOvView('matrix')">Ma trận nhóm kiểm tra</button>
+              <button type="button" class="vtab" data-ov="unit" onclick="setOvView('unit')">34 Tỉnh/Thành (LW-02)</button>
+            </div>
+          </div>
+        </div>
 
     <div id="ovViewGrid">
       <div class="af-layout">
@@ -361,7 +422,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
           <div class="tile-hd">
             <div>
               <h2>Airflow Grid — Sức khỏe theo Bảng × Ngày</h2>
-              <p>Hàng nhóm theo Domain + loại CSDL; cột là kỳ dữ liệu (mới nhất bên phải). Bấm một ô vuông để mở Split Inspector bên phải.</p>
+              <p>Chọn nhóm hoặc bảng bên cây Explore để thu gọn; cột mới nhất nằm bên phải.</p>
             </div>
             <div class="toolbar">
               <label class="f">Cửa sổ Grid
@@ -390,13 +451,14 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
           <div class="tile-hd">
             <div>
               <h2 id="afInspTitle">Split Inspector</h2>
-              <p id="afInspSub">Bấm một ô trên Grid để xem chi tiết monitor, biểu đồ và SQL push-down.</p>
+              <p id="afInspSub">Bấm một ô trên Grid hoặc chọn bảng từ cây Explore.</p>
             </div>
           </div>
           <div class="insp-tabs">
             <button type="button" class="insp-tab active" data-itab="detail" onclick="setAfTab('detail')">Chi tiết</button>
             <button type="button" class="insp-tab" data-itab="monitors" onclick="setAfTab('monitors')">Monitor &amp; Biểu đồ</button>
-            <button type="button" class="insp-tab" data-itab="sql" onclick="setAfTab('sql')">SQL &amp; Log</button>
+            <button type="button" class="insp-tab" data-itab="sql" onclick="setAfTab('sql')">SQL</button>
+            <button type="button" class="insp-tab" data-itab="spec" onclick="setAfTab('spec')">Đặc tả</button>
           </div>
           <div class="tile-bd" id="afInspBody"><div class="muted">Chưa chọn ô dữ liệu.</div></div>
         </div>
@@ -492,6 +554,8 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
         </div>
       </div>
     </div>
+      </div><!-- /.explore-main -->
+    </div><!-- /.explore-shell -->
   </section>
 
   <!-- 2. SỰ CỐ -->
@@ -1018,12 +1082,18 @@ function stHtml(status, count=null) {
   return `<span class="st ${status}">${ICON[status] || ''}${lbl}${count != null ? ' · ' + nfInt.format(count) : ''}</span>`;
 }
 
-let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[], domains:[], connections:[], dialects:[], grid:null, gridCell:null };
+let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[], domains:[], connections:[], dialects:[], assets:[], assetsByTable:{}, grid:null, gridAllRows:[], gridCell:null };
 let DD = { table:'src_hoso_trogiup', category:'' };
 let OV_DOMAIN = '';
 let OV_VIEW = 'grid';
 let AF_SEL = { table:'', day:'' };
 let AF_TAB = 'detail';
+let EXP_GROUP = 'domain';
+let EXP_FACET = 'all';
+let EXP_FILTER_KEY = '';
+let EXP_QUERY = '';
+let EXP_EXPANDED = new Set(['an_sinh']);
+let EXP_TREE_HIDDEN = false;
 let LIN_DOMAIN = '';
 const DB_SHORT = { sqlite:'SQLite', duckdb:'DuckDB', postgresql:'PostgreSQL', mysql_singlestore:'SingleStore', sqlserver:'SQL Server', oracle:'Oracle', clickhouse:'ClickHouse' };
 let LINEAGE_MODE = 'fit';
@@ -1127,7 +1197,7 @@ function toggleSidebar() {
   const col = document.body.classList.toggle('side-collapsed');
   localStorage.setItem('dq_side_collapsed', col ? '1' : '0');
 }
-if (localStorage.getItem('dq_side_collapsed') === '1') document.body.classList.add('side-collapsed');
+if (localStorage.getItem('dq_side_collapsed') !== '0') document.body.classList.add('side-collapsed');
 
 let WF_OPEN = localStorage.getItem('dq_wf_open') !== '0';
 function applyWfState() {
@@ -1236,15 +1306,17 @@ document.addEventListener('keydown', e => {
 async function refreshAll() {
   const days = document.getElementById('mxWindow')?.value || 7;
   const linUrl = '/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : '');
-  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials] = await Promise.all([
+  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials, assets] = await Promise.all([
     api('/api/summary?days=' + days), api(linUrl), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/sources'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs'),
-    api('/api/domains'), api('/api/connections'), api('/api/db-dialects')
+    api('/api/domains'), api('/api/connections'), api('/api/db-dialects'),
+    api('/api/assets').catch(() => [])
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [], domains:doms || [], connections:conns || [], dialects:dials || [] };
+  const assetMap = Object.fromEntries((assets || []).map(a => [a.table_name, a]));
+  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [], domains:doms || [], connections:conns || [], dialects:dials || [], assets:assets || [], assetsByTable:assetMap };
   // UI-02 / DS-12: Badge duy nhất trên mục Sự cố = số sự cố gốc đang mở từ /api/summary
   document.getElementById('navCount').textContent = nfInt.format(summary.open_root_incidents || 0);
   document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(summary.warehouse_max_day)}`;
@@ -1253,7 +1325,7 @@ async function refreshAll() {
     const firstParent = (incs || []).find(i => i.parent_id == null && (incs || []).some(c => c.parent_id === i.id));
     if (firstParent) EXPANDED_INC.add(firstParent.id);
   }
-  renderOvDomainBar(); renderLinDomainFilter(); renderWorkflowStepper();
+  renderLinDomainFilter(); renderWorkflowStepper();
   renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderDomainCards(); renderConnections(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
   await loadAfGrid();
   await loadHealthMatrix();
@@ -1282,25 +1354,66 @@ function setOvView(mode) {
   document.getElementById('ovLegacyDrill').classList.toggle('hidden', mode === 'grid');
 }
 
-function renderOvDomainBar() {
-  const doms = S.domains || [];
-  const totalTbls = doms.reduce((a, d) => a + (d.tables_count || 0), 0);
-  const totalInc = doms.reduce((a, d) => a + (d.open_incidents || 0), 0);
-  const chips = [`<button type="button" class="dom-chip${!OV_DOMAIN ? ' active' : ''}" onclick="selectOvDomain('')">Tất cả (${doms.length} domain · ${totalTbls} bảng)${totalInc ? ` <span class="tag P1">${totalInc}</span>` : ''}</button>`];
-  doms.forEach(d => {
-    const act = OV_DOMAIN === d.domain_id ? ' active' : '';
-    const db = DB_SHORT[d.db_type] || d.db_type || 'SQLite';
-    const inc = d.open_incidents ? ` <span class="tag P1">${d.open_incidents}</span>` : '';
-    chips.push(`<button type="button" class="dom-chip${act}" onclick="selectOvDomain('${esc(d.domain_id)}')"><span class="dom-dot" style="background:${domColorVar(d.domain_id)}"></span>${esc(d.label)} <span class="db-pill">${esc(db)}</span>${inc}</button>`);
+function _rowStatus(r) {
+  if ((r.fail_sum || 0) > 0 || (r.open_incidents || 0) > 0) return 'FAIL';
+  if ((r.warn_sum || 0) > 0) return 'WARN';
+  return 'PASS';
+}
+function _matchFacet(r) {
+  const st = _rowStatus(r);
+  if (EXP_FACET === 'fail') return st === 'FAIL';
+  if (EXP_FACET === 'warn') return st === 'WARN';
+  if (EXP_FACET === 'ok') return st === 'PASS';
+  return true;
+}
+function _groupKeyOfRow(r, mode=EXP_GROUP) {
+  if (mode === 'dialect') return r.db_type || 'sqlite';
+  if (mode === 'tier') return String(r.tier || 3);
+  return r.domain || 'an_sinh';
+}
+function _filteredGridRows(allRows) {
+  return (allRows || []).filter(r => {
+    if (!_matchFacet(r)) return false;
+    if (EXP_FILTER_KEY && _groupKeyOfRow(r, EXP_GROUP) !== EXP_FILTER_KEY) return false;
+    return true;
   });
-  document.getElementById('ovDomainBar').innerHTML = chips.join('');
 }
 
-async function selectOvDomain(dom) {
-  OV_DOMAIN = dom;
+function setExpGroup(mode) {
+  EXP_GROUP = mode;
+  EXP_FILTER_KEY = '';
+  OV_DOMAIN = '';
+  document.querySelectorAll('#expModeTabs .exp-mode').forEach(b => b.classList.toggle('active', b.dataset.eg === mode));
+  renderExploreTree();
+  loadAfGrid(true);
+  loadHealthMatrix();
+}
+function setExpFacet(facet) {
+  EXP_FACET = facet;
+  document.querySelectorAll('#expFacets .exp-facet').forEach(b => b.classList.toggle('active', b.dataset.ef === facet));
+  renderExploreTree();
+  loadAfGrid(true);
+  loadHealthMatrix();
+}
+function toggleExpGroup(ev, key) {
+  ev.stopPropagation();
+  if (EXP_EXPANDED.has(key)) EXP_EXPANDED.delete(key);
+  else EXP_EXPANDED.add(key);
+  renderExploreTree();
+}
+function toggleExploreTree() {
+  EXP_TREE_HIDDEN = !EXP_TREE_HIDDEN;
+  document.getElementById('expShell')?.classList.toggle('tree-hidden', EXP_TREE_HIDDEN);
+  const btn = document.getElementById('expTreeToggleBtn');
+  if (btn) btn.textContent = EXP_TREE_HIDDEN ? 'Hiện cây Explore' : 'Ẩn cây Explore';
+}
+async function selectExpGroup(key) {
+  EXP_FILTER_KEY = key;
+  if (key) EXP_EXPANDED.add(key);
+  OV_DOMAIN = (EXP_GROUP === 'domain') ? key : '';
   AF_SEL = { table: '', day: '' };
-  renderOvDomainBar();
-  await loadAfGrid();
+  renderExploreTree();
+  await loadAfGrid(true);
   await loadHealthMatrix();
   const rows = S.mx?.rows || [];
   if (rows.length && !rows.some(r => r.table_name === DD.table)) {
@@ -1308,21 +1421,135 @@ async function selectOvDomain(dom) {
     await loadTableDrilldown(DD.table, '', true);
   }
 }
+async function selectExpTable(tableName, domainId='') {
+  const gRow = (S.gridAllRows || []).find(r => r.table_name === tableName);
+  const ds = S.grid?.days || [];
+  let pickDay = '';
+  if (gRow && ds.length) {
+    pickDay = [...ds].reverse().find(d => ['FAIL','WARN'].includes((gRow.cells[d]||{}).status))
+      || [...ds].reverse().find(d => (gRow.cells[d]||{}).status && gRow.cells[d].status !== 'NONE')
+      || ds[ds.length - 1];
+  }
+  await selectGridCell(tableName, pickDay, true);
+  renderExploreTree();
+  renderExpBreadcrumb();
+}
 
-async function loadAfGrid() {
+function renderExpBreadcrumb() {
+  const box = document.getElementById('expBreadcrumb');
+  if (!box) return;
+  const parts = [`<a href="#overview" onclick="event.preventDefault();selectExpGroup('')">Tất cả tài sản</a>`];
+  if (EXP_FILTER_KEY) {
+    let lbl = EXP_FILTER_KEY;
+    if (EXP_GROUP === 'domain') lbl = (S.domains || []).find(d => d.domain_id === EXP_FILTER_KEY)?.label || EXP_FILTER_KEY;
+    else if (EXP_GROUP === 'dialect') lbl = DB_SHORT[EXP_FILTER_KEY] || EXP_FILTER_KEY;
+    else if (EXP_GROUP === 'tier') lbl = `Tier ${EXP_FILTER_KEY}`;
+    parts.push(`<span>›</span><a href="#overview" onclick="event.preventDefault();selectExpGroup('${esc(EXP_FILTER_KEY)}')">${esc(lbl)}</a>`);
+  }
+  if (AF_SEL.table) parts.push(`<span>›</span><b>${esc(AF_SEL.table)}</b>`);
+  if (EXP_FACET !== 'all') {
+    const fLbl = { fail:'Có lỗi', warn:'Cảnh báo', ok:'Ổn định' }[EXP_FACET] || EXP_FACET;
+    parts.push(`<span class="tag role">${esc(fLbl)}</span>`);
+  }
+  box.innerHTML = parts.join(' ');
+}
+
+function renderExploreTree() {
+  const body = document.getElementById('expTreeBody');
+  if (!body) return;
+  const allRows = S.gridAllRows && S.gridAllRows.length ? S.gridAllRows : (S.tables || []).filter(t => t.table_name !== '_engine').map(t => ({
+    table_name: t.table_name, domain: t.domain || 'an_sinh',
+    domain_label: (S.domains || []).find(d => d.domain_id === (t.domain || 'an_sinh'))?.label || (t.domain || 'an_sinh'),
+    db_type: (S.domains || []).find(d => d.domain_id === (t.domain || 'an_sinh'))?.db_type || 'sqlite',
+    tier: t.computed_tier || 3, fail_sum: 0, warn_sum: 0, open_incidents: 0, cells: {}
+  }));
+  const q = (EXP_QUERY || '').trim().toLowerCase();
+  const visibleRows = allRows.filter(r => {
+    if (!_matchFacet(r)) return false;
+    if (!q) return true;
+    const db = (DB_SHORT[r.db_type] || r.db_type || '').toLowerCase();
+    return r.table_name.toLowerCase().includes(q) || (r.domain_label || '').toLowerCase().includes(q) || db.includes(q);
+  });
+  const totInc = visibleRows.reduce((a, r) => a + (r.open_incidents || 0), 0);
+  const cntBadge = document.getElementById('expTotalCount');
+  if (cntBadge) cntBadge.textContent = `${visibleRows.length} bảng`;
+
+  const groups = new Map();
+  visibleRows.forEach(r => {
+    const k = _groupKeyOfRow(r, EXP_GROUP);
+    if (!groups.has(k)) {
+      let label = k, badge = '', dot = '';
+      if (EXP_GROUP === 'domain') {
+        label = r.domain_label || k;
+        badge = DB_SHORT[r.db_type] || r.db_type || '';
+        dot = domColorVar(k);
+      } else if (EXP_GROUP === 'dialect') {
+        label = DB_SHORT[k] || k;
+      } else {
+        label = `Tier ${k}`;
+      }
+      groups.set(k, { key: k, label, badge, dot, rows: [], inc: 0 });
+    }
+    const g = groups.get(k);
+    g.rows.push(r);
+    g.inc += (r.open_incidents || 0);
+  });
+
+  let html = `<div class="exp-node${!EXP_FILTER_KEY ? ' active' : ''}" onclick="selectExpGroup('')">
+    <span class="exp-node-lbl">Tất cả (${visibleRows.length} bảng)</span>
+    ${totInc ? `<span class="tag P1">${totInc}</span>` : ''}
+  </div>`;
+
+  for (const g of groups.values()) {
+    const isOpen = Boolean(q) || EXP_EXPANDED.has(g.key) || EXP_FILTER_KEY === g.key;
+    const isAct = EXP_FILTER_KEY === g.key;
+    html += `<div class="exp-node${isAct ? ' active' : ''}" onclick="selectExpGroup('${esc(g.key)}')">
+      <button type="button" class="exp-chev" onclick="toggleExpGroup(event,'${esc(g.key)}')" aria-label="Mở rộng ${esc(g.label)}">${isOpen ? '▾' : '▸'}</button>
+      ${g.dot ? `<span class="dom-dot" style="background:${g.dot}"></span>` : ''}
+      <span class="exp-node-lbl">${esc(g.label)}</span>
+      ${g.badge ? `<span class="db-pill">${esc(g.badge)}</span>` : `<span class="muted">${g.rows.length}</span>`}
+      ${g.inc ? `<span class="tag P1">${g.inc}</span>` : ''}
+    </div>`;
+    if (isOpen) {
+      g.rows.forEach(r => {
+        const st = _rowStatus(r);
+        const leafAct = AF_SEL.table === r.table_name ? ' active' : '';
+        html += `<div class="exp-leaf${leafAct}" onclick="selectExpTable('${esc(r.table_name)}','${esc(r.domain)}')" title="${esc(r.table_name)}">
+          <span class="exp-st ${st}"></span>
+          <span class="exp-node-lbl">${esc(r.table_name)}</span>
+          <span class="tag tier">T${r.tier}</span>
+          ${r.open_incidents ? `<span class="tag P1">${r.open_incidents}</span>` : ''}
+        </div>`;
+      });
+    }
+  }
+  body.innerHTML = html;
+  renderExpBreadcrumb();
+}
+
+async function loadAfGrid(useCached=false) {
   const days = document.getElementById('afWindow')?.value || 21;
-  const url = `/api/grid?days=${days}` + (OV_DOMAIN ? `&domain=${encodeURIComponent(OV_DOMAIN)}` : '');
-  const g = await api(url);
-  S.grid = g;
+  let g = S.grid;
+  if (!useCached || !g || !S.gridAllRows.length) {
+    g = await api(`/api/grid?days=${days}`);
+    S.grid = g;
+    S.gridAllRows = g.rows || [];
+  }
   const ds = g.days || [];
-  const rows = g.rows || [];
+  const rows = _filteredGridRows(S.gridAllRows);
+  renderExploreTree();
   if (!rows.length || !ds.length) {
-    document.getElementById('afGridBox').innerHTML = '<div class="muted">Chưa có dữ liệu chạy cho lựa chọn này. Bạn có thể nạp dữ liệu Domain tại mục Nguồn dữ liệu.</div>';
+    document.getElementById('afGridBox').innerHTML = '<div class="muted">Không có bảng nào khớp bộ lọc Explore hiện tại.</div>';
     document.getElementById('afInspBody').innerHTML = '<div class="muted">Không có ô dữ liệu để hiển thị.</div>';
     return;
   }
-  const maxBar = Math.max(1, ...(g.day_bars || []).map(b => b.total || 0));
-  const barCells = (g.day_bars || []).map(b => {
+  const dayBars = ds.map(d => {
+    let bf = 0, bw = 0, bp = 0;
+    rows.forEach(r => { const c = r.cells[d]; if (c) { bf += c.fail || 0; bw += c.warn || 0; bp += c.pass || 0; } });
+    return { day: d, fail: bf, warn: bw, pass: bp, total: bf + bw + bp };
+  });
+  const maxBar = Math.max(1, ...dayBars.map(b => b.total || 0));
+  const barCells = dayBars.map(b => {
     const hF = b.fail ? Math.max(2, Math.round(38 * b.fail / maxBar)) : 0;
     const hW = b.warn ? Math.max(2, Math.round(38 * b.warn / maxBar)) : 0;
     const hP = b.pass ? Math.max(2, Math.round(38 * b.pass / maxBar)) : 0;
@@ -1378,6 +1605,7 @@ async function selectGridCell(table, day, redraw=true) {
   }
   S.gridCell = await api(`/api/grid/cell?table=${encodeURIComponent(table)}&day=${encodeURIComponent(day || '')}`);
   AF_SEL.day = S.gridCell.day || day;
+  renderExploreTree();
   renderAfInspector();
 }
 
@@ -1429,12 +1657,38 @@ function renderAfInspector() {
       `</select></label></div><div id="afInspChartBox"></div><div id="afInspChartMeta" class="muted" style="margin-top:var(--sp-02);font-size:var(--fs-label);"></div>`;
     box.innerHTML = selBtns;
     loadAfChart(mons[0].monitor_id, mons[0].segment_key || '');
-  } else {
+  } else if (AF_TAB === 'sql') {
     const queries = d.sql_preview || {};
     const blocks = Object.entries(queries).map(([k, sql]) =>
       `<div style="margin-bottom:var(--sp-03);"><div style="font-size:var(--fs-label);font-weight:600;color:var(--text-secondary);margin-bottom:var(--sp-02);">${esc(k)} (${esc(db)})</div><pre class="codebox" style="max-height:180px;">${esc(sql)}</pre></div>`
     ).join('') || '<div class="muted">Không có truy vấn SQL mẫu cho bảng này.</div>';
     box.innerHTML = blocks;
+  } else {
+    const rec = (S.assetsByTable || {})[d.table_name];
+    if (!rec) {
+      box.innerHTML = `<div class="banner">Bảng <code>${esc(d.table_name)}</code> chưa có bản ghi đặc tả trong <code>cfg_assets</code> (đang dùng cấu hình nền mặc định).</div>`;
+      return;
+    }
+    const sp = rec.spec || {};
+    const prov = rec.provenance || {};
+    const pv = f => prov[f]?.source ? `<span class="spec-prov">${esc(prov[f].source)}</span>` : '';
+    const rowsSpec = [
+      ['asset_fqn', rec.asset_fqn, pv('asset_fqn')],
+      ['connection_id', sp.connection_id || '–', pv('connection_id')],
+      ['scan_mode', sp.scan_mode || '–', pv('scan_mode')],
+      ['period', sp.period ? `${sp.period.column} (${sp.period.grain || 'day'})` : '–', pv('period')],
+      ['key_columns', (sp.key_columns || []).join(', ') || '–', pv('key_columns')],
+      ['required_columns', (sp.required_columns || []).join(', ') || '–', pv('required_columns')],
+      ['segment_columns', (sp.segment_columns || []).map(x => x.column).join(', ') || '–', pv('segment_columns')],
+      ['numeric_columns', (sp.numeric_columns || []).join(', ') || '–', pv('numeric_columns')],
+      ['rules', `${(sp.rules || []).length} quy tắc`, pv('rules')],
+    ];
+    box.innerHTML = `<div class="banner ${rec.valid ? 'ok' : 'err'}" style="margin-bottom:var(--sp-03);">
+      <b>Đặc tả chỉ đọc (DEC-SPEC-01)</b> · Nguồn: <code>${esc(rec.source)}</code> (${esc(rec.source_version || '–')}) · ${rec.valid ? 'Hợp lệ' : 'Có lỗi'}
+    </div>
+    <table class="compact"><thead><tr><th scope="col">Trường</th><th scope="col">Giá trị</th><th scope="col">Nguồn</th></tr></thead><tbody>` +
+      rowsSpec.map(([k, v, p]) => `<tr><td class="code">${esc(k)}</td><td class="code wrap-cell">${esc(v)}</td><td>${p}</td></tr>`).join('') +
+      `</tbody></table>`;
   }
 }
 
@@ -1454,7 +1708,9 @@ async function jumpToLineageTable(table, domain='') {
 async function loadHealthMatrix() {
   const days = document.getElementById('mxWindow').value;
   S.mx = await api('/api/health-matrix?days=' + days + (OV_DOMAIN ? '&domain=' + encodeURIComponent(OV_DOMAIN) : ''));
-  const { categories, rows } = S.mx;
+  const allowed = new Set(_filteredGridRows(S.gridAllRows).map(r => r.table_name));
+  const { categories } = S.mx;
+  const rows = allowed.size ? (S.mx.rows || []).filter(r => allowed.has(r.table_name)) : (S.mx.rows || []);
   document.getElementById('mxHead').innerHTML = '<tr><th scope="col">Bảng</th><th scope="col">Tier</th>' + categories.map(c => `<th scope="col">${esc(c.label)}</th>`).join('') + '</tr>';
   document.getElementById('mxBody').innerHTML = rows.map(r => {
     const tds = categories.map(c => {
@@ -1719,11 +1975,13 @@ function inspectTableFromLineage(name) {
 }
 async function jumpToGridTable(name) {
   OV_DOMAIN = '';
-  renderOvDomainBar();
+  EXP_FILTER_KEY = '';
+  EXP_FACET = 'all';
+  document.querySelectorAll('#expFacets .exp-facet').forEach(b => b.classList.toggle('active', b.dataset.ef === 'all'));
   location.hash = '#overview';
   go('overview');
   setOvView('grid');
-  await selectGridCell(name, '', true);
+  await selectExpTable(name);
 }
 
 async function triggerAdvance() {
