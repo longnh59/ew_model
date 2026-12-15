@@ -58,7 +58,8 @@ CREATE INDEX IF NOT EXISTS ix_res ON result(monitor_id, segment_key, collected_a
 CREATE TABLE IF NOT EXISTS incident(
   id INTEGER PRIMARY KEY, table_name TEXT, monitor_ids TEXT, parent_id INTEGER, severity TEXT, priority TEXT,
   status TEXT, opened_at TEXT, first_anomaly_at TEXT, last_anomaly_for TEXT,
-  closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT);
+  closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT,
+  suggest_close INTEGER DEFAULT 0, overdue INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS incident_event(
   incident_id INTEGER, at TEXT, action TEXT, actor TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS notification(incident_id INTEGER, at TEXT, priority TEXT, channel TEXT, owner TEXT, message TEXT);
@@ -115,6 +116,13 @@ class Engine:
         ):
             if col not in ms_cols:
                 self.con.execute(f"ALTER TABLE monitor_state ADD COLUMN {col} {ddl}")
+        inc_cols = {r[1] for r in self.con.execute("PRAGMA table_info(incident)")}
+        for col, ddl in (
+            ("suggest_close", "INTEGER DEFAULT 0"),
+            ("overdue", "INTEGER DEFAULT 0"),
+        ):
+            if col not in inc_cols:
+                self.con.execute(f"ALTER TABLE incident ADD COLUMN {col} {ddl}")
 
     # ---------- Tier (DEC-16) ----------
     def tier(self, name):
@@ -655,14 +663,14 @@ class Engine:
     def ack(self, iid, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã tiếp nhận' (vòng đời 4 trạng thái)."""
         ts_now = self._clamp_ts(at, "ack") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=? WHERE id=? AND status!=?",
+        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=?, overdue=0 WHERE id=? AND status!=?",
                          (ts_now, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, "ack", actor, note))
 
     def assign(self, iid, assignee, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã giao' cho người xử lý."""
         ts_now = self._clamp_ts(at, "assign") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status='đã giao', assignee=? WHERE id=? AND status!=?",
+        self.con.execute("UPDATE incident SET status='đã giao', assignee=?, overdue=0 WHERE id=? AND status!=?",
                          (assignee, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)",
                          (iid, ts_now, "assign", actor, f"assignee={assignee}" + (f"; {note}" if note else "")))
@@ -671,7 +679,7 @@ class Engine:
         if reason not in CLOSE_REASONS:
             raise ValueError(f"lý do đóng phải thuộc {CLOSE_REASONS}")
         ts_now = self._clamp_ts(at, "close") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status=?, close_reason=?, root_cause=?, closed_at=? WHERE id=?",
+        self.con.execute("UPDATE incident SET status=?, close_reason=?, root_cause=?, closed_at=?, suggest_close=0, overdue=0 WHERE id=?",
                          (CLOSED, reason, root_cause, ts_now, iid))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, f"close:{reason}", actor, root_cause))
         mids = json.loads(self.con.execute("SELECT monitor_ids FROM incident WHERE id=?", (iid,)).fetchone()[0])
@@ -705,6 +713,65 @@ class Engine:
             elif all(e == 0 or ends.get(e, "9999") < day for e in eps):
                 self.close(inc["id"], "đã sửa", at=day)
 
+    def refresh_incident_flags(self, now=None):
+        """FIX-03: cập nhật cờ 'đề xuất đóng' (QF-02) và 'quá hạn' (QF-03). Engine KHÔNG bao giờ tự đóng sự cố."""
+        n_pass_raw = self.d.get("suggest_close_pass_n")
+        n_pass = int(n_pass_raw) if (n_pass_raw is not None and str(n_pass_raw).strip() != "") else None
+        sla = self.d.get("ack_sla_minutes")
+        has_sla = isinstance(sla, dict) and len(sla) > 0
+        if not n_pass and not has_sla:
+            return
+        ref_now = dt(now) if now else now_vn()
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=TZ_VN)
+
+        open_incs = self.con.execute(
+            "SELECT id, monitor_ids, priority, status, opened_at, acked_at, suggest_close, overdue "
+            "FROM incident WHERE status != ?", (CLOSED,)
+        ).fetchall()
+        for inc in open_incs:
+            sc_val = int(inc["suggest_close"] or 0)
+            ov_val = int(inc["overdue"] or 0)
+            if n_pass and n_pass > 0:
+                pairs = self.con.execute(
+                    "SELECT DISTINCT monitor_id, segment_key FROM result WHERE incident_id=? AND status IN ('WARN','FAIL')",
+                    (inc["id"],),
+                ).fetchall()
+                if not pairs:
+                    mids = json.loads(inc["monitor_ids"] or "[]")
+                    pairs = [{"monitor_id": m, "segment_key": ""} for m in mids]
+                if pairs:
+                    all_ok = True
+                    for pr in pairs:
+                        recent = self.con.execute(
+                            "SELECT status FROM result WHERE monitor_id=? AND segment_key=? AND status!='SKIP' "
+                            "ORDER BY collected_at DESC, rowid DESC LIMIT ?",
+                            (pr["monitor_id"], pr["segment_key"], n_pass),
+                        ).fetchall()
+                        if len(recent) < n_pass or any(r["status"] != "PASS" for r in recent):
+                            all_ok = False
+                            break
+                    sc_val = 1 if all_ok else 0
+                else:
+                    sc_val = 0
+            if has_sla:
+                if inc["status"] == "mới" and not inc["acked_at"] and inc["opened_at"]:
+                    limit_min = sla.get(inc["priority"])
+                    if limit_min is not None:
+                        op_dt = dt(inc["opened_at"])
+                        if op_dt.tzinfo is None:
+                            op_dt = op_dt.replace(tzinfo=TZ_VN)
+                        elapsed_min = (ref_now - op_dt).total_seconds() / 60.0
+                        ov_val = 1 if elapsed_min > float(limit_min) else 0
+                    else:
+                        ov_val = 0
+                else:
+                    ov_val = 0
+            self.con.execute(
+                "UPDATE incident SET suggest_close=?, overdue=? WHERE id=?",
+                (sc_val, ov_val, inc["id"]),
+            )
+
     def replay(self, auto_label=False, now=None):
         """Đánh giá mọi điểm chưa đánh giá theo thứ tự thu."""
         self.finalize(now)
@@ -726,6 +793,7 @@ class Engine:
         finally:
             self._in_replay = False
         self.refresh_monitor_states()
+        self.refresh_incident_flags(now=now)
         self.con.commit()
 
     def refresh_ml_models(self):

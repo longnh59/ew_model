@@ -477,6 +477,8 @@
           <div style="display:flex;gap:8px;">
             <select id="incStatusFilter" onchange="renderIncidents()">
               <option value="open">Đang mở</option>
+              <option value="suggest_close">Đề xuất đóng</option>
+              <option value="overdue">Quá hạn</option>
               <option value="all">Tất cả</option>
               <option value="closed">Đã xử lý</option>
             </select>
@@ -999,7 +1001,11 @@ function renderIncidents() {
   const sf = document.getElementById('incStatusFilter').value, pf = document.getElementById('incPriFilter').value;
   const rows = S.incidents.filter(i => {
     const c = i.status === 'đã xử lý';
-    if (sf==='open' && c) return false; if (sf==='closed' && !c) return false; if (pf && i.priority!==pf) return false;
+    if (sf==='open' && c) return false;
+    if (sf==='closed' && !c) return false;
+    if (sf==='suggest_close' && (c || !i.suggest_close)) return false;
+    if (sf==='overdue' && (c || !i.overdue)) return false;
+    if (pf && i.priority!==pf) return false;
     return true;
   });
   document.getElementById('incBody').innerHTML = rows.map(i => `<tr>
@@ -1007,7 +1013,7 @@ function renderIncidents() {
     <td>${i.parent_id ? `<span class="badge b-mut">Con #${i.parent_id}</span>` : '<span class="badge b-err">Gốc</span>'}</td>
     <td class="mono">${i.table_name}</td><td class="mono">${i.last_anomaly_for||'—'}</td>
     <td><span class="badge ${i.priority}">${i.priority}</span></td>
-    <td>${i.status}${i.close_reason?' · <b>'+i.close_reason+'</b>':''}</td>
+    <td>${i.status}${i.close_reason?' · <b>'+i.close_reason+'</b>':''}${i.suggest_close?' <span class="badge b-pass">đề xuất đóng</span>':''}${i.overdue?' <span class="badge b-err">quá hạn</span>':''}</td>
     <td class="mono">${JSON.parse(i.monitor_ids||'[]').slice(0,3).join(', ')}</td>
     <td style="white-space:nowrap;">
       <button class="btn btn-sec btn-sm" onclick="inspectIncidentWithAi(${i.id})">LLM &amp; Agent</button>

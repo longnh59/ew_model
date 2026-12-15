@@ -197,6 +197,46 @@ class FlowFixTests(unittest.TestCase):
                     web_app.STORE.con.close()
                 web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
+    def test_FIX03_suggest_close_and_overdue_rules(self):
+        """FIX-03: mặc định QF-02/QF-03 trống không chạy; khi cấu hình sẽ bật cờ suggest_close/overdue và không tự đóng."""
+        e = engine.Engine()
+        # Mở 1 sự cố P1 (raw_giao_dich job_status=0) vào 2026-11-01T05:52:00+07:00
+        e.ingest({"table_name": "raw_giao_dich", "metric": "job_status",
+                  "observed_for": "2026-10-31", "collected_at": "2026-11-01T05:52:00+07:00", "value": 0})
+        e.replay(now="2026-11-01T07:00:00+07:00")
+        inc = e.con.execute("SELECT * FROM incident ORDER BY id LIMIT 1").fetchone()
+        self.assertEqual((inc["suggest_close"], inc["overdue"], inc["status"]), (0, 0, "mới"))
+
+        # Cấu hình QF-02 (N=3 kỳ PASS liên tiếp) và QF-03 (P1 quá hạn sau 30 phút)
+        e.d["suggest_close_pass_n"] = 3
+        e.d["ack_sla_minutes"] = {"P1": 30, "P2": 120, "P3": 1440}
+
+        # Sau 2 kỳ PASS: chưa đủ 3 nên suggest_close=0; quá 30 phút chưa ack nên overdue=1
+        for i in (1, 2):
+            e.ingest({"table_name": "raw_giao_dich", "metric": "job_status",
+                      "observed_for": f"2026-11-0{i}", "collected_at": f"2026-11-0{i+1}T05:52:00+07:00", "value": 1})
+        e.replay(now="2026-11-03T07:00:00+07:00")
+        inc = e.con.execute("SELECT * FROM incident WHERE id=?", (inc["id"],)).fetchone()
+        self.assertEqual(inc["suggest_close"], 0)
+        self.assertEqual(inc["overdue"], 1)
+        self.assertEqual(inc["status"], "mới")
+
+        # Kỳ PASS thứ 3 -> suggest_close=1, vẫn KHÔNG tự đóng sự cố
+        e.ingest({"table_name": "raw_giao_dich", "metric": "job_status",
+                  "observed_for": "2026-11-03", "collected_at": "2026-11-04T05:52:00+07:00", "value": 1})
+        e.replay(now="2026-11-04T07:00:00+07:00")
+        inc = e.con.execute("SELECT * FROM incident WHERE id=?", (inc["id"],)).fetchone()
+        self.assertEqual(inc["suggest_close"], 1)
+        self.assertEqual(inc["overdue"], 1)
+        self.assertEqual(inc["status"], "mới", "Engine không được tự đóng sự cố")
+
+        # Khi tiếp nhận (ack) -> overdue phải về 0
+        e.ack(inc["id"], actor="tester", at="2026-11-04T07:05:00+07:00")
+        e.refresh_incident_flags(now="2026-11-04T07:10:00+07:00")
+        inc = e.con.execute("SELECT * FROM incident WHERE id=?", (inc["id"],)).fetchone()
+        self.assertEqual(inc["overdue"], 0)
+        self.assertEqual(inc["status"], "đã tiếp nhận")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

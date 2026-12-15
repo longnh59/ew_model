@@ -345,16 +345,24 @@ def _list_monitor_states():
     return out
 
 
-def _list_incidents():
+def _list_incidents(flag_filter=None):
     if not MET_DB.exists():
         return []
-    c = sqlite3.connect(str(MET_DB))
-    c.row_factory = sqlite3.Row
-    rows = [dict(r) for r in c.execute(
-        "SELECT i.*, (SELECT COUNT(*) FROM result res WHERE res.incident_id=i.id AND res.status IN ('WARN','FAIL')) AS alert_cnt "
-        "FROM incident i ORDER BY i.id DESC LIMIT 120"
-    )]
-    c.close()
+    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+    try:
+        eng.refresh_incident_flags()
+        eng.con.commit()
+        where = ""
+        if flag_filter == "suggest_close":
+            where = "WHERE i.suggest_close = 1 AND i.status != 'đã xử lý'"
+        elif flag_filter == "overdue":
+            where = "WHERE i.overdue = 1 AND i.status != 'đã xử lý'"
+        rows = [dict(r) for r in eng.con.execute(
+            f"SELECT i.*, (SELECT COUNT(*) FROM result res WHERE res.incident_id=i.id AND res.status IN ('WARN','FAIL')) AS alert_cnt "
+            f"FROM incident i {where} ORDER BY i.id DESC LIMIT 200"
+        )]
+    finally:
+        eng.con.close()
     return rows
 
 
@@ -402,6 +410,8 @@ class Handler(BaseHTTPRequestHandler):
             cfg = STORE.get_defaults().get("llm_config", {"api_url": "", "model": "qwen2.5:14b", "api_key": ""})
             safe = {**cfg, "api_key_set": bool(cfg.get("api_key")), "api_key": ""}
             return self._send(200, safe)
+        if u.path == "/api/incidents":
+            return self._send(200, _list_incidents(qs.get("filter", [None])[0]))
         routes = {
             "/api/overview": _get_overview,
             "/api/lineage-health": _get_lineage_health,
@@ -413,7 +423,6 @@ class Handler(BaseHTTPRequestHandler):
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
-            "/api/incidents": _list_incidents,
             "/api/audit": STORE.list_audit,
         }
         if u.path in routes:
