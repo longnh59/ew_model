@@ -8,13 +8,27 @@ Nâng cấp theo báo cáo rà soát:
 - Chạy đầy đủ 31/31 MET + quét đa chiều ML #2 (`run_multivariate_sweep`).
 """
 import argparse
+import fnmatch
 import json
+import logging
 import os
 import random
 import sqlite3
 import sys
+import threading
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+_LOGGER = logging.getLogger(__name__)
+# BUG-04 / R-20: Khóa RLock toàn cục đảm bảo tại một thời điểm chỉ có 1 chu kỳ thu & đánh giá chạy (cho phép tái nhập từ run_daily -> run_advance)
+RUN_LOCK = threading.RLock()
+
+
+def _require_lab_mode(action_label):
+    """R-26 / SIM-07: Chặn mọi đường gọi bộ sinh dữ liệu giả lập khi DQ_LAB_MODE=0."""
+    if os.environ.get("DQ_LAB_MODE", "1").strip().lower() in ("0", "false", "no"):
+        raise PermissionError(f"Thao tác giả lập '{action_label}' bị tắt ở chế độ production (DQ_LAB_MODE=0)")
 
 LAB_DIR = Path(__file__).resolve().parent
 ROOT = LAB_DIR.parent
@@ -36,21 +50,48 @@ LOG_FILE = LAB_DIR / "scheduler_log.jsonl"
 TZ = "+07:00"
 
 
+def _load_channels_from_store():
+    """Đọc kênh cấu hình từ config.db khi dispatch_outbox được gọi từ scheduler (R-23)."""
+    cfg_db = LAB_DIR / "config.db"
+    if not cfg_db.exists():
+        return []
+    import config_store
+    st = config_store.ConfigStore(cfg_db, CFG_DIR)
+    try:
+        return st.list_channels()
+    finally:
+        st.con.close()
+
+
 def dispatch_outbox(eng, outbox_dir=None, channels_cfg=None):
-    """FIX-07: Gửi mọi bản ghi notification mới ra live_lab/outbox/*.jsonl (và webhook/SMTP nếu đã cấu hình)."""
+    """FIX-07 & BUG-06 / R-23: Gửi notification theo từng kênh (notification_rowid, transport, target); chỉ thử lại kênh lỗi, không gửi trùng kênh đã SENT."""
     obox = Path(outbox_dir or OUTBOX_DIR)
     obox.mkdir(parents=True, exist_ok=True)
     eng.con.execute(
         "CREATE TABLE IF NOT EXISTS notification_delivery("
         "notification_rowid INTEGER PRIMARY KEY, dispatched_at TEXT NOT NULL, "
-        "transport TEXT NOT NULL, status TEXT NOT NULL, target TEXT)"
+        "transport TEXT NOT NULL, status TEXT NOT NULL, target TEXT, error TEXT DEFAULT '')"
     )
+    dcols = {r[1] for r in eng.con.execute("PRAGMA table_info(notification_delivery)")}
+    if "error" not in dcols:
+        eng.con.execute("ALTER TABLE notification_delivery ADD COLUMN error TEXT DEFAULT ''")
+    eng.con.execute(
+        "CREATE TABLE IF NOT EXISTS notification_delivery_channel("
+        "notification_rowid INTEGER NOT NULL, transport TEXT NOT NULL, target TEXT NOT NULL, "
+        "dispatched_at TEXT NOT NULL, status TEXT NOT NULL, error TEXT DEFAULT '', "
+        "PRIMARY KEY (notification_rowid, transport, target))"
+    )
+
+    resolved_channels = _load_channels_from_store() if channels_cfg is None else list(channels_cfg)
+
     rows = eng.con.execute(
-        "SELECT n.rowid, n.incident_id, n.at, n.priority, n.channel, n.owner, n.message "
+        "SELECT n.rowid, n.incident_id, n.at, n.priority, n.channel, n.owner, n.message, "
+        "d.status AS prev_status "
         "FROM notification n LEFT JOIN notification_delivery d ON d.notification_rowid = n.rowid "
-        "WHERE d.notification_rowid IS NULL ORDER BY n.rowid ASC"
+        "WHERE d.notification_rowid IS NULL OR d.status = 'FAILED' ORDER BY n.rowid ASC"
     ).fetchall()
     sent = 0
+    failed = 0
     for r in rows:
         day_tag = (r["at"] or engine.now_vn_iso())[:10]
         target_file = obox / f"notifications_{day_tag}.jsonl"
@@ -66,49 +107,90 @@ def dispatch_outbox(eng, outbox_dir=None, channels_cfg=None):
             "message": r["message"],
             "transport": "local_outbox",
         }
-        with open(target_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        already_sent = {
+            (row[0], row[1])
+            for row in eng.con.execute(
+                "SELECT transport, target FROM notification_delivery_channel "
+                "WHERE notification_rowid=? AND status='SENT'",
+                (r["rowid"],),
+            )
+        }
 
-        # Kênh ngoài (webhook/SMTP) chỉ bật khi có cấu hình rõ ràng (CFG-05 / env)
+        def _mark_ch(tr, tgt, st_val, err_msg=""):
+            eng.con.execute(
+                "INSERT OR REPLACE INTO notification_delivery_channel"
+                "(notification_rowid, transport, target, dispatched_at, status, error) VALUES(?,?,?,?,?,?)",
+                (r["rowid"], tr, tgt, now_iso, st_val, err_msg),
+            )
+
+        if ("local_outbox", target_file.name) not in already_sent:
+            with open(target_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            _mark_ch("local_outbox", target_file.name, "SENT")
+
+        # Xác định danh sách kênh ngoài cần gửi cho thông báo này (lọc theo priority và owner_pattern)
+        targets = []
+        notif_owner = str(r["owner"] or "")
+        for ch in resolved_channels:
+            if not ch.get("enabled") or ch.get("priority") != r["priority"]:
+                continue
+            owner_pat = (ch.get("owner_pattern") or "*").strip() or "*"
+            if owner_pat != "*" and not fnmatch.fnmatch(notif_owner, owner_pat):
+                continue
+            ctype = ch.get("channel_type")
+            tgt = (ch.get("target") or "").strip()
+            if ctype in ("webhook", "email") and tgt:
+                targets.append((ctype, tgt))
+        # Chỉ fallback sang biến môi trường khi chưa có kênh webhook/email khớp trong cfg_channels
+        if r["priority"] in ("P1", "P2") and os.environ.get("DQ_WEBHOOK_URL") and not any(t[0] == "webhook" for t in targets):
+            targets.append(("webhook", os.environ["DQ_WEBHOOK_URL"].strip()))
+        if r["priority"] == "P3" and os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO") and not any(t[0] == "email" for t in targets):
+            targets.append(("email", os.environ["DQ_SMTP_TO"].strip()))
+        if os.environ.get("DQ_KAFKA_BROKERS"):
+            targets.append(("kafka", os.environ.get("DQ_KAFKA_TOPIC", "dq.alerts.out")))
+
         extra_transports = []
-        if channels_cfg:
-            for ch in channels_cfg:
-                if not ch.get("enabled") or ch.get("priority") != r["priority"]:
+        errors = []
+        for ctype, tgt in targets:
+            if (ctype, tgt) in already_sent:
+                extra_transports.append(ctype)
+                continue
+            try:
+                if ctype == "webhook":
+                    res = notifiers.send_webhook(r["message"], priority=r["priority"], metadata=rec, webhook_url=tgt)
+                elif ctype == "email":
+                    addrs = [x.strip() for x in tgt.split(",") if x.strip()]
+                    res = notifiers.send_email_digest(f"[{r['priority']}] DQ Alert #{r['incident_id']}", r["message"], to_addrs=addrs)
+                elif ctype == "kafka":
+                    res = notifiers.publish_kafka_alert(rec, topic=tgt)
+                else:
                     continue
-                ctype = ch.get("channel_type")
-                if ctype == "webhook" and ch.get("target"):
-                    try:
-                        notifiers.send_webhook(r["message"], priority=r["priority"], metadata=rec, webhook_url=ch["target"])
-                        extra_transports.append("webhook")
-                    except Exception:
-                        pass
-                elif ctype == "email" and ch.get("target"):
-                    try:
-                        notifiers.send_email_digest(f"[{r['priority']}] DQ Alert #{r['incident_id']}", r["message"], to_addrs=[ch["target"]])
-                        extra_transports.append("email")
-                    except Exception:
-                        pass
-        elif r["priority"] in ("P1", "P2") and os.environ.get("DQ_WEBHOOK_URL"):
-            try:
-                notifiers.send_webhook(r["message"], priority=r["priority"], metadata=rec)
-                extra_transports.append("webhook")
-            except Exception:
-                pass
-        elif r["priority"] == "P3" and os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO"):
-            try:
-                notifiers.send_email_digest(f"[P3] DQ Alert #{r['incident_id']}", r["message"])
-                extra_transports.append("email")
-            except Exception:
-                pass
+                if res.get("sent"):
+                    _mark_ch(ctype, tgt, "SENT")
+                    extra_transports.append(ctype)
+                else:
+                    msg = f"{ctype}({tgt}): {res.get('reason') or res.get('status') or 'failed'}"
+                    _mark_ch(ctype, tgt, "FAILED", msg)
+                    errors.append(msg)
+            except Exception as exc:
+                _LOGGER.warning("BUG-06: gửi %s thất bại cho notification #%s: %s", ctype, r["rowid"], exc)
+                msg = f"{ctype}({tgt}): {exc}"
+                _mark_ch(ctype, tgt, "FAILED", msg)
+                errors.append(msg)
 
-        transport = "+".join(["local_outbox"] + extra_transports)
+        status = "FAILED" if errors else "SENT"
+        transport = "+".join(["local_outbox"] + sorted(set(extra_transports)))
         eng.con.execute(
-            "INSERT INTO notification_delivery(notification_rowid, dispatched_at, transport, status, target) VALUES(?,?,?,?,?)",
-            (r["rowid"], now_iso, transport, "SENT", str(target_file.name)),
+            "INSERT OR REPLACE INTO notification_delivery(notification_rowid, dispatched_at, transport, status, target, error) "
+            "VALUES(?,?,?,?,?,?)",
+            (r["rowid"], now_iso, transport, status, str(target_file.name), "; ".join(errors)),
         )
-        sent += 1
+        if status == "FAILED":
+            failed += 1
+        else:
+            sent += 1
     eng.con.commit()
-    return {"dispatched": sent, "outbox_dir": str(obox)}
+    return {"dispatched": sent, "failed": failed, "outbox_dir": str(obox)}
 
 
 def run_gate(table_name, met_db=None, cfg_dir=None):
@@ -134,222 +216,256 @@ def _get_max_day(wh):
 
 
 def run_backfill(days=91, seed=42, end_date=None, base_rows=4000):
-    for p in (WH_DB, MET_DB):
-        if p.exists():
-            os.remove(p)
-    if OUTBOX_DIR.exists():
-        for fp in OUTBOX_DIR.glob("*.jsonl"):
-            fp.unlink()
-    wh = warehouse_etl.init_warehouse(WH_DB)
-    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-    rnd = random.Random(seed)
-    end_d = date.fromisoformat(end_date) if end_date else (date.today() - timedelta(days=1))
-    start_d = end_d - timedelta(days=days - 1)
+    _require_lab_mode("backfill")
+    with RUN_LOCK:
+        for p in (WH_DB, MET_DB):
+            if p.exists():
+                os.remove(p)
+        if OUTBOX_DIR.exists():
+            for fp in OUTBOX_DIR.glob("*.jsonl"):
+                fp.unlink()
+        wh = warehouse_etl.init_warehouse(WH_DB)
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            rnd = random.Random(seed)
+            end_d = date.fromisoformat(end_date) if end_date else (date.today() - timedelta(days=1))
+            start_d = end_d - timedelta(days=days - 1)
 
-    total_pts = 0
-    storage = 1.0e12
-    for i in range(days):
-        day = start_d + timedelta(days=i)
-        days_before_end = (end_d - day).days
-        fault = warehouse_etl.LIVE_FAULT_PLAN.get(days_before_end)
-        drift_elapsed = (21 - days_before_end) if days_before_end <= 21 else 0
-        storage += 2.2e9
-        rows = warehouse_etl.generate_day_source_rows(
-            day, rnd, eng.holidays, fault=fault, drift_days_elapsed=drift_elapsed,
-            day_index=i, base_rows=base_rows,
-        )
-        warehouse_etl.run_day_etl(wh, day, rows, fault=fault, rnd=rnd, day_index=i, storage_bytes=storage)
-        # Thu đủ 31/31 metric (truy cập theo giờ thu cho 28 ngày gần nhất để nhẹ SQLite)
-        total_pts += collect_local.collect_all_for_day(wh, eng, str(day), include_hourly=(days_before_end < 28))
+            total_pts = 0
+            storage = 1.0e12
+            for i in range(days):
+                day = start_d + timedelta(days=i)
+                days_before_end = (end_d - day).days
+                fault = warehouse_etl.LIVE_FAULT_PLAN.get(days_before_end)
+                drift_elapsed = (21 - days_before_end) if days_before_end <= 21 else 0
+                storage += 2.2e9
+                rows = warehouse_etl.generate_day_source_rows(
+                    day, rnd, eng.holidays, fault=fault, drift_days_elapsed=drift_elapsed,
+                    day_index=i, base_rows=base_rows,
+                )
+                warehouse_etl.run_day_etl(wh, day, rows, fault=fault, rnd=rnd, day_index=i, storage_bytes=storage)
+                # Thu đủ 31/31 metric (truy cập theo giờ thu cho 28 ngày gần nhất để nhẹ SQLite)
+                total_pts += collect_local.collect_all_for_day(wh, eng, str(day), include_hourly=(days_before_end < 28))
 
-    eng.con.commit()
-    eng.replay(auto_label=False)
-    eng.run_multivariate_sweep(str(end_d))
-    eng.con.commit()
-    obox_info = dispatch_outbox(eng)
-    out = eng.write_run(RUNS_DIR, f"backfill-{days}d")
+            eng.con.commit()
+            eng.replay(auto_label=False)
+            eng.run_multivariate_sweep(str(end_d))
+            eng.con.commit()
+            dispatch_outbox(eng)
+            out = eng.write_run(RUNS_DIR, f"backfill-{days}d")
 
-    table_counts = {}
-    for tbl in ("dm_tinh", "dm_dvhc", "dm_loai_giaodich", "src_hoso_trogiup", "raw_giaodich_trogiup",
-                "stg_giaodich_trogiup", "core_congdan_huong", "core_chitiet_chitra",
-                "fct_chitra_ngay", "rpt_tonghop_tinh_ngay", "ml_feature_congdan", "sandbox_phantich", "etl_job_log"):
-        table_counts[tbl] = wh.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+            table_counts = {}
+            for tbl in ("dm_tinh", "dm_dvhc", "dm_loai_giaodich", "src_hoso_trogiup", "raw_giaodich_trogiup",
+                        "stg_giaodich_trogiup", "core_congdan_huong", "core_chitiet_chitra",
+                        "fct_chitra_ngay", "rpt_tonghop_tinh_ngay", "ml_feature_congdan", "sandbox_phantich", "etl_job_log"):
+                table_counts[tbl] = wh.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
 
-    s = eng.summary()
-    distinct_mets = [r[0] for r in eng.con.execute("SELECT DISTINCT metric FROM metric_point ORDER BY metric")]
-    info = {
-        "range": f"{start_d}..{end_d}",
-        "days": days,
-        "total_warehouse_rows": sum(table_counts.values()),
-        "table_counts": table_counts,
-        "metric_points": total_pts,
-        "distinct_metrics_count": len(distinct_mets),
-        "root_incidents": s["root_incidents"],
-        "child_incidents": s["child_incidents"],
-        "notifications": s["notifications"],
-        "run_dir": str(out),
-    }
-    log_event("backfill", info)
-    print(f"[BACKFILL] Hoàn tất {days} ngày ({start_d} .. {end_d}) | {len(distinct_mets)} loại metric")
-    print(f"  Tổng bản ghi thật trong warehouse.db: {info['total_warehouse_rows']:,}")
-    print(f"  Tổng điểm metric SQL: {total_pts:,} | Sự cố gốc: {s['root_incidents']} | Con: {s['child_incidents']} | Thông báo: {s['notifications']}")
-    return info
+            s = eng.summary()
+            distinct_mets = [r[0] for r in eng.con.execute("SELECT DISTINCT metric FROM metric_point ORDER BY metric")]
+            info = {
+                "range": f"{start_d}..{end_d}",
+                "days": days,
+                "total_warehouse_rows": sum(table_counts.values()),
+                "table_counts": table_counts,
+                "metric_points": total_pts,
+                "distinct_metrics_count": len(distinct_mets),
+                "root_incidents": s["root_incidents"],
+                "child_incidents": s["child_incidents"],
+                "notifications": s["notifications"],
+                "run_dir": str(out),
+            }
+            log_event("backfill", info)
+            print(f"[BACKFILL] Hoàn tất {days} ngày ({start_d} .. {end_d}) | {len(distinct_mets)} loại metric")
+            print(f"  Tổng bản ghi thật trong warehouse.db: {info['total_warehouse_rows']:,}")
+            print(f"  Tổng điểm metric SQL: {total_pts:,} | Sự cố gốc: {s['root_incidents']} | Con: {s['child_incidents']} | Thông báo: {s['notifications']}")
+            return info
+        finally:
+            wh.close()
+            eng.con.close()
 
 
 def run_advance(n_days=1, fault=None, slow_batch=False, base_rows=4000):
     """Nạp nối tiếp N ngày mới liên tiếp tính từ MAX(ngay_du_lieu) + 1 trong warehouse.db."""
-    wh = warehouse_etl.init_warehouse(WH_DB)
-    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-    max_d, existing_days = _get_max_day(wh)
-    start_d = (max_d + timedelta(days=1)) if max_d else date.today()
+    _require_lab_mode("advance")
+    with RUN_LOCK:
+        wh = warehouse_etl.init_warehouse(WH_DB)
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            max_d, existing_days = _get_max_day(wh)
+            start_d = (max_d + timedelta(days=1)) if max_d else date.today()
 
-    last_storage = wh.execute("SELECT MAX(storage_bytes) FROM ops_daily_telemetry").fetchone()[0] or 1.2e12
-    days_loaded = []
-    total_pts = 0
-    last_counts = {}
-    for step in range(max(1, int(n_days))):
-        day = start_d + timedelta(days=step)
-        day_s = str(day)
-        is_last = (step == int(n_days) - 1)
-        cur_fault = fault if is_last else None
-        rnd = random.Random(int(day.strftime("%Y%m%d")))
-        day_idx = existing_days + step
-        last_storage += 2.2e9
-        rows = warehouse_etl.generate_day_source_rows(day, rnd, eng.holidays, fault=cur_fault, day_index=day_idx, base_rows=base_rows)
+            last_storage = wh.execute("SELECT MAX(storage_bytes) FROM ops_daily_telemetry").fetchone()[0] or 1.2e12
+            days_loaded = []
+            total_pts = 0
+            last_counts = {}
+            for step in range(max(1, int(n_days))):
+                day = start_d + timedelta(days=step)
+                day_s = str(day)
+                is_last = (step == int(n_days) - 1)
+                cur_fault = fault if is_last else None
+                rnd = random.Random(int(day.strftime("%Y%m%d")))
+                day_idx = existing_days + step
+                last_storage += 2.2e9
+                rows = warehouse_etl.generate_day_source_rows(day, rnd, eng.holidays, fault=cur_fault, day_index=day_idx, base_rows=base_rows)
 
-        if is_last and slow_batch:
-            night = day + timedelta(days=1)
-            expected = len(rows)
-            for hhmm, pct, rate in (("01:30", 0.10, 0.18), ("02:30", 0.30, 0.15), ("03:30", 0.50, 0.16)):
-                eng.ingest({
-                    "table_name": "raw_giaodich_trogiup", "metric": "load_progress",
-                    "observed_for": day_s, "collected_at": f"{night}T{hhmm}:00{TZ}",
-                    "value": expected * pct, "payload": {"rate": rate, "expected_total": float(expected)},
-                })
+                if is_last and slow_batch:
+                    night = day + timedelta(days=1)
+                    expected = len(rows)
+                    for hhmm, pct, rate in (("01:30", 0.10, 0.18), ("02:30", 0.30, 0.15), ("03:30", 0.50, 0.16)):
+                        eng.ingest({
+                            "table_name": "raw_giaodich_trogiup", "metric": "load_progress",
+                            "observed_for": day_s, "collected_at": f"{night}T{hhmm}:00{TZ}",
+                            "value": expected * pct, "payload": {"rate": rate, "expected_total": float(expected)},
+                        })
 
-        last_counts = warehouse_etl.run_day_etl(wh, day, rows, fault=cur_fault, rnd=rnd, day_index=day_idx, storage_bytes=last_storage)
-        col_at = f"{day + timedelta(days=1)}T05:05:00{TZ}"
-        total_pts += collect_local.collect_all_for_day(wh, eng, day_s, collected_at=col_at, include_hourly=True)
-        days_loaded.append(day_s)
+                last_counts = warehouse_etl.run_day_etl(wh, day, rows, fault=cur_fault, rnd=rnd, day_index=day_idx, storage_bytes=last_storage)
+                col_at = f"{day + timedelta(days=1)}T05:05:00{TZ}"
+                total_pts += collect_local.collect_all_for_day(wh, eng, day_s, collected_at=col_at, include_hourly=True)
+                days_loaded.append(day_s)
 
-    eng.con.commit()
-    eng.replay(auto_label=False)
-    mv = eng.run_multivariate_sweep(days_loaded[-1])
-    eng.con.commit()
-    dispatch_outbox(eng)
-    out = eng.write_run(RUNS_DIR, f"advance-{days_loaded[-1]}")
-    s = eng.summary()
-    info = {
-        "days_loaded": days_loaded, "n_days": len(days_loaded), "fault": fault, "slow_batch": slow_batch,
-        "last_etl_counts": last_counts, "metric_points_added": total_pts,
-        "root_incidents": s["root_incidents"], "child_incidents": s["child_incidents"],
-        "multivariate": {k: v.get("status") for k, v in mv.items()},
-        "run_dir": str(out),
-    }
-    log_event("advance", info)
-    print(f"[ADVANCE +{len(days_loaded)}d -> {days_loaded[-1]}] pts=+{total_pts} | root={s['root_incidents']} child={s['child_incidents']}")
-    return info
+            eng.con.commit()
+            eng.replay(auto_label=False)
+            mv = eng.run_multivariate_sweep(days_loaded[-1])
+            eng.con.commit()
+            dispatch_outbox(eng)
+            out = eng.write_run(RUNS_DIR, f"advance-{days_loaded[-1]}")
+            s = eng.summary()
+            info = {
+                "days_loaded": days_loaded, "n_days": len(days_loaded), "fault": fault, "slow_batch": slow_batch,
+                "last_etl_counts": last_counts, "metric_points_added": total_pts,
+                "root_incidents": s["root_incidents"], "child_incidents": s["child_incidents"],
+                "multivariate": {k: v.get("status") for k, v in mv.items()},
+                "run_dir": str(out),
+            }
+            log_event("advance", info)
+            print(f"[ADVANCE +{len(days_loaded)}d -> {days_loaded[-1]}] pts=+{total_pts} | root={s['root_incidents']} child={s['child_incidents']}")
+            return info
+        finally:
+            wh.close()
+            eng.con.close()
 
 
 def run_daily(day_s=None, fault=None, slow_batch=False, advance_if_exists=True):
-    """Chạy kỳ hằng ngày: tự động bù các ngày bị hổng (nếu máy tắt), hoặc tiến sang ngày kế tiếp nếu hôm nay đã nạp."""
-    wh = warehouse_etl.init_warehouse(WH_DB)
-    max_d, _ = _get_max_day(wh)
-    if day_s is None:
-        today = date.today()
-        if max_d and max_d < today:
-            gap = (today - max_d).days
-            return run_advance(n_days=gap, fault=fault, slow_batch=slow_batch)
-        if max_d and max_d >= today and advance_if_exists:
-            return run_advance(n_days=1, fault=fault, slow_batch=slow_batch)
-    # Trường hợp chỉ định ngày cụ thể
-    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-    day = date.fromisoformat(day_s) if day_s else date.today()
-    day_s = str(day)
-    rnd = random.Random(int(day.strftime("%Y%m%d")))
-    rows = warehouse_etl.generate_day_source_rows(day, rnd, eng.holidays, fault=fault)
-    counts = warehouse_etl.run_day_etl(wh, day, rows, fault=fault, rnd=rnd)
-    pts = collect_local.collect_all_for_day(wh, eng, day_s, collected_at=datetime.now().astimezone().isoformat(timespec="seconds"))
-    eng.con.commit()
-    eng.replay(auto_label=False)
-    mv = eng.run_multivariate_sweep(day_s)
-    eng.con.commit()
-    dispatch_outbox(eng)
-    out = eng.write_run(RUNS_DIR, f"daily-{day_s}")
-    s = eng.summary()
-    info = {
-        "day": day_s, "fault": fault, "etl_counts": counts, "metric_points": pts,
-        "root_incidents": s["root_incidents"], "child_incidents": s["child_incidents"],
-        "multivariate": {k: v.get("status") for k, v in mv.items()}, "run_dir": str(out),
-    }
-    log_event("daily", info)
-    return info
+    """Chạy kỳ hằng ngày trên kho lab giả lập; bị chặn ở production (DQ_LAB_MODE=0)."""
+    _require_lab_mode("daily")
+    with RUN_LOCK:
+        wh = warehouse_etl.init_warehouse(WH_DB)
+        try:
+            max_d, _ = _get_max_day(wh)
+            if day_s is None:
+                today = date.today()
+                if max_d and max_d < today:
+                    gap = (today - max_d).days
+                    wh.close()
+                    wh = None
+                    return run_advance(n_days=gap, fault=fault, slow_batch=slow_batch)
+                if max_d and max_d >= today and advance_if_exists:
+                    wh.close()
+                    wh = None
+                    return run_advance(n_days=1, fault=fault, slow_batch=slow_batch)
+            # Trường hợp chỉ định ngày cụ thể
+            eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+            try:
+                day = date.fromisoformat(day_s) if day_s else date.today()
+                day_s = str(day)
+                rnd = random.Random(int(day.strftime("%Y%m%d")))
+                rows = warehouse_etl.generate_day_source_rows(day, rnd, eng.holidays, fault=fault)
+                counts = warehouse_etl.run_day_etl(wh, day, rows, fault=fault, rnd=rnd)
+                pts = collect_local.collect_all_for_day(wh, eng, day_s, collected_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+                eng.con.commit()
+                eng.replay(auto_label=False)
+                mv = eng.run_multivariate_sweep(day_s)
+                eng.con.commit()
+                dispatch_outbox(eng)
+                out = eng.write_run(RUNS_DIR, f"daily-{day_s}")
+                s = eng.summary()
+                info = {
+                    "day": day_s, "fault": fault, "etl_counts": counts, "metric_points": pts,
+                    "root_incidents": s["root_incidents"], "child_incidents": s["child_incidents"],
+                    "multivariate": {k: v.get("status") for k, v in mv.items()}, "run_dir": str(out),
+                }
+                log_event("daily", info)
+                return info
+            finally:
+                eng.con.close()
+        finally:
+            if wh is not None:
+                wh.close()
 
 
 def run_k03():
-    wh = sqlite3.connect(WH_DB)
-    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-    max_d, _ = _get_max_day(wh)
-    day_s = str(max_d or date.today())
-    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-    total_rows = wh.execute("SELECT COUNT(*) FROM raw_giaodich_trogiup").fetchone()[0]
-    collect_local.collect_k03_metadata(wh, eng, day_s, now_iso, 1)
-    eng.con.commit()
-    eng.replay(auto_label=False)
-    dispatch_outbox(eng)
-    info = {"day": day_s, "raw_total_rows": total_rows, "heartbeat": "OK"}
-    log_event("k03", info)
-    return info
+    # BUG-07 / R-18 & BUG-11 & R-20: luôn giữ RUN_LOCK, đóng kết nối DB, tắt refresh_ml ở chu kỳ metadata nhanh
+    with RUN_LOCK, closing(sqlite3.connect(WH_DB)) as wh:
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            max_d, _ = _get_max_day(wh)
+            day_s = str(max_d or date.today())
+            now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+            total_rows = wh.execute("SELECT COUNT(*) FROM raw_giaodich_trogiup").fetchone()[0]
+            collect_local.collect_k03_metadata(wh, eng, day_s, now_iso, 1)
+            eng.con.commit()
+            eng.replay(auto_label=False, refresh_ml=False)
+            dispatch_outbox(eng)
+            info = {"day": day_s, "raw_total_rows": total_rows, "heartbeat": "OK"}
+            log_event("k03", info)
+            return info
+        finally:
+            eng.con.close()
 
 
 def run_k04():
-    wh = sqlite3.connect(WH_DB)
-    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-    max_d, _ = _get_max_day(wh)
-    day_s = str(max_d or date.today())
-    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
-    collect_local.collect_k04_governance(wh, eng, day_s, now_iso)
-    eng.con.commit()
-    eng.replay(auto_label=False)
-    dispatch_outbox(eng)
-    info = {"day": day_s, "governance": "OK"}
-    log_event("k04", info)
-    return info
+    # BUG-07 / R-18 & BUG-11 & R-20
+    with RUN_LOCK, closing(sqlite3.connect(WH_DB)) as wh:
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            max_d, _ = _get_max_day(wh)
+            day_s = str(max_d or date.today())
+            now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+            collect_local.collect_k04_governance(wh, eng, day_s, now_iso)
+            eng.con.commit()
+            eng.replay(auto_label=False, refresh_ml=False)
+            dispatch_outbox(eng)
+            info = {"day": day_s, "governance": "OK"}
+            log_event("k04", info)
+            return info
+        finally:
+            eng.con.close()
 
 
 def run_k05(day_s=None):
     """FIX-06: Chu kỳ K-05 — thu lưu lượng truy cập theo giờ (MET-28 access_volume)."""
-    wh = sqlite3.connect(WH_DB)
-    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
-    try:
-        max_d, _ = _get_max_day(wh)
-        target_day = day_s or str(max_d or (date.today() - timedelta(days=1)))
-        pts = collect_local.collect_k05_access(wh, eng, target_day)
-        eng.con.commit()
-        eng.replay(auto_label=False)
-        dispatch_outbox(eng)
-        info = {"day": target_day, "metric_points": pts, "access_k05": "OK"}
-        log_event("k05", info)
-        print(f"[K-05] Thu MET-28 access_volume kỳ {target_day}: +{pts} điểm")
-        return info
-    finally:
-        wh.close()
-        eng.con.close()
+    with RUN_LOCK, closing(sqlite3.connect(WH_DB)) as wh:
+        eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+        try:
+            max_d, _ = _get_max_day(wh)
+            target_day = day_s or str(max_d or (date.today() - timedelta(days=1)))
+            pts = collect_local.collect_k05_access(wh, eng, target_day)
+            eng.con.commit()
+            eng.replay(auto_label=False, refresh_ml=False)
+            dispatch_outbox(eng)
+            info = {"day": target_day, "metric_points": pts, "access_k05": "OK"}
+            log_event("k05", info)
+            print(f"[K-05] Thu MET-28 access_volume kỳ {target_day}: +{pts} điểm")
+            return info
+        finally:
+            eng.con.close()
 
 
 def run_domains_backfill(domains_arg="all", days=45, seed=101, rows_per_day=300):
     """Dựng và nạp dữ liệu cho các domain mở rộng (y_te, dan_cu, thue, ngan_hang, giao_duc)."""
+    _require_lab_mode("domains-backfill")
     import config_store
     import domains
-    store = config_store.ConfigStore(LAB_DIR / "config.db", CFG_DIR)
-    try:
-        dids = list(domains.NEW_DOMAIN_IDS) if domains_arg == "all" else [x.strip() for x in domains_arg.split(",") if x.strip()]
-        info = domains.backfill_domains(WH_DB, MET_DB, CFG_DIR, store, domain_ids=dids, days=days, seed=seed, rows_per_day=rows_per_day)
-        log_event("domains-backfill", info)
-        print(f"[DOMAINS BACKFILL] {len(info['domains'])} domain ({info['range']}) | +{info['metric_points_added']:,} điểm | DB={info['db_sizes_mb']}")
-        return info
-    finally:
-        store.con.close()
+    with RUN_LOCK:
+        store = config_store.ConfigStore(LAB_DIR / "config.db", CFG_DIR)
+        try:
+            dids = list(domains.NEW_DOMAIN_IDS) if domains_arg == "all" else [x.strip() for x in domains_arg.split(",") if x.strip()]
+            info = domains.backfill_domains(WH_DB, MET_DB, CFG_DIR, store, domain_ids=dids, days=days, seed=seed, rows_per_day=rows_per_day)
+            log_event("domains-backfill", info)
+            print(f"[DOMAINS BACKFILL] {len(info['domains'])} domain ({info['range']}) | +{info['metric_points_added']:,} điểm | DB={info['db_sizes_mb']}")
+            return info
+        finally:
+            store.con.close()
 
 
 def main(argv=None):

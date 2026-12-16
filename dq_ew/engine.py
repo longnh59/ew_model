@@ -886,10 +886,10 @@ class Engine:
                 (sc_val, ov_val, inc["id"]),
             )
 
-    def replay(self, auto_label=False, now=None):
+    def replay(self, auto_label=False, now=None, refresh_ml=True):
         """Đánh giá mọi điểm chưa đánh giá theo thứ tự thu."""
         self.finalize(now)
-        if self.d.get("ml", {}).get("enabled", True):
+        if refresh_ml and self.d.get("ml", {}).get("enabled", True):
             self.refresh_ml_models()
         day = None
         enforce_settle = now is not None
@@ -914,14 +914,16 @@ class Engine:
         """Cập nhật bộ phân loại cảnh báo (ML #1) và dự báo ETA (ML #4) từ lịch sử đã chốt."""
         try:
             self._ml_clf = self.train_ml_classifier()
-        except Exception:
+        except Exception as exc:
+            # BUG-11 / R-22: ghi log thay vì nuốt lỗi huấn luyện ML
+            logger.warning("BUG-11: lỗi huấn luyện AlertClassifier: %s", exc)
             self._ml_clf = None
         for tbl in self.tables:
             if self.tables[tbl].get("deadline"):
                 try:
                     self._ml_eta[tbl] = self.train_ml_eta(tbl)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("BUG-11: lỗi huấn luyện MLEta cho bảng %s: %s", tbl, exc)
 
     def run_multivariate_sweep(self, observed_for):
         """Chạy phát hiện bất thường đa chiều (ML #2) cho tất cả bảng Tier 1 tại 1 kỳ."""

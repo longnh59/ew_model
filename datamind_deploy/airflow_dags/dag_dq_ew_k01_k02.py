@@ -12,6 +12,8 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 
 DQ_API = os.environ.get("DQ_EW_API_URL", "http://dq-ew-api.data-governance.svc.cluster.local:8765")
+# BUG-09 / R-29: Hằng trạng thái đóng đồng bộ với dq_ew.engine.CLOSED (Airflow worker không import trực tiếp dq_ew)
+CLOSED_STATUS = "đã xử lý"
 
 
 def _post(path, payload):
@@ -35,7 +37,7 @@ def check_p1_gate(**context):
     """Chặn DAG báo cáo downstream nếu có sự cố P1 đang mở trên tầng nguồn/raw."""
     with urllib.request.urlopen(f"{DQ_API}/api/incidents", timeout=30) as resp:
         incidents = json.loads(resp.read().decode("utf-8"))
-    open_p1 = [i for i in incidents if i.get("priority") == "P1" and i.get("status") != "đã xử lý"]
+    open_p1 = [i for i in incidents if i.get("priority") == "P1" and i.get("status") != CLOSED_STATUS]
     if open_p1:
         raise RuntimeError(f"CHẶN DOWNSTREAM: còn {len(open_p1)} sự cố P1 chưa xử lý: {[i['id'] for i in open_p1]}")
     print("P1 Gate PASS: không có sự cố P1 đang mở.")

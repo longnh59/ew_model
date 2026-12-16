@@ -439,20 +439,30 @@ class FlowFixTests(unittest.TestCase):
                 web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
     def test_UI05_design_tokens_nt01_to_nt05(self):
-        """UI-05 / NT-01..NT-05: Token màu Carbon g10/g100, không hardcode màu/cỡ chữ/uppercase/CDN, đạt tương phản WCAG AA."""
+        """UI-05 / NT-01..NT-05 + R-08..R-10: Token Carbon, không hardcode màu/cỡ chữ/uppercase/CDN/inline onclick-style, đạt WCAG AA."""
         import re
         html = (ROOT / "live_lab" / "ui_template.html").read_text("utf-8")
+        app_css = (ROOT / "live_lab" / "static" / "app.css").read_text("utf-8")
+        app_js = (ROOT / "live_lab" / "static" / "app.js").read_text("utf-8")
         css = re.search(r"<style>(.*?)</style>", html, re.S).group(1)
         no_tokens = re.sub(r"(?s)(:root|\[data-theme=[^\]]+\])[^{]*\{[^}]*\}", "", css)
+        all_rule_css = no_tokens + "\n" + app_css
         # NT-01
-        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}", no_tokens), [], "NT-01: không được hardcode mã màu ngoài :root/[data-theme]")
+        self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}", all_rule_css), [], "NT-01: không được hardcode mã màu ngoài :root/[data-theme]")
         # NT-02
-        for m in re.findall(r"font-size\s*:\s*([^;\n}]+)", no_tokens):
+        for m in re.findall(r"font-size\s*:\s*([^;\n}]+)", all_rule_css):
             self.assertTrue(m.strip().startswith("var(--fs-"), f"NT-02: font-size phải dùng token var(--fs-*), thấy '{m}'")
         # NT-03
-        self.assertEqual(re.findall(r"text-transform\s*:\s*uppercase", css, re.I), [], "NT-03: không dùng text-transform: uppercase")
+        self.assertEqual(re.findall(r"text-transform\s*:\s*uppercase", css + "\n" + app_css, re.I), [], "NT-03: không dùng text-transform: uppercase")
         # NT-04
-        self.assertEqual(re.findall(r"https?://", html), [], "NT-04: không tải tài nguyên từ URL ngoài")
+        self.assertEqual(re.findall(r"https?://", html + "\n" + app_css + "\n" + app_js), [], "NT-04: không tải tài nguyên từ URL ngoài")
+        # R-08..R-10 / BUG-01: không inline event handler, không inline style, esc() escape đủ 5 ký tự
+        inline_ev_re = re.compile(r"\bon(?:click|change|input|submit|keydown|keyup|mouseover|mouseout|focus|blur|error|load)\s*=", re.I)
+        self.assertEqual(inline_ev_re.findall(html), [], "R-09: ui_template.html không dùng inline event handler")
+        self.assertEqual(inline_ev_re.findall(app_js), [], "R-09: static/app.js không tạo HTML có inline event handler")
+        self.assertEqual(re.findall(r"\bstyle\s*=", html, re.I), [], "R-10: ui_template.html không dùng inline style")
+        self.assertEqual(re.findall(r"\bstyle\s*=", app_js, re.I), [], "R-10: static/app.js không tạo HTML có inline style")
+        self.assertIn("&#39;", app_js, "R-08: hàm esc() phải escape dấu nháy đơn")
 
         # NT-05: kiểm tra độ tương phản WCAG 2.1 AA (>= 4.5:1) cho các cặp chữ/nền chính ở cả Light và Dark
         def _lum(hex_c):

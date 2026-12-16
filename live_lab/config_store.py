@@ -9,11 +9,28 @@ Bảng trong config.db:
 - cfg_audit_log : lịch sử mọi thay đổi cấu hình (ai sửa, lúc nào, trước/sau)
 """
 import csv
+import functools
 import json
+import os
+import re
 import sqlite3
 import sys
+import threading
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# BUG-01 / R-05: Định danh bảng/cột/kết nối chỉ chấp nhận ký tự an toàn đúng chuẩn R-05
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+
+
+def _locked(fn):
+    """BUG-05 / R-19: Bảo vệ kết nối SQLite dùng chung giữa các thread bằng RLock."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 _DQ_EW_DIR = Path(__file__).resolve().parent.parent / "dq_ew"
 if str(_DQ_EW_DIR) not in sys.path:
@@ -350,13 +367,15 @@ class ConfigStore:
     def __init__(self, db_path, cfg_dir):
         self.db_path = Path(db_path)
         self.cfg_dir = Path(cfg_dir)
+        self._lock = threading.RLock()
         self.con = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.con.row_factory = sqlite3.Row
-        self.con.executescript(CONFIG_SCHEMA)
-        self._migrate_schema()
-        self._seed_if_empty()
-        self._strip_llm_api_key()
-        self._seed_assets_if_empty()
+        with self._lock:
+            self.con.executescript(CONFIG_SCHEMA)
+            self._migrate_schema()
+            self._seed_if_empty()
+            self._strip_llm_api_key()
+            self._seed_assets_if_empty()
 
     def _migrate_schema(self):
         t_cols = {r[1] for r in self.con.execute("PRAGMA table_info(cfg_tables)")}
@@ -466,6 +485,7 @@ class ConfigStore:
                 )
         self.con.commit()
 
+    @_locked
     def export_to_cfg_dir(self):
         """Đồng bộ toàn bộ cấu hình đang bật từ config.db ra thư mục config/ cho Engine và Scheduler."""
         self.cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -563,9 +583,11 @@ class ConfigStore:
                 })
         return diffs
 
+    @_locked
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 
+    @_locked
     def set_default(self, key, value, actor="unknown"):
         if key == "llm_config" and isinstance(value, dict):
             # CFG-08: api_key chỉ đọc từ biến môi trường DQ_LLM_API_KEY, không lưu trong config.db
@@ -579,6 +601,7 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def list_tables(self):
         """CFG-01: Tính đủ 4 nhánh luật Tier theo dq_ew/README.md §4.3 và trả tổng điểm + lý do."""
         rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
@@ -631,8 +654,11 @@ class ConfigStore:
             r["tier_reason"] = reason
         return rows
 
+    @_locked
     def upsert_table(self, data, actor="unknown"):
-        name = data["table_name"].strip()
+        name = str(data["table_name"]).strip()
+        if not IDENT_RE.match(name):
+            raise ValueError(f"BUG-01: Tên bảng '{name}' không hợp lệ (chỉ gồm A-Z, a-z, 0-9, _, . và bắt đầu bằng chữ cái hoặc _)")
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
         domain = str(data.get("domain") or (old["domain"] if old and "domain" in old.keys() else "an_sinh")).strip() or "an_sinh"
@@ -654,6 +680,7 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def delete_table(self, name, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         if not old:
@@ -664,11 +691,16 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return True
 
+    @_locked
     def list_monitors(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors ORDER BY table_name, monitor_id")]
 
+    @_locked
     def upsert_monitor(self, data, actor="unknown"):
-        mid = data["monitor_id"].strip()
+        mid = str(data["monitor_id"]).strip()
+        tbl_name = str(data["table_name"]).strip()
+        if not IDENT_RE.match(tbl_name):
+            raise ValueError(f"BUG-01: Tên bảng '{tbl_name}' không hợp lệ")
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         before = dict(old) if old else None
         method = str(data["method"]).strip()
@@ -694,6 +726,7 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def delete_monitor(self, mid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         if not old:
@@ -704,24 +737,29 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return True
 
+    @_locked
     def list_holidays(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_holidays ORDER BY date")]
 
+    @_locked
     def upsert_holiday(self, day, label, actor="unknown"):
         self.con.execute("INSERT OR REPLACE INTO cfg_holidays VALUES(?,?,?)", (day, label, _now()))
         self._audit("holiday", day, "upsert", None, {"date": day, "label": label}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def delete_holiday(self, day, actor="unknown"):
         self.con.execute("DELETE FROM cfg_holidays WHERE date=?", (day,))
         self._audit("holiday", day, "delete", {"date": day}, None, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def list_schedules(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_schedules ORDER BY job_name")]
 
+    @_locked
     def upsert_schedule(self, data, actor="unknown"):
         name = data["job_name"]
         old = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (name,)).fetchone()
@@ -734,9 +772,11 @@ class ConfigStore:
         self._audit("schedule", name, "update" if old else "create", dict(old) if old else None, data, actor)
         self.con.commit()
 
+    @_locked
     def list_maintenance(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_maintenance_windows ORDER BY start_date DESC")]
 
+    @_locked
     def add_maintenance(self, start_date, end_date, table_name, reason, actor="unknown"):
         cur = self.con.execute(
             "INSERT INTO cfg_maintenance_windows(start_date,end_date,table_name,reason,updated_at) VALUES(?,?,?,?,?)",
@@ -748,6 +788,7 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return cur.lastrowid
 
+    @_locked
     def delete_maintenance(self, mid, actor="unknown"):
         self.con.execute("DELETE FROM cfg_maintenance_windows WHERE id=?", (int(mid),))
         self._audit("maintenance", mid, "delete", {"id": mid}, None, actor)
@@ -758,9 +799,11 @@ class ConfigStore:
     VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "block_downstream")
     FORBIDDEN_SECRET_KEYS = ("password", "smtp_password", "token", "webhook_token", "api_key", "secret")
 
+    @_locked
     def list_channels(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_channels ORDER BY priority, id")]
 
+    @_locked
     def upsert_channel(self, data, actor="unknown"):
         for fk in self.FORBIDDEN_SECRET_KEYS:
             if data.get(fk):
@@ -774,6 +817,20 @@ class ConfigStore:
         target = str(data.get("target", "")).strip()
         if not target:
             raise ValueError("target không được để trống")
+        if ctype == "webhook":
+            # BUG-02 / Q-38: Chống SSRF cho URL webhook — bắt buộc http(s), allowlist khi có DQ_WEBHOOK_ALLOWED_HOSTS hoặc ở production
+            parsed = urllib.parse.urlparse(target)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme not in ("http", "https") or not host:
+                raise ValueError("URL webhook phải dùng giao thức http:// hoặc https:// và có hostname hợp lệ")
+            allow_env = (os.environ.get("DQ_WEBHOOK_ALLOWED_HOSTS") or "").strip()
+            is_prod = os.environ.get("DQ_LAB_MODE", "1").strip().lower() in ("0", "false", "no")
+            if is_prod and not allow_env:
+                raise ValueError("Ở chế độ production (DQ_LAB_MODE=0) bắt buộc cấu hình DQ_WEBHOOK_ALLOWED_HOSTS cho webhook")
+            if allow_env:
+                allowed = {h.strip().lower() for h in allow_env.split(",") if h.strip()}
+                if host not in allowed:
+                    raise ValueError(f"Host webhook '{host}' không nằm trong danh sách cho phép DQ_WEBHOOK_ALLOWED_HOSTS")
         dedup = int(data.get("dedup_minutes", 60) or 0)
         if dedup < 0:
             raise ValueError("dedup_minutes phải >= 0")
@@ -808,6 +865,7 @@ class ConfigStore:
         self.con.commit()
         return after
 
+    @_locked
     def delete_channel(self, cid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
         if not old:
@@ -842,9 +900,11 @@ class ConfigStore:
             matched.append((ch, key))
         return matched
 
+    @_locked
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]
 
+    @_locked
     def restore_audit(self, audit_id, actor="unknown", sources_path=None):
         """CFG-07: Khôi phục giá trị before_json của 1 bản ghi audit và ghi lại thao tác khôi phục vào audit."""
         row = self.con.execute("SELECT * FROM cfg_audit_log WHERE id=?", (int(audit_id),)).fetchone()
@@ -957,6 +1017,7 @@ class ConfigStore:
             return {}
         return json.loads(sp.read_text("utf-8"))
 
+    @_locked
     def save_sources(self, data, sources_path=None, actor="unknown"):
         if not isinstance(data, dict):
             raise ValueError("sources.json phải là đối tượng JSON")
@@ -964,13 +1025,33 @@ class ConfigStore:
         for tbl, spec in data.items():
             if tbl.startswith("_"):
                 continue
+            if not IDENT_RE.match(str(tbl)):
+                raise ValueError(f"sources.{tbl}: tên bảng không hợp lệ theo chuẩn định danh R-05")
             if not isinstance(spec, dict):
                 raise ValueError(f"sources.{tbl}: phải là object khai báo bảng")
+            for scalar_k in ("schema", "partition_column", "key_column"):
+                if scalar_k in spec and spec[scalar_k]:
+                    if not isinstance(spec[scalar_k], str) or not IDENT_RE.match(spec[scalar_k]):
+                        raise ValueError(f"sources.{tbl}.{scalar_k}: định danh '{spec[scalar_k]}' không hợp lệ")
             for list_k in ("null_columns", "distinct_columns", "numeric_columns", "category_columns"):
-                if list_k in spec and (not isinstance(spec[list_k], list) or any(not isinstance(x, str) for x in spec[list_k])):
-                    raise ValueError(f"sources.{tbl}.{list_k}: phải là danh sách tên cột (chuỗi)")
-            if "sync_fields" in spec and (not isinstance(spec["sync_fields"], dict) or any(not isinstance(v, str) for v in spec["sync_fields"].values())):
-                raise ValueError(f"sources.{tbl}.sync_fields: phải là object ánh xạ chuỗi")
+                if list_k in spec:
+                    if not isinstance(spec[list_k], list) or any(not isinstance(x, str) or not IDENT_RE.match(x) for x in spec[list_k]):
+                        raise ValueError(f"sources.{tbl}.{list_k}: phải là danh sách định danh cột hợp lệ")
+            if "segment_columns" in spec:
+                sc = spec["segment_columns"]
+                if not isinstance(sc, dict) or any(not isinstance(k, str) or not IDENT_RE.match(k) or not isinstance(v, str) or not IDENT_RE.match(v) for k, v in sc.items()):
+                    raise ValueError(f"sources.{tbl}.segment_columns: định danh cột/tập phân đoạn không hợp lệ")
+            if "sync_fields" in spec:
+                sf = spec["sync_fields"]
+                if not isinstance(sf, dict) or any(not isinstance(v, str) or not IDENT_RE.match(v) for v in sf.values()):
+                    raise ValueError(f"sources.{tbl}.sync_fields: phải là object ánh xạ tên cột hợp lệ")
+            if "rules" in spec:
+                rl = spec["rules"]
+                if not isinstance(rl, dict):
+                    raise ValueError(f"sources.{tbl}.rules: phải là object")
+                for rk, rv in rl.items():
+                    if isinstance(rv, dict) and rv.get("column") and (not isinstance(rv["column"], str) or not IDENT_RE.match(rv["column"])):
+                        raise ValueError(f"sources.{tbl}.rules.{rk}.column: định danh cột không hợp lệ")
         sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
         before = json.loads(sp.read_text("utf-8")) if sp.exists() else None
         sp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
@@ -979,16 +1060,18 @@ class ConfigStore:
         return data
 
     # ---------- Kết nối đa CSDL (cfg_connections) ----------
+    @_locked
     def list_connections(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_connections ORDER BY domain, conn_id")]
 
+    @_locked
     def upsert_connection(self, data, actor="unknown"):
         for fk in set(self.FORBIDDEN_SECRET_KEYS) | set(self.FORBIDDEN_CRED_KEYS):
             if data.get(fk):
                 raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở auth_env_var")
         cid = str(data.get("conn_id", "")).strip()
-        if not cid:
-            raise ValueError("conn_id không được để trống")
+        if not cid or not IDENT_RE.match(cid):
+            raise ValueError("conn_id không hợp lệ (chỉ gồm A-Z, a-z, 0-9, _, . và bắt đầu bằng chữ cái hoặc _)")
         db_type = str(data.get("db_type", "")).strip().lower()
         db_adapters.get_adapter(db_type)  # validate dialect
         env_var = str(data.get("auth_env_var", "") or "").strip()
@@ -1021,6 +1104,7 @@ class ConfigStore:
         self.con.commit()
         return rec
 
+    @_locked
     def delete_connection(self, conn_id, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (conn_id,)).fetchone()
         if not old:
@@ -1030,6 +1114,7 @@ class ConfigStore:
         self.con.commit()
         return True
 
+    @_locked
     def resolve_connection_for_table(self, table_name):
         """SPEC-G3: Ưu tiên connection_id gắn trực tiếp ở cfg_tables (hoặc cfg_assets), dự phòng theo domain."""
         tbl = self.con.execute("SELECT connection_id, domain FROM cfg_tables WHERE table_name=?", (table_name,)).fetchone()
@@ -1064,14 +1149,17 @@ class ConfigStore:
             "status": r["status"],
         }
 
+    @_locked
     def list_assets(self, include_missing=True):
         q = "SELECT * FROM cfg_assets" + ("" if include_missing else " WHERE status='active'") + " ORDER BY asset_fqn"
         return [self._decode_asset_row(r) for r in self.con.execute(q)]
 
+    @_locked
     def get_asset(self, asset_fqn):
         r = self.con.execute("SELECT * FROM cfg_assets WHERE asset_fqn=? OR table_name=? LIMIT 1", (asset_fqn, asset_fqn)).fetchone()
         return self._decode_asset_row(r)
 
+    @_locked
     def sync_upsert_asset(self, rec, actor="asset_sync"):
         """Chỉ job đồng bộ gọi; ghi đặc tả tài sản vào bảng chỉ đọc cfg_assets."""
         if isinstance(rec, asset_spec.AssetSpecRecord):
@@ -1115,6 +1203,7 @@ class ConfigStore:
         self.con.commit()
         return self.get_asset(fqn)
 
+    @_locked
     def mark_asset_missing(self, asset_fqn, synced_at=None, actor="asset_sync"):
         old = self.con.execute("SELECT * FROM cfg_assets WHERE asset_fqn=?", (asset_fqn,)).fetchone()
         if not old:
@@ -1125,6 +1214,7 @@ class ConfigStore:
         self.con.commit()
         return True
 
+    @_locked
     def sync_assets_from_source(self, spec_source, source_name=None, actor="asset_sync"):
         """Đồng bộ danh sách AssetSpecRecord từ nguồn vào cfg_assets; đánh dấu missing nếu biến mất khỏi nguồn đó."""
         records = spec_source.list_specs()

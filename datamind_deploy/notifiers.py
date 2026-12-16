@@ -9,8 +9,33 @@ Biến môi trường:
 import json
 import os
 import smtplib
+import sys
+import urllib.parse
 import urllib.request
 from email.message import EmailMessage
+from pathlib import Path
+
+_DQ_EW_DIR = Path(__file__).resolve().parent.parent / "dq_ew"
+if str(_DQ_EW_DIR) not in sys.path:
+    sys.path.insert(0, str(_DQ_EW_DIR))
+import engine  # noqa: E402
+
+
+def validate_webhook_url(url):
+    """BUG-02 / Q-38: Kiểm tra URL webhook chống SSRF (http/https + allowlist DQ_WEBHOOK_ALLOWED_HOSTS)."""
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or not host:
+        raise ValueError("URL webhook phải dùng giao thức http:// hoặc https:// và có hostname hợp lệ")
+    allow_env = (os.environ.get("DQ_WEBHOOK_ALLOWED_HOSTS") or "").strip()
+    is_prod = os.environ.get("DQ_LAB_MODE", "1").strip().lower() in ("0", "false", "no")
+    if is_prod and not allow_env:
+        raise ValueError("Ở chế độ production (DQ_LAB_MODE=0) bắt buộc khai báo DQ_WEBHOOK_ALLOWED_HOSTS cho webhook")
+    if allow_env:
+        allowed = {h.strip().lower() for h in allow_env.split(",") if h.strip()}
+        if host not in allowed:
+            raise ValueError(f"Host webhook '{host}' không nằm trong danh sách cho phép DQ_WEBHOOK_ALLOWED_HOSTS")
+    return parsed.geturl()
 
 
 def send_webhook(message, priority="P1", metadata=None, webhook_url=None, timeout=10):
@@ -18,6 +43,7 @@ def send_webhook(message, priority="P1", metadata=None, webhook_url=None, timeou
     url = webhook_url or os.environ.get("DQ_WEBHOOK_URL", "")
     if not url:
         return {"sent": False, "reason": "DQ_WEBHOOK_URL chưa cấu hình"}
+    url = validate_webhook_url(url)
     payload = {
         "text": f"[{priority}] {message}",
         "priority": priority,
@@ -70,20 +96,7 @@ def publish_kafka_alert(event_dict, brokers=None, topic=None):
     return {"sent": True, "topic": topic}
 
 
-def dispatch_notifications(eng, webhook_url=None):
-    """Định tuyến các thông báo từ bảng notification theo mức ưu tiên P1–P4."""
-    rows = eng.con.execute(
-        "SELECT rowid, incident_id, at, priority, channel, owner, message FROM notification ORDER BY rowid DESC LIMIT 50"
-    ).fetchall()
-    dispatched = []
-    for r in rows:
-        pri = r["priority"]
-        if pri in ("P1", "P2"):
-            res = send_webhook(r["message"], priority=pri, metadata={
-                "incident_id": r["incident_id"], "owner": r["owner"], "channel": r["channel"], "at": r["at"],
-            }, webhook_url=webhook_url)
-            dispatched.append({"incident_id": r["incident_id"], "priority": pri, **res})
-    return dispatched
+# SIM-02: Đã loại bỏ hàm dispatch_notifications trùng lặp; dùng live_lab/scheduler.dispatch_outbox làm một nguồn sự thật duy nhất.
 
 
 def check_table_blocked(eng, table_name):
@@ -92,7 +105,7 @@ def check_table_blocked(eng, table_name):
     placeholders = ",".join("?" * len(targets))
     rows = eng.con.execute(
         f"SELECT id, table_name, priority, status, monitor_ids FROM incident "
-        f"WHERE table_name IN ({placeholders}) AND priority='P1' AND status!='đã xử lý'",
-        targets,
+        f"WHERE table_name IN ({placeholders}) AND priority='P1' AND status!=?",
+        (*targets, engine.CLOSED),
     ).fetchall()
     return {"blocked": len(rows) > 0, "blocking_incidents": [dict(r) for r in rows]}

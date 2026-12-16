@@ -205,5 +205,359 @@ class OlistPipelineTests(unittest.TestCase):
         self.assertEqual(fp, 0)
 
 
+class ReviewFixesRegressionTests(unittest.TestCase):
+    """Kiểm thử hồi quy cho các lỗi bảo mật, đồng thời và API trong docs/REVIEW_UI_VA_CODE.md."""
+
+    def test_14_bug01_identifier_validation_in_config_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = config_store.ConfigStore(Path(tmp) / "c.db", ROOT / "live_lab" / "config")
+            try:
+                for bad in ("tbl');alert(1)//", "a; DROP TABLE t", "123_starts_digit", "space name"):
+                    with self.assertRaises(ValueError, msg=bad):
+                        store.upsert_table({"table_name": bad, "owner": "x", "deadline": "06:00"})
+                    with self.assertRaises(ValueError, msg=bad):
+                        store.upsert_monitor({"monitor_id": "M1", "table_name": bad, "metric": "row_count"})
+                    with self.assertRaises(ValueError, msg=bad):
+                        store.upsert_connection({"conn_id": bad, "db_type": "sqlite"})
+            finally:
+                store.con.close()
+
+    def test_15_bug02_webhook_url_and_allowlist_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = config_store.ConfigStore(Path(tmp) / "c.db", ROOT / "live_lab" / "config")
+            old_env = os.environ.get("DQ_WEBHOOK_ALLOWED_HOSTS")
+            try:
+                with self.assertRaises(ValueError):
+                    store.upsert_channel({"priority": "P1", "channel_type": "webhook", "target": "file:///etc/passwd"})
+                os.environ["DQ_WEBHOOK_ALLOWED_HOSTS"] = "hooks.internal.vn"
+                with self.assertRaises(ValueError):
+                    store.upsert_channel({"priority": "P1", "channel_type": "webhook", "target": "https://evil.example/hook"})
+                ch = store.upsert_channel({"priority": "P1", "channel_type": "webhook", "target": "https://hooks.internal.vn/dq"})
+                self.assertEqual(ch["target"], "https://hooks.internal.vn/dq")
+            finally:
+                if old_env is None:
+                    os.environ.pop("DQ_WEBHOOK_ALLOWED_HOSTS", None)
+                else:
+                    os.environ["DQ_WEBHOOK_ALLOWED_HOSTS"] = old_env
+                store.con.close()
+
+    def test_16_bug03_sim04_readonly_sql_blocks_mutations_and_pragmas(self):
+        import ai_ops
+        with tempfile.TemporaryDirectory() as tmp:
+            wh = Path(tmp) / "wh.db"
+            con = sqlite3.connect(str(wh))
+            try:
+                con.execute("CREATE TABLE t1(id INTEGER)")
+                con.executemany("INSERT INTO t1 VALUES(?)", [(i,) for i in range(25)])
+                con.commit()
+            finally:
+                con.close()
+            for bad_sql in (
+                "DROP TABLE t1",
+                "SELECT 1; DELETE FROM t1",
+                "PRAGMA journal_mode=DELETE",
+                "PRAGMA writable_schema=ON",
+                "ATTACH DATABASE ':memory:' AS m",
+            ):
+                res = ai_ops._run_readonly_sql(wh, bad_sql)
+                self.assertEqual(res["status"], "BLOCKED", bad_sql)
+            ok = ai_ops._run_readonly_sql(wh, "SELECT id FROM t1", max_rows=5)
+            self.assertEqual(ok["status"], "VERIFIED")
+            self.assertEqual(len(ok["rows"]), 5)
+            ok_pragma = ai_ops._run_readonly_sql(wh, "PRAGMA table_info(t1)")
+            self.assertEqual(ok_pragma["status"], "VERIFIED")
+
+    def test_17_bug06_outbox_records_failed_and_retries(self):
+        import scheduler
+        with tempfile.TemporaryDirectory() as tmp:
+            met = Path(tmp) / "m.db"
+            cfg_db = Path(tmp) / "c.db"
+            out_dir = Path(tmp) / "outbox"
+            e = engine.Engine(str(met), cfg_dir=ROOT / "live_lab" / "config")
+            st = config_store.ConfigStore(cfg_db, ROOT / "live_lab" / "config")
+            try:
+                e.con.execute(
+                    "INSERT INTO notification(incident_id, at, priority, channel, owner, message) VALUES(?,?,?,?,?,?)",
+                    (1, "2026-12-01T06:00:00+07:00", "P1", "webhook", "de", "test alert"),
+                )
+                e.con.commit()
+                # Kênh webhook trỏ cổng không tồn tại -> phải ghi FAILED chứ không phải SENT
+                st.upsert_channel({"priority": "P1", "channel_type": "webhook", "target": "http://127.0.0.1:1/dead"})
+                r1 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=st.list_channels())
+                self.assertEqual(r1["failed"], 1)
+                self.assertEqual(r1["dispatched"], 0)
+                row = e.con.execute("SELECT status, error FROM notification_delivery").fetchone()
+                self.assertEqual(row[0], "FAILED")
+                self.assertTrue(bool(row[1]))
+
+                # Gỡ kênh webhook lỗi -> lần dispatch kế tiếp phải retry bản ghi FAILED và chuyển sang SENT
+                for ch in st.list_channels():
+                    if ch["channel_type"] == "webhook":
+                        st.delete_channel(ch["id"])
+                r2 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=st.list_channels())
+                self.assertEqual(r2["dispatched"], 1)
+                self.assertEqual(r2["failed"], 0)
+                row2 = e.con.execute("SELECT status FROM notification_delivery").fetchone()
+                self.assertEqual(row2[0], "SENT")
+            finally:
+                e.con.close()
+                st.con.close()
+
+    def test_18_bug04_bug08_bug09_bug10_bug12_sim07_web_api_guards(self):
+        import scheduler
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        old_lab = os.environ.get("DQ_LAB_MODE")
+        try:
+            # BUG-10: /healthz
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=10) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+
+            # BUG-09: assign không có assignee -> 400
+            req_assign = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/incidents/action",
+                data=json.dumps({"id": 1, "action": "assign", "assignee": ""}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_a:
+                urllib.request.urlopen(req_assign, timeout=10)
+            self.assertEqual(cm_a.exception.code, 400)
+
+            # BUG-12: payload vượt MAX_BODY_BYTES -> 413
+            orig_max = web_app.MAX_BODY_BYTES
+            web_app.MAX_BODY_BYTES = 32
+            try:
+                req_big = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/defaults",
+                    data=b'{"key":"k","value":"' + (b"x" * 100) + b'"}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_big:
+                    urllib.request.urlopen(req_big, timeout=10)
+                self.assertEqual(cm_big.exception.code, 413)
+            finally:
+                web_app.MAX_BODY_BYTES = orig_max
+
+            # BUG-04: giữ RUN_LOCK -> POST /api/run trả 409
+            os.environ["DQ_LAB_MODE"] = "1"
+            scheduler.RUN_LOCK.acquire()
+            try:
+                req_run = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/run",
+                    data=json.dumps({"mode": "replay"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_lock:
+                    urllib.request.urlopen(req_run, timeout=10)
+                self.assertEqual(cm_lock.exception.code, 409)
+            finally:
+                scheduler.RUN_LOCK.release()
+
+            # SIM-07 / R-26: DQ_LAB_MODE=0 (ngay cả khi có Bearer token hợp lệ) vẫn chặn /api/domains/load, advance và daily với 403
+            os.environ["DQ_LAB_MODE"] = "0"
+            os.environ["DQ_API_TOKEN"] = "prod-tok"
+            try:
+                for url, payload in (
+                    ("/api/domains/load", {"days": 5}),
+                    ("/api/run", {"mode": "advance", "days": 1}),
+                    ("/api/run", {"mode": "daily"}),
+                ):
+                    req_lab = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{url}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "Authorization": "Bearer prod-tok"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as cm_lab:
+                        urllib.request.urlopen(req_lab, timeout=10)
+                    self.assertEqual(cm_lab.exception.code, 403, url)
+            finally:
+                os.environ.pop("DQ_API_TOKEN", None)
+
+            # BUG-08 / R-16: JSON không phải object trả 400
+            os.environ["DQ_LAB_MODE"] = "1"
+            req_arr = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/defaults",
+                data=b"[1, 2, 3]",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_arr:
+                urllib.request.urlopen(req_arr, timeout=10)
+            self.assertEqual(cm_arr.exception.code, 400)
+
+            # R-14 / IAM-01: ở production (DQ_LAB_MODE=0) mà thiếu DQ_API_TOKEN phải fail-closed 403
+            os.environ.pop("DQ_API_TOKEN", None)
+            os.environ["DQ_LAB_MODE"] = "0"
+            req_prod_no_tok = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/defaults",
+                data=json.dumps({"key": "k_warn_offset", "value": 1.0}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_prod:
+                urllib.request.urlopen(req_prod_no_tok, timeout=10)
+            self.assertEqual(cm_prod.exception.code, 403)
+
+            # R-14 / IAM-01: khi đặt DQ_API_TOKEN thì POST thiếu Bearer token bị chặn 403
+            os.environ["DQ_LAB_MODE"] = "1"
+            os.environ["DQ_API_TOKEN"] = "secret-test-token"
+            try:
+                req_no_tok = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/defaults",
+                    data=json.dumps({"key": "k", "value": 1}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_tok:
+                    urllib.request.urlopen(req_no_tok, timeout=10)
+                self.assertEqual(cm_tok.exception.code, 403)
+            finally:
+                os.environ.pop("DQ_API_TOKEN", None)
+        finally:
+            if old_lab is None:
+                os.environ.pop("DQ_LAB_MODE", None)
+            else:
+                os.environ["DQ_LAB_MODE"] = old_lab
+            srv.shutdown()
+            srv.server_close()
+
+    def test_19_bug05_concurrent_config_store_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "cfg"
+            import shutil
+            shutil.copytree(ROOT / "live_lab" / "config", cfg_dir)
+            store = config_store.ConfigStore(Path(tmp) / "c.db", cfg_dir)
+            errors = []
+
+            def worker(idx):
+                try:
+                    for j in range(5):
+                        store.list_tables()
+                        store.set_default("k_warn_offset", 1.0, actor=f"t{idx}")
+                        if j == 2:
+                            store.export_to_cfg_dir()
+                except Exception as exc:
+                    errors.append(exc)
+
+            try:
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                self.assertEqual(errors, [])
+            finally:
+                store.con.close()
+
+    def test_20_bug03_timeout_bug11_refresh_ml_and_r17_reviewer(self):
+        import ai_ops
+        import logging
+        from unittest.mock import patch
+
+        # BUG-03: timeout trên truy vấn đệ quy dài
+        with tempfile.TemporaryDirectory() as tmp:
+            wh = Path(tmp) / "wh.db"
+            con = sqlite3.connect(str(wh))
+            try:
+                con.execute("CREATE TABLE t1(id INTEGER)")
+                con.commit()
+            finally:
+                con.close()
+            cte = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 5000000) SELECT COUNT(*) FROM c"
+            res = ai_ops._run_readonly_sql(wh, cte, timeout_sec=0.001)
+            self.assertEqual(res["status"], "ERROR")
+            self.assertIn("Vượt thời gian", res["error"])
+
+        # BUG-11: replay(refresh_ml=False) không gọi refresh_ml_models; lỗi ML được ghi log warning
+        e = engine.Engine()
+        try:
+            with patch.object(e, "refresh_ml_models") as mock_ml:
+                e.replay(refresh_ml=False)
+                mock_ml.assert_not_called()
+            with patch.object(e, "train_ml_classifier", side_effect=RuntimeError("boom")):
+                with self.assertLogs("dq_ew", level=logging.WARNING) as logs:
+                    e.refresh_ml_models()
+                self.assertTrue(any("boom" in m for m in logs.output))
+        finally:
+            e.con.close()
+
+        # R-17: review_action_plan từ chối reviewer rỗng / 'unknown'
+        with tempfile.TemporaryDirectory() as tmp:
+            met = Path(tmp) / "m.db"
+            with self.assertRaises(ValueError):
+                ai_ops.review_action_plan(met, 1, "APPROVED", reviewer="")
+            with self.assertRaises(ValueError):
+                ai_ops.review_action_plan(met, 1, "APPROVED", reviewer="unknown")
+
+    def test_21_r23_partial_channel_failure_no_duplicate_on_retry(self):
+        import scheduler
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            met = Path(tmp) / "m.db"
+            out_dir = Path(tmp) / "outbox"
+            e = engine.Engine(str(met), cfg_dir=ROOT / "live_lab" / "config")
+            try:
+                e.con.execute(
+                    "INSERT INTO notification(incident_id, at, priority, channel, owner, message) VALUES(?,?,?,?,?,?)",
+                    (1, "2026-12-01T06:00:00+07:00", "P1", "webhook", "de", "partial retry test"),
+                )
+                e.con.commit()
+                chans = [
+                    {"id": 1, "priority": "P1", "channel_type": "webhook", "target": "http://127.0.0.1/ok", "enabled": 1},
+                    {"id": 2, "priority": "P1", "channel_type": "webhook", "target": "http://127.0.0.1/flaky", "enabled": 1},
+                ]
+                calls = []
+
+                def fake_webhook(msg, priority="P1", metadata=None, webhook_url=None, timeout=10):
+                    calls.append(webhook_url)
+                    if webhook_url.endswith("/flaky") and calls.count(webhook_url) == 1:
+                        return {"sent": False, "status": 503}
+                    return {"sent": True, "status": 200}
+
+                with patch.object(scheduler.notifiers, "send_webhook", side_effect=fake_webhook):
+                    r1 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans)
+                    self.assertEqual(r1["failed"], 1)
+                    r2 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans)
+                    self.assertEqual(r2["dispatched"], 1)
+                    self.assertEqual(r2["failed"], 0)
+                # Kênh /ok chỉ gọi ĐÚNG 1 lần (không gửi trùng khi retry); /flaky gọi 2 lần
+                self.assertEqual(calls.count("http://127.0.0.1/ok"), 1)
+                self.assertEqual(calls.count("http://127.0.0.1/flaky"), 2)
+
+                # R-23: lọc owner_pattern và fallback sang DQ_WEBHOOK_URL khi cfg_channels chỉ có kênh nội bộ (local_outbox)
+                e.con.execute(
+                    "INSERT INTO notification(incident_id, at, priority, channel, owner, message) VALUES(?,?,?,?,?,?)",
+                    (2, "2026-12-01T06:05:00+07:00", "P1", "webhook", "team_b", "owner & env fallback test"),
+                )
+                e.con.commit()
+                chans_non_wh = [
+                    {"id": 10, "priority": "P1", "channel_type": "local_outbox", "owner_pattern": "*", "target": "outbox/", "enabled": 1},
+                    {"id": 11, "priority": "P1", "channel_type": "webhook", "owner_pattern": "team_a", "target": "http://127.0.0.1/only_a", "enabled": 1},
+                ]
+                calls2 = []
+                old_wh = os.environ.get("DQ_WEBHOOK_URL")
+                os.environ["DQ_WEBHOOK_URL"] = "http://127.0.0.1/env_fallback"
+                try:
+                    with patch.object(scheduler.notifiers, "send_webhook", side_effect=lambda *a, **kw: (calls2.append(kw.get("webhook_url")), {"sent": True, "status": 200})[1]):
+                        r3 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans_non_wh)
+                    self.assertEqual(r3["dispatched"], 1)
+                    self.assertEqual(calls2, ["http://127.0.0.1/env_fallback"])
+                finally:
+                    if old_wh is None:
+                        os.environ.pop("DQ_WEBHOOK_URL", None)
+                    else:
+                        os.environ["DQ_WEBHOOK_URL"] = old_wh
+            finally:
+                e.con.close()
+
+
 if __name__ == "__main__":
     unittest.main()

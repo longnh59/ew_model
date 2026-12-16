@@ -355,21 +355,33 @@ class DatamindIntegrationTests(unittest.TestCase):
         self.assertEqual(len(_MockServer.om_writes), 0)
 
     def test_webhook_notifier_and_p1_gate(self):
+        import scheduler
         _MockServer.received_webhooks.clear()
         e = engine.Engine()
-        e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": "2026-12-01",
-                  "collected_at": "2026-12-02T05:00:00+07:00", "value": 0})
-        e.replay()
-        # Kiểm tra cổng chặn P1 lan truyền sang bảng downstream mart_bao_cao_ngay
-        gate = notifiers.check_table_blocked(e, "mart_bao_cao_ngay")
-        self.assertTrue(gate["blocked"])
-        self.assertEqual(gate["blocking_incidents"][0]["table_name"], "raw_giao_dich")
-        # Kiểm tra gửi webhook thật
-        sent = notifiers.dispatch_notifications(e, webhook_url=f"http://127.0.0.1:{self.port}/webhook")
-        self.assertEqual(len(sent), 1)
-        self.assertTrue(sent[0]["sent"])
-        self.assertEqual(len(_MockServer.received_webhooks), 1)
-        self.assertIn("[P1]", _MockServer.received_webhooks[0]["text"])
+        try:
+            e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": "2026-12-01",
+                      "collected_at": "2026-12-02T05:00:00+07:00", "value": 0})
+            e.replay()
+            # Kiểm tra cổng chặn P1 lan truyền sang bảng downstream mart_bao_cao_ngay
+            gate = notifiers.check_table_blocked(e, "mart_bao_cao_ngay")
+            self.assertTrue(gate["blocked"])
+            self.assertEqual(gate["blocking_incidents"][0]["table_name"], "raw_giao_dich")
+            # SIM-02: Kiểm tra gửi webhook thật qua đường gửi duy nhất scheduler.dispatch_outbox
+            with tempfile.TemporaryDirectory() as td:
+                res = scheduler.dispatch_outbox(
+                    e,
+                    outbox_dir=td,
+                    channels_cfg=[{
+                        "enabled": 1, "priority": "P1", "channel_type": "webhook",
+                        "target": f"http://127.0.0.1:{self.port}/webhook",
+                    }],
+                )
+            self.assertEqual(res["dispatched"], 1)
+            self.assertEqual(res["failed"], 0)
+            self.assertEqual(len(_MockServer.received_webhooks), 1)
+            self.assertIn("[P1]", _MockServer.received_webhooks[0]["text"])
+        finally:
+            e.con.close()
 
     def test_airflow_dags_syntax_and_k8s_files(self):
         dags_dir = ROOT / "datamind_deploy" / "airflow_dags"

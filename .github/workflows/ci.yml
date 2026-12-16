@@ -27,8 +27,8 @@ jobs:
         working-directory: dq_ew
         run: python -m unittest test_doc test_extensions -v
 
-      - name: Run live_lab flow, config API, AI Ops, multi-DB, and asset spec tests
-        run: python -m unittest live_lab.test_flow live_lab.test_config_api live_lab.test_ai_ops live_lab.test_multi_db_domains live_lab.test_asset_spec -v
+      - name: Run live_lab flow, config API, AI Ops, multi-DB, asset spec, and regression tests
+        run: python -m unittest live_lab.test_flow live_lab.test_config_api live_lab.test_ai_ops live_lab.test_multi_db_domains live_lab.test_asset_spec live_lab.test_improvements -v
 
       - name: Run datamind_deploy tests
         working-directory: datamind_deploy
