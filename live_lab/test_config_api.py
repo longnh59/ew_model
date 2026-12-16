@@ -497,6 +497,11 @@ class ConfigApiTests(unittest.TestCase):
                 self.assertEqual((by_name["t_ds2"]["downstream_tables_count"], by_name["t_ds2"]["c_downstream_count"]), (2, 1))
                 self.assertEqual((by_name["t_ds3"]["downstream_tables_count"], by_name["t_ds3"]["c_downstream_count"]), (3, 2))
                 self.assertEqual((by_name["t_ds6"]["downstream_tables_count"], by_name["t_ds6"]["c_downstream_count"]), (6, 3))
+                # DEC-37: mốc phải tăng dần; điểm đổi theo mốc số, không theo câu mô tả tier_rubric
+                with self.assertRaises(ValueError):
+                    store.set_policy("tier_downstream_count_min", {"1": 3, "2": 1, "3": 6}, actor="tester")
+                store.set_policy("tier_downstream_count_min", {"1": 1, "2": 2, "3": 6}, actor="tester")
+                self.assertEqual({r["table_name"]: r for r in store.list_tables()}["t_ds2"]["c_downstream_count"], 2)
             finally:
                 store.con.close()
 

@@ -42,6 +42,11 @@
       "3": "Từ 100 truy vấn/ngày trở lên"
     }
   },
+  "tier_downstream_count_min": {
+    "1": 1,
+    "2": 3,
+    "3": 6
+  },
   "tier_override": {
     "allowed": true,
     "requires_reason": true

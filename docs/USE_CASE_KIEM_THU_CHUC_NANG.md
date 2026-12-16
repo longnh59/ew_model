@@ -898,7 +898,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 
 | UC | Nhóm | Mã trong Báo cáo | Chuyển trạng thái | Thành phần mã | Kết quả |
 |---|---|---|---|---|---|
-| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `engine.score_downstream_count`, `config_store.list_tables`; khóa `tier_thresholds`, `tier_rubric` (POL-10) | Đạt |
+| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `engine.score_downstream_count`, `config_store.list_tables`; khóa `tier_thresholds`, `tier_rubric`, `tier_downstream_count_min` (POL-10) | Đạt (`test_POL10_UC01_tier_rubric_downstream_count`) |
 | UC-02 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_force_tier1_flags`, `tier_upstream_of_tier1_max` | Đạt |
 | UC-03 | F-01 | Xếp Tier | SM-06.T2, T4 | `config_store.upsert_table`, `config_store.confirm_tier`, `config_store.list_tables`; khóa `tier_override`, `tier_review` (POL-08, POL-09) | Đạt O1, O3 (O2 chưa chặn sinh monitor trước xác nhận) |
 | UC-04 | F-02 | Monitor × Tier | SM-01.T1, T2 | | |

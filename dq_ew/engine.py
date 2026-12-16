@@ -95,12 +95,22 @@ _PII_CONTEXT_CCCD_RE = re.compile(r"(?i)(\b(?:cccd|cmnd|so_dinh_danh|id_congdan|
 _PII_PHONE_RE = re.compile(r"(?i)(\b(?:sdt|so_dien_thoai|phone|tel)\s*[:=#]?\s*)?(\b0(?:3|5|7|8|9)\d{8}\b)")
 _PII_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PII_ROW_KV_RE = re.compile(r"(?i)\b(?:ho_ten|dia_chi|raw_rows|sample_rows|records)\s*[:=]\s*[^,;|\n]+")
-_LOCAL_NOTIF_SALT = secrets.token_hex(16)
+_LOCAL_PII_SALT = None
 
 
-def _hash_user_id(raw_uid):
-    salt = os.environ.get("DQ_PII_SALT") or _LOCAL_NOTIF_SALT
-    return "usr_" + hashlib.sha256(f"{salt}:{raw_uid}".encode("utf-8")).hexdigest()[:16]
+def hash_user_segment(segment_key, salt=None):
+    """CFG-08, R-25: Băm định danh người dùng (GV04 / access_volume) trước khi gửi LLM, log hoặc thông báo."""
+    if not segment_key:
+        return ""
+    global _LOCAL_PII_SALT
+    s = salt or os.environ.get("DQ_PII_SALT")
+    if not s:
+        if _LOCAL_PII_SALT is None:
+            # ponytail: muối ngẫu nhiên theo tiến trình, mã băm đổi sau mỗi lần khởi động; production phải đặt DQ_PII_SALT
+            logger.warning("DQ_PII_SALT chưa đặt: dùng muối tạm, mã băm người dùng không ổn định giữa các lần khởi động")
+            _LOCAL_PII_SALT = secrets.token_hex(16)
+        s = _LOCAL_PII_SALT
+    return "usr_" + hashlib.sha256(f"{s}:{segment_key}".encode("utf-8")).hexdigest()[:16]
 
 
 def sanitize_notification_message(message, mode="aggregate_only"):
@@ -134,38 +144,13 @@ def sanitize_notification_metadata(metadata, mode="aggregate_only"):
     return {k: _clean_val(v) for k, v in metadata.items() if k in _NOTIFY_ALLOWED_META_KEYS}
 
 
-def score_downstream_count(count, rubric=None):
-    """POL-10 (UC-01.O3, Q-43.2): Quy đổi số bảng phía sau theo lineage thành điểm 0..3 theo thang tier_rubric."""
+def score_downstream_count(count, mins):
+    """POL-10 (UC-01.O3, Q-43.2), DEC-37: Quy đổi số bảng phía sau theo lineage thành điểm 0..3.
+
+    `mins` là tier_downstream_count_min {"1": a, "2": b, "3": c}: số bảng tối thiểu để đạt 1/2/3 điểm.
+    """
     n = max(0, int(count or 0))
-    if isinstance(rubric, dict):
-        dc = rubric.get("c_downstream_count")
-        if isinstance(dc, dict) and dc:
-            parsed = []
-            for k_str, desc in dc.items():
-                try:
-                    pts = int(k_str)
-                except ValueError:
-                    continue
-                nums = [int(x) for x in re.findall(r"\d+", str(desc))]
-                if pts == 0 or not nums:
-                    parsed.append((0, 0, pts))
-                elif len(nums) >= 2:
-                    parsed.append((nums[0], nums[1], pts))
-                else:
-                    parsed.append((nums[0], None, pts))
-            if parsed:
-                parsed.sort(key=lambda x: x[2], reverse=True)
-                for lo, hi, pts in parsed:
-                    if n >= lo and (hi is None or n <= hi):
-                        return pts
-    # Fallback đọc từ dq_ew/policy.json nếu chưa truyền rubric (R-28)
-    if rubric is None:
-        pol_p = HERE / "policy.json"
-        if pol_p.exists():
-            default_rub = json.loads(pol_p.read_text("utf-8")).get("tier_rubric")
-            if isinstance(default_rub, dict) and default_rub.get("c_downstream_count"):
-                return score_downstream_count(n, default_rub)
-    return 0 if n <= 0 else 1 if n <= 2 else 2 if n <= 5 else 3
+    return max((int(k) for k, v in (mins or {}).items() if n >= int(v)), default=0)
 
 
 class Engine:
@@ -177,10 +162,7 @@ class Engine:
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
         # Chính sách vận hành (Tier, ưu tiên, SLA, thông báo) tách ở policy.json; khóa trùng thì policy.json thắng
-        pol_path = self.cfg_dir / "policy.json"
-        if not pol_path.exists():
-            pol_path = HERE / "policy.json"
-        self.d.update(json.loads(pol_path.read_text("utf-8")))
+        self.d.update(json.loads((self.cfg_dir / "policy.json").read_text("utf-8")))
         extra_def_path = self.cfg_dir / "extra_defaults.json"
         if extra_def_path.exists():
             extra_def = json.loads(extra_def_path.read_text("utf-8"))
@@ -267,8 +249,8 @@ class Engine:
         if any(r.get(f) == "1" for f in self.d["tier_force_tier1_flags"]):
             t = 1
         else:
-            # POL-10 (UC-01.O3): tự tính điểm tiêu chí c_downstream_count từ lineage theo tier_rubric
-            ds_pts = score_downstream_count(len(self.downstream(name)), self.d.get("tier_rubric"))
+            # POL-10 (UC-01.O3), DEC-37: điểm c_downstream_count tính từ lineage theo tier_downstream_count_min
+            ds_pts = score_downstream_count(len(self.downstream(name)), self.d["tier_downstream_count_min"])
             score = sum(ds_pts if c == "c_downstream_count" else int(r[c] or 0) for c in CRITERIA)
             th = self.d["tier_thresholds"]
             t = 1 if score >= th["1"] else 2 if score >= th["2"] else 3 if score >= th["3"] else 4
@@ -883,7 +865,7 @@ class Engine:
                 det_txt = str(res["detail"] or "")
                 raw_seg = str(p.get("segment_key") or "")
                 if raw_seg and (mon.get("metric") == "access_volume" or str(mon.get("monitor_id") or "").startswith("GV04.")):
-                    det_txt = det_txt.replace(raw_seg, _hash_user_id(raw_seg))
+                    det_txt = det_txt.replace(raw_seg, hash_user_segment(raw_seg))
                 raw_msg = f"[{pri}] {table}{col_tag}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {det_txt}{ml_note}"
                 safe_msg = sanitize_notification_message(raw_msg, d.get("notify_content", "aggregate_only"))
                 # POL-05 (UC-42.O2): Tôn trọng tuyến theo Tier (không fallback sang owner bảng khi Tier 3/4 chỉ đi digest/weekly)

@@ -612,7 +612,10 @@ def run_k03():
             eng.con.commit()
             eng.replay(auto_label=False, refresh_ml=False)
             dispatch_outbox(eng)
-            info = {"day": day_s, "raw_total_rows": total_rows, "heartbeat": "OK"}
+            # POL-03 (UC-42.O5): K-03 chạy mỗi giờ nên mang luôn việc gom bản tin; giờ gửi đọc từ notify_schedule mỗi lần chạy
+            # ponytail: bản tin trễ tối đa 1 chu kỳ K-03 sau giờ đặt; cần đúng phút thì tách tác vụ digest riêng (--mode digest)
+            digest = run_scheduled_digests(eng)
+            info = {"day": day_s, "raw_total_rows": total_rows, "heartbeat": "OK", "digest": digest}
             log_event("k03", info)
             return info
         finally:
