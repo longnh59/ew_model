@@ -241,6 +241,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             row = {
                 "table_name": t["table_name"],
                 "tier_override": t["tier_override"],
+                "tier_override_reason": "Đồng bộ nhãn Tier từ OpenMetadata" if t["tier_override"] else "",
                 "owner": t["owner"],
                 "upstream": "|".join(lin["upstream"]),
             }

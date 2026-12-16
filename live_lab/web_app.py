@@ -47,6 +47,8 @@ import db_adapters
 import domains
 import engine
 import scheduler
+sys.path.insert(0, str(ROOT / "datamind_deploy"))
+import notifiers
 
 # SIM-05: Tái sử dụng chung context manager _db từ ai_ops (không định nghĩa trùng)
 _db = ai_ops._db
@@ -155,6 +157,31 @@ def _get_overview():
         "latest_dashboard": str(latest_dash) if latest_dash else None,
         "logs": logs,
     }
+
+
+def _get_downstream_label(table_name):
+    """POL-01 (Q-57, UC-43.O1–O4): Trả trạng thái gắn nhãn 'chưa đủ dữ liệu' cho bảng/báo cáo phía sau khi có P1 mở."""
+    tbl = (table_name or "").strip()
+    if not tbl:
+        raise ValueError("Thiếu tham số 'table'")
+    if not MET_DB.exists():
+        pol = STORE.get_policy()
+        scope = str(pol.get("p1_label_downstream") or "all").strip()
+        return {
+            "table": tbl,
+            "labeled": False,
+            "label": None,
+            "blocked": False,
+            "publish_allowed": True,
+            "policy_scope": scope,
+            "p1_incidents": [],
+            "blocking_incidents": [],
+        }
+    eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
+    try:
+        return {"table": tbl, **notifiers.get_downstream_label_status(eng, tbl)}
+    finally:
+        eng.con.close()
 
 
 def _get_summary(window_days=7):
@@ -865,6 +892,11 @@ class Handler(BaseHTTPRequestHandler):
         if n < 0:
             raise ValueError("Content-Length không hợp lệ")
         if n > MAX_BODY_BYTES:
+            if n <= 65536:
+                try:
+                    self.rfile.read(n)
+                except OSError as exc:
+                    _LOGGER.debug("Không thể đọc hết body quá cỡ trước khi trả 413: %s", exc)
             raise _PayloadTooLarge(f"Kích thước dữ liệu vượt giới hạn {MAX_BODY_BYTES} byte")
         obj = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
         if not isinstance(obj, dict):
@@ -972,6 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
 
         routes = {
             "/healthz": lambda: {"ok": True},
+            "/api/downstream-label": lambda: _get_downstream_label(qs.get("table", [""])[0]),
             "/api/summary": lambda: _get_summary(_parse_int_arg(qs, "days", 7)),
             "/api/health-matrix": lambda: _get_health_matrix(_parse_int_arg(qs, "days", 7), domain=qs.get("domain", [None])[0] or None),
             "/api/grid": lambda: _get_grid(_parse_int_arg(qs, "days", 21), domain=qs.get("domain", [None])[0] or None),
@@ -1015,6 +1048,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "Not found"})
 
     def _reject_assets_write(self):
+        try:
+            n = int(self.headers.get("Content-Length") or "0")
+            if 0 < n <= MAX_BODY_BYTES:
+                self.rfile.read(n)
+        except (ValueError, OSError) as exc:
+            _LOGGER.debug("Bỏ qua lỗi đọc body khi từ chối 405: %s", exc)
         return self._send(405, {
             "error": "cfg_assets là bản sao chỉ đọc từ OpenMetadata/file (DEC-SPEC-01); API web không hỗ trợ ghi trực tiếp."
         })
@@ -1204,6 +1243,7 @@ class Handler(BaseHTTPRequestHandler):
                 llm_cfg=STORE.get_defaults().get("llm_config", {}),
             ),
             "/api/tables": lambda: (STORE.upsert_table(data, actor=actor), {"ok": True})[1],
+            "/api/tables/confirm-tier": lambda: {"ok": True, "table": STORE.confirm_tier(data["table_name"], actor=actor)},
             "/api/tables/suggest": _post_tables_suggest,
             "/api/monitors": lambda: (STORE.upsert_monitor(data, actor=actor), {"ok": True})[1],
             "/api/defaults": lambda: (STORE.set_default(data["key"], data["value"], actor=actor), {"ok": True})[1],

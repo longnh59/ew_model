@@ -108,20 +108,42 @@ def main():
         raise RuntimeError(
             "Thiếu driver 'singlestoredb'. Cài đặt bằng: pip install singlestoredb"
         ) from exc
-    conn = s2.connect(host=os.environ["S2_HOST"], port=int(os.environ.get("S2_PORT", 3306)), user=os.environ["S2_USER"],
-                      password=os.environ["S2_PASSWORD"], database=os.environ["S2_DB"])
     eng = engine.Engine(a.db)
+    limits = db_adapters.resolve_source_limits(eng.d.get("source_limits"), os.environ.get("S2_SOURCE_NAME", "default"))
+    timeout_s = max(1, int(limits["statement_timeout_s"]))
+    adp = db_adapters.get_adapter("mysql_singlestore")
+    conn = s2.connect(host=os.environ["S2_HOST"], port=int(os.environ.get("S2_PORT", 3306)), user=os.environ["S2_USER"],
+                      password=os.environ["S2_PASSWORD"], database=os.environ["S2_DB"],
+                      **adp.driver_timeout_kwargs(timeout_s))
     try:
         cur = conn.cursor()
         pool = (os.environ.get("S2_RESOURCE_POOL") or "").strip()
-        if pool:  # chạy trong resource pool riêng, có giới hạn (R-05, R-06)
+        if pool:  # chạy trong resource pool riêng, có giới hạn (R-05, R-06, UC-17.O1)
             import re
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", pool):
                 raise ValueError(f"S2_RESOURCE_POOL không hợp lệ: {pool!r}")
-            pool_q = db_adapters.get_adapter("mysql_singlestore").qid(pool)
-            cur.execute(f"SET resource_pool = {pool_q}")
+            cur.execute(f"SET resource_pool = {adp.qid(pool)}")
+        tsql = adp.statement_timeout_sql(timeout_s)
+        if tsql:
+            cur.execute(tsql)
         now = datetime.now().astimezone().isoformat(timespec="seconds")
-        total = sum(collect(eng, cur, t, spec, a.date, now) for t, spec in sources.items())
+        source_name = os.environ.get("S2_SOURCE_NAME", "default")
+        constrained = os.environ.get("DQ_RESOURCE_CONSTRAINED", "0").strip() in ("1", "true", "yes")
+        tasks = [
+            {
+                "table_name": t,
+                "tier": int((eng.tables.get(t) or {}).get("tier", 4)),
+                "fn": (lambda _ts, _t=t, _s=spec: collect(eng, cur, _t, _s, a.date, now)),
+            }
+            for t, spec in sources.items()
+        ]
+        # Một cursor SingleStore không thread-safe -> chạy tuần tự theo thứ tự Tier nhưng vẫn tôn trọng timeout & skip Tier 4
+        single_limits = {"default": {**limits, "max_concurrent": 1}}
+        run_res = db_adapters.run_with_source_limits(
+            tasks, single_limits, source_name="default", resource_constrained=constrained,
+            error_sink=lambda rec: eng.log_collection_error(source_name, rec["table_name"], a.date, rec["reason"], rec["detail"], at=now),
+        )
+        total = sum(int(r["result"] or 0) for r in run_res["results"])
         eng.ingest({"table_name": "_engine", "metric": "heartbeat", "segment_key": "collector",
                     "observed_for": a.date, "collected_at": now, "value": total})
         eng.con.commit()
