@@ -42,7 +42,8 @@ Tài liệu **không phụ thuộc mã nguồn**. Use case không nhắc tới A
 - **SM-xx.Tz**: mã chuyển trạng thái trong mô hình trạng thái SM-xx tại mục 3.
 - Ký hiệu `[SM-xx: A → B]` trong luồng nghĩa là bước đó làm đối tượng chuyển từ trạng thái A sang trạng thái B.
 - Tham số có giá trị trong Báo cáo được ghi đúng giá trị đó. Tham số chưa có giá trị được ghi "Phụ thuộc Q-xx".
-- Mọi số liệu kiểm thử lấy từ các ví dụ của Báo cáo. Riêng UC-23 có bộ điểm lịch sử do biên tập dựng thêm (xem mục 6).
+- Tham số, công thức và số liệu ví dụ lấy từ Báo cáo. Các giá trị biên dùng để dựng dữ liệu kiểm thử (tổng điểm Tier, số điểm, số cột, số yêu cầu, số kỳ…) và các bộ điểm cụ thể do biên tập chọn; danh sách tại mục 6 (RN-03, RN-04, RN-08, RN-09).
+- Q-39 đến Q-61 dẫn chiếu tới câu hỏi Q hoặc quyết định DEC đã có trong repo (cột "Q/DEC liên quan" ở mục 5). Khi trả lời, câu trả lời được ghi tại một nơi và các mã liên quan dẫn chiếu về nơi đó.
 
 ## 2. THUẬT NGỮ
 
@@ -414,7 +415,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
 - hệ số k theo Tier: Tier 1 là 3,5; Tier 2 đến Tier 4 là 4 (chờ xác nhận, Q-42).
 
 #### UC-22. LW-01: Khối lượng của kỳ tăng hoặc giảm bất thường
-- **Nguồn:** Bảng 3 LW-01.
+- **Nguồn:** Bảng 3 LW-01. **Phụ thuộc:** Q-01 (cách tính σ), Q-42.
 - **Dữ liệu kiểm thử:** Có 14 điểm hợp lệ cùng thứ.
 - **Đầu ra yêu cầu:**
   - UC-22.O1. Dải được tính bằng MAD theo thứ trên 12 điểm gần nhất; 2 điểm cũ nhất không được dùng.
@@ -422,7 +423,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-22.O3. Giá trị dự kiến của LW-01 được cung cấp làm khối lượng dự kiến cho LW-04 (UC-28).
 
 #### UC-23. LW-06: Tỷ lệ null tăng đột ngột (theo Ví dụ 2 của Báo cáo)
-- **Nguồn:** mục 8 (Ví dụ 2), Bảng 3 LW-06.
+- **Nguồn:** mục 8 (Ví dụ 2), Bảng 3 LW-06. **Phụ thuộc:** Q-01 (repo đang dùng DEC-21 `pooled`, khác cách tính σ của Ví dụ 2; đầu ra O1–O3 tính theo Báo cáo), Q-42.
 - **Dữ liệu kiểm thử:**
   - Kỳ 30/11, thứ Hai, bảng Tier 1.
   - Lịch sử gồm 6 thứ Hai, không có điểm loại trừ: 1,80%; 1,86%; 2,00%; 2,06%; 2,20%; 2,26%.
@@ -773,31 +774,31 @@ Các kịch bản dưới đây kiểm tra thước đo hiệu quả mà Báo c�
 
 Các mã Q tiếp nối dãy Q-01 đến Q-38 đã dùng trong các tài liệu khác của repo.
 
-| ID | Nội dung cần xác nhận | Hiện trạng trong Báo cáo | Phần chịu ảnh hưởng | Trạng thái |
-|---|---|---|---|---|
-| Q-39 | Ngưỡng và thời lượng của "sai số dự báo cao kéo dài" để chuyển monitor về SHADOW | Chưa nêu | SM-01.T5, UC-07 | Chưa xác định |
-| Q-40 | Điều kiện SHADOW → Hoạt động đối với metric không so theo thứ (ETA, PSI, CUSUM, dung lượng) | Chỉ nêu cho metric so theo thứ | SM-01.T4, UC-06 | Chưa xác định |
-| Q-41 | Mẫu số tối thiểu của metric dạng tỷ lệ | Ghi "chưa xác định" | SM-03.T4, UC-25 | Chưa xác định |
-| Q-42 | Hệ số k theo Tier (Tier 1 = 3,5; Tier 2–4 = 4) | Ghi "chờ xác nhận" | UC-22, UC-23, UC-35 | Chờ xác nhận |
-| Q-43 | Tiêu chí và ngưỡng điểm xếp Tier | Ghi "đang là đề xuất, chờ thống nhất" | SM-06, UC-01, UC-02 | Chờ thống nhất |
-| Q-44 | Ma trận ưu tiên, hành động, thời hạn tiếp nhận và xử lý | Ghi "đề xuất, chờ phê duyệt"; thời hạn chưa có giá trị | UC-40, UC-42 | Chờ phê duyệt |
-| Q-45 | Mức nghiêm trọng mặc định của từng loại kiểm tra; ngưỡng "sai lệch rất lớn" để nâng bậc; ranh giới WARN/FAIL của từng phương pháp | Chưa nêu | SM-03, UC-40 | Chưa xác định |
-| Q-46 | Số lần đo liên tiếp để mở sự cố, theo từng monitor | Ghi "cấu hình cho monitor"; Hình 6 minh họa 3 điểm | SM-04.T1, UC-36 | Chưa xác định |
-| Q-47 | Độ dài cửa sổ ổn định của từng tài sản | Chưa nêu | SM-02.T3, UC-20 | Chưa xác định |
-| Q-48 | Hệ số làm trơn EWMA cho tốc độ nạp (LW-04) | Ghi "chưa xác định" | UC-28 | Chưa xác định |
-| Q-49 | Ngưỡng số quan hệ lineage để áp dụng LW-05 | Ghi "chưa xác định" | UC-29 | Chưa xác định |
-| Q-50 | Điều kiện bật từng thành phần học máy | Ghi "chưa xác định" | UC-48 | Chưa xác định |
-| Q-51 | Ngưỡng "gần 0" cho trùng khóa; số ngày báo trước hạn token hoặc chứng thư | Chưa nêu giá trị | UC-21 | Chưa xác định |
-| Q-52 | Ngưỡng riêng áp dụng cho ngày lễ, nghỉ bù, làm bù | Nêu có ngưỡng riêng, chưa có giá trị | UC-45 | Chưa xác định |
-| Q-53 | Có cho phép bỏ qua bước (ví dụ: mới → đã xử lý) hoặc quay lại trạng thái trước của sự cố không | Chỉ nêu bốn trạng thái | SM-04, UC-41 | Chưa xác định |
-| Q-54 | Cách xử lý sự cố con khi sự cố gốc đóng: tự đóng, giữ mở, hay chuyển thành sự cố gốc | Chưa nêu | SM-04, UC-38 | Chưa xác định |
-| Q-55 | Giới hạn bộ nhớ, thời gian chạy, số truy vấn đồng thời của nhóm tài nguyên dùng cho truy vấn đo | Chưa có giá trị | UC-17 | Chưa xác định |
-| Q-56 | Chọn hành vi khi chưa đủ dữ liệu để đánh giá (xem chi tiết bên dưới bảng) | Mâu thuẫn giữa các mục của Báo cáo | SM-01.T4, SM-03.T4, UC-06, UC-25 | Mâu thuẫn nguồn |
-| Q-57 | Báo cáo phía sau bị **chặn** hay được **gắn nhãn "chưa đủ dữ liệu"**; ai quyết định | Ví dụ 1 ghi "chặn hoặc gắn nhãn" | SM-05.T5, UC-28, UC-43, UC-52 | Chưa xác định |
-| Q-58 | Danh sách người trực, kênh chat, hệ thống ticket và người nhận bản tin | Chưa nêu | UC-42 | Chưa xác định |
-| Q-59 | Sự cố trễ batch đóng tự động khi batch xong và báo cáo chạy lại, hay do người xử lý đóng | Chưa nêu chủ thể | SM-05.T6, UC-28 | Chưa xác định |
-| Q-60 | Monitor quy tắc cố định có phải chạy SHADOW trước khi gửi cảnh báo không | Mục 5 ghi "monitor mới chạy thử", không phân biệt loại monitor | SM-01, UC-04, UC-21 | Chưa xác định |
-| Q-61 | Quy tắc chuyển từ "có nguy cơ" sang "mở sự cố" theo xu hướng ETA (số lần đo, mức trễ); xử lý khi ETA trở lại trước hạn | Chỉ nêu "cảnh báo theo xu hướng ETA qua nhiều lần đo" | SM-05.T3, SM-05.T7, UC-28 | Chưa xác định |
+| ID | Nội dung cần xác nhận | Hiện trạng trong Báo cáo | Phần chịu ảnh hưởng | Q/DEC liên quan | Trạng thái |
+|---|---|---|---|---|---|
+| Q-39 | Ngưỡng và thời lượng của "sai số dự báo cao kéo dài" để chuyển monitor về SHADOW | Chưa nêu | SM-01.T5, UC-07 | DEC-15 | Chưa xác định |
+| Q-40 | Điều kiện SHADOW → Hoạt động đối với metric không so theo thứ (ETA, PSI, CUSUM, dung lượng) | Chỉ nêu cho metric so theo thứ | SM-01.T4, UC-06 | DEC-14 | Chưa xác định |
+| Q-41 | Mẫu số tối thiểu của metric dạng tỷ lệ | Ghi "chưa xác định" | SM-03.T4, UC-25 | Q-05, DEC-06 | Chưa xác định |
+| Q-42 | Hệ số k theo Tier (Tier 1 = 3,5; Tier 2–4 = 4) | Ghi "chờ xác nhận" | UC-22, UC-23, UC-35 | Q-02, DEC-01 | Chờ xác nhận |
+| Q-43 | Tiêu chí và ngưỡng điểm xếp Tier | Ghi "đang là đề xuất, chờ thống nhất" | SM-06, UC-01, UC-02 | Q-04, Q-17, DEC-16 | Chờ thống nhất |
+| Q-44 | Ma trận ưu tiên, hành động, thời hạn tiếp nhận và xử lý | Ghi "đề xuất, chờ phê duyệt"; thời hạn chưa có giá trị | UC-40, UC-42 | — | Chờ phê duyệt |
+| Q-45 | Mức nghiêm trọng mặc định của từng loại kiểm tra; ngưỡng "sai lệch rất lớn" để nâng bậc; ranh giới WARN/FAIL của từng phương pháp | Chưa nêu | SM-03, UC-40 | Q-03, DEC-13 | Chưa xác định |
+| Q-46 | Số lần đo liên tiếp để mở sự cố, theo từng monitor | Ghi "cấu hình cho monitor"; Hình 6 minh họa 3 điểm | SM-04.T1, UC-36 | DEC-03 | Chưa xác định |
+| Q-47 | Độ dài cửa sổ ổn định của từng tài sản | Chưa nêu | SM-02.T3, UC-20 | Q-05, DEC-11 | Chưa xác định |
+| Q-48 | Hệ số làm trơn EWMA cho tốc độ nạp (LW-04) | Ghi "chưa xác định" | UC-28 | Q-05, DEC-09 | Chưa xác định |
+| Q-49 | Ngưỡng số quan hệ lineage để áp dụng LW-05 | Ghi "chưa xác định" | UC-29 | — | Chưa xác định |
+| Q-50 | Điều kiện bật từng thành phần học máy | Ghi "chưa xác định" | UC-48 | — | Chưa xác định |
+| Q-51 | Ngưỡng "gần 0" cho trùng khóa; số ngày báo trước hạn token hoặc chứng thư | Chưa nêu giá trị | UC-21 | — | Chưa xác định |
+| Q-52 | Ngưỡng riêng áp dụng cho ngày lễ, nghỉ bù, làm bù | Nêu có ngưỡng riêng, chưa có giá trị | UC-45 | DEC-18 | Chưa xác định |
+| Q-53 | Có cho phép bỏ qua bước (ví dụ: mới → đã xử lý) hoặc quay lại trạng thái trước của sự cố không | Chỉ nêu bốn trạng thái | SM-04, UC-41 | — | Chưa xác định |
+| Q-54 | Cách xử lý sự cố con khi sự cố gốc đóng: tự đóng, giữ mở, hay chuyển thành sự cố gốc | Chưa nêu | SM-04, UC-38 | — | Chưa xác định |
+| Q-55 | Giới hạn bộ nhớ, thời gian chạy, số truy vấn đồng thời của nhóm tài nguyên dùng cho truy vấn đo | Chưa có giá trị | UC-17 | Q-30 | Chưa xác định |
+| Q-56 | Chọn hành vi khi chưa đủ dữ liệu để đánh giá (xem chi tiết bên dưới bảng) | Mâu thuẫn giữa các mục của Báo cáo | SM-01.T4, SM-03.T4, UC-06, UC-25 | — | Mâu thuẫn nguồn |
+| Q-57 | Báo cáo phía sau bị **chặn** hay được **gắn nhãn "chưa đủ dữ liệu"**; ai quyết định | Ví dụ 1 ghi "chặn hoặc gắn nhãn" | SM-05.T5, UC-28, UC-43, UC-52 | Q-13 | Chưa xác định |
+| Q-58 | Danh sách người trực, kênh chat, hệ thống ticket và người nhận bản tin | Chưa nêu | UC-42 | Q-20, Q-27 | Chưa xác định |
+| Q-59 | Sự cố trễ batch đóng tự động khi batch xong và báo cáo chạy lại, hay do người xử lý đóng | Chưa nêu chủ thể | SM-05.T6, UC-28 | — | Chưa xác định |
+| Q-60 | Monitor quy tắc cố định có phải chạy SHADOW trước khi gửi cảnh báo không | Mục 5 ghi "monitor mới chạy thử", không phân biệt loại monitor | SM-01, UC-04, UC-21 | — | Chưa xác định |
+| Q-61 | Quy tắc chuyển từ "có nguy cơ" sang "mở sự cố" theo xu hướng ETA (số lần đo, mức trễ); xử lý khi ETA trở lại trước hạn | Chỉ nêu "cảnh báo theo xu hướng ETA qua nhiều lần đo" | SM-05.T3, SM-05.T7, UC-28 | — | Chưa xác định |
 
 Chi tiết Q-56. Các mục của Báo cáo nêu ba cách xử lý khác nhau:
 - Mục 8, Ví dụ 2: chưa đủ điểm thì monitor chỉ chạy thử, không gửi cảnh báo.
@@ -818,6 +819,7 @@ Chi tiết Q-56. Các mục của Báo cáo nêu ba cách xử lý khác nhau:
 | RN-06 | UC-39.O2, UC-53.O2 | [SUY DIỄN] | Báo cáo không nêu rõ cách đếm "2 kỳ đo" khi bất thường lặp lại mỗi kỳ (Tình huống 2) | Chờ xác nhận |
 | RN-07 | UC-43.O2, O3 | [SUY DIỄN] | Báo cáo chỉ gắn việc chặn với P1 (bảng hành động theo ưu tiên). Việc P2–P4 không chặn, và việc chỉ chặn theo lineage, được suy ra từ bảng này | Chờ xác nhận |
 | RN-08 | UC-24, dữ liệu kiểm thử | [SUY DIỄN] | Báo cáo chỉ nêu công thức thay thế khi MAD bằng 0. Tình huống "hơn một nửa số điểm bằng trung vị" là điều kiện toán học làm MAD bằng 0, do biên tập chọn | Chờ xác nhận |
+| RN-09 | UC-01, UC-02, UC-12, UC-21.O5, UC-22, UC-32 (b), UC-37, UC-53 | [BỔ SUNG BIÊN TẬP] | Giá trị biên do biên tập chọn theo quy tắc của Báo cáo để kiểm thử ranh giới: tổng điểm 11/10/3/2 và 4/2; 3 yêu cầu tính lại; 33 mã tỉnh; 14 điểm cùng thứ; nhóm 0,5%; 3 cột; 7 kỳ (theo số ngày trong Tình huống 2) | Chờ xác nhận |
 
 ## PHỤ LỤC A. MA TRẬN TRUY VẾT ĐỂ ÁNH XẠ VÀO MÃ
 
@@ -843,7 +845,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ. C�
 | UC-16 | F-04 | K-06 | SM-01.T1, T3 | | |
 | UC-17 | F-04 | Mục 10 | — | | |
 | UC-18 | F-05 | Lưu theo khóa | SM-02.T1–T3 | | |
-| UC-19 | F-05 | Cờ loại trừ | SM-02.T4–T7 | | |
+| UC-19 | F-05 | Cờ loại trừ | SM-02.T4–T6 | | |
 | UC-20 | F-05 | Settle window | SM-02.T1, T3 | | |
 | UC-21 | F-06 | DQ-03, SC-01, GV-02, VN-*, OP-05 | SM-03 | | |
 | UC-22 | F-07 | LW-01, MET-01 | SM-03 | | |
