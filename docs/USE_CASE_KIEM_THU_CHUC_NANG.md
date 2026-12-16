@@ -34,7 +34,7 @@ Tài liệu **không phụ thuộc mã nguồn**. Use case không nhắc tới A
 | Trong phạm vi | Các chức năng mô tả tại mục 5–10 của Báo cáo: xếp Tier, sinh monitor, điều phối, thu metric, lưu trữ chỉ số, phát hiện, xử lý cảnh báo và sự cố, thông báo, phản hồi, học máy, tích hợp catalog, giao diện theo dõi |
 | Ngoài phạm vi | Ba nhóm sai sót mà Báo cáo xác định engine không bắt được (mục 9, phần "Những gì engine không bắt được"):<br>- dữ liệu sai nhưng hợp lệ và có hình dạng bình thường;<br>- dữ liệu sai ổn định từ trước khi bật monitor;<br>- định nghĩa chỉ tiêu thay đổi mà không có thông báo |
 | Ngoài phạm vi | Kiểm thử hiệu năng và tải. Ngoại lệ: các ràng buộc về tài nguyên đã nêu trong Báo cáo (UC-17) |
-| Phụ thuộc | Các tham số Báo cáo ghi "chưa xác định", "chờ xác nhận" hoặc "đề xuất". Toàn bộ được tập trung tại mục 5 (Q-39 đến Q-61) |
+| Phụ thuộc | Các tham số Báo cáo ghi "chưa xác định", "chờ xác nhận" hoặc "đề xuất". Toàn bộ được tập trung tại mục 5 (Q-39 đến Q-61). Giá trị tự đặt dùng để kiểm thử nhóm Q-43, Q-44, Q-55, Q-58 tập trung tại mục 5.1 |
 
 ### 1.3. Quy ước
 
@@ -141,6 +141,9 @@ stateDiagram-v2
 | SM-04.T4 | Mới | Người xử lý tiếp nhận | Đã tiếp nhận | Mục 8 |
 | SM-04.T5 | Đã tiếp nhận | Giao người xử lý | Đã giao người xử lý | Mục 8 |
 | SM-04.T6 | Đã giao người xử lý | Đóng, có nguyên nhân gốc và một lý do đóng thuộc danh sách: đã sửa / báo động giả / thay đổi có chủ đích / không xử lý | Đã xử lý | Mục 8 |
+| SM-04.T7 | Mới | Quá thời hạn tiếp nhận của mức ưu tiên, tính từ lúc mở | Giữ trạng thái; sự cố mang cờ "Quá hạn" | Q-44.2 (tự đặt, mục 5.1) |
+| SM-04.T8 | Mới, Đã tiếp nhận hoặc Đã giao | Quá thời hạn xử lý xong của mức ưu tiên, tính từ lúc mở | Giữ trạng thái; sự cố mang cờ "Quá hạn" | Q-44.3 (tự đặt, mục 5.1) |
+| SM-04.T9 | Mang cờ "Quá hạn" | Cờ tồn tại đủ thời gian chuyển cấp | Sự cố được chuyển cấp; người nhận: Phụ thuộc Q-44.6 | Q-44.6 (tự đặt, mục 5.1) |
 
 Chưa xác định:
 - được phép bỏ qua bước hoặc quay lại trạng thái trước không: Phụ thuộc Q-53;
@@ -165,6 +168,7 @@ Chưa xác định:
 | SM-06.T1 | Chưa xếp | Engine tính điểm theo 5 tiêu chí | Đề xuất Tier (engine tính) | Mục 5 (Xếp Tier) |
 | SM-06.T2 | Đề xuất Tier | Chủ sở hữu bảng xác nhận | Tier đã xác nhận; bộ monitor được sinh theo Tier | Mục 5 |
 | SM-06.T3 | Tier đã xác nhận | Điểm, tiêu chí hoặc lineage thay đổi làm Tier thay đổi | Đề xuất Tier mới. Sau khi xác nhận thì kích hoạt SM-01.T7 | Mục 5 |
+| SM-06.T4 | Tier đã xác nhận | Đủ chu kỳ đánh giá lại kể từ lần xác nhận gần nhất | Đề xuất Tier được tính lại; chờ xác nhận như SM-06.T2 | Q-43.7 (tự đặt, mục 5.1) |
 
 ## 4. USE CASE KIỂM THỬ CHỨC NĂNG
 
@@ -179,7 +183,7 @@ Các use case được nhóm theo chức năng. Nhóm chức năng (F-xx) chính
 | F-05 | Lưu trữ chỉ số và lịch sử học | UC-18 – UC-20 |
 | F-06 | Phát hiện bằng quy tắc cố định | UC-21 |
 | F-07 | Phát hiện bằng ngưỡng tự học hoặc dự báo | UC-22 – UC-35 |
-| F-08 | Xử lý cảnh báo và sự cố | UC-36 – UC-41 |
+| F-08 | Xử lý cảnh báo và sự cố | UC-36 – UC-41, UC-55 |
 | F-09 | Thông báo và gắn nhãn dữ liệu phía sau | UC-42 – UC-43 |
 | F-10 | Phản hồi, lịch nghiệp vụ và khai báo trước | UC-44 – UC-45 |
 | F-11 | Học máy | UC-46 – UC-48 |
@@ -200,6 +204,7 @@ Các use case được nhóm theo chức năng. Nhóm chức năng (F-xx) chính
 - **Đầu ra yêu cầu:**
   - UC-01.O1. Tổng 11 → Tier 1. Tổng 10 → Tier 2. Tổng 3 → Tier 3. Tổng 2 → Tier 4. Quy tắc: từ 11 điểm là Tier 1; 7–10 là Tier 2; 3–6 là Tier 3; dưới 3 là Tier 4.
   - UC-01.O2. Tier ở trạng thái "đề xuất" và chưa sinh monitor cho tới khi chủ sở hữu xác nhận.
+  - UC-01.O3. Tiêu chí "số bảng phía sau" được chấm theo thang tự đặt (mục 5.1, Q-43.2): bảng có 0, 2, 3 và 6 bảng phía sau theo lineage lần lượt được 0, 1, 2 và 3 điểm.
 
 #### UC-02. Quy tắc bắt buộc khi xếp Tier
 - **Nguồn:** mục 5. **Phụ thuộc:** Q-43.
@@ -224,6 +229,7 @@ Các use case được nhóm theo chức năng. Nhóm chức năng (F-xx) chính
 - **Đầu ra yêu cầu:**
   - UC-03.O1. Tier đã xác nhận được lưu, kèm người xác nhận và thời điểm xác nhận.
   - UC-03.O2. Trước khi xác nhận, không có monitor nào được sinh cho bảng.
+  - UC-03.O3. Ghi đè Tier không kèm lý do bị từ chối; ghi đè có lý do được lưu kèm người ghi đè, thời điểm và lý do (Q-43.5, tự đặt).
 
 ### 4.2. F-02. Sinh và quản lý vòng đời monitor
 
@@ -356,10 +362,14 @@ Các use case được nhóm theo chức năng. Nhóm chức năng (F-xx) chính
   - UC-16.O3. Sau nạp bù, monitor ở SHADOW.
 
 #### UC-17. Giới hạn tài nguyên khi quét
-- **Nguồn:** mục 10. **Phụ thuộc:** Q-55.
+- **Nguồn:** mục 10. **Phụ thuộc:** Q-55 (giá trị tự đặt tại mục 5.1).
+- **Dữ liệu kiểm thử:** Một nguồn có 3 truy vấn đo chờ chạy cho bảng Tier 1, Tier 2 và Tier 4; một truy vấn đo chạy quá 300 giây.
 - **Đầu ra yêu cầu:**
   - UC-17.O1. Truy vấn đo chạy trong nhóm tài nguyên (resource pool) riêng, có giới hạn bộ nhớ, thời gian chạy và số truy vấn đồng thời.
   - UC-17.O2. Khi tài nguyên không đủ cho mọi bảng, việc thu được ưu tiên theo Tier.
+  - UC-17.O3. Không quá 2 truy vấn đo chạy đồng thời trên một nguồn; truy vấn của bảng Tier 1 chạy trước.
+  - UC-17.O4. Truy vấn chạy quá 300 giây bị hủy; kỳ đó của monitor bị bỏ và có bản ghi lỗi thu thập; không sinh kết quả đánh giá cho kỳ đó.
+  - UC-17.O5. Khi tài nguyên không đủ, truy vấn của bảng Tier 4 bị bỏ qua và có bản ghi lý do.
 
 ### 4.5. F-05. Lưu trữ chỉ số và lịch sử học
 
@@ -622,6 +632,22 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-41.O2. Không cho đóng khi thiếu nguyên nhân gốc, hoặc khi lý do đóng không thuộc 4 giá trị: đã sửa / báo động giả / thay đổi có chủ đích / không xử lý.
   - UC-41.O3. Lý do đóng được lưu làm nhãn phản hồi cho lần tính sau (đối chiếu UC-44).
 
+#### UC-55. Quá hạn và chuyển cấp
+- **Nguồn:** mục 8 (Mức ưu tiên và xử lý sự cố). **Phụ thuộc:** Q-44 (giá trị tự đặt tại mục 5.1).
+- **Dữ liệu kiểm thử:** Sự cố P1 mở lúc 05:52. Thời hạn tiếp nhận P1 là 30 phút, thời hạn xử lý xong P1 là 240 phút, chuyển cấp sau 30 phút quá hạn.
+- **Luồng:**
+  1. Kiểm tra cờ lúc 06:22 và 06:23 khi sự cố chưa được tiếp nhận `[SM-04.T7]`.
+  2. Kiểm tra lúc 06:53 khi sự cố vẫn chưa được tiếp nhận `[SM-04.T9]`.
+  3. Tiếp nhận lúc 07:00; kiểm tra lúc 07:05.
+  4. Kiểm tra lúc 09:52 và 09:53 khi sự cố chưa đóng `[SM-04.T8]`.
+- **Đầu ra yêu cầu:**
+  - UC-55.O1. Lúc 06:22 chưa có cờ "Quá hạn"; lúc 06:23 có cờ.
+  - UC-55.O2. Lúc 06:53 sự cố được chuyển cấp; người nhận: Phụ thuộc Q-44.6.
+  - UC-55.O3. Sau khi tiếp nhận, lúc 07:05 cờ "Quá hạn" được gỡ.
+  - UC-55.O4. Lúc 09:52 chưa có cờ; lúc 09:53 có cờ "Quá hạn" dù sự cố đã tiếp nhận.
+  - UC-55.O5. Cờ "Quá hạn" không tự đóng sự cố và không đổi trạng thái sự cố.
+  - UC-55.O6. Sự cố P4 không mang cờ "Quá hạn" vì P4 không có thời hạn.
+
 ### 4.9. F-09. Thông báo và gắn nhãn dữ liệu phía sau
 
 #### UC-42. Định tuyến thông báo theo mức ưu tiên
@@ -647,12 +673,15 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
 
   - UC-42.O3. Thông báo kèm hướng dẫn xử lý và danh sách chỉ số bị ảnh hưởng.
   - UC-42.O4. Sự cố con không phát sinh thông báo.
+  - UC-42.O5. Bản tin hằng ngày (P3) gửi lúc 08:00; báo cáo tuần (Tier 4) gửi lúc 08:00 thứ Hai (Q-58.4, tự đặt).
+  - UC-42.O6. Thông báo gửi thất bại được gửi lại ở chu kỳ sau, tối đa 3 lần. Sau lần thứ 3 vẫn thất bại thì bản ghi giữ trạng thái thất bại kèm lỗi; kênh dự phòng: Phụ thuộc Q-58.7.
+  - UC-42.O7. Nội dung thông báo chỉ gồm tên bảng, tên cột, mã chỉ số và giá trị tổng hợp; không chứa giá trị dòng dữ liệu (Q-58.6, tự đặt).
 
 #### UC-43. Gắn nhãn dữ liệu phía sau khi có P1
 - **Nguồn:** mục 6, mục 8 (Ví dụ 1); quyết định Q-57.
 - **Luồng:** Bảng phía trước có sự cố P1 đang mở; bảng hoặc báo cáo phía sau chuẩn bị publish.
 - **Đầu ra yêu cầu:**
-  - UC-43.O1. Bảng hoặc báo cáo phía sau được gắn nhãn "chưa đủ dữ liệu"; việc publish không bị chặn.
+  - UC-43.O1. Bảng hoặc báo cáo phía sau được gắn nhãn "chưa đủ dữ liệu"; việc publish không bị chặn. Áp dụng cho mọi sự cố P1, không phân biệt bảng có hạn cứng hay không (Q-44.7, tự đặt).
   - UC-43.O2. Bảng không có quan hệ lineage với bảng đang lỗi không bị gắn nhãn.
   - UC-43.O3. Sự cố P2–P4 không gây gắn nhãn.
   - UC-43.O4. Nhãn được gỡ khi sự cố P1 được đóng.
@@ -808,6 +837,43 @@ Chi tiết Q-56. Các mục của Báo cáo nêu ba cách xử lý khác nhau:
 
 Quyết định: áp dụng cách của mục 8 (chỉ chạy thử) cho cả ba trường hợp. Kỳ có mẫu số dưới mức tối thiểu được xử lý là "không đánh giá".
 
+### 5.1. Giá trị tự đặt dùng để kiểm thử (Q-43, Q-44, Q-55, Q-58)
+
+Đơn vị vận hành tự đặt các giá trị dưới đây ngày 16/12/2026 để kiểm thử được các use case bị chặn. Giá trị chờ chủ thể có thẩm quyền xác nhận (RN-11). Khi một giá trị được xác nhận khác đi, cập nhật bảng này và các đầu ra dẫn chiếu tới mã tương ứng.
+
+| Mã | Nội dung | Giá trị tự đặt | Use case dùng |
+|---|---|---|---|
+| Q-43.1 | Bộ tiêu chí xếp Tier | Giữ 5 tiêu chí của Báo cáo | UC-01 |
+| Q-43.2 | Thang chấm 0–3 | Ai dùng phía sau: chỉ nhóm xây bảng 0; phân tích nội bộ 1; báo cáo điều hành 2; cơ quan quản lý hoặc lãnh đạo cấp trên 3.<br>Loại dữ liệu: tạm hoặc trung gian 0; tham chiếu 1; nghiệp vụ 2; cốt lõi hoặc dữ liệu cá nhân 3.<br>Hạn có dữ liệu: không có hạn 0; trên 24 giờ 1; 6–24 giờ 2; dưới 6 giờ hoặc giờ cố định hằng ngày 3.<br>Số bảng phía sau: 0 bảng 0; 1–2 bảng 1; 3–5 bảng 2; từ 6 bảng 3.<br>Mức độ sử dụng: không có truy vấn trong 30 ngày 0; dưới 10 truy vấn/ngày 1; 10–99 truy vấn/ngày 2; từ 100 truy vấn/ngày 3 | UC-01 |
+| Q-43.3 | Ngưỡng Tier | Giữ 11 / 7 / 3 của Báo cáo | UC-01 |
+| Q-43.4 | Định nghĩa "dữ liệu cốt lõi", "phục vụ cơ quan quản lý" | Chưa xác định. Kiểm thử dùng cờ khai báo trên từng bảng | UC-02 |
+| Q-43.5 | Ghi đè Tier | Được ghi đè; bắt buộc nêu lý do. Người được ghi đè: Chưa xác định | UC-03 |
+| Q-43.6 | Người quyết định cuối khi bất đồng | Chưa xác định | — |
+| Q-43.7 | Chu kỳ đánh giá lại Tier | 90 ngày; đánh giá lại ngay khi lineage thay đổi | SM-06.T3, SM-06.T4 |
+| Q-43.8 | Nơi lưu điểm tiêu chí trên catalog | Chưa xác định (Q-17) | — |
+| Q-44.1 | Ma trận ưu tiên | Giữ ma trận của Báo cáo | UC-40 |
+| Q-44.2 | Thời hạn tiếp nhận | P1 30 phút; P2 240 phút; P3 1.440 phút; P4 không có | UC-55, SM-04.T7 |
+| Q-44.3 | Thời hạn xử lý xong | P1 240 phút; P2 1.440 phút; P3 4.320 phút; P4 không có | UC-55, SM-04.T8 |
+| Q-44.4 | Cách tính thời hạn | 24/7, tính từ lúc mở sự cố, không trừ ngày nghỉ | UC-55 |
+| Q-44.5 | Trực P1 ngoài giờ | Có trực (hệ quả của cách tính 24/7). Danh sách trực: Chưa xác định | UC-42 |
+| Q-44.6 | Chuyển cấp | Sau 30 phút kể từ khi có cờ "Quá hạn". Người nhận: Chưa xác định | UC-55, SM-04.T9 |
+| Q-44.7 | Phạm vi gắn nhãn khi có P1 | Mọi sự cố P1 | UC-43 |
+| Q-55.1 | Tài khoản đọc dành riêng | Chưa xác định (DBA từng nguồn) | UC-17 |
+| Q-55.2 | Cơ chế giới hạn trên nguồn | Chưa xác định (DBA từng nguồn) | UC-17 |
+| Q-55.3 | Thời gian chạy tối đa một truy vấn đo | 300 giây | UC-17 |
+| Q-55.4 | Bộ nhớ tối đa một truy vấn đo | Chưa xác định | UC-17 |
+| Q-55.5 | Số truy vấn đo đồng thời trên một nguồn | 2 | UC-17 |
+| Q-55.6 | Khung giờ cấm quét | Không có | UC-17 |
+| Q-55.7 | Hành vi khi vượt giới hạn | Bỏ kỳ đó và ghi lỗi thu thập | UC-17 |
+| Q-55.8 | Ưu tiên khi thiếu tài nguyên | Tier 1 chạy trước; bỏ qua Tier 4 | UC-17 |
+| Q-58.1 | Nền tảng chat, kênh P1/P2 | Chưa xác định | UC-42 |
+| Q-58.2 | Danh sách và lịch trực | Chưa xác định | UC-42 |
+| Q-58.3 | Hệ thống ticket | Chưa xác định | UC-42 |
+| Q-58.4 | Giờ gửi bản tin, báo cáo tuần | Bản tin 08:00 hằng ngày; báo cáo tuần 08:00 thứ Hai. Danh sách nhận: Chưa xác định | UC-42 |
+| Q-58.5 | Nguồn xác định "người dùng phía sau" | Chưa xác định | UC-42 |
+| Q-58.6 | Nội dung thông báo | Tên bảng, tên cột, mã chỉ số, giá trị tổng hợp; không có giá trị dòng | UC-42 |
+| Q-58.7 | Gửi lại khi thất bại | Tối đa 3 lần, mỗi chu kỳ một lần. Kênh dự phòng: Chưa xác định | UC-42 |
+
 ## 6. GHI CHÚ BIÊN TẬP CẦN KIỂM TRA
 
 Định dạng Markdown không hỗ trợ Comment, nên các nội dung do biên tập bổ sung hoặc suy diễn được tập trung tại bảng này.
@@ -828,13 +894,13 @@ Quyết định: áp dụng cách của mục 8 (chỉ chạy thử) cho cả ba
 
 ## PHỤ LỤC A. MA TRẬN TRUY VẾT ĐỂ ÁNH XẠ VÀO MÃ
 
-Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ. Cột "Kết quả" ghi Đạt / Không đạt / Chưa triển khai cho từng lần chạy kiểm thử.
+Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; các dòng đã điền ghi hàm và khóa cấu hình hiện có (khóa nằm ở `dq_ew/policy.json`, mô tả tại `dq_ew/README.md` mục 4.6), phần chưa có mã ghi "chưa có mã". Kế hoạch làm phần còn thiếu: `docs/KE_HOACH_AP_DUNG_CHINH_SACH_VAN_HANH.md`. Cột "Kết quả" ghi Đạt / Không đạt / Chưa triển khai cho từng lần chạy kiểm thử.
 
 | UC | Nhóm | Mã trong Báo cáo | Chuyển trạng thái | Thành phần mã | Kết quả |
 |---|---|---|---|---|---|
-| UC-01 | F-01 | Xếp Tier | SM-06.T1 | | |
-| UC-02 | F-01 | Xếp Tier | SM-06.T1 | | |
-| UC-03 | F-01 | Xếp Tier | SM-06.T2 | | |
+| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_thresholds` (policy.json). O3: chưa có mã | |
+| UC-02 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_force_tier1_flags`, `tier_upstream_of_tier1_max` | |
+| UC-03 | F-01 | Xếp Tier | SM-06.T2 | `config_store.upsert_table` (cột `tier_override`). O3: chưa có mã (khóa `tier_override`) | |
 | UC-04 | F-02 | Monitor × Tier | SM-01.T1, T2 | | |
 | UC-05 | F-02 | Monitor × Tier | SM-01.T7, SM-06.T3 | | |
 | UC-06 | F-02 | Ví dụ 2 | SM-01.T4 | | |
@@ -848,7 +914,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ. C�
 | UC-14 | F-04 | Khối thu metric | — | | |
 | UC-15 | F-04 | K-05, MET-18, MET-28, MET-31 | — | | |
 | UC-16 | F-04 | K-06 | SM-01.T1, T3 | | |
-| UC-17 | F-04 | Mục 10 | — | | |
+| UC-17 | F-04 | Mục 10 | — | `collect_s2.py` (`S2_RESOURCE_POOL`, chỉ SingleStore). O3–O5: chưa có mã (khóa `source_limits`) | |
 | UC-18 | F-05 | Lưu theo khóa | SM-02.T1–T3 | | |
 | UC-19 | F-05 | Cờ loại trừ | SM-02.T4–T6 | | |
 | UC-20 | F-05 | Settle window | SM-02.T1, T3 | | |
@@ -871,10 +937,11 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ. C�
 | UC-37 | F-08 | Gom cảnh báo | SM-04.T1 | | |
 | UC-38 | F-08 | Hình 4 | SM-04.T2 | | |
 | UC-39 | F-08 | Quy tắc 2 kỳ đo | SM-04.T3 | | |
-| UC-40 | F-08 | Ma trận ưu tiên | — | | |
-| UC-41 | F-08 | Bốn trạng thái | SM-04.T4–T6 | | |
-| UC-42 | F-09 | Hành động theo ưu tiên | — | | |
-| UC-43 | F-09 | Gắn nhãn khi có P1 | SM-05.T5 | | |
+| UC-40 | F-08 | Ma trận ưu tiên | — | `engine._handle`; khóa `priority`, `severity_order`, `big_deviation_factor` | |
+| UC-41 | F-08 | Bốn trạng thái | SM-04.T4–T6 | `engine.ack`, `engine.assign`, `engine.close`; `engine.CLOSE_REASONS` | |
+| UC-55 | F-08 | Mức ưu tiên và xử lý sự cố | SM-04.T7–T9 | `engine.refresh_incident_flags`; khóa `ack_sla_minutes`, `resolve_sla_minutes`, `sla_calendar`. O2: chưa có mã (khóa `escalation`) | |
+| UC-42 | F-09 | Hành động theo ưu tiên | — | `scheduler.dispatch_outbox`, `datamind_deploy/notifiers.py`, `cfg_channels`; khóa `channels`. O5–O7: chưa có mã (khóa `notify_schedule`, `notify_retry`, `notify_content`) | |
+| UC-43 | F-09 | Gắn nhãn khi có P1 | SM-05.T5 | `notifiers.check_table_blocked` (đang chặn, cần đổi sang gắn nhãn theo Q-57); khóa `p1_label_downstream` | |
 | UC-44 | F-10 | Nhãn phản hồi | SM-02.T5, T6 | | |
 | UC-45 | F-10 | Lịch nghiệp vụ | SM-02.T4 | | |
 | UC-46 | F-11 | Phân loại cảnh báo | — | | |
