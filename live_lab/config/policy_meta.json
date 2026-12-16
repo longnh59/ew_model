@@ -11,16 +11,20 @@
     "max": 15
   },
   "tier_force_tier1_flags": {
-    "ref": "Q-43.4",
+    "ref": "DEC-23 · Q-43.4",
     "description": "Cột cờ trong danh mục bảng buộc bảng là Tier 1",
     "source": "Tài liệu",
     "status": "Chờ xác nhận",
-    "range_text": "Danh sách tên cột (regulator, core)",
+    "range_text": "Tập con không rỗng của regulator, core",
     "type": "str_list",
-    "applied_in": "engine.tier, config_store.list_tables"
+    "applied_in": "engine.tier, config_store.list_tables",
+    "choices": [
+      "regulator",
+      "core"
+    ]
   },
   "tier_upstream_of_tier1_max": {
-    "ref": "Q-43",
+    "ref": "DEC-24 · Q-43",
     "description": "Tier thấp nhất cho bảng nằm phía trước một bảng Tier 1",
     "source": "Tài liệu",
     "status": "Chờ xác nhận",
@@ -31,7 +35,7 @@
     "max": 4
   },
   "tier_rubric": {
-    "ref": "Q-43.2",
+    "ref": "DEC-25 · Q-43.2",
     "description": "Thang chấm 0–3 cho từng tiêu chí (hướng dẫn steward chấm điểm)",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -40,7 +44,7 @@
     "applied_in": null
   },
   "tier_override": {
-    "ref": "Q-43.5",
+    "ref": "DEC-26 · Q-43.5",
     "description": "Cho phép ghi đè Tier và yêu cầu nêu lý do",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -49,7 +53,7 @@
     "applied_in": null
   },
   "tier_review": {
-    "ref": "Q-43.7",
+    "ref": "DEC-27 · Q-43.7",
     "description": "Chu kỳ đánh giá lại Tier và đánh giá lại khi lineage đổi",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -92,7 +96,7 @@
     "min": 1
   },
   "resolve_sla_minutes": {
-    "ref": "Q-44.3",
+    "ref": "DEC-28 · Q-44.3",
     "description": "Thời hạn xử lý xong (phút) theo P1..P3, tính từ lúc mở sự cố",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -102,7 +106,7 @@
     "min": 1
   },
   "sla_calendar": {
-    "ref": "Q-44.4",
+    "ref": "DEC-29 · Q-44.4",
     "description": "Cách tính thời hạn",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -114,7 +118,7 @@
     ]
   },
   "escalation": {
-    "ref": "Q-44.6 · Q-27",
+    "ref": "DEC-30 · Q-44.6 · Q-27",
     "description": "Chuyển cấp khi quá hạn: sau bao nhiêu phút, chuyển cho ai",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -129,7 +133,7 @@
     }
   },
   "p1_label_downstream": {
-    "ref": "Q-44.7 · Q-57",
+    "ref": "DEC-31 · Q-44.7 · Q-57",
     "description": "Phạm vi gắn nhãn dữ liệu phía sau khi có P1",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -143,7 +147,7 @@
   },
   "channels": {
     "ref": "DEC-CH · Q-58",
-    "description": "Chuỗi mô tả kênh mặc định theo P1..P4",
+    "description": "Chuỗi mô tả kênh mặc định theo P1..P4 (P1 gắn nhãn dữ liệu phía sau theo Q-57)",
     "source": "Tài liệu",
     "status": "Chờ xác nhận",
     "range_text": "Object P1..P4 → chuỗi",
@@ -151,7 +155,7 @@
     "applied_in": "engine._handle"
   },
   "source_limits": {
-    "ref": "Q-55 · Q-30",
+    "ref": "DEC-32 · Q-55 · Q-30",
     "description": "Giới hạn truy vấn đo theo nguồn (khóa default áp cho mọi nguồn chưa khai báo riêng)",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -160,7 +164,7 @@
     "applied_in": null
   },
   "notify_recipients_by_tier": {
-    "ref": "Q-58.5",
+    "ref": "DEC-33 · Q-58.5",
     "description": "Loại người nhận theo Tier",
     "source": "Tài liệu",
     "status": "Chờ xác nhận",
@@ -169,7 +173,7 @@
     "applied_in": null
   },
   "notify_schedule": {
-    "ref": "Q-58.4",
+    "ref": "DEC-34 · Q-58.4",
     "description": "Giờ gửi bản tin hằng ngày (P3) và báo cáo tuần (Tier 4)",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -178,7 +182,7 @@
     "applied_in": null
   },
   "notify_retry": {
-    "ref": "Q-58.7 · BUG-06",
+    "ref": "DEC-35 · Q-58.7 · BUG-06",
     "description": "Số lần gửi lại khi thất bại và kênh dự phòng",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",
@@ -193,7 +197,7 @@
     }
   },
   "notify_content": {
-    "ref": "Q-58.6 · R-25",
+    "ref": "DEC-36 · Q-58.6 · R-25",
     "description": "Mức thông tin trong thông báo",
     "source": "Tự đặt",
     "status": "Chờ xác nhận",

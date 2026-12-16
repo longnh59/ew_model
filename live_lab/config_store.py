@@ -257,11 +257,13 @@ def validate_default_value(key, value, meta=None):
             raise ValueError(f"{key}: phải là object số nguyên không rỗng")
         for k, v in value.items():
             _check_num(f"{key}.{k}", v, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
-        if key == "tier_thresholds" and not (value.get("1", 0) >= value.get("2", 0) >= value.get("3", 0)):
-            raise ValueError("tier_thresholds: phải thỏa T1 >= T2 >= T3")
+        if key == "tier_thresholds" and (set(value) != {"1", "2", "3"} or not value["1"] >= value["2"] >= value["3"]):
+            raise ValueError("tier_thresholds: phải có đủ khóa 1, 2, 3 và T1 >= T2 >= T3")
     elif t == "str_list":
         if not isinstance(value, list) or any(not isinstance(x, str) or not x.strip() for x in value):
             raise ValueError(f"{key}: phải là danh sách chuỗi không rỗng")
+        if "choices" in spec and (not value or any(x not in spec["choices"] for x in value)):
+            raise ValueError(f"{key}: phải là tập con không rỗng của {spec['choices']}")
     elif t == "dict_str":
         if not isinstance(value, dict) or any(not isinstance(v, str) for v in value.values()):
             raise ValueError(f"{key}: phải là object ánh xạ sang chuỗi")
@@ -913,6 +915,9 @@ class ConfigStore:
             new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
             self.con.commit()
             self.export_to_cfg_dir()
+        elif entity == "default" and eid in self.get_policy_meta():
+            # Bản ghi audit cũ của khóa đã chuyển sang chính sách vận hành: khôi phục vào cfg_policy
+            new_aid = self.set_policy(eid, before_val, actor, action=f"restore#{audit_id}")
         elif entity == "default":
             validate_default_value(eid, before_val, self.get_dec_meta())
             cur_row = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (eid,)).fetchone()

@@ -152,33 +152,33 @@ Ngưỡng Tier (DEC-16) nằm ở `policy.json`, không nằm ở `defaults.json
 
 `policy.json` tách khỏi `defaults.json`: `defaults.json` chứa tham số mô hình phát hiện, `policy.json` chứa chính sách vận hành. Engine nạp `defaults.json` rồi nạp `policy.json`; khóa trùng thì `policy.json` thắng. Trong live_lab, giá trị lưu ở bảng `cfg_policy` của `config.db`, sửa qua trang "Chính sách vận hành" hoặc `POST /api/policy`; mỗi lần sửa ghi audit. Khoảng hợp lệ, nguồn và trạng thái áp dụng của từng khóa nằm ở `live_lab/config/policy_meta.json`.
 
-Các giá trị "Tự đặt" dưới đây chờ xác nhận theo câu hỏi ghi ở cột Q. Cột "Áp dụng" ghi "Chưa" khi chưa có mã đọc khóa đó.
+Các giá trị "Tự đặt" dưới đây chờ xác nhận theo câu hỏi ghi ở cột Q (Q-43, Q-44, Q-55, Q-58 định nghĩa tại `docs/USE_CASE_KIEM_THU_CHUC_NANG.md` mục 5). DEC-23 đến DEC-36 là mã mới; DEC-22 đã dành cho Q-09. Cột "Áp dụng" ghi "Chưa" khi chưa có mã đọc khóa đó.
 
-| Khóa | Giá trị | Nguồn | Q | Áp dụng |
-|---|---|---|---|---|
-| `tier_thresholds` | 11 / 7 / 3 | Tài liệu | Q-43.3 | Có |
-| `tier_force_tier1_flags` | `regulator`, `core` | Tài liệu | Q-43.4 | Có |
-| `tier_upstream_of_tier1_max` | 2 | Tài liệu | Q-43 | Có |
-| `tier_rubric` | Thang 0–3 cho 5 tiêu chí | Tự đặt | Q-43.2 | Chưa |
-| `tier_override` | Cho ghi đè, bắt buộc nêu lý do | Tự đặt | Q-43.5 | Chưa |
-| `tier_review` | 90 ngày; đánh giá lại khi lineage đổi | Tự đặt | Q-43.7 | Chưa |
-| `severity_order` | Thấp < Trung bình < Cao < Rất cao | Tự đặt | — | Có |
-| `priority` | Ma trận 4 × 4 | Tài liệu | Q-44.1 | Có |
-| `ack_sla_minutes` | P1 30, P2 240, P3 1.440 phút | Tự đặt | Q-44.2 | Có |
-| `resolve_sla_minutes` | P1 240, P2 1.440, P3 4.320 phút | Tự đặt | Q-44.3 | Có |
-| `sla_calendar` | 24x7 | Tự đặt | Q-44.4 | Có |
-| `escalation` | Sau 30 phút quá hạn; người nhận: Chưa xác định | Tự đặt | Q-44.6 | Chưa |
-| `p1_label_downstream` | Gắn nhãn cho mọi P1 | Tự đặt | Q-44.7 | Chưa |
-| `channels` | P1 trực + chat + gắn nhãn; P2 chat + ticket; P3 bản tin ngày; P4 dashboard | Tài liệu | Q-58 | Có |
-| `source_limits.default` | Tối đa 300 giây/truy vấn; 2 truy vấn đồng thời; bộ nhớ: Chưa xác định; vượt giới hạn thì bỏ kỳ và ghi lỗi; ưu tiên theo Tier, bỏ Tier 4 khi thiếu tài nguyên | Tự đặt | Q-55 | Chưa |
-| `notify_recipients_by_tier` | T1 chủ sở hữu + người dùng phía sau; T2 chủ sở hữu; T3 bản tin ngày; T4 báo cáo tuần | Tài liệu | Q-58.5 | Chưa |
-| `notify_schedule` | Bản tin 08:00 hằng ngày; báo cáo tuần 08:00 thứ Hai | Tự đặt | Q-58.4 | Chưa |
-| `notify_retry` | Thử tối đa 3 lần; kênh dự phòng: Chưa xác định | Tự đặt | Q-58.7 | Chưa |
-| `notify_content` | Chỉ giá trị tổng hợp, không dữ liệu dòng | Tự đặt | Q-58.6 | Chưa |
+| ID | Khóa | Giá trị | Nguồn | Q | Áp dụng |
+|---|---|---|---|---|---|
+| DEC-16 | `tier_thresholds` | 11 / 7 / 3 | Tài liệu | Q-43.3 | Có |
+| DEC-23 | `tier_force_tier1_flags` | `regulator`, `core` | Tài liệu | Q-43.4 | Có |
+| DEC-24 | `tier_upstream_of_tier1_max` | 2 | Tài liệu | Q-43 | Có |
+| DEC-25 | `tier_rubric` | Thang 0–3 cho 5 tiêu chí | Tự đặt | Q-43.2 | Chưa |
+| DEC-26 | `tier_override` | Cho ghi đè, bắt buộc nêu lý do | Tự đặt | Q-43.5 | Chưa |
+| DEC-27 | `tier_review` | 90 ngày; đánh giá lại khi lineage đổi | Tự đặt | Q-43.7 | Chưa |
+| DEC-SEV | `severity_order` | Thấp < Trung bình < Cao < Rất cao | Tự đặt | — | Có |
+| DEC-PRI | `priority` | Ma trận 4 × 4 | Tài liệu | Q-44.1 | Có |
+| QF-03 | `ack_sla_minutes` | P1 30, P2 240, P3 1.440 phút | Tự đặt | Q-44.2 | Có |
+| DEC-28 | `resolve_sla_minutes` | P1 240, P2 1.440, P3 4.320 phút | Tự đặt | Q-44.3 | Có |
+| DEC-29 | `sla_calendar` | 24x7 | Tự đặt | Q-44.4 | Có |
+| DEC-30 | `escalation` | Sau 30 phút quá hạn; người nhận: Chưa xác định | Tự đặt | Q-44.6 | Chưa |
+| DEC-31 | `p1_label_downstream` | Gắn nhãn cho mọi P1 | Tự đặt | Q-44.7 | Chưa |
+| DEC-CH | `channels` | P1 trực + chat + gắn nhãn (Q-57); P2 chat + ticket; P3 bản tin ngày; P4 dashboard | Tài liệu | Q-58 | Có |
+| DEC-32 | `source_limits.default` | Tối đa 300 giây/truy vấn; 2 truy vấn đồng thời; bộ nhớ: Chưa xác định; vượt giới hạn thì bỏ kỳ và ghi lỗi; ưu tiên theo Tier, bỏ Tier 4 khi thiếu tài nguyên | Tự đặt | Q-55 | Chưa |
+| DEC-33 | `notify_recipients_by_tier` | T1 chủ sở hữu + người dùng phía sau; T2 chủ sở hữu; T3 bản tin ngày; T4 báo cáo tuần | Tài liệu | Q-58.5 | Chưa |
+| DEC-34 | `notify_schedule` | Bản tin 08:00 hằng ngày; báo cáo tuần 08:00 thứ Hai | Tự đặt | Q-58.4 | Chưa |
+| DEC-35 | `notify_retry` | Thử tối đa 3 lần; kênh dự phòng: Chưa xác định | Tự đặt | Q-58.7 | Chưa |
+| DEC-36 | `notify_content` | Chỉ giá trị tổng hợp, không dữ liệu dòng | Tự đặt | Q-58.6 | Chưa |
 
 Quá hạn (`overdue`) được bật khi sự cố chưa tiếp nhận quá `ack_sla_minutes`, hoặc chưa xử lý xong quá `resolve_sla_minutes`; cả hai tính từ lúc mở sự cố theo đồng hồ 24/7. Các mục cần chủ thể có thẩm quyền chỉ định (người nhận chuyển cấp, kênh dự phòng, tài khoản DBA, nền tảng chat, danh sách trực) giữ "Chưa xác định".
 
-`config.db` tạo trước thay đổi này: khi khởi động, các khóa chính sách trong `cfg_defaults` được chuyển sang `cfg_policy` và giữ giá trị đang có (ví dụ `ack_sla_minutes = null`). Muốn dùng giá trị tự đặt ở bảng trên thì sửa trên trang "Chính sách vận hành".
+`config.db` tạo trước thay đổi này: khi khởi động, các khóa chính sách trong `cfg_defaults` được chuyển sang `cfg_policy` và giữ giá trị đang có (ví dụ `ack_sla_minutes = null`). Khóa chưa có trong `config.db` cũ (ví dụ `resolve_sla_minutes`) nhận giá trị tự đặt ở bảng trên ngay khi khởi động. Muốn dùng giá trị tự đặt ở bảng trên thì sửa trên trang "Chính sách vận hành".
 
 ## 5. Kết quả lần chạy cơ sở (seed 42, 13 tuần)
 
