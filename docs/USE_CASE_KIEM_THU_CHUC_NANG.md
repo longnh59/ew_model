@@ -117,9 +117,9 @@ Ràng buộc:
 | SM-03.T1 | Giá trị đạt quy tắc, hoặc nằm trong dải dự báo | PASS | Mục 8 |
 | SM-03.T2 | Giá trị vi phạm ở mức cảnh báo | WARN | Mục 8 |
 | SM-03.T3 | Giá trị vi phạm ở mức lỗi | FAIL | Mục 8 |
-| SM-03.T4 | Metric dạng tỷ lệ có mẫu số dưới mức tối thiểu | Không đánh giá, hoặc nới dải (Phụ thuộc Q-41, Q-56) | Bảng 3 |
+| SM-03.T4 | Metric dạng tỷ lệ có mẫu số dưới mức tối thiểu | Không đánh giá; không nới dải, không gửi cảnh báo (Q-56). Mức tối thiểu: Phụ thuộc Q-41 | Bảng 3 |
 
-Ranh giới giữa WARN và FAIL của từng phương pháp: Phụ thuộc Q-45.
+Ranh giới giữa WARN và FAIL của từng phương pháp do đơn vị vận hành tự xác định (Q-45); giá trị hiện hành là DEC-02 (`k_warn = k_fail − 1`).
 
 ### 3.4. SM-04. Vòng đời sự cố
 
@@ -154,7 +154,7 @@ Chưa xác định:
 | SM-05.T2 | Đang chạy, đúng hạn | ETA dự báo muộn hơn hạn | Có nguy cơ: ghi nhận và theo dõi, chưa mở sự cố | Mục 8 (Ví dụ 1, lúc 01:30) |
 | SM-05.T3 | Có nguy cơ | Xu hướng ETA qua nhiều lần đo xác nhận khả năng xong sau hạn (quy tắc cụ thể: Phụ thuộc Q-61) | Đã mở sự cố; báo owner pipeline và bên dùng báo cáo | Mục 8 (Ví dụ 1, lúc 02:30) |
 | SM-05.T4 | Đã mở sự cố | Lần đo tiếp theo | Đã mở sự cố; sự cố được cập nhật ETA mới | Mục 8 (Ví dụ 1, lúc 03:30) |
-| SM-05.T5 | Đã mở sự cố | Đến hạn mà bảng chưa nạp đủ | Báo cáo phía sau bị chặn hoặc gắn nhãn "chưa đủ dữ liệu" (Phụ thuộc Q-57) | Mục 8 (Ví dụ 1, lúc 05:00) |
+| SM-05.T5 | Đã mở sự cố | Đến hạn mà bảng chưa nạp đủ | Báo cáo phía sau được gắn nhãn "chưa đủ dữ liệu"; báo cáo vẫn chạy (Q-57) | Mục 8 (Ví dụ 1, lúc 05:00) |
 | SM-05.T6 | Đã mở sự cố | Batch xong và báo cáo chạy lại | Sự cố đóng (chủ thể đóng: Phụ thuộc Q-59) | Mục 8 (Ví dụ 1, lúc 05:50) |
 | SM-05.T7 | Có nguy cơ | ETA trở lại trước hạn | Chưa xác định (Phụ thuộc Q-61) | — |
 
@@ -180,7 +180,7 @@ Các use case được nhóm theo chức năng. Nhóm chức năng (F-xx) chính
 | F-06 | Phát hiện bằng quy tắc cố định | UC-21 |
 | F-07 | Phát hiện bằng ngưỡng tự học hoặc dự báo | UC-22 – UC-35 |
 | F-08 | Xử lý cảnh báo và sự cố | UC-36 – UC-41 |
-| F-09 | Thông báo và chặn dữ liệu phía sau | UC-42 – UC-43 |
+| F-09 | Thông báo và gắn nhãn dữ liệu phía sau | UC-42 – UC-43 |
 | F-10 | Phản hồi, lịch nghiệp vụ và khai báo trước | UC-44 – UC-45 |
 | F-11 | Học máy | UC-46 – UC-48 |
 | F-12 | Tích hợp catalog | UC-49 |
@@ -443,10 +443,10 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-24.O2. Không xảy ra lỗi chia cho 0; không có dải độ rộng 0 gây báo động với mọi giá trị khác trung vị.
 
 #### UC-25. Metric tỷ lệ có mẫu số nhỏ
-- **Nguồn:** mục 8 (bảng Các loại metric khác), Bảng 3. **Phụ thuộc:** Q-41, Q-56.
+- **Nguồn:** mục 8 (bảng Các loại metric khác), Bảng 3. **Phụ thuộc:** Q-41.
 - **Luồng:** Đánh giá kỳ có mẫu số dưới mức tối thiểu `[SM-03.T4]`.
 - **Đầu ra yêu cầu:**
-  - UC-25.O1. Kỳ không được đánh giá, hoặc được nới dải, theo phương án được xác nhận tại Q-56.
+  - UC-25.O1. Kỳ không được đánh giá và không phát sinh cảnh báo; dải không bị nới (Q-56).
   - UC-25.O2. Tỷ lệ của kỳ được tính bằng tổng tử số chia tổng mẫu số.
 
 #### UC-26. LW-02: Thiếu dữ liệu của một phân đoạn (theo Tình huống 2)
@@ -473,7 +473,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-27.O3. Monitor áp dụng cho mọi Tier.
 
 #### UC-28. LW-04: Batch có nguy cơ xong sau hạn (theo Ví dụ 1)
-- **Nguồn:** mục 8 (Ví dụ 1), Bảng 3 LW-04. **Phụ thuộc:** Q-48, Q-57, Q-59, Q-61.
+- **Nguồn:** mục 8 (Ví dụ 1), Bảng 3 LW-04. **Phụ thuộc:** Q-48, Q-59, Q-61.
 - **Dữ liệu kiểm thử:** Khối lượng dự kiến 126 triệu hàng; hạn 05:00. Các lần đo:
 
 | Thời điểm | Tiến độ | Tốc độ gần nhất |
@@ -499,7 +499,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-28.O2. Ở bước 1, chưa mở sự cố.
   - UC-28.O3. Ở bước 2, sự cố được mở; thông báo gửi owner pipeline và bên dùng báo cáo sáng.
   - UC-28.O4. Cảnh báo dựa trên xu hướng ETA qua nhiều lần đo, không dựa trên một lần đo duy nhất.
-  - UC-28.O5. Ở bước 4, báo cáo phía sau bị chặn hoặc gắn nhãn "chưa đủ dữ liệu".
+  - UC-28.O5. Ở bước 4, báo cáo phía sau được gắn nhãn "chưa đủ dữ liệu" và không bị chặn (Q-57).
   - UC-28.O6. Monitor áp dụng cho Tier 1; Tier 2 chỉ áp dụng khi bảng có hạn cứng.
   - UC-28.O7. Khi tốc độ dao động mạnh giữa các lần đo, tốc độ gần nhất được làm trơn bằng EWMA (hệ số: Q-48).
 
@@ -600,7 +600,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-39.O2. Bước 3 mở sự cố mới, theo quy tắc "trong vòng 2 kỳ đo".
 
 #### UC-40. Tính mức ưu tiên
-- **Nguồn:** mục 8 (Mức ưu tiên và xử lý sự cố). **Phụ thuộc:** Q-44, Q-45.
+- **Nguồn:** mục 8 (Mức ưu tiên và xử lý sự cố). **Phụ thuộc:** Q-44.
 - **Dữ liệu kiểm thử:** Tổ hợp 4 mức nghiêm trọng × 4 Tier.
 - **Đầu ra yêu cầu:**
   - UC-40.O1. Mức ưu tiên khớp ma trận sau:
@@ -612,7 +612,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
     | Trung bình | P2 | P3 | P4 | P4 |
     | Thấp | P3 | P4 | P4 | P4 |
 
-  - UC-40.O2. Sai lệch rất lớn nâng mức nghiêm trọng lên một bậc trước khi tra ma trận (ngưỡng "rất lớn": Q-45).
+  - UC-40.O2. Sai lệch rất lớn nâng mức nghiêm trọng lên một bậc trước khi tra ma trận. Mức nghiêm trọng mặc định và ngưỡng "rất lớn" do đơn vị vận hành tự xác định (Q-45); giá trị hiện hành: cột mức nghiêm trọng trong danh mục monitor và DEC-13.
 
 #### UC-41. Vòng đời 4 trạng thái và đóng sự cố có nhãn
 - **Nguồn:** mục 8. **Phụ thuộc:** Q-53.
@@ -622,7 +622,7 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-41.O2. Không cho đóng khi thiếu nguyên nhân gốc, hoặc khi lý do đóng không thuộc 4 giá trị: đã sửa / báo động giả / thay đổi có chủ đích / không xử lý.
   - UC-41.O3. Lý do đóng được lưu làm nhãn phản hồi cho lần tính sau (đối chiếu UC-44).
 
-### 4.9. F-09. Thông báo và chặn dữ liệu phía sau
+### 4.9. F-09. Thông báo và gắn nhãn dữ liệu phía sau
 
 #### UC-42. Định tuyến thông báo theo mức ưu tiên
 - **Nguồn:** mục 8, mục 5 (bảng Monitor × Tier, dòng "Báo cho ai"), mục 10. **Phụ thuộc:** Q-44, Q-58.
@@ -648,13 +648,14 @@ Quy tắc chung áp dụng cho UC-22 đến UC-35:
   - UC-42.O3. Thông báo kèm hướng dẫn xử lý và danh sách chỉ số bị ảnh hưởng.
   - UC-42.O4. Sự cố con không phát sinh thông báo.
 
-#### UC-43. Chặn dữ liệu đi tiếp khi có P1
-- **Nguồn:** mục 6, mục 8 (Ví dụ 1). **Phụ thuộc:** Q-57.
+#### UC-43. Gắn nhãn dữ liệu phía sau khi có P1
+- **Nguồn:** mục 6, mục 8 (Ví dụ 1); quyết định Q-57.
 - **Luồng:** Bảng phía trước có sự cố P1 đang mở; bảng hoặc báo cáo phía sau chuẩn bị publish.
 - **Đầu ra yêu cầu:**
-  - UC-43.O1. Việc publish phía sau bị chặn, hoặc dữ liệu được gắn nhãn "chưa đủ dữ liệu".
-  - UC-43.O2. Bảng không có quan hệ lineage với bảng đang lỗi không bị chặn.
-  - UC-43.O3. Sự cố P2–P4 không gây chặn.
+  - UC-43.O1. Bảng hoặc báo cáo phía sau được gắn nhãn "chưa đủ dữ liệu"; việc publish không bị chặn.
+  - UC-43.O2. Bảng không có quan hệ lineage với bảng đang lỗi không bị gắn nhãn.
+  - UC-43.O3. Sự cố P2–P4 không gây gắn nhãn.
+  - UC-43.O4. Nhãn được gỡ khi sự cố P1 được đóng.
 
 ### 4.10. F-10. Phản hồi, lịch nghiệp vụ và khai báo trước
 
@@ -746,7 +747,7 @@ Các kịch bản dưới đây kiểm tra thước đo hiệu quả mà Báo c�
 - **Luồng:** Thực hiện UC-28 trên toàn bộ diễn biến.
 - **Đầu ra yêu cầu:**
   - UC-52.O1. Engine phát hiện lúc 02:30; thời gian phát hiện là 1 giờ 20 phút tính từ 01:10.
-  - UC-52.O2. Báo cáo sáng bị chặn hoặc gắn nhãn trước khi người dùng mở (Q-57).
+  - UC-52.O2. Báo cáo sáng được gắn nhãn "chưa đủ dữ liệu" trước khi người dùng mở (Q-57).
   - UC-52.O3. Không có job nào báo lỗi trong suốt kịch bản; mọi phát hiện đến từ metric.
 
 #### UC-53. Tình huống 2: một tỉnh mất dữ liệu nhiều ngày
@@ -782,7 +783,7 @@ Các mã Q tiếp nối dãy Q-01 đến Q-38 đã dùng trong các tài liệu 
 | Q-42 | Hệ số k theo Tier (Tier 1 = 3,5; Tier 2–4 = 4) | Ghi "chờ xác nhận" | UC-22, UC-23, UC-35 | Q-02, DEC-01 | Chờ xác nhận |
 | Q-43 | Tiêu chí và ngưỡng điểm xếp Tier | Ghi "đang là đề xuất, chờ thống nhất" | SM-06, UC-01, UC-02 | Q-04, Q-17, DEC-16 | Chờ thống nhất |
 | Q-44 | Ma trận ưu tiên, hành động, thời hạn tiếp nhận và xử lý | Ghi "đề xuất, chờ phê duyệt"; thời hạn chưa có giá trị | UC-40, UC-42 | — | Chờ phê duyệt |
-| Q-45 | Mức nghiêm trọng mặc định của từng loại kiểm tra; ngưỡng "sai lệch rất lớn" để nâng bậc; ranh giới WARN/FAIL của từng phương pháp | Chưa nêu | SM-03, UC-40 | Q-03, DEC-13 | Chưa xác định |
+| Q-45 | Mức nghiêm trọng mặc định của từng loại kiểm tra; ngưỡng "sai lệch rất lớn" để nâng bậc; ranh giới WARN/FAIL của từng phương pháp | Chưa nêu | SM-03, UC-40 | Q-03, DEC-02, DEC-13 | Đã xác nhận 16/12/2026: đơn vị vận hành tự xác định; dùng giá trị hiện hành (DEC-02, DEC-13, cột mức nghiêm trọng trong danh mục monitor) |
 | Q-46 | Số lần đo liên tiếp để mở sự cố, theo từng monitor | Ghi "cấu hình cho monitor"; Hình 6 minh họa 3 điểm | SM-04.T1, UC-36 | DEC-03 | Chưa xác định |
 | Q-47 | Độ dài cửa sổ ổn định của từng tài sản | Chưa nêu | SM-02.T3, UC-20 | Q-05, DEC-11 | Chưa xác định |
 | Q-48 | Hệ số làm trơn EWMA cho tốc độ nạp (LW-04) | Ghi "chưa xác định" | UC-28 | Q-05, DEC-09 | Chưa xác định |
@@ -793,8 +794,8 @@ Các mã Q tiếp nối dãy Q-01 đến Q-38 đã dùng trong các tài liệu 
 | Q-53 | Có cho phép bỏ qua bước (ví dụ: mới → đã xử lý) hoặc quay lại trạng thái trước của sự cố không | Chỉ nêu bốn trạng thái | SM-04, UC-41 | — | Chưa xác định |
 | Q-54 | Cách xử lý sự cố con khi sự cố gốc đóng: tự đóng, giữ mở, hay chuyển thành sự cố gốc | Chưa nêu | SM-04, UC-38 | — | Chưa xác định |
 | Q-55 | Giới hạn bộ nhớ, thời gian chạy, số truy vấn đồng thời của nhóm tài nguyên dùng cho truy vấn đo | Chưa có giá trị | UC-17 | Q-30 | Chưa xác định |
-| Q-56 | Chọn hành vi khi chưa đủ dữ liệu để đánh giá (xem chi tiết bên dưới bảng) | Mâu thuẫn giữa các mục của Báo cáo | SM-01.T4, SM-03.T4, UC-06, UC-25 | — | Mâu thuẫn nguồn |
-| Q-57 | Báo cáo phía sau bị **chặn** hay được **gắn nhãn "chưa đủ dữ liệu"**; ai quyết định | Ví dụ 1 ghi "chặn hoặc gắn nhãn" | SM-05.T5, UC-28, UC-43, UC-52 | Q-13 | Chưa xác định |
+| Q-56 | Chọn hành vi khi chưa đủ dữ liệu để đánh giá (xem chi tiết bên dưới bảng) | Mâu thuẫn giữa các mục của Báo cáo | SM-01.T4, SM-03.T4, UC-06, UC-25 | — | Đã xác nhận 16/12/2026: chỉ chạy thử, không gửi cảnh báo, không dùng ngưỡng nới rộng |
+| Q-57 | Báo cáo phía sau bị **chặn** hay được **gắn nhãn "chưa đủ dữ liệu"** | Ví dụ 1 ghi "chặn hoặc gắn nhãn"; bảng hành động P1 ghi "chặn" | SM-05.T5, UC-28, UC-43, UC-52 | Q-13 | Đã xác nhận 16/12/2026: gắn nhãn, không chặn |
 | Q-58 | Danh sách người trực, kênh chat, hệ thống ticket và người nhận bản tin | Chưa nêu | UC-42 | Q-20, Q-27 | Chưa xác định |
 | Q-59 | Sự cố trễ batch đóng tự động khi batch xong và báo cáo chạy lại, hay do người xử lý đóng | Chưa nêu chủ thể | SM-05.T6, UC-28 | — | Chưa xác định |
 | Q-60 | Monitor quy tắc cố định có phải chạy SHADOW trước khi gửi cảnh báo không | Mục 5 ghi "monitor mới chạy thử", không phân biệt loại monitor | SM-01, UC-04, UC-21 | — | Chưa xác định |
@@ -804,6 +805,8 @@ Chi tiết Q-56. Các mục của Báo cáo nêu ba cách xử lý khác nhau:
 - Mục 8, Ví dụ 2: chưa đủ điểm thì monitor chỉ chạy thử, không gửi cảnh báo.
 - Mục 10: trong thời gian chờ đủ lịch sử, dùng ngưỡng nới rộng.
 - Bảng 3: kỳ có mẫu số dưới mức tối thiểu thì không được đánh giá, hoặc được nới dải.
+
+Quyết định: áp dụng cách của mục 8 (chỉ chạy thử) cho cả ba trường hợp. Kỳ có mẫu số dưới mức tối thiểu được xử lý là "không đánh giá".
 
 ## 6. GHI CHÚ BIÊN TẬP CẦN KIỂM TRA
 
@@ -817,9 +820,10 @@ Chi tiết Q-56. Các mục của Báo cáo nêu ba cách xử lý khác nhau:
 | RN-04 | UC-28.O1 | [BỔ SUNG BIÊN TẬP] | Dung sai "không quá một phút" do biên tập đặt. Các ETA trong Báo cáo đã được làm tròn: 05:20, 06:10, 05:58 | Chờ xác nhận |
 | RN-05 | Mục 4 (bảng nhóm F-01 đến F-14) | [BỔ SUNG BIÊN TẬP] | Cách chia nhóm chức năng do biên tập đặt, dựa trên các khối kiến trúc ở mục 7 của Báo cáo, để phục vụ ánh xạ vào mã | Chờ xác nhận |
 | RN-06 | UC-39.O2, UC-53.O2 | [SUY DIỄN] | Báo cáo không nêu rõ cách đếm "2 kỳ đo" khi bất thường lặp lại mỗi kỳ (Tình huống 2) | Chờ xác nhận |
-| RN-07 | UC-43.O2, O3 | [SUY DIỄN] | Báo cáo chỉ gắn việc chặn với P1 (bảng hành động theo ưu tiên). Việc P2–P4 không chặn, và việc chỉ chặn theo lineage, được suy ra từ bảng này | Chờ xác nhận |
+| RN-07 | UC-43.O2, O3 | [SUY DIỄN] | Báo cáo chỉ gắn hành động với P1 (bảng hành động theo ưu tiên). Việc P2–P4 không gắn nhãn, và việc chỉ gắn nhãn theo lineage, được suy ra từ bảng này | Chờ xác nhận |
 | RN-08 | UC-24, dữ liệu kiểm thử | [SUY DIỄN] | Báo cáo chỉ nêu công thức thay thế khi MAD bằng 0. Tình huống "hơn một nửa số điểm bằng trung vị" là điều kiện toán học làm MAD bằng 0, do biên tập chọn | Chờ xác nhận |
 | RN-09 | UC-01, UC-02, UC-12, UC-21.O5, UC-22, UC-32 (b), UC-37, UC-53 | [BỔ SUNG BIÊN TẬP] | Giá trị biên do biên tập chọn theo quy tắc của Báo cáo để kiểm thử ranh giới: tổng điểm 11/10/3/2 và 4/2; 3 yêu cầu tính lại; 33 mã tỉnh; 14 điểm cùng thứ; nhóm 0,5%; 3 cột; 7 kỳ (theo số ngày trong Tình huống 2) | Chờ xác nhận |
+| RN-10 | UC-43, SM-05.T5 | [CẦN XÁC NHẬN] | Quyết định Q-57 (gắn nhãn, không chặn) khác hành động P1 "chặn dữ liệu đi tiếp xuống phía sau" trong bảng hành động theo ưu tiên của Báo cáo. UC-43.O4 (gỡ nhãn khi đóng sự cố) do biên tập bổ sung. Đề nghị xác nhận quyết định áp dụng cho mọi sự cố P1, không chỉ báo cáo sáng | Chờ xác nhận |
 
 ## PHỤ LỤC A. MA TRẬN TRUY VẾT ĐỂ ÁNH XẠ VÀO MÃ
 
@@ -869,7 +873,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ. C�
 | UC-40 | F-08 | Ma trận ưu tiên | — | | |
 | UC-41 | F-08 | Bốn trạng thái | SM-04.T4–T6 | | |
 | UC-42 | F-09 | Hành động theo ưu tiên | — | | |
-| UC-43 | F-09 | Chặn publish | SM-05.T5 | | |
+| UC-43 | F-09 | Gắn nhãn khi có P1 | SM-05.T5 | | |
 | UC-44 | F-10 | Nhãn phản hồi | SM-02.T5, T6 | | |
 | UC-45 | F-10 | Lịch nghiệp vụ | SM-02.T4 | | |
 | UC-46 | F-11 | Phân loại cảnh báo | — | | |
