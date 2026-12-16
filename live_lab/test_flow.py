@@ -206,6 +206,7 @@ class FlowFixTests(unittest.TestCase):
     def test_FIX03_suggest_close_and_overdue_rules(self):
         """FIX-03: mặc định QF-02/QF-03 trống không chạy; khi cấu hình sẽ bật cờ suggest_close/overdue và không tự đóng."""
         e = engine.Engine()
+        e.d["ack_sla_minutes"] = e.d["resolve_sla_minutes"] = None  # kiểm tra trạng thái tắt luật
         # Mở 1 sự cố P1 (raw_giao_dich job_status=0) vào 2026-11-01T05:52:00+07:00
         e.ingest({"table_name": "raw_giao_dich", "metric": "job_status",
                   "observed_for": "2026-10-31", "collected_at": "2026-11-01T05:52:00+07:00", "value": 0})
@@ -242,6 +243,11 @@ class FlowFixTests(unittest.TestCase):
         inc = e.con.execute("SELECT * FROM incident WHERE id=?", (inc["id"],)).fetchone()
         self.assertEqual(inc["overdue"], 0)
         self.assertEqual(inc["status"], "đã tiếp nhận")
+
+        # Q-44.3: đã tiếp nhận nhưng quá thời hạn xử lý xong (tính từ lúc mở) -> overdue=1
+        e.d["resolve_sla_minutes"] = {"P1": 240}
+        e.refresh_incident_flags(now="2026-11-04T07:10:00+07:00")
+        self.assertEqual(e.con.execute("SELECT overdue FROM incident WHERE id=?", (inc["id"],)).fetchone()[0], 1)
 
     def test_FIX06_k05_mode_collects_met28(self):
         """FIX-06: scheduler --mode k05 chạy được và ghi điểm MET-28 (access_volume)."""

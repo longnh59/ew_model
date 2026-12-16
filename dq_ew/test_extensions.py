@@ -294,7 +294,7 @@ class Extensions(unittest.TestCase):
 
     def test_T24_maintenance_window_excludes_points(self):
         with tempfile.TemporaryDirectory() as td:
-            for fname in ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv"):
+            for fname in engine.CONFIG_FILES:
                 (Path(td) / fname).write_text((Path(engine.HERE) / fname).read_text("utf-8"), "utf-8")
             (Path(td) / "maintenance.csv").write_text(
                 "start_date,end_date,table_name,reason\n2026-11-30,2026-12-01,raw_giao_dich,Nạp bù chủ động\n",

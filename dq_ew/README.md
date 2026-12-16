@@ -19,7 +19,8 @@ Khi đưa vào Antigravity: dùng README này làm ngữ cảnh. Mọi thay đ�
 | `collect_s2.py` | Pha 2: thu metric K-01/K-02/K-03/K-04 (gồm MET-02, MET-22, MET-29 và quy tắc đồng bộ SYNC-*) từ SingleStore |
 | `test_doc.py` | 12 test chốt (T1–T12) |
 | `test_extensions.py` | 9 test mở rộng (T13–T21) cho Holt-Winters/STL, 4 thành phần ML, Rulebook, vòng đời 4 trạng thái, Catalog, Dashboard |
-| `defaults.json` | Giá trị khởi tạo DEC-xx, tham số Holt-Winters/STL và lớp ML: **nơi hiệu chỉnh tham số chung** |
+| `defaults.json` | Giá trị khởi tạo DEC-xx, tham số Holt-Winters/STL và lớp ML: **nơi hiệu chỉnh tham số mô hình** |
+| `policy.json` | Chính sách vận hành: Tier, ma trận ưu tiên, thời hạn xử lý, giới hạn truy vấn nguồn, thông báo (mục 4.6) |
 | `tables.csv` | Bảng, điểm Tier, lineage (cột `upstream`), owner, hạn có dữ liệu |
 | `monitors.csv` | 55 monitor phủ đủ MET-01 đến MET-31 và `load_progress`: **nơi hiệu chỉnh từng monitor** |
 | `holidays.csv` | Lịch nghỉ lễ, nghỉ bù. Điểm rơi vào ngày này không dùng để học |
@@ -92,7 +93,7 @@ Khóa của một điểm đo là (bảng, cột, metric, phân đoạn, kỳ d�
 
 ### 4.3 Tier
 
-Tier được tính từ 5 tiêu chí trong `tables.csv`:
+Tier được tính từ 5 tiêu chí trong `tables.csv`. Ngưỡng và quy tắc ép lấy từ `policy.json` (mục 4.6):
 - Tổng điểm ≥ 11 → T1; 7–10 → T2; 3–6 → T3; dưới 3 → T4.
 - Bảng có `regulator=1` hoặc `core=1` luôn là T1.
 - Bảng upstream của một bảng T1 không thấp hơn T2.
@@ -144,6 +145,40 @@ Lý do đóng sự cố cũng là nhãn phản hồi cho lần học sau:
 | DEC-21 | Cách tính σ cho MAD | `pooled`: xem mục 5 | Tự đặt, **khác tài liệu** |
 
 Severity mặc định của từng monitor nằm ở cột `severity` trong `monitors.csv` (tự đặt, vì tài liệu chưa có).
+
+Ngưỡng Tier (DEC-16) nằm ở `policy.json`, không nằm ở `defaults.json`.
+
+### 4.6 Chính sách vận hành (`policy.json`)
+
+`policy.json` tách khỏi `defaults.json`: `defaults.json` chứa tham số mô hình phát hiện, `policy.json` chứa chính sách vận hành. Engine nạp `defaults.json` rồi nạp `policy.json`; khóa trùng thì `policy.json` thắng. Trong live_lab, giá trị lưu ở bảng `cfg_policy` của `config.db`, sửa qua trang "Chính sách vận hành" hoặc `POST /api/policy`; mỗi lần sửa ghi audit. Khoảng hợp lệ, nguồn và trạng thái áp dụng của từng khóa nằm ở `live_lab/config/policy_meta.json`.
+
+Các giá trị "Tự đặt" dưới đây chờ xác nhận theo câu hỏi ghi ở cột Q. Cột "Áp dụng" ghi "Chưa" khi chưa có mã đọc khóa đó.
+
+| Khóa | Giá trị | Nguồn | Q | Áp dụng |
+|---|---|---|---|---|
+| `tier_thresholds` | 11 / 7 / 3 | Tài liệu | Q-43.3 | Có |
+| `tier_force_tier1_flags` | `regulator`, `core` | Tài liệu | Q-43.4 | Có |
+| `tier_upstream_of_tier1_max` | 2 | Tài liệu | Q-43 | Có |
+| `tier_rubric` | Thang 0–3 cho 5 tiêu chí | Tự đặt | Q-43.2 | Chưa |
+| `tier_override` | Cho ghi đè, bắt buộc nêu lý do | Tự đặt | Q-43.5 | Chưa |
+| `tier_review` | 90 ngày; đánh giá lại khi lineage đổi | Tự đặt | Q-43.7 | Chưa |
+| `severity_order` | Thấp < Trung bình < Cao < Rất cao | Tự đặt | — | Có |
+| `priority` | Ma trận 4 × 4 | Tài liệu | Q-44.1 | Có |
+| `ack_sla_minutes` | P1 30, P2 240, P3 1.440 phút | Tự đặt | Q-44.2 | Có |
+| `resolve_sla_minutes` | P1 240, P2 1.440, P3 4.320 phút | Tự đặt | Q-44.3 | Có |
+| `sla_calendar` | 24x7 | Tự đặt | Q-44.4 | Có |
+| `escalation` | Sau 30 phút quá hạn; người nhận: Chưa xác định | Tự đặt | Q-44.6 | Chưa |
+| `p1_label_downstream` | Gắn nhãn cho mọi P1 | Tự đặt | Q-44.7 | Chưa |
+| `channels` | P1 trực + chat + gắn nhãn; P2 chat + ticket; P3 bản tin ngày; P4 dashboard | Tài liệu | Q-58 | Có |
+| `source_limits.default` | Tối đa 300 giây/truy vấn; 2 truy vấn đồng thời; bộ nhớ: Chưa xác định; vượt giới hạn thì bỏ kỳ và ghi lỗi; ưu tiên theo Tier, bỏ Tier 4 khi thiếu tài nguyên | Tự đặt | Q-55 | Chưa |
+| `notify_recipients_by_tier` | T1 chủ sở hữu + người dùng phía sau; T2 chủ sở hữu; T3 bản tin ngày; T4 báo cáo tuần | Tài liệu | Q-58.5 | Chưa |
+| `notify_schedule` | Bản tin 08:00 hằng ngày; báo cáo tuần 08:00 thứ Hai | Tự đặt | Q-58.4 | Chưa |
+| `notify_retry` | Thử tối đa 3 lần; kênh dự phòng: Chưa xác định | Tự đặt | Q-58.7 | Chưa |
+| `notify_content` | Chỉ giá trị tổng hợp, không dữ liệu dòng | Tự đặt | Q-58.6 | Chưa |
+
+Quá hạn (`overdue`) được bật khi sự cố chưa tiếp nhận quá `ack_sla_minutes`, hoặc chưa xử lý xong quá `resolve_sla_minutes`; cả hai tính từ lúc mở sự cố theo đồng hồ 24/7. Các mục cần chủ thể có thẩm quyền chỉ định (người nhận chuyển cấp, kênh dự phòng, tài khoản DBA, nền tảng chat, danh sách trực) giữ "Chưa xác định".
+
+`config.db` tạo trước thay đổi này: khi khởi động, các khóa chính sách trong `cfg_defaults` được chuyển sang `cfg_policy` và giữ giá trị đang có (ví dụ `ack_sla_minutes = null`). Muốn dùng giá trị tự đặt ở bảng trên thì sửa trên trang "Chính sách vận hành".
 
 ## 5. Kết quả lần chạy cơ sở (seed 42, 13 tuần)
 

@@ -874,6 +874,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/defaults": STORE.get_defaults,
             "/api/dec-meta": STORE.get_dec_meta,
             "/api/defaults-diff": STORE.get_defaults_diff,
+            "/api/policy": STORE.get_policy,
+            "/api/policy-meta": STORE.get_policy_meta,
             "/api/holidays": STORE.list_holidays,
             "/api/maintenance": STORE.list_maintenance,
             "/api/schedules": STORE.list_schedules,
@@ -892,6 +894,12 @@ class Handler(BaseHTTPRequestHandler):
         actor = self._actor()
         try:
             data = self._body()
+            post_routes = {  # R-15: endpoint ghi mới khai báo ở đây
+                "/api/policy": lambda: STORE.set_policy(data["key"], data["value"], actor=actor),
+            }
+            if u.path in post_routes:
+                post_routes[u.path]()
+                return self._send(200, {"ok": True})
             if u.path == "/api/ai/llm-config":
                 # CFG-08: Không lưu api_key vào config.db (chỉ đọc từ biến môi trường DQ_LLM_API_KEY)
                 new_cfg = {

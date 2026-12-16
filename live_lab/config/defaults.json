@@ -62,56 +62,12 @@
   "attach_periods": 2,
   "max_attach_periods": 2,
   "suggest_close_pass_n": null,
-  "ack_sla_minutes": null,
   "big_deviation_factor": 2,
   "shadow_back": {
     "false_alarms": 3,
     "window": 8
   },
-  "tier_thresholds": {
-    "1": 11,
-    "2": 7,
-    "3": 3
-  },
   "fp_tolerance": 0.01,
-  "severity_order": [
-    "Thấp",
-    "Trung bình",
-    "Cao",
-    "Rất cao"
-  ],
-  "priority": {
-    "Rất cao": [
-      "P1",
-      "P1",
-      "P2",
-      "P3"
-    ],
-    "Cao": [
-      "P1",
-      "P2",
-      "P3",
-      "P4"
-    ],
-    "Trung bình": [
-      "P2",
-      "P3",
-      "P4",
-      "P4"
-    ],
-    "Thấp": [
-      "P3",
-      "P4",
-      "P4",
-      "P4"
-    ]
-  },
-  "channels": {
-    "P1": "oncall+chat+block_downstream",
-    "P2": "chat+ticket",
-    "P3": "daily_digest",
-    "P4": "dashboard"
-  },
   "segment_sets": {
     "tinh": [
       "Hà Nội",
