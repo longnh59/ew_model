@@ -672,10 +672,6 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
     </div>
     <div class="grid2">
       <div class="tile">
-        <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (Severity × Tier 1..4)</h2></div><button type="button" class="btn primary sm" onclick="savePriorityMatrix()">Lưu ma trận</button></div>
-        <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
-      </div>
-      <div class="tile">
         <div class="tile-hd"><div><h2>Tập phân đoạn kỳ vọng (segment_sets)</h2><p>Chỉnh sửa tay hoặc đồng bộ tự động từ bảng danh mục (dm_*) / lịch sử partition.</p></div><button type="button" class="btn primary sm" onclick="saveSegmentSets()">Lưu phân đoạn</button></div>
         <div class="tile-bd">
           <div class="toolbar" style="margin-bottom:var(--sp-04);">
@@ -691,6 +687,29 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
           <div class="tbl-wrap" id="segmentEditor"></div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <!-- 6b. CHÍNH SÁCH VẬN HÀNH (policy.json, tách khỏi tham số mô hình DEC) -->
+  <section id="p-policy" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Chính sách vận hành</h1>
+        <p>Xếp Tier, mức ưu tiên, thời hạn xử lý, giới hạn truy vấn nguồn và thông báo. Giá trị "Tự đặt" đang chờ xác nhận; cột Áp dụng cho biết engine đã đọc khóa này hay chưa.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Bảng chính sách</h2></div></div>
+      <div class="tbl-wrap">
+        <table class="compact">
+          <thead><tr><th scope="col">Nội dung</th><th scope="col">Khóa</th><th scope="col">Nguồn</th><th scope="col">Khoảng hợp lệ</th><th scope="col">Áp dụng</th><th scope="col">Giá trị</th><th scope="col">Lưu</th></tr></thead>
+          <tbody id="polBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (mức nghiêm trọng × Tier 1..4)</h2></div><button type="button" class="btn primary sm" id="btnSavePriority">Lưu ma trận</button></div>
+      <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
     </div>
   </section>
 
@@ -1018,7 +1037,7 @@ function stHtml(status, count=null) {
   return `<span class="st ${status}">${ICON[status] || ''}${lbl}${count != null ? ' · ' + nfInt.format(count) : ''}</span>`;
 }
 
-let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[], domains:[], connections:[], dialects:[], grid:null, gridCell:null };
+let S = { ov:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[], monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], policy:{}, policyMeta:{}, holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{}, runs:[], domains:[], connections:[], dialects:[], grid:null, gridCell:null };
 let DD = { table:'src_hoso_trogiup', category:'' };
 let OV_DOMAIN = '';
 let OV_VIEW = 'grid';
@@ -1062,7 +1081,7 @@ async function api(url, method='GET', body=null) {
 /* Điều hướng 5 không gian làm việc, Sub-tab & Tìm nhanh (DS-11) */
 const PAGE_WS = {
   overview:'ops', incidents:'triage', aiops:'triage', lineage:'lineage',
-  sources:'config', tables:'config', monitors:'config', defaults:'config', schedule:'config', channels:'config',
+  sources:'config', tables:'config', monitors:'config', defaults:'config', policy:'config', schedule:'config', channels:'config',
   reports:'reports', audit:'reports'
 };
 const WS_SUBTABS = {
@@ -1080,6 +1099,7 @@ const WS_SUBTABS = {
       { page:'tables', label:'Bảng & Tier' },
       { page:'monitors', label:'Monitor' },
       { page:'defaults', label:'Tham số DEC' },
+      { page:'policy', label:'Chính sách vận hành' },
       { page:'schedule', label:'Bảo trì & Lịch' },
       { page:'channels', label:'Kênh thông báo' }
     ]
@@ -1236,15 +1256,15 @@ document.addEventListener('keydown', e => {
 async function refreshAll() {
   const days = document.getElementById('mxWindow')?.value || 7;
   const linUrl = '/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : '');
-  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials] = await Promise.all([
+  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, pol, polMeta, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials] = await Promise.all([
     api('/api/summary?days=' + days), api(linUrl), api('/api/ml-status'),
-    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
+    api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'), api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'), api('/api/policy'), api('/api/policy-meta'),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'), api('/api/sources'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs'),
     api('/api/domains'), api('/api/connections'), api('/api/db-dialects')
   ]);
   const monStateMap = Object.fromEntries((mstates || []).map(x => [x.monitor_id, x]));
-  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [], domains:doms || [], connections:conns || [], dialects:dials || [] };
+  S = { ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons, monSchema:mschema||{}, monStates:monStateMap, defaults:defs, decMeta:decMeta||{}, defDiff:defDiff||[], policy:pol||{}, policyMeta:polMeta||{}, holidays:hols, maint:mw, schedules:schs, channels:chs||[], sources:srcs||{}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc, runs:runs || [], domains:doms || [], connections:conns || [], dialects:dials || [] };
   // UI-02 / DS-12: Badge duy nhất trên mục Sự cố = số sự cố gốc đang mở từ /api/summary
   document.getElementById('navCount').textContent = nfInt.format(summary.open_root_incidents || 0);
   document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(summary.warehouse_max_day)}`;
@@ -1254,7 +1274,7 @@ async function refreshAll() {
     if (firstParent) EXPANDED_INC.add(firstParent.id);
   }
   renderOvDomainBar(); renderLinDomainFilter(); renderWorkflowStepper();
-  renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderSched(); renderChannels(); renderDomainCards(); renderConnections(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
+  renderKpis(); renderLineage(); renderLogs(); renderTables(); populateMonFilters(); renderMonitors(); renderDefaults(); renderPolicy(); renderSched(); renderChannels(); renderDomainCards(); renderConnections(); renderSources(); renderIncidents(); renderAiOps(); renderRunSelectors(); renderAudit();
   await loadAfGrid();
   await loadHealthMatrix();
   await loadUnitHeatmap();
@@ -1935,7 +1955,7 @@ function renderDefaults() {
     <b>Cảnh báo lệch cấu hình giữa live_lab và dq_ew/defaults.json:</b>
     ${diffs.map(d => `<div class="code" style="margin-top:var(--sp-02);">• ${esc(d.dec_id)} (${esc(d.key)}): live_lab = ${esc(JSON.stringify(d.live_lab_value))} · dq_ew = ${esc(JSON.stringify(d.dq_ew_value))} — ${esc(d.note)}</div>`).join('')}
   </div>` : '';
-  const keys = Object.keys(S.defaults).filter(k => !k.startsWith('_') && k !== 'priority' && k !== 'segment_sets');
+  const keys = Object.keys(S.defaults).filter(k => !k.startsWith('_') && k !== 'segment_sets');
   const meta = S.decMeta || {};
   document.getElementById('defBody').innerHTML = keys.map(k => {
     const m = meta[k] || { dec_id:'–', description:'', source:'Tự đặt', range_text:'Chưa xác định' };
@@ -1949,10 +1969,6 @@ function renderDefaults() {
       <td><button type="button" class="btn secondary sm" onclick="saveDef('${esc(k)}')">Lưu</button></td>
     </tr>`;
   }).join('');
-  const pri = S.defaults.priority || {};
-  const pOpts = ['P1','P2','P3','P4'];
-  document.getElementById('priorityEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Mức độ</th><th scope="col">T1</th><th scope="col">T2</th><th scope="col">T3</th><th scope="col">T4</th></tr></thead><tbody>` +
-    Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0,1,2,3].map(ti => `<td><select data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti]===p?'selected':''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
   const segs = S.defaults.segment_sets || {};
   document.getElementById('segmentEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Tên tập</th><th scope="col">Danh sách giá trị (mỗi dòng một mục)</th></tr></thead><tbody>` +
     Object.entries(segs).map(([sn, arr]) => `<tr><td class="code"><b>${esc(sn)}</b> (${arr.length})</td><td><textarea data-seg-name="${esc(sn)}" rows="5">${esc(arr.join('\n'))}</textarea></td></tr>`).join('') + `</tbody></table>`;
@@ -1961,6 +1977,41 @@ async function saveDef(k) {
   try { await api('/api/defaults', 'POST', { key:k, value:JSON.parse(document.getElementById('def_' + k).value) }); toast('Đã lưu ' + k, 'ok'); refreshAll(); }
   catch (e) { toast('Lỗi tham số ' + k + ': ' + e.message, 'err'); }
 }
+/* CHÍNH SÁCH VẬN HÀNH */
+function renderPolicy() {
+  const meta = S.policyMeta || {};
+  document.getElementById('polBody').innerHTML = Object.keys(S.policy).filter(k => !k.startsWith('_') && k !== 'priority').map(k => {
+    const m = meta[k] || { ref:'–', description:'', source:'Tự đặt', range_text:'Chưa xác định' };
+    const applied = m.applied_in ? `<span class="tag ok" title="${esc(m.applied_in)}">✓ Đang áp dụng</span>` : `<span class="tag warn">○ Chưa có mã đọc</span>`;
+    return `<tr>
+      <td>${esc(m.description || '–')}<div class="code" title="Mã tham chiếu">${esc(m.ref)}</div></td>
+      <td class="code">${esc(k)}</td>
+      <td><span class="tag role">${esc(m.source)}</span> ${esc(m.status || '')}</td>
+      <td>${esc(m.range_text || 'Chưa xác định')}</td>
+      <td>${applied}</td>
+      <td><textarea class="code" rows="2" data-pol-input="${esc(k)}">${esc(JSON.stringify(S.policy[k]))}</textarea></td>
+      <td><button type="button" class="btn secondary sm" data-pol-save="${esc(k)}">Lưu</button></td>
+    </tr>`;
+  }).join('');
+  const pri = S.policy.priority || {};
+  const pOpts = ['P1','P2','P3','P4'];
+  document.getElementById('priorityEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Mức độ</th><th scope="col">T1</th><th scope="col">T2</th><th scope="col">T3</th><th scope="col">T4</th></tr></thead><tbody>` +
+    Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0,1,2,3].map(ti => `<td><select data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti]===p?'selected':''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
+}
+async function savePolicy(k, value) {
+  try { await api('/api/policy', 'POST', { key:k, value }); toast('Đã lưu ' + k, 'ok'); refreshAll(); }
+  catch (e) { toast('Lỗi chính sách ' + k + ': ' + e.message, 'err'); }
+}
+document.getElementById('polBody').addEventListener('click', e => {
+  const btn = e.target.closest('[data-pol-save]');
+  if (!btn) return;
+  const k = btn.dataset.polSave;
+  const el = [...document.querySelectorAll('#polBody [data-pol-input]')].find(x => x.dataset.polInput === k);
+  let v;
+  try { v = JSON.parse(el.value); } catch (err) { toast('Giá trị ' + k + ' không phải JSON hợp lệ', 'err'); return; }
+  savePolicy(k, v);
+});
+document.getElementById('btnSavePriority').addEventListener('click', () => savePriorityMatrix());
 async function savePriorityMatrix() {
   const mat = {};
   document.querySelectorAll('#priorityEditor select[data-pri-sev]').forEach(el => {
@@ -1968,8 +2019,7 @@ async function savePriorityMatrix() {
     if (!mat[sv]) mat[sv] = ['P4','P4','P4','P4'];
     mat[sv][ti] = el.value;
   });
-  try { await api('/api/defaults', 'POST', { key:'priority', value:mat }); toast('Đã lưu ma trận ưu tiên', 'ok'); refreshAll(); }
-  catch (e) { toast('Lỗi: ' + e.message, 'err'); }
+  await savePolicy('priority', mat);
 }
 async function saveSegmentSets() {
   const obj = {};

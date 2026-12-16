@@ -1,0 +1,36 @@
+{
+  "_doc": "Chính sách vận hành (Tier, ưu tiên, thời hạn, giới hạn tài nguyên, thông báo). Tách khỏi defaults.json (tham số mô hình). Giá trị 'Tự đặt' chờ xác nhận theo Q-43, Q-44, Q-55, Q-58; metadata ở live_lab/config/policy_meta.json.",
+  "tier_thresholds": {"1": 11, "2": 7, "3": 3},
+  "tier_force_tier1_flags": ["regulator", "core"],
+  "tier_upstream_of_tier1_max": 2,
+  "tier_rubric": {
+    "c_downstream_user": {"0": "Chỉ nhóm xây bảng dùng", "1": "Nhóm phân tích nội bộ", "2": "Báo cáo điều hành của đơn vị", "3": "Cơ quan quản lý hoặc lãnh đạo cấp trên"},
+    "c_data_type": {"0": "Dữ liệu tạm hoặc trung gian", "1": "Dữ liệu tham chiếu ít thay đổi", "2": "Dữ liệu nghiệp vụ", "3": "Dữ liệu cốt lõi hoặc dữ liệu cá nhân"},
+    "c_deadline": {"0": "Không có hạn", "1": "Hạn trên 24 giờ", "2": "Hạn từ 6 đến 24 giờ", "3": "Hạn dưới 6 giờ hoặc giờ cố định hằng ngày"},
+    "c_downstream_count": {"0": "Không có bảng phía sau", "1": "1 đến 2 bảng", "2": "3 đến 5 bảng", "3": "Từ 6 bảng trở lên"},
+    "c_usage": {"0": "Không có truy vấn trong 30 ngày", "1": "Dưới 10 truy vấn/ngày", "2": "10 đến 99 truy vấn/ngày", "3": "Từ 100 truy vấn/ngày trở lên"}
+  },
+  "tier_override": {"allowed": true, "requires_reason": true},
+  "tier_review": {"interval_days": 90, "on_lineage_change": true},
+  "severity_order": ["Thấp", "Trung bình", "Cao", "Rất cao"],
+  "priority": {
+    "Rất cao":    ["P1", "P1", "P2", "P3"],
+    "Cao":        ["P1", "P2", "P3", "P4"],
+    "Trung bình": ["P2", "P3", "P4", "P4"],
+    "Thấp":       ["P3", "P4", "P4", "P4"]
+  },
+  "ack_sla_minutes": {"P1": 30, "P2": 240, "P3": 1440},
+  "resolve_sla_minutes": {"P1": 240, "P2": 1440, "P3": 4320},
+  "sla_calendar": "24x7",
+  "escalation": {"after_overdue_minutes": 30, "to": null},
+  "p1_label_downstream": "all",
+  "channels": {"P1": "oncall+chat+label_downstream", "P2": "chat+ticket", "P3": "daily_digest", "P4": "dashboard"},
+  "source_limits": {
+    "default": {"statement_timeout_s": 300, "max_concurrent": 2, "max_memory_mb": null, "blackout_windows": [],
+                "on_limit": "skip_and_log", "tier_priority": true, "skip_tier4_when_constrained": true}
+  },
+  "notify_recipients_by_tier": {"1": ["owner", "downstream_owner"], "2": ["owner"], "3": ["daily_digest"], "4": ["weekly_report"]},
+  "notify_schedule": {"daily_digest_at": "08:00", "weekly_report_at": "MON 08:00"},
+  "notify_retry": {"max_attempts": 3, "fallback_channel": null},
+  "notify_content": "aggregate_only"
+}

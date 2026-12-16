@@ -110,7 +110,7 @@ class DatamindIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg_dir = Path(td) / "cfg"
             cfg_dir.mkdir()
-            for fname in ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv"):
+            for fname in ("defaults.json", "policy.json", "tables.csv", "monitors.csv", "holidays.csv"):
                 (cfg_dir / fname).write_text((ROOT / "live_lab" / "config" / fname).read_text("utf-8"), "utf-8")
             store = config_store.ConfigStore(Path(td) / "config.db", cfg_dir)
             res = adp.sync_to_config_store(store)

@@ -201,16 +201,6 @@
     "min": 1,
     "max": null
   },
-  "ack_sla_minutes": {
-    "dec_id": "QF-03",
-    "description": "Thời hạn tiếp nhận (phút) theo mức ưu tiên P1/P2/P3 (null = tắt luật)",
-    "source": "Chờ xác nhận (QF-03)",
-    "range_text": "null hoặc object {P1, P2, P3} > 0 phút (chờ QF-03)",
-    "range_status": "Chưa xác định",
-    "type": "nullable_dict_number",
-    "min": 1,
-    "max": null
-  },
   "big_deviation_factor": {
     "dec_id": "DEC-13",
     "description": "Hệ số nhân k_fail để nâng severity lên 1 bậc khi độ lệch |z| quá lớn",
@@ -233,16 +223,6 @@
       "window": {"type": "int", "min": 1}
     }
   },
-  "tier_thresholds": {
-    "dec_id": "DEC-16",
-    "description": "Ngưỡng tổng điểm 5 tiêu chí để xếp hạng Tier 1 / Tier 2 / Tier 3",
-    "source": "Tài liệu",
-    "range_text": "Mỗi ngưỡng >= 0 (T1 >= T2 >= T3)",
-    "range_status": "Chưa xác định",
-    "type": "dict_int",
-    "min": 0,
-    "max": null
-  },
   "fp_tolerance": {
     "dec_id": "DEC-20",
     "description": "Tỷ lệ FAIL sai chấp nhận được trên dữ liệu sạch",
@@ -252,30 +232,6 @@
     "type": "number",
     "min": 0.0,
     "max": 1.0
-  },
-  "severity_order": {
-    "dec_id": "DEC-SEV",
-    "description": "Thứ tự mức độ nghiêm trọng từ thấp đến cao",
-    "source": "Tự đặt",
-    "range_text": "Danh sách chuỗi không rỗng",
-    "range_status": "Xác định",
-    "type": "str_list"
-  },
-  "priority": {
-    "dec_id": "DEC-PRI",
-    "description": "Ma trận ánh xạ (Severity × Tier 1..4) sang mức ưu tiên P1..P4",
-    "source": "Tài liệu",
-    "range_text": "Mỗi ô thuộc P1 | P2 | P3 | P4",
-    "range_status": "Xác định",
-    "type": "priority_matrix"
-  },
-  "channels": {
-    "dec_id": "DEC-CH",
-    "description": "Chuỗi mô tả kênh mặc định theo mức ưu tiên P1..P4",
-    "source": "Tài liệu",
-    "range_text": "Chưa xác định",
-    "range_status": "Chưa xác định",
-    "type": "dict_str"
   },
   "segment_sets": {
     "dec_id": "DEC-SEG",

@@ -144,6 +144,44 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG09_policy_separate_validated_audited(self):
+        """Chính sách vận hành tách khỏi DEC: kiểm tra hợp lệ, ghi audit, xuất policy.json cho engine."""
+        import engine
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                self.assertIn("tier_thresholds", store.get_policy())
+                self.assertNotIn("tier_thresholds", store.get_defaults())
+                with self.assertRaises(ValueError):  # T1 < T2
+                    store.set_policy("tier_thresholds", {"1": 5, "2": 7, "3": 3})
+                with self.assertRaises(ValueError):  # thiếu khóa "2", "3"
+                    store.set_policy("tier_thresholds", {"1": 11})
+                with self.assertRaises(ValueError):  # cờ không phải cột cờ thật
+                    store.set_policy("tier_force_tier1_flags", ["c_usage"])
+                with self.assertRaises(ValueError):  # khóa không khai báo trong policy_meta.json
+                    store.set_policy("khoa_la", 1)
+                store.set_policy("ack_sla_minutes", {"P1": 15}, actor="tester")
+                self.assertEqual(store.list_audit(1)[0]["entity"], "policy")
+                e = engine.Engine(cfg_dir=store.cfg_dir)
+                self.assertEqual(e.d["ack_sla_minutes"], {"P1": 15})
+            finally:
+                store.con.close()
+
+    def test_CFG10_policy_migration_from_old_cfg_defaults(self):
+        """config.db cũ: khóa chính sách trong cfg_defaults được chuyển sang cfg_policy, giữ giá trị đã chỉnh."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            store.con.execute("DELETE FROM cfg_policy")
+            store.con.execute("INSERT INTO cfg_defaults VALUES('tier_thresholds', '{\"1\": 12, \"2\": 8, \"3\": 4}', 'x')")
+            store.con.commit()
+            store.con.close()
+            store = config_store.ConfigStore(Path(tmp) / "config.db", Path(tmp) / "config")
+            try:
+                self.assertEqual(store.get_policy()["tier_thresholds"], {"1": 12, "2": 8, "3": 4})
+                self.assertNotIn("tier_thresholds", store.get_defaults())
+            finally:
+                store.con.close()
+
     def test_CFG04_defaults_diff_detects_min_denominator(self):
         """CFG-04: Giữ nguyên giá trị min_denominator (100 vs 1000) và báo lệch qua get_defaults_diff."""
         with tempfile.TemporaryDirectory() as tmp:
