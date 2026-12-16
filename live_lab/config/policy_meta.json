@@ -189,7 +189,7 @@
     "status": "Chờ xác nhận",
     "range_text": "HH:MM; thứ + HH:MM",
     "type": "object",
-    "applied_in": "scheduler.run_scheduled_digests, config_store._seed_if_empty"
+    "applied_in": "scheduler.run_scheduled_digests, scheduler.run_k03"
   },
   "notify_retry": {
     "ref": "DEC-35 · Q-58.7 · BUG-06",

@@ -458,8 +458,14 @@ class ConfigStore:
             d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
             for k, v in d.items():
                 self.con.execute("INSERT INTO cfg_defaults VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
-        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] == 0:
-            pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+        pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] > 0:
+            # config.db đã có: chỉ bổ sung khóa chính sách mới (ví dụ DEC-37), không ghi đè giá trị đã chỉnh
+            for k, v in pol.items():
+                if self.con.execute("SELECT 1 FROM cfg_policy WHERE key=?", (k,)).fetchone() is None:
+                    self.con.execute("INSERT INTO cfg_policy VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
+                    self._audit("policy", k, "migrate_add", None, v, actor="system")
+        else:
             for k, v in pol.items():
                 # config.db cũ còn khóa chính sách trong cfg_defaults: giữ giá trị đã chỉnh rồi chuyển sang cfg_policy
                 old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (k,)).fetchone()
@@ -847,7 +853,10 @@ class ConfigStore:
         self._audit(
             "table", name, "update" if old else "create", before,
             {**data, "domain": domain, "connection_id": conn_id, "tier_override_reason": ovr_reason,
-             "tier_override_by": ovr_by, "tier_override_at": ovr_at},
+             "tier_override_by": ovr_by, "tier_override_at": ovr_at,
+             # R-30 / POL-09: ghi lại các bảng upstream bị đánh dấu đánh giá lại Tier do lineage đổi
+             # ponytail: khôi phục audit không gỡ cờ của các bảng này; steward gỡ bằng xác nhận Tier
+             "tier_review_flagged": sorted(affected_upstreams)},
             actor,
         )
         self.con.commit()

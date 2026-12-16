@@ -914,7 +914,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 | UC-14 | F-04 | Khối thu metric | — | | |
 | UC-15 | F-04 | K-05, MET-18, MET-28, MET-31 | — | | |
 | UC-16 | F-04 | K-06 | SM-01.T1, T3 | | |
-| UC-17 | F-04 | Mục 10 | — | `db_adapters.run_with_source_limits`, `BaseAdapter.statement_timeout_sql`, `collect_s2.py`, `collect_local.collect_tables_with_limits`; khóa `source_limits` (POL-07) | Đạt O2–O5 (O1 bộ nhớ chờ Q-55.4) |
+| UC-17 | F-04 | Mục 10 | — | `db_adapters.run_with_source_limits`, `BaseAdapter.statement_timeout_sql`, `collect_s2.py`, `collect_local.collect_tables_with_limits` (chưa nối vào luồng thu lab `collect_all_for_day`); khóa `source_limits` (POL-07) | Đạt O2–O5 ở mức hàm (`test_POL07_UC17_source_limits`, `test_POL07_collect_local_parallel_and_atomic_timeout`); O1 chờ Q-55.2, Q-55.4 |
 | UC-18 | F-05 | Lưu theo khóa | SM-02.T1–T3 | | |
 | UC-19 | F-05 | Cờ loại trừ | SM-02.T4–T6 | | |
 | UC-20 | F-05 | Settle window | SM-02.T1, T3 | | |

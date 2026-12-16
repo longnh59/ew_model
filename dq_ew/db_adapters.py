@@ -14,7 +14,6 @@ Nguyên tắc RB-04: Module chỉ dùng thư viện chuẩn Python; driver ngoà
 import concurrent.futures
 import importlib
 import importlib.util
-import json
 import sqlite3
 import threading
 import time
