@@ -86,9 +86,30 @@ body.side-collapsed nav.side .nav-txt, body.side-collapsed nav.side .nav-sec-lbl
 body.side-collapsed nav.side a.nav-item { justify-content:center; padding:var(--sp-03) var(--sp-02); position:relative; }
 body.side-collapsed nav.side .count { position:absolute; top:4px; right:4px; padding:0 5px; }
 body.side-collapsed main { margin-left:64px; }
-@media (max-width:960px) { header.shell .app span.subtitle, .qsearch { display:none; } }
+@media (max-width:960px) {
+  header.shell .app span.subtitle, header.shell .meta { display:none; }
+  .qsearch { flex:1 1 130px; min-width:90px; margin-left:var(--sp-02); }
+}
+@media (max-width:768px) {
+  header.shell { padding:0 var(--sp-03); gap:var(--sp-02); }
+  header.shell button.hdr-btn { padding:0 var(--sp-03); height:30px; }
+  .nav-backdrop { position:fixed; inset:0; background:var(--overlay); display:none; z-index:34; }
+  body.mobile-nav-open .nav-backdrop { display:block; }
+  nav.side { transform:translateX(-100%); width:256px; z-index:35; transition:transform .2s ease; }
+  body.side-collapsed nav.side { width:256px; padding:var(--sp-04) var(--sp-03); }
+  body.side-collapsed nav.side .nav-txt, body.side-collapsed nav.side .nav-sec-lbl, body.side-collapsed nav.side .nav-foot-lbl { display:flex; }
+  body.side-collapsed nav.side .nav-sec-lbl, body.side-collapsed nav.side .nav-foot-lbl { display:block; }
+  body.side-collapsed nav.side a.nav-item { justify-content:flex-start; padding:var(--sp-03); }
+  body.side-collapsed nav.side .count { position:static; }
+  body.mobile-nav-open nav.side { transform:translateX(0); box-shadow:var(--shadow-md); }
+  main, body.side-collapsed main { margin-left:0 !important; padding:var(--sp-04) var(--sp-03) var(--sp-08); }
+  .ws-subbar { padding:var(--sp-02) var(--sp-03); }
+  .wf-steps { grid-template-columns:1fr; }
+  .kpis { grid-template-columns:1fr; }
+}
+@media (max-width:520px) { header.shell .app-name { display:none; } }
 
-main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-06) var(--sp-07) var(--sp-09); max-width:1620px; transition:margin-left .18s ease; }
+main { margin:var(--sp-09) 0 0 256px; padding:var(--sp-05) var(--sp-06) var(--sp-09); max-width:1660px; transition:margin-left .18s ease; }
 .page-hd { display:flex; justify-content:space-between; align-items:flex-end; gap:var(--sp-05); margin-bottom:var(--sp-05); flex-wrap:wrap; }
 .page-hd h1 { margin:0; font-size:var(--fs-h3); line-height:var(--lh-h3); font-weight:600; }
 .page-hd p { margin:var(--sp-02) 0 0; color:var(--text-secondary); font-size:var(--fs-body); }
@@ -227,9 +248,22 @@ dl.kv dt { color:var(--text-secondary); font-size:var(--fs-label); line-height:v
 dl.kv dd { margin:0; font-size:var(--fs-body); }
 
 #chartTip { position:fixed; display:none; z-index:50; background:var(--shell); color:var(--shell-text); padding:var(--sp-03) var(--sp-04); font-size:var(--fs-label); pointer-events:none; max-width:300px; border:1px solid var(--border-strong); }
-#toast { position:fixed; top:60px; right:var(--sp-05); z-index:60; min-width:280px; max-width:440px; display:none; padding:var(--sp-04) var(--sp-05); background:var(--layer-01); color:var(--text-primary); border:1px solid var(--border-strong); border-left:4px solid var(--interactive); box-shadow:0 2px 8px var(--overlay); font-size:var(--fs-body); }
-#toast.err { border-left-color:var(--support-error); }
+#toast { position:fixed; bottom:var(--sp-05); right:var(--sp-05); z-index:60; min-width:280px; max-width:440px; display:none; padding:var(--sp-03) var(--sp-04); background:var(--layer-01); color:var(--text-primary); border:1px solid var(--border-strong); border-left:4px solid var(--interactive); border-radius:8px; box-shadow:var(--shadow-md); font-size:var(--fs-body); }
+#toast.err { border-left-color:var(--support-error); background:var(--bg-error); }
 #toast.ok { border-left-color:var(--support-success); }
+.toast-row { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--sp-03); }
+.toast-close { background:transparent; border:none; color:var(--text-secondary); cursor:pointer; font-size:var(--fs-h2); line-height:var(--lh-h1); padding:0 var(--sp-02); border-radius:4px; flex-shrink:0; }
+.toast-close:hover { background:var(--layer-hover); color:var(--text-primary); }
+.field.dimmed { opacity:0.5; }
+.req { color:var(--support-error); font-weight:600; }
+.md-report { background:var(--layer-02); border:1px solid var(--border-subtle); border-radius:8px; padding:var(--sp-04); max-height:520px; overflow:auto; font-size:var(--fs-body); line-height:var(--lh-body); }
+.md-report h1, .md-report h2, .md-report h3 { margin:var(--sp-04) 0 var(--sp-02); font-size:var(--fs-h2); line-height:var(--lh-h2); font-weight:600; }
+.md-report h1:first-child, .md-report h2:first-child, .md-report h3:first-child { margin-top:0; }
+.md-report table { width:100%; border-collapse:collapse; margin:var(--sp-03) 0; background:var(--layer-01); }
+.md-report th, .md-report td { border:1px solid var(--border-subtle); padding:var(--sp-02) var(--sp-03); font-size:var(--fs-label); text-align:left; white-space:normal; }
+.md-report th { background:var(--layer-02); height:auto; }
+.md-report ul { margin:var(--sp-02) 0; padding-left:var(--sp-05); }
+.md-report code { font-family:var(--font-mono); font-size:var(--fs-label); background:var(--layer-01); padding:1px var(--sp-02); border-radius:4px; }
 
 /* Airflow-inspired Grid, Graph & Multi-DB styles on Carbon tokens (DS-15..DS-18) */
 .domain-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--sp-03); margin-bottom:var(--sp-04); }
@@ -243,13 +277,13 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 .vtab:last-child { border-right:none; }
 .vtab.active { background:var(--layer-02); color:var(--text-primary); font-weight:600; box-shadow:inset 0 -2px 0 var(--interactive); }
 .db-pill { display:inline-block; padding:1px var(--sp-02); font-family:var(--font-mono); font-size:var(--fs-label); background:var(--layer-02); color:var(--text-secondary); border:1px solid var(--border-subtle); border-radius:3px; white-space:nowrap; }
-.af-layout { display:grid; grid-template-columns:minmax(0, 1fr) 368px; gap:var(--sp-04); align-items:start; }
-@media (max-width:1280px) { .af-layout { grid-template-columns:1fr; } }
+.af-layout { display:grid; grid-template-columns:minmax(0, 1fr) 340px; gap:var(--sp-04); align-items:start; }
+@media (max-width:1100px) { .af-layout { grid-template-columns:1fr; } }
 .af-grid-wrap { overflow-x:auto; max-width:100%; }
 .af-tbl { border-collapse:separate; border-spacing:0; width:max-content; min-width:100%; }
 .af-tbl th, .af-tbl td { border-top:1px solid var(--border-subtle); padding:var(--sp-02) 3px; text-align:center; background:var(--layer-01); }
 .af-tbl th { background:var(--layer-02); border-top:none; font-size:var(--fs-label); height:auto; padding:var(--sp-02) 3px; }
-.af-tbl .af-sticky { position:sticky; left:0; z-index:2; text-align:left; min-width:210px; max-width:240px; padding:var(--sp-02) var(--sp-03); border-right:1px solid var(--border-subtle); background:var(--layer-01); }
+.af-tbl .af-sticky { position:sticky; left:0; z-index:2; text-align:left; min-width:175px; max-width:210px; padding:var(--sp-02) var(--sp-03); border-right:1px solid var(--border-subtle); background:var(--layer-01); }
 .af-tbl th.af-sticky { background:var(--layer-02); z-index:3; }
 .af-tbl tr.af-dom-row td { background:var(--layer-02); text-align:left; padding:var(--sp-02) var(--sp-03); font-weight:600; font-size:var(--fs-label); color:var(--text-secondary); border-top:1px solid var(--border-strong); }
 .af-bar-cell { vertical-align:bottom; padding:var(--sp-02) 3px; }
@@ -266,7 +300,8 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 .af-sq:hover:not(.NONE) { opacity:0.82; }
 .af-sq.selected { outline:2px solid var(--interactive); outline-offset:2px; }
 .af-day-lbl { writing-mode:vertical-rl; transform:rotate(180deg); font-family:var(--font-mono); font-size:var(--fs-label); color:var(--text-secondary); white-space:nowrap; padding:2px 0; }
-.af-insp { position:sticky; top:56px; }
+.af-insp { position:sticky; top:56px; max-height:calc(100vh - 72px); overflow-y:auto; }
+@media (max-width:1100px) { .af-insp { position:static; max-height:none; } }
 .insp-tabs { display:flex; border-bottom:1px solid var(--border-subtle); background:var(--layer-02); }
 .insp-tab { flex:1; height:36px; border:none; background:transparent; color:var(--text-secondary); font:inherit; font-size:var(--fs-label); cursor:pointer; }
 .insp-tab.active { background:var(--layer-01); color:var(--text-primary); font-weight:600; box-shadow:inset 0 2px 0 var(--interactive); }
@@ -276,10 +311,10 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
 .view-tabs { border-radius:8px; overflow:hidden; }
 
 /* OpenMetadata Explore Tree + Breadcrumb + Asset Spec (DS-19) */
-.explore-shell { display:grid; grid-template-columns:264px minmax(0, 1fr); gap:var(--sp-04); align-items:start; }
+.explore-shell { display:grid; grid-template-columns:232px minmax(0, 1fr); gap:var(--sp-04); align-items:start; }
 .explore-shell.tree-hidden { grid-template-columns:minmax(0, 1fr); }
 .explore-shell.tree-hidden .explore-tree { display:none; }
-@media (max-width:1120px) { .explore-shell { grid-template-columns:1fr; } }
+@media (max-width:1020px) { .explore-shell { grid-template-columns:1fr; } .explore-tree { position:static; max-height:360px; } }
 .explore-tree { background:var(--layer-01); border:1px solid var(--border-subtle); border-radius:10px; box-shadow:var(--shadow-sm); position:sticky; top:56px; max-height:calc(100vh - 72px); display:flex; flex-direction:column; overflow:hidden; }
 .exp-hd { padding:var(--sp-04); border-bottom:1px solid var(--border-subtle); display:flex; flex-direction:column; gap:var(--sp-03); }
 .exp-title { display:flex; justify-content:space-between; align-items:center; gap:var(--sp-02); font-size:var(--fs-h1); font-weight:600; }
@@ -316,7 +351,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
   <button type="button" class="nav-toggle" onclick="toggleSidebar()" aria-label="Thu gọn hoặc mở rộng menu" title="Thu gọn / mở rộng menu">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v1.5H2zm0 4.25h12v1.5H2zm0 4.25h12V13H2z"/></svg>
   </button>
-  <div class="app"><span class="brand-mark">EW</span>dq_ew <span class="subtitle">Cảnh báo sớm chất lượng dữ liệu</span></div>
+  <div class="app"><span class="brand-mark">EW</span><span class="app-name">dq_ew</span> <span class="subtitle">Cảnh báo sớm chất lượng dữ liệu</span></div>
   <div class="qsearch">
     <input id="quickSearch" type="search" placeholder="Tìm nhanh bảng, sự cố, cài đặt... (Ctrl+K)" autocomplete="off" aria-label="Tìm nhanh bảng, sự cố hoặc cài đặt">
     <div id="quickSearchDrop" class="qsearch-drop hidden"></div>
@@ -327,6 +362,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
   <button type="button" class="hdr-btn" id="themeBtn" onclick="toggleTheme()" aria-label="Đổi chủ đề sáng hoặc tối">Chủ đề tối</button>
 </header>
 
+<div class="nav-backdrop" id="navBackdrop" onclick="closeMobileNav()"></div>
 <nav class="side" aria-label="Điều hướng 5 không gian làm việc">
   <div class="nav-sec-lbl">Không gian làm việc</div>
   <a href="#overview" class="nav-item active" data-ws="ops" data-page="overview" title="Tổng quan vận hành">
@@ -436,6 +472,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
             </div>
           </div>
           <div class="tile-bd">
+            <div id="afFilterBanner" class="banner hidden" style="margin-bottom:var(--sp-03);"></div>
             <div class="chart-legend">
               <span class="leg-item"><span class="af-sq PASS" style="width:12px;height:12px;cursor:default"></span>Đạt</span>
               <span class="leg-item"><span class="af-sq WARN" style="width:12px;height:12px;cursor:default"></span>Cảnh báo</span>
@@ -690,7 +727,7 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
     <div class="page-hd">
       <div>
         <h1>Cấu hình Monitor</h1>
-        <p>Quản lý 54 monitor phủ đủ 31/31 MET kèm trạng thái học SHADOW/ACTIVE (DEC-14/15) và kiểm tra schema tham số.</p>
+        <p id="monHeroSub">Quản lý danh mục monitor kèm trạng thái học SHADOW/ACTIVE (DEC-14/15) và kiểm tra schema tham số.</p>
       </div>
       <button type="button" class="btn primary" onclick="openMonDrawer()">Tạo monitor mới</button>
     </div>
@@ -863,15 +900,15 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
       </div>
       <div class="tile-bd" style="border-top:1px solid var(--border-subtle);">
         <div class="grid3">
-          <div class="field"><label>Mã kết nối<input id="conn_id" type="text" placeholder="conn_y_te_pg"></label></div>
+          <div class="field"><label><span>Mã kết nối <span class="req">*</span></span><input id="conn_id" type="text" placeholder="conn_y_te_pg"></label></div>
           <div class="field"><label>Mô tả kết nối<input id="conn_desc" type="text" placeholder="CSDL Y tế (PostgreSQL)"></label></div>
-          <div class="field"><label>Loại CSDL (Dialect)<select id="conn_db_type"></select></label></div>
+          <div class="field"><label><span>Loại CSDL (Dialect) <span class="req">*</span></span><select id="conn_db_type" onchange="onConnDialectChange()"></select></label></div>
           <div class="field"><label>Domain<input id="conn_domain" type="text" placeholder="y_te"></label></div>
-          <div class="field"><label>Host<input id="conn_host" type="text" placeholder="localhost"></label></div>
-          <div class="field"><label>Port<input id="conn_port" type="number" placeholder="5432"></label></div>
-          <div class="field"><label>Database / Path<input id="conn_database" type="text" placeholder="his_bhyt"></label></div>
-          <div class="field"><label>Schema<input id="conn_schema" type="text" placeholder="bhyt_dw"></label></div>
-          <div class="field"><label>Biến môi trường bí mật<input id="conn_secret_env" type="text" placeholder="DQ_CONN_Y_TE_PASS"></label></div>
+          <div class="field" id="wrap_conn_host"><label>Host<input id="conn_host" type="text" placeholder="localhost"></label></div>
+          <div class="field" id="wrap_conn_port"><label>Port<input id="conn_port" type="number" placeholder="5432"></label></div>
+          <div class="field"><label><span id="lbl_conn_database">Database / Path <span class="req">*</span></span><input id="conn_database" type="text" placeholder="his_bhyt"></label></div>
+          <div class="field" id="wrap_conn_schema"><label>Schema<input id="conn_schema" type="text" placeholder="bhyt_dw"></label></div>
+          <div class="field" id="wrap_conn_env"><label>Biến môi trường bí mật<input id="conn_secret_env" type="text" placeholder="DQ_CONN_Y_TE_PASS"></label></div>
         </div>
         <div class="toolbar">
           <button type="button" class="btn primary sm" onclick="saveConnection()">Lưu kết nối</button>
@@ -967,13 +1004,13 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
       <div class="tile">
         <div class="tile-hd"><div><h2>Hàng đợi kế hoạch từng sự cố</h2></div></div>
         <div class="tbl-wrap">
-          <table class="compact"><thead><tr><th scope="col">Kế hoạch</th><th scope="col">Sự cố</th><th scope="col">Trạng thái</th><th scope="col">Phân loại</th><th scope="col">Hướng xử lý</th><th scope="col">Người duyệt</th><th scope="col"></th></tr></thead><tbody id="planQueueBody"></tbody></table>
+          <table class="compact"><thead><tr><th scope="col" class="nowrap">Kế hoạch</th><th scope="col" class="nowrap">Sự cố</th><th scope="col" class="nowrap">Trạng thái</th><th scope="col" class="nowrap">Phân loại</th><th scope="col" style="min-width:240px;">Hướng xử lý</th><th scope="col" class="nowrap">Người duyệt</th><th scope="col" class="nowrap">Thao tác</th></tr></thead><tbody id="planQueueBody"></tbody></table>
         </div>
       </div>
       <div class="tile">
         <div class="tile-hd"><div><h2>Lịch sử thực thi Agent</h2></div></div>
         <div class="tbl-wrap">
-          <table class="compact"><thead><tr><th scope="col">Thời điểm</th><th scope="col">Sự cố</th><th scope="col">Chế độ</th><th scope="col">Tóm tắt</th></tr></thead><tbody id="aiHistBody"></tbody></table>
+          <table class="compact"><thead><tr><th scope="col" class="nowrap">Thời điểm</th><th scope="col" class="nowrap">Sự cố</th><th scope="col" class="nowrap">Chế độ</th><th scope="col" style="min-width:240px;">Tóm tắt</th></tr></thead><tbody id="aiHistBody"></tbody></table>
         </div>
       </div>
     </div>
@@ -998,8 +1035,12 @@ dl.kv dd { margin:0; font-size:var(--fs-body); }
       </div>
       <div class="tile-bd grid2">
         <div>
-          <div class="muted" style="font-size:var(--fs-label);margin-bottom:var(--sp-02);">Nội dung report.md</div>
-          <pre id="runReportBox" class="codebox" style="max-height:520px;">Chưa có lần chạy nào.</pre>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--sp-02);">
+            <span class="muted" style="font-size:var(--fs-label);">Nội dung report.md</span>
+            <button type="button" class="btn ghost sm" id="rawMdBtn" onclick="toggleRawMarkdown()">Xem Markdown gốc</button>
+          </div>
+          <div id="runReportHtml" class="md-report">Chưa có lần chạy nào.</div>
+          <pre id="runReportBox" class="codebox hidden" style="max-height:520px;">Chưa có lần chạy nào.</pre>
         </div>
         <div>
           <div class="muted" style="font-size:var(--fs-label);margin-bottom:var(--sp-02);">Diff cấu hình giữa hai lần chạy</div>
@@ -1091,6 +1132,7 @@ let AF_TAB = 'detail';
 let EXP_GROUP = 'domain';
 let EXP_FACET = 'all';
 let EXP_FILTER_KEY = '';
+let EXP_TABLE = '';
 let EXP_QUERY = '';
 let EXP_EXPANDED = new Set(['an_sinh']);
 let EXP_TREE_HIDDEN = false;
@@ -1112,13 +1154,34 @@ const _urlParams = new URLSearchParams(location.search);
 const _initTheme = _urlParams.get('theme');
 applyTheme(_initTheme === 'dark' || _initTheme === 'light' ? _initTheme : (localStorage.getItem('dq_theme') === 'dark' ? 'dark' : 'light'));
 
+function humanizeError(msg) {
+  let s = String(msg || 'Lỗi không xác định');
+  const map = {
+    conn_id: 'Mã kết nối',
+    db_type: 'Loại CSDL',
+    auth_env_var: 'Biến môi trường bí mật',
+    table_name: 'Tên bảng',
+    database_name: 'Tên CSDL',
+    local_sqlite_path: 'Đường dẫn tệp cục bộ',
+  };
+  for (const [k, v] of Object.entries(map)) {
+    s = s.replace(new RegExp('\\b' + k + '\\b', 'g'), v);
+  }
+  return s;
+}
+function hideToast() {
+  clearTimeout(window._tt);
+  const el = document.getElementById('toast');
+  if (el) el.style.display = 'none';
+}
 function toast(msg, kind='info') {
   const el = document.getElementById('toast');
-  el.textContent = msg;
+  const text = kind === 'err' ? humanizeError(msg) : String(msg || '');
+  el.innerHTML = `<div class="toast-row"><span>${esc(text)}</span><button type="button" class="toast-close" onclick="hideToast()" aria-label="Đóng thông báo">×</button></div>`;
   el.className = kind === 'err' ? 'err' : kind === 'ok' ? 'ok' : '';
   el.style.display = 'block';
   clearTimeout(window._tt);
-  if (kind !== 'err') window._tt = setTimeout(() => { el.style.display = 'none'; }, 5000);
+  window._tt = setTimeout(hideToast, kind === 'err' ? 9000 : 4500);
 }
 async function api(url, method='GET', body=null) {
   const opt = { method, headers: {'Content-Type':'application/json'} };
@@ -1188,12 +1251,20 @@ document.querySelectorAll('nav.side a[data-page]').forEach(a => {
     e.preventDefault();
     history.replaceState(null, '', '#' + a.dataset.page);
     go(a.dataset.page);
+    closeMobileNav();
   });
 });
 window.addEventListener('hashchange', () => go((location.hash || '#overview').slice(1)));
 go((location.hash || '#overview').slice(1));
 
+function closeMobileNav() {
+  document.body.classList.remove('mobile-nav-open');
+}
 function toggleSidebar() {
+  if (window.innerWidth <= 768) {
+    document.body.classList.toggle('mobile-nav-open');
+    return;
+  }
   const col = document.body.classList.toggle('side-collapsed');
   localStorage.setItem('dq_side_collapsed', col ? '1' : '0');
 }
@@ -1375,13 +1446,47 @@ function _filteredGridRows(allRows) {
   return (allRows || []).filter(r => {
     if (!_matchFacet(r)) return false;
     if (EXP_FILTER_KEY && _groupKeyOfRow(r, EXP_GROUP) !== EXP_FILTER_KEY) return false;
+    if (EXP_TABLE && r.table_name !== EXP_TABLE) return false;
     return true;
   });
+}
+
+function renderGridFilterBanner() {
+  const b = document.getElementById('afFilterBanner');
+  if (!b) return;
+  if (!EXP_TABLE && !EXP_FILTER_KEY) {
+    b.classList.add('hidden');
+    return;
+  }
+  const parts = [];
+  if (EXP_FILTER_KEY) {
+    let lbl = EXP_FILTER_KEY;
+    if (EXP_GROUP === 'domain') lbl = (S.domains || []).find(d => d.domain_id === EXP_FILTER_KEY)?.label || EXP_FILTER_KEY;
+    else if (EXP_GROUP === 'dialect') lbl = DB_SHORT[EXP_FILTER_KEY] || EXP_FILTER_KEY;
+    else if (EXP_GROUP === 'tier') lbl = `Tier ${EXP_FILTER_KEY}`;
+    parts.push(`Nhóm: <b>${esc(lbl)}</b>`);
+  }
+  if (EXP_TABLE) parts.push(`Bảng: <code>${esc(EXP_TABLE)}</code>`);
+  b.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:var(--sp-03);width:100%;flex-wrap:wrap;">
+    <span>Đang lọc Airflow Grid — ${parts.join(' · ')}</span>
+    <button type="button" class="btn secondary sm" onclick="clearExploreGridFilter()">Bỏ lọc</button>
+  </div>`;
+  b.classList.remove('hidden');
+}
+
+async function clearExploreGridFilter() {
+  EXP_TABLE = '';
+  EXP_FILTER_KEY = '';
+  OV_DOMAIN = '';
+  renderExploreTree();
+  await loadAfGrid(true);
+  await loadHealthMatrix();
 }
 
 function setExpGroup(mode) {
   EXP_GROUP = mode;
   EXP_FILTER_KEY = '';
+  EXP_TABLE = '';
   OV_DOMAIN = '';
   document.querySelectorAll('#expModeTabs .exp-mode').forEach(b => b.classList.toggle('active', b.dataset.eg === mode));
   renderExploreTree();
@@ -1390,6 +1495,7 @@ function setExpGroup(mode) {
 }
 function setExpFacet(facet) {
   EXP_FACET = facet;
+  EXP_TABLE = '';
   document.querySelectorAll('#expFacets .exp-facet').forEach(b => b.classList.toggle('active', b.dataset.ef === facet));
   renderExploreTree();
   loadAfGrid(true);
@@ -1409,6 +1515,7 @@ function toggleExploreTree() {
 }
 async function selectExpGroup(key) {
   EXP_FILTER_KEY = key;
+  EXP_TABLE = '';
   if (key) EXP_EXPANDED.add(key);
   OV_DOMAIN = (EXP_GROUP === 'domain') ? key : '';
   AF_SEL = { table: '', day: '' };
@@ -1422,6 +1529,8 @@ async function selectExpGroup(key) {
   }
 }
 async function selectExpTable(tableName, domainId='') {
+  EXP_TABLE = tableName || '';
+  if (OV_VIEW !== 'grid') setOvView('grid');
   const gRow = (S.gridAllRows || []).find(r => r.table_name === tableName);
   const ds = S.grid?.days || [];
   let pickDay = '';
@@ -1430,7 +1539,9 @@ async function selectExpTable(tableName, domainId='') {
       || [...ds].reverse().find(d => (gRow.cells[d]||{}).status && gRow.cells[d].status !== 'NONE')
       || ds[ds.length - 1];
   }
-  await selectGridCell(tableName, pickDay, true);
+  AF_SEL = { table: tableName, day: pickDay };
+  await loadAfGrid(true);
+  await loadHealthMatrix();
   renderExploreTree();
   renderExpBreadcrumb();
 }
@@ -1537,6 +1648,7 @@ async function loadAfGrid(useCached=false) {
   }
   const ds = g.days || [];
   const rows = _filteredGridRows(S.gridAllRows);
+  renderGridFilterBanner();
   renderExploreTree();
   if (!rows.length || !ds.length) {
     document.getElementById('afGridBox').innerHTML = '<div class="muted">Không có bảng nào khớp bộ lọc Explore hiện tại.</div>';
@@ -2090,6 +2202,9 @@ function renderMonitors() {
   const tf = document.getElementById('monTblFilter').value, mf = document.getElementById('monMethodFilter').value;
   const q = (document.getElementById('monSearch').value || '').toLowerCase();
   const rows = S.monitors.filter(m => (!tf || m.table_name === tf) && (!mf || m.method === mf) && (!q || `${m.monitor_id} ${m.met_id} ${m.alert_codes} ${m.metric} ${m.column_name}`.toLowerCase().includes(q)));
+  const heroSub = document.getElementById('monHeroSub');
+  const metCnt = new Set(S.monitors.map(m => m.met_id).filter(Boolean)).size;
+  if (heroSub) heroSub.textContent = `Quản lý ${S.monitors.length} monitor phủ ${metCnt} nhóm MET kèm trạng thái học SHADOW/ACTIVE (DEC-14/15) và kiểm tra schema tham số.`;
   document.getElementById('monCountSub').textContent = `Hiển thị ${rows.length} / ${S.monitors.length} monitor`;
   document.getElementById('monsBody').innerHTML = rows.map(m => {
     const st = (S.monStates && S.monStates[m.monitor_id]) || { mode:'ACTIVE', learned_points:0, false_alarms_in_window:0 };
@@ -2345,9 +2460,14 @@ async function loadAllNewDomains() {
 function renderConnections() {
   const dials = S.dialects || [];
   const dSel = document.getElementById('conn_db_type'), drySel = document.getElementById('dryDbType');
+  const prevDialect = dSel ? dSel.value : '';
   const opts = dials.map(d => `<option value="${esc(d.db_type)}">${esc(d.label)}</option>`).join('');
-  if (dSel && !dSel.innerHTML) dSel.innerHTML = opts;
+  if (dSel && !dSel.innerHTML) {
+    dSel.innerHTML = opts;
+    if (prevDialect) dSel.value = prevDialect;
+  }
   if (drySel && !drySel.innerHTML) drySel.innerHTML = opts;
+  onConnDialectChange(false);
   const body = document.getElementById('connBody');
   if (!body) return;
   body.innerHTML = (S.connections || []).map(c => `<tr>
@@ -2366,12 +2486,37 @@ function renderConnections() {
   </tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có kết nối nào.</td></tr>';
 }
 
+const DIALECT_PORTS = { sqlite: 0, duckdb: 0, postgresql: 5432, mysql_singlestore: 3306, sqlserver: 1433, oracle: 1521, clickhouse: 8123 };
+
+function onConnDialectChange(updatePort=true) {
+  const dbSel = document.getElementById('conn_db_type');
+  if (!dbSel) return;
+  const dbType = dbSel.value || 'sqlite';
+  const isLocal = (dbType === 'sqlite' || dbType === 'duckdb');
+  const dialInfo = (S.dialects || []).find(d => d.db_type === dbType);
+  const defPort = dialInfo && dialInfo.default_port != null ? dialInfo.default_port : (DIALECT_PORTS[dbType] ?? 0);
+  const portInp = document.getElementById('conn_port');
+  if (updatePort && portInp) portInp.value = defPort;
+
+  ['wrap_conn_host', 'wrap_conn_port', 'wrap_conn_schema', 'wrap_conn_env'].forEach(wid => {
+    const wrap = document.getElementById(wid);
+    if (!wrap) return;
+    wrap.classList.toggle('dimmed', isLocal);
+    wrap.querySelectorAll('input').forEach(inp => { inp.disabled = isLocal; });
+  });
+  const lblDb = document.getElementById('lbl_conn_database');
+  const dbInp = document.getElementById('conn_database');
+  if (lblDb) lblDb.innerHTML = (isLocal ? 'Đường dẫn tệp CSDL cục bộ' : 'Tên Database') + ' <span class="req">*</span>';
+  if (dbInp) dbInp.placeholder = dbType === 'sqlite' ? 'data/olist_warehouse.db' : dbType === 'duckdb' ? 'data/analytics.duckdb' : 'ten_csdl';
+}
+
 function editConn(cid) {
   const c = (S.connections || []).find(x => x.conn_id === cid);
   if (!c) return;
   document.getElementById('conn_id').value = c.conn_id || '';
   document.getElementById('conn_desc').value = c.description || '';
   document.getElementById('conn_db_type').value = c.db_type || 'sqlite';
+  onConnDialectChange(false);
   document.getElementById('conn_domain').value = c.domain || 'an_sinh';
   document.getElementById('conn_host').value = c.host || '';
   document.getElementById('conn_port').value = c.port || 0;
@@ -2380,23 +2525,48 @@ function editConn(cid) {
   document.getElementById('conn_secret_env').value = c.auth_env_var || '';
 }
 
+function _validateConnForm(isSave=true) {
+  const cid = document.getElementById('conn_id').value.trim();
+  const dbType = document.getElementById('conn_db_type').value;
+  const host = document.getElementById('conn_host').value.trim();
+  const dbVal = document.getElementById('conn_database').value.trim();
+  const isLocal = (dbType === 'sqlite' || dbType === 'duckdb');
+  const errs = [];
+  if (isSave && !cid) errs.push('Vui lòng nhập Mã kết nối.');
+  if (!dbVal) errs.push(isLocal ? 'Vui lòng nhập đường dẫn tệp CSDL cục bộ.' : 'Vui lòng nhập Tên Database.');
+  if (!isLocal && !host) errs.push('Vui lòng nhập Host cho kết nối máy chủ.');
+  const box = document.getElementById('connTestBox');
+  if (errs.length) {
+    if (box) {
+      box.className = 'banner err';
+      box.textContent = errs.join(' ');
+    }
+    toast(errs[0], 'err');
+    return false;
+  }
+  return true;
+}
+
 async function saveConnection() {
+  if (!_validateConnForm(true)) return;
   try {
     const dbType = document.getElementById('conn_db_type').value;
     const dbVal = document.getElementById('conn_database').value.trim();
+    const isLocal = (dbType === 'sqlite' || dbType === 'duckdb');
     await api('/api/connections', 'POST', {
       conn_id: document.getElementById('conn_id').value.trim(),
       description: document.getElementById('conn_desc').value.trim(),
       db_type: dbType,
       domain: document.getElementById('conn_domain').value.trim() || 'an_sinh',
-      host: document.getElementById('conn_host').value.trim(),
-      port: Number(document.getElementById('conn_port').value || 0),
+      host: isLocal ? '' : document.getElementById('conn_host').value.trim(),
+      port: isLocal ? 0 : Number(document.getElementById('conn_port').value || 0),
       database_name: dbType === 'sqlite' ? '' : dbVal,
-      local_sqlite_path: dbType === 'sqlite' ? dbVal : '',
-      schema_name: document.getElementById('conn_schema').value.trim(),
-      auth_env_var: document.getElementById('conn_secret_env').value.trim(),
+      local_sqlite_path: isLocal ? dbVal : '',
+      schema_name: isLocal ? '' : document.getElementById('conn_schema').value.trim(),
+      auth_env_var: isLocal ? '' : document.getElementById('conn_secret_env').value.trim(),
       enabled: 1,
     });
+    document.getElementById('connTestBox')?.classList.add('hidden');
     toast('Đã lưu kết nối đa CSDL', 'ok'); refreshAll();
   } catch (e) { toast('Lỗi kết nối: ' + e.message, 'err'); }
 }
@@ -2411,16 +2581,18 @@ async function testConn(cid) {
 }
 
 async function testFormConnection() {
+  if (!_validateConnForm(false)) return;
   try {
     const dbType = document.getElementById('conn_db_type').value;
     const dbVal = document.getElementById('conn_database').value.trim();
+    const isLocal = (dbType === 'sqlite' || dbType === 'duckdb');
     const res = await api('/api/connections/test', 'POST', {
       conn_id: document.getElementById('conn_id').value.trim(),
       db_type: dbType,
-      host: document.getElementById('conn_host').value.trim(),
-      port: Number(document.getElementById('conn_port').value || 0),
+      host: isLocal ? '' : document.getElementById('conn_host').value.trim(),
+      port: isLocal ? 0 : Number(document.getElementById('conn_port').value || 0),
       database_name: dbVal,
-      local_sqlite_path: dbType === 'sqlite' ? dbVal : '',
+      local_sqlite_path: isLocal ? dbVal : '',
     });
     const box = document.getElementById('connTestBox');
     box.className = `banner ${res.ok ? 'ok' : 'warn'}`;
@@ -2607,13 +2779,13 @@ function renderAiOps() {
   window._agentRunsById = Object.fromEntries((h.agent_runs || []).map(a => [a.id, a]));
   const stTag = st => st==='EXECUTED'?'ok':st==='APPROVED'?'info':st==='REJECTED'?'err':'warn';
   document.getElementById('planQueueBody').innerHTML = (h.plans || []).map(p => `<tr class="clickable" onclick="openPlanEditor(${p.id})">
-    <td class="code"><b>#${p.id}</b></td><td class="code">#${p.incident_id}</td>
-    <td><span class="tag ${stTag(p.status)}">${esc(p.status)}</span></td>
-    <td>${esc(p.category)}</td><td>${esc(p.assignee)} · ${esc(p.close_reason)}</td><td>${esc(p.reviewed_by || 'Chờ duyệt')}</td>
-    <td><button type="button" class="btn ghost" onclick="event.stopPropagation();openPlanEditor(${p.id})">Mở</button></td>
+    <td class="code nowrap"><b>#${p.id}</b></td><td class="code nowrap">#${p.incident_id}</td>
+    <td class="nowrap"><span class="tag ${stTag(p.status)}">${esc(p.status)}</span></td>
+    <td class="nowrap">${esc(p.category)}</td><td class="wrap-cell">${esc(p.assignee)} · ${esc(p.close_reason)}</td><td class="nowrap">${esc(p.reviewed_by || 'Chờ duyệt')}</td>
+    <td class="nowrap"><button type="button" class="btn ghost" onclick="event.stopPropagation();openPlanEditor(${p.id})">Mở</button></td>
   </tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;">Chưa có kế hoạch nào.</td></tr>';
   document.getElementById('aiHistBody').innerHTML = (h.agent_runs || []).slice(0, 20).map(a => `<tr class="clickable" onclick="openAiHistory(${a.id})">
-    <td class="nowrap">${fmtDateTime(a.created_at)}</td><td class="code">#${a.incident_id}</td><td class="code">${esc(a.mode)}</td><td>${esc(a.summary)}</td>
+    <td class="nowrap">${fmtDateTime(a.created_at)}</td><td class="code nowrap">#${a.incident_id}</td><td class="code nowrap">${esc(a.mode)}</td><td class="wrap-cell">${esc(a.summary)}</td>
   </tr>`).join('') || '<tr><td colspan="4" class="muted" style="text-align:center;">Chưa có phiên thực thi Agent nào.</td></tr>';
 }
 function openPlanEditor(planId) {
@@ -2742,11 +2914,86 @@ function openAiHistory(refId) {
 }
 function inspectIncidentWithAi(id) {
   location.hash = '#aiops'; go('aiops');
-  document.getElementById('aiIncSelect').value = String(id);
-  draftPlanForIncident();
+  const sel = document.getElementById('aiIncSelect');
+  if (sel) {
+    if (![...sel.options].some(o => o.value === String(id))) {
+      const inc = (S.incidents || []).find(i => i.id === id);
+      if (inc) sel.add(new Option(`#${inc.id} [${inc.priority}] ${inc.table_name} (${fmtDate(inc.last_anomaly_for)}) — ${inc.status}`, String(inc.id)));
+    }
+    sel.value = String(id);
+    sel.focus();
+  }
+  const hasApi = Boolean((S.llmCfg || {}).api_url);
+  const b = document.getElementById('aiResultBanner');
+  if (b) {
+    b.className = 'banner';
+    b.textContent = hasApi
+      ? `Đã chọn sự cố #${id} — bấm "1. Gợi ý kế hoạch xử lý" hoặc "Chẩn đoán nguyên nhân" để bắt đầu.`
+      : `Đã chọn sự cố #${id} (chế độ suy luận cục bộ Hybrid Local Diagnostician, chưa cấu hình LLM API ngoài) — bấm "1. Gợi ý kế hoạch xử lý" để tạo bản nháp.`;
+  }
 }
 
 /* BÁO CÁO LẦN CHẠY & AUDIT */
+function renderMarkdown(md) {
+  const inlineFmt = s => esc(s)
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+  const lines = String(md || '').split(/\r?\n/);
+  const out = [];
+  let inList = false, inTable = false, inCode = false, codeBuf = [];
+  const closeBlocks = () => {
+    if (inList) { out.push('</ul>'); inList = false; }
+    if (inTable) { out.push('</tbody></table>'); inTable = false; }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (ln.trim().startsWith('```')) {
+      closeBlocks();
+      if (inCode) { out.push(`<pre class="codebox">${esc(codeBuf.join('\n'))}</pre>`); inCode = false; codeBuf = []; }
+      else { inCode = true; }
+      continue;
+    }
+    if (inCode) { codeBuf.push(ln); continue; }
+    const tr = ln.trim();
+    if (!tr) { closeBlocks(); continue; }
+    if (tr.startsWith('### ')) { closeBlocks(); out.push(`<h3>${inlineFmt(tr.slice(4))}</h3>`); continue; }
+    if (tr.startsWith('## ')) { closeBlocks(); out.push(`<h2>${inlineFmt(tr.slice(3))}</h2>`); continue; }
+    if (tr.startsWith('# ')) { closeBlocks(); out.push(`<h1>${inlineFmt(tr.slice(2))}</h1>`); continue; }
+    if (tr.startsWith('|') && tr.endsWith('|')) {
+      const cells = tr.slice(1, -1).split('|').map(c => c.trim());
+      if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+      if (!inTable) {
+        if (inList) { out.push('</ul>'); inList = false; }
+        out.push('<table><thead><tr>' + cells.map(c => `<th>${inlineFmt(c)}</th>`).join('') + '</tr></thead><tbody>');
+        inTable = true;
+      } else {
+        out.push('<tr>' + cells.map(c => `<td>${inlineFmt(c)}</td>`).join('') + '</tr>');
+      }
+      continue;
+    }
+    if (tr.startsWith('- ') || tr.startsWith('* ')) {
+      if (inTable) { out.push('</tbody></table>'); inTable = false; }
+      if (!inList) { out.push('<ul>'); inList = true; }
+      out.push(`<li>${inlineFmt(tr.slice(2))}</li>`);
+      continue;
+    }
+    closeBlocks();
+    out.push(`<p>${inlineFmt(tr)}</p>`);
+  }
+  closeBlocks();
+  if (inCode) out.push(`<pre class="codebox">${esc(codeBuf.join('\n'))}</pre>`);
+  return out.join('');
+}
+
+let SHOW_RAW_MD = false;
+function toggleRawMarkdown() {
+  SHOW_RAW_MD = !SHOW_RAW_MD;
+  document.getElementById('runReportHtml')?.classList.toggle('hidden', SHOW_RAW_MD);
+  document.getElementById('runReportBox')?.classList.toggle('hidden', !SHOW_RAW_MD);
+  const btn = document.getElementById('rawMdBtn');
+  if (btn) btn.textContent = SHOW_RAW_MD ? 'Xem bản định dạng' : 'Xem Markdown gốc';
+}
+
 function renderRunSelectors() {
   const rs = document.getElementById('runSelect'), cs = document.getElementById('runCompareSelect');
   const prevR = rs.value, prevC = cs.value;
@@ -2762,9 +3009,16 @@ async function loadRunReport() {
   if (!rid) return;
   try {
     const d = await api(`/api/runs/${encodeURIComponent(rid)}/report` + (cid ? `?compare=${encodeURIComponent(cid)}` : ''));
-    document.getElementById('runReportBox').textContent = d.report_md || '(trống)';
+    const md = d.report_md || '(trống)';
+    document.getElementById('runReportBox').textContent = md;
+    const htmlBox = document.getElementById('runReportHtml');
+    if (htmlBox) htmlBox.innerHTML = renderMarkdown(md);
     document.getElementById('runDiffBox').textContent = d.config_diff || `(không đổi so với ${d.compare_id || 'lần trước'})`;
-  } catch (e) { document.getElementById('runReportBox').textContent = 'Lỗi tải báo cáo: ' + e.message; }
+  } catch (e) {
+    document.getElementById('runReportBox').textContent = 'Lỗi tải báo cáo: ' + e.message;
+    const htmlBox = document.getElementById('runReportHtml');
+    if (htmlBox) htmlBox.textContent = 'Lỗi tải báo cáo: ' + e.message;
+  }
 }
 function renderAudit() {
   document.getElementById('auditBody').innerHTML = S.audit.map(a => `<tr>

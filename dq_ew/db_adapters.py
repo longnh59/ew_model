@@ -128,7 +128,7 @@ class BaseAdapter:
             f"WHERE table_schema = {p} AND table_name = {p}"
         )
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         p = self.param_token
         return (
             f"SELECT partition_name, table_rows FROM information_schema.partitions "
@@ -167,7 +167,7 @@ class BaseAdapter:
         q["schema"] = self.build_schema_sql(schema, table)
         q["table_stats"] = self.build_table_stats_sql(schema, table)
         q["grants"] = self.build_grants_sql(schema, table)
-        q["partitions"] = self.build_partitions_sql(schema, table)
+        q["partitions"] = self.build_partitions_sql(schema, table, part_col)
         return q
 
 
@@ -196,10 +196,11 @@ class SQLiteAdapter(BaseAdapter):
     def build_grants_sql(self, schema, table):
         return "SELECT 'sqlite_local' AS grantee, 'ALL' AS privilege_type"
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
+        pq = self.qid(part_col or "ngay_du_lieu")
         return (
-            f"SELECT ngay_du_lieu AS partition_name, COUNT(*) AS table_rows "
-            f"FROM {self.qid(table)} GROUP BY ngay_du_lieu ORDER BY ngay_du_lieu DESC LIMIT 30"
+            f"SELECT {pq} AS partition_name, COUNT(*) AS table_rows "
+            f"FROM {self.qid(table)} GROUP BY {pq} ORDER BY {pq} DESC LIMIT 30"
         )
 
 
@@ -231,7 +232,7 @@ class DuckDBAdapter(BaseAdapter):
     def build_grants_sql(self, schema, table):
         return "SELECT current_user() AS grantee, 'LOCAL' AS privilege_type"
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         p = self.param_token
         return f"SELECT table_name AS partition_name, estimated_size AS table_rows FROM duckdb_tables() WHERE table_name = {p}"
 
@@ -267,7 +268,7 @@ class PostgresAdapter(BaseAdapter):
             f"WHERE table_schema = {p} AND table_name = {p}"
         )
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         p = self.param_token
         return (
             f"SELECT child.relname AS partition_name, COALESCE(child.reltuples::bigint, 0) AS table_rows "
@@ -322,7 +323,7 @@ class MySQLSingleStoreAdapter(BaseAdapter):
             f"WHERE TABLE_SCHEMA = {p} AND TABLE_NAME = {p}"
         )
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         p = self.param_token
         return (
             f"SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS "
@@ -374,7 +375,7 @@ class SQLServerAdapter(BaseAdapter):
             f"WHERE TABLE_SCHEMA = {p} AND TABLE_NAME = {p}"
         )
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         p = self.param_token
         return (
             f"SELECT p.partition_number AS partition_name, p.rows AS table_rows "
@@ -420,7 +421,7 @@ class OracleAdapter(BaseAdapter):
             "WHERE TABLE_SCHEMA = UPPER(:schema_name) AND TABLE_NAME = UPPER(:table_name)"
         )
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         return (
             "SELECT PARTITION_NAME, NUM_ROWS FROM ALL_TAB_PARTITIONS "
             "WHERE TABLE_OWNER = UPPER(:schema_name) AND TABLE_NAME = UPPER(:table_name)"
@@ -466,7 +467,7 @@ class ClickHouseAdapter(BaseAdapter):
             "FROM system.grants WHERE database = %(schema_name)s AND table = %(table_name)s"
         )
 
-    def build_partitions_sql(self, schema, table):
+    def build_partitions_sql(self, schema, table, part_col="ngay_du_lieu"):
         return (
             "SELECT partition_id AS partition_name, SUM(rows) AS table_rows "
             "FROM system.parts WHERE database = %(schema_name)s AND table = %(table_name)s AND active = 1 "
@@ -640,6 +641,24 @@ def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
             dup = float(wh.execute(q["dup_exact"], (day,)).fetchone()[0]) if float(agg.get("dup_approx") or 0) > 0 else 0.0
             eng.ingest({**base, "metric": "duplicate_count", "column_name": spec["key_column"], "value": dup})
             pts += 1
+
+        for qk, sql_rule in q.items():
+            if not qk.startswith("rule__"):
+                continue
+            rid = qk[len("rule__"):]
+            rr = wh.execute(sql_rule, (day,) if "?" in sql_rule else ()).fetchone()
+            if rr is not None:
+                fail_cnt = float(rr[0] or 0.0)
+                total_cnt = float(rr[1] if len(rr) > 1 and rr[1] is not None else n)
+                eng.ingest({
+                    **base,
+                    "metric": "rule_fail_rate",
+                    "segment_key": rid,
+                    "value": (fail_cnt / total_cnt if total_cnt > 0 else 0.0),
+                    "numerator": fail_cnt,
+                    "denominator": total_cnt,
+                })
+                pts += 1
 
         if "sync_rules" in q:
             sync = spec["sync_fields"]

@@ -374,6 +374,18 @@ class Engine:
         rows, cur = self.learn_rows(mon, p, **kw)
         return [v for o, v in rows if self.same_season(o, p["observed_for"], season)][-self.d["max_points"]:], cur
 
+    def history_all(self, mon, p, **kw):
+        """Lịch sử gộp mọi mùa vụ (cold-start fallback khi cùng mùa vụ chưa đủ min_points)."""
+        rows, cur = self.learn_rows(mon, p, **kw)
+        limit = int(self.d["max_points"]) * 7
+        return [v for _, v in rows][-limit:], cur
+
+    def history_same_hour(self, mon, p, **kw):
+        """Lịch sử cùng giờ trong ngày across mọi thứ (fallback cấp 1 cho seasonality='how')."""
+        rows, cur = self.learn_rows(mon, p, **kw)
+        h = dt(p["observed_for"]).hour
+        return [v for o, v in rows if dt(o).hour == h][-self.d["max_points"]:], cur
+
     def pooled_sigma(self, mon, p):
         """DEC-21: σ từ MAD của phần dư leave-one-out (mỗi điểm trừ trung vị các điểm khác cùng mùa vụ), gộp mọi mùa vụ
         trong cửa sổ max_points tuần. Ổn định hơn σ tính từ 5–12 điểm cùng thứ. None nếu không đủ phần dư."""
@@ -422,37 +434,65 @@ class Engine:
         if method == "MAD":
             hist, cur = self.history(mon, p)
             kf = self.k_fail(mon)
-            if cur is None or len(hist) < prm.get("min_points", d["min_points"]):
+            min_pts = prm.get("min_points", d["min_points"])
+            is_cs_seg = bool(prm.get("cross_series") and p["segment_key"])
+            if is_cs_seg and len(hist) >= min_pts and sum(1 for x in hist if x > 0) < min_pts:
+                # Chuỗi cross_series bị 0-padding phần lớn lịch sử → chuyển sang CrossSeriesForecaster
+                hist = []
+            used_cold_pooled = False
+            if cur is not None and len(hist) < min_pts and mon.get("seasonality", "none") != "none":
+                if mon.get("seasonality") == "how":
+                    hour_hist, _ = self.history_same_hour(mon, p)
+                    if len(hour_hist) >= min_pts:
+                        hist = hour_hist
+                        used_cold_pooled = True
+                else:
+                    all_hist, _ = self.history_all(mon, p)
+                    if len(all_hist) >= min_pts and (not is_cs_seg or sum(1 for x in all_hist if x > 0) >= min_pts):
+                        hist = all_hist
+                        used_cold_pooled = True
+            if cur is None or len(hist) < min_pts:
                 # ML thành phần 3: dự báo chung nhiều chuỗi (cold-start) nếu bật
-                if cur is not None and prm.get("cross_series") and p["segment_key"]:
+                if cur is not None and is_cs_seg:
                     own_rows, _ = self.learn_rows(mon, p)
-                    own_vals = [v for _, v in own_rows][-d["max_points"]:]
+                    own_vals = [v for _, v in own_rows]
                     peers = self._peer_series(mon, p)
+                    ratio = self._peer_season_ratio(mon, p) if mon.get("seasonality", "none") != "none" else 1.0
                     cs = ml_layer.CrossSeriesForecaster(
                         min_own=d.get("ml", {}).get("cross_series_min_own", 2)
                     )
-                    band = cs.forecast_band(own_vals, peers, cur, kf, kf - d["k_warn_offset"])
+                    band = cs.forecast_band(own_vals, peers, cur, kf, kf - d["k_warn_offset"], target_season_ratio=ratio)
                     if band:
                         status, m, s, lo, hi, z = band
                         return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
                                 "detail": f"cross_series m={m:.6g} σ={s:.4g} z={z:.2f}",
                                 "bump": abs(z) >= d["big_deviation_factor"] * kf}
                 return {**r, "status": "SKIP", "detail": f"chưa đủ lịch sử ({len(hist)} điểm)"}
-            pooled = self.pooled_sigma(mon, p) if prm.get("sigma_mode", d["sigma_mode"]) == "pooled" else None
+            pooled = self.pooled_sigma(mon, p) if (not used_cold_pooled and prm.get("sigma_mode", d["sigma_mode"]) == "pooled") else None
             sigma = None
             if pooled:
                 sigma = pooled[1] * abs(st.median(hist)) if pooled[0] == "rel" else pooled[1]
-            status, m, s, lo, hi, z = detect.mad_band(hist, cur, kf, kf - d["k_warn_offset"], sigma)
+            small_t = sigma is None and len(hist) < 10
+            min_rel = 0.145 if used_cold_pooled else (0.015 if small_t else 0.0)
+            status, m, s, lo, hi, z = detect.mad_band(
+                hist, cur, kf, kf - d["k_warn_offset"], sigma,
+                small_sample_t=small_t, min_rel_sigma=min_rel,
+            )
+            if p["metric"] == "segment_row_count" and m >= 0 and s < math.sqrt(max(m, 1.0)):
+                # Sàn nhiễu Poisson cho số đếm nhỏ (phân đoạn ít bản ghi): σ ≥ √m
+                status, m, s, lo, hi, z = detect.mad_band(hist, cur, kf, kf - d["k_warn_offset"], math.sqrt(max(m, 1.0)))
+            tag = " [cold-start-pooled]" if used_cold_pooled else ""
             return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
-                    "detail": f"m={m:.6g} σ={s:.4g} z={z:.2f}", "bump": abs(z) >= d["big_deviation_factor"] * kf}
+                    "detail": f"m={m:.6g} σ={s:.4g} z={z:.2f}{tag}", "bump": abs(z) >= d["big_deviation_factor"] * kf}
 
         if method in ("HOLT_WINTERS", "STL"):
             cfg = {**d.get("holt_winters" if method == "HOLT_WINTERS" else "stl", {}), **prm}
             mlen = int(cfg.get("season_len", 7))
             rows, cur = self.learn_rows(mon, p)
             series = [v for _, v in rows][-(d["max_points"] * mlen):]
-            if cur is None or len(series) < 2 * mlen:
-                return {**r, "status": "SKIP", "detail": f"{method} chưa đủ {2 * mlen} điểm ({len(series)})"}
+            min_req = mlen if method == "HOLT_WINTERS" else 2 * mlen
+            if cur is None or len(series) < min_req:
+                return {**r, "status": "SKIP", "detail": f"{method} chưa đủ {min_req} điểm ({len(series)})"}
             kf = self.k_fail(mon)
             if method == "HOLT_WINTERS":
                 status, m, s, lo, hi, z = detect.holt_winters_band(
@@ -473,24 +513,49 @@ class Engine:
                     self._final_series(p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"])
                     if not reset or x["observed_for"] >= reset] + [(p["observed_for"], p["value"], 0)]
             start = (dt(p["observed_for"][:10]) - timedelta(days=c["window_days"])).date().isoformat()
+            min_pts = prm.get("min_points", d["min_points"])
             res = []
+            first_base = None
+            used_fallback = False
             for i, (o, v, ex) in enumerate(rows):
                 if o < start or ex:
                     continue
                 prev = [pv for po, pv, pe in rows[:i] if not pe and self.same_season(po, o, mon["seasonality"])][-d["max_points"]:]
-                if len(prev) >= d["min_points"]:
+                if len(prev) < min_pts and mon["seasonality"] != "none":
+                    prev_all = [pv for _, pv, pe in rows[:i] if not pe][-d["max_points"]:]
+                    if len(prev_all) >= min_pts:
+                        prev = prev_all
+                        used_fallback = True
+                if len(prev) >= min_pts:
+                    if first_base is None:
+                        first_base = list(prev)
                     res.append(v - st.median(prev))
-            if len(res) < d["min_points"]:
+            if len(res) < 2:
                 return {**r, "status": "SKIP", "detail": f"chưa đủ phần dư ({len(res)})"}
-            sigma = detect.robust_sigma(res, st.median(res))
+            n_base = max(2, len(res) // 2)
+            base_res = res[:n_base]
+            sigma = detect.robust_sigma(base_res, st.median(base_res))
+            if first_base:
+                sigma_fb = detect.robust_sigma(first_base, st.median(first_base))
+                if sigma <= 0:
+                    sigma = sigma_fb
+                elif sigma_fb > 0:
+                    sigma = max(sigma, 0.5 * sigma_fb)
             score, breached = detect.cusum(res, sigma, c["k"], c["h"], c["clip"])
+            tag = " [cold-start-pooled]" if used_fallback else ""
             return {**r, "status": "WARN" if breached else "PASS", "score": score, "hi": c["h"],
-                    "detail": f"CUSUM={score:.2f} h={c['h']} n={len(res)}"}
+                    "detail": f"CUSUM={score:.2f} h={c['h']} n={len(res)}{tag}"}
 
         if method == "PSI":
             c = {**d["psi"], **prm}
             hist, cur = self.history(mon, p, value_of=lambda x: json.loads(x["payload"]))
             hist = hist[-c["ref_points"]:]
+            used_cold_pooled = False
+            if len(hist) < c["ref_points"] and mon.get("seasonality", "none") != "none":
+                all_hist, _ = self.history_all(mon, p, value_of=lambda x: json.loads(x["payload"]))
+                if len(all_hist) >= c["ref_points"]:
+                    hist = all_hist[-c["ref_points"]:]
+                    used_cold_pooled = True
             if len(hist) < c["ref_points"]:
                 return {**r, "status": "SKIP", "detail": f"chưa đủ {c['ref_points']} kỳ tham chiếu"}
             expected = defaultdict(float)
@@ -499,7 +564,8 @@ class Engine:
                     expected[k] += v
             val = detect.psi(cur, expected, c["merge_below"])
             status = "FAIL" if val >= c["fail"] else "WARN" if val >= c["warn"] else "PASS"
-            return {**r, "status": status, "value": val, "score": val, "hi": c["fail"], "detail": f"PSI={val:.3f}"}
+            tag = " [cold-start-pooled]" if used_cold_pooled else ""
+            return {**r, "status": status, "value": val, "score": val, "hi": c["fail"], "detail": f"PSI={val:.3f}{tag}"}
 
         if method == "ETA":
             c = {**d["eta"], **prm}
@@ -664,6 +730,36 @@ class Engine:
                                   f"[{pri}] {table}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {res['detail']}{ml_note}"))
         self.con.execute(f"UPDATE result SET incident_id=? WHERE rowid IN ({','.join('?' * len(ids))})", (iid, *ids))
         return iid
+
+    def _peer_season_ratio(self, mon, p):
+        """Tính tỷ số mùa vụ của kỳ hiện tại so với trung vị chung từ các chuỗi đồng cấp (peers)."""
+        season = mon.get("seasonality", "none")
+        if season == "none":
+            return 1.0
+        rows = self.con.execute(
+            "SELECT segment_key, observed_for, value FROM metric_point WHERE table_name=? AND column_name=? AND metric=? "
+            "AND segment_key!=? AND is_final=1 AND excluded=0 AND observed_for<? ORDER BY observed_for",
+            (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"]),
+        ).fetchall()
+        all_by = defaultdict(list)
+        same_by = defaultdict(list)
+        for r in rows:
+            if r["value"] is None or float(r["value"]) <= 0:
+                continue
+            v = float(r["value"])
+            all_by[r["segment_key"]].append(v)
+            if self.same_season(r["observed_for"], p["observed_for"], season):
+                same_by[r["segment_key"]].append(v)
+        ratios = []
+        for sk, all_v in all_by.items():
+            same_v = same_by.get(sk) or []
+            if len(all_v) >= 5 and same_v:
+                med_all = st.median(all_v)
+                if med_all > 0:
+                    ratios.append(st.median(same_v) / med_all)
+        if not ratios:
+            return 1.0
+        return max(0.3, min(3.0, st.median(ratios)))
 
     def _peer_series(self, mon, p):
         """Lấy chuỗi lịch sử các segment_key tương tự cùng monitor để phục vụ CrossSeriesForecaster."""

@@ -228,7 +228,8 @@ def spec_to_legacy_dict(spec):
     """Chuyển đổi đặc tả tài sản chuẩn sang dict đầu vào cho db_adapters.build_queries / collect_day_sqlite."""
     if not isinstance(spec, dict):
         return {}
-    if "partition_column" in spec and "period" not in spec and "asset_fqn" not in spec:
+    if "partition_column" in spec and "period" not in spec:
+        # Đã là dict legacy (kể cả khi còn khóa asset_fqn từ lần chuyển đổi trước) → không chuyển lại
         return dict(spec)
 
     period = spec.get("period") or {}

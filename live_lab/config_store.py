@@ -983,7 +983,7 @@ class ConfigStore:
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_connections ORDER BY domain, conn_id")]
 
     def upsert_connection(self, data, actor="unknown"):
-        for fk in self.FORBIDDEN_SECRET_KEYS:
+        for fk in set(self.FORBIDDEN_SECRET_KEYS) | set(self.FORBIDDEN_CRED_KEYS):
             if data.get(fk):
                 raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở auth_env_var")
         cid = str(data.get("conn_id", "")).strip()

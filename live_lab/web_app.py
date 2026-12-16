@@ -40,6 +40,19 @@ UI_FILE = LAB_DIR / "ui_template.html"
 
 STORE = config_store.ConfigStore(CFG_DB, CFG_DIR)
 DEFAULT_ACTOR = os.environ.get("DQ_DEFAULT_ACTOR", "").strip()
+_LAST_INC_REFRESH_SIG = None
+
+
+def _parse_int_arg(qs, key, default, lo=1, hi=365):
+    """Phân tích tham số truy vấn số nguyên an toàn; ném ValueError (400) nếu không hợp lệ."""
+    raw = (qs.get(key, [str(default)])[0] or "").strip()
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"Tham số '{key}' phải là số nguyên hợp lệ, nhận '{raw}'") from exc
+    if val < lo or val > hi:
+        raise ValueError(f"Tham số '{key}' phải nằm trong khoảng [{lo}, {hi}]")
+    return val
 
 # Nhóm kiểm tra (7 cột Ma trận Sức khỏe Tầng 1)
 CATEGORIES = [
@@ -546,10 +559,24 @@ def _get_grid_cell(table_name, day=""):
             res_rows = c.execute(
                 "SELECT monitor_id, segment_key, metric, status, mode, value, lo, hi, score, detail, observed_for, collected_at "
                 "FROM result WHERE table_name=? AND substr(observed_for,1,10)=? "
-                "ORDER BY CASE status WHEN 'FAIL' THEN 0 WHEN 'WARN' THEN 1 WHEN 'PASS' THEN 2 ELSE 3 END, ABS(COALESCE(score,0)) DESC",
+                "ORDER BY collected_at DESC, rowid DESC",
                 (table_name, eff_day),
             ).fetchall()
-            monitors = [dict(r) for r in res_rows]
+            dedup = {}
+            for r in res_rows:
+                dk = (r["monitor_id"], r["segment_key"] or "")
+                if dk not in dedup:
+                    dedup[dk] = dict(r)
+            rank_map = {"FAIL": 0, "WARN": 1, "PASS": 2}
+            monitors = sorted(
+                dedup.values(),
+                key=lambda x: (
+                    rank_map.get(x["status"], 3),
+                    -abs(x["score"] or 0.0),
+                    x["monitor_id"],
+                    x["segment_key"] or "",
+                ),
+            )
         inc_rows = c.execute(
             "SELECT id, table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for, close_reason, root_cause, suggest_close, overdue "
             "FROM incident WHERE table_name=? ORDER BY CASE WHEN status!=? THEN 0 ELSE 1 END, id DESC LIMIT 10",
@@ -740,12 +767,18 @@ def _get_run_report(run_id, compare_id=None):
 
 
 def _list_incidents(flag_filter=None):
+    global _LAST_INC_REFRESH_SIG
     if not MET_DB.exists():
         return []
     eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
     try:
-        eng.refresh_incident_flags()
-        eng.con.commit()
+        st = MET_DB.stat()
+        sig = (str(MET_DB.resolve()), st.st_mtime_ns, st.st_size, time.strftime("%Y-%m-%d"))
+        if _LAST_INC_REFRESH_SIG != sig:
+            eng.refresh_incident_flags()
+            eng.con.commit()
+            st2 = MET_DB.stat()
+            _LAST_INC_REFRESH_SIG = (str(MET_DB.resolve()), st2.st_mtime_ns, st2.st_size, time.strftime("%Y-%m-%d"))
         where = ""
         if flag_filter == "suggest_close":
             where = "WHERE i.suggest_close = 1 AND i.status != 'đã xử lý'"
@@ -814,24 +847,27 @@ class Handler(BaseHTTPRequestHandler):
             if p and p.exists():
                 return self._send(200, p.read_text("utf-8"), "text/html; charset=utf-8")
             return self._send(404, "Chưa có dashboard.html", "text/plain; charset=utf-8")
-        if u.path == "/api/summary":
-            return self._send(200, _get_summary(int(qs.get("days", ["7"])[0])))
-        if u.path == "/api/health-matrix":
-            return self._send(200, _get_health_matrix(int(qs.get("days", ["7"])[0]), domain=qs.get("domain", [None])[0] or None))
-        if u.path == "/api/grid":
-            return self._send(200, _get_grid(int(qs.get("days", ["21"])[0]), domain=qs.get("domain", [None])[0] or None))
-        if u.path == "/api/grid/cell":
-            return self._send(200, _get_grid_cell(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [""])[0]))
-        if u.path == "/api/lineage-health":
-            return self._send(200, _get_lineage_health(domain=qs.get("domain", [None])[0] or None))
-        if u.path == "/api/unit-heatmap":
-            return self._send(200, _get_unit_heatmap(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [None])[0]))
-        if u.path == "/api/table-drilldown":
-            return self._send(200, _get_table_drilldown(
-                qs.get("table", ["src_hoso_trogiup"])[0],
-                qs.get("category", [None])[0] or None,
-                int(qs.get("days", ["7"])[0]),
-            ))
+        try:
+            if u.path == "/api/summary":
+                return self._send(200, _get_summary(_parse_int_arg(qs, "days", 7)))
+            if u.path == "/api/health-matrix":
+                return self._send(200, _get_health_matrix(_parse_int_arg(qs, "days", 7), domain=qs.get("domain", [None])[0] or None))
+            if u.path == "/api/grid":
+                return self._send(200, _get_grid(_parse_int_arg(qs, "days", 21), domain=qs.get("domain", [None])[0] or None))
+            if u.path == "/api/grid/cell":
+                return self._send(200, _get_grid_cell(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [""])[0]))
+            if u.path == "/api/lineage-health":
+                return self._send(200, _get_lineage_health(domain=qs.get("domain", [None])[0] or None))
+            if u.path == "/api/unit-heatmap":
+                return self._send(200, _get_unit_heatmap(qs.get("table", ["src_hoso_trogiup"])[0], qs.get("day", [None])[0]))
+            if u.path == "/api/table-drilldown":
+                return self._send(200, _get_table_drilldown(
+                    qs.get("table", ["src_hoso_trogiup"])[0],
+                    qs.get("category", [None])[0] or None,
+                    _parse_int_arg(qs, "days", 7),
+                ))
+        except ValueError as exc:
+            return self._send(400, {"error": str(exc)})
         if u.path == "/api/series":
             return self._send(200, _get_series(qs.get("monitor_id", [""])[0], qs.get("segment_key", [""])[0]))
         if u.path == "/api/ai/history":

@@ -15,10 +15,15 @@ def robust_sigma(xs, m):
     return 1.2533 * st.fmean(abs(x - m) for x in xs)
 
 
-def mad_band(history, value, k_fail, k_warn, sigma=None):
+def mad_band(history, value, k_fail, k_warn, sigma=None, small_sample_t=False, min_rel_sigma=0.0):
     """Trả (status, m, sigma, lo_fail, hi_fail, z). sigma truyền vào (σ gộp) thì dùng thay σ từ history."""
     m = st.median(history)
     s = robust_sigma(history, m) if not sigma else sigma
+    if sigma is None and small_sample_t and len(history) < 10:
+        # Bảo vệ mẫu nhỏ (5..9 điểm): nới nhẹ hệ số t để giảm báo động giả khi MAD cụm nhỏ
+        s = s * (1.0 + 0.30 * (10 - len(history)) / 5.0)
+    if min_rel_sigma > 0 and abs(m) > 0:
+        s = max(s, abs(m) * min_rel_sigma)
     if s == 0:
         z = 0.0 if value == m else math.inf
     else:
@@ -37,7 +42,7 @@ def cusum(residuals, sigma, k=0.5, h=5.0, clip=3.0):
         sp = max(0.0, sp + z - k)
         sn = max(0.0, sn - z - k)
     score = max(sp, sn)
-    return score, score > h
+    return score, score >= h
 
 
 def psi(actual, expected, merge_below=0.01):
@@ -110,10 +115,24 @@ def state_diff(prev, curr):
 
 
 def holt_winters_band(series, value, k_fail, k_warn, season_len=7, alpha=0.3, beta=0.1, gamma=0.2, seasonal="add"):
-    """Holt-Winters (san mũ ba bậc: mức + xu hướng + mùa vụ). Trả (status, forecast, sigma, lo, hi, z)."""
+    """Holt-Winters (san mũ ba bậc: mức + xu hướng + mùa vụ), có fallback xu hướng tuyến tính khi 7..13 điểm."""
     m = int(season_len)
-    if len(series) < 2 * m:
-        raise ValueError(f"Holt-Winters cần tối thiểu {2 * m} điểm")
+    n = len(series)
+    if n < m:
+        raise ValueError(f"Holt-Winters cần tối thiểu {m} điểm")
+    if n < 2 * m:
+        # Short-window fallback (season_len <= n < 2*season_len): hồi quy tuyến tính + MAD phần dư
+        xs = list(range(n))
+        reg = st.linear_regression(xs, series)
+        forecast = reg.slope * n + reg.intercept
+        residuals = [series[t] - (reg.slope * t + reg.intercept) for t in xs]
+        med_r = st.median(residuals)
+        sigma = robust_sigma(residuals, med_r) * (1.20 if n < 10 else 1.10)
+        if abs(forecast) > 0:
+            sigma = max(sigma, abs(forecast) * 0.015)
+        z = (0.0 if value == forecast else math.inf) if sigma == 0 else (value - forecast) / sigma
+        status = "FAIL" if abs(z) > k_fail else "WARN" if abs(z) > k_warn else "PASS"
+        return status, forecast, sigma, forecast - k_fail * sigma, forecast + k_fail * sigma, z
     mul = seasonal == "mul" and all(x > 0 for x in series)
     level = st.fmean(series[:m])
     trend = (st.fmean(series[m:2 * m]) - level) / m
