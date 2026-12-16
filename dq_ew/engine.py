@@ -32,7 +32,7 @@ CRITERIA = ["c_downstream_user", "c_data_type", "c_deadline", "c_downstream_coun
 POSITIVE = ("WARN", "FAIL")
 CLOSED = "đã xử lý"
 CLOSE_REASONS = ("đã sửa", "báo động giả", "thay đổi có chủ đích", "không xử lý")
-CONFIG_FILES = ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv")
+CONFIG_FILES = ("defaults.json", "policy.json", "tables.csv", "monitors.csv", "holidays.csv")
 OPTIONAL_CONFIG_FILES = ("maintenance.csv",)
 
 SCHEMA = """
@@ -84,6 +84,8 @@ class Engine:
         self._migrate_schema()
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
+        # Chính sách vận hành (Tier, ưu tiên, SLA, thông báo) tách ở policy.json; khóa trùng thì policy.json thắng
+        self.d.update(json.loads((self.cfg_dir / "policy.json").read_text("utf-8")))
         extra_def_path = self.cfg_dir / "extra_defaults.json"
         if extra_def_path.exists():
             extra_def = json.loads(extra_def_path.read_text("utf-8"))
@@ -147,7 +149,7 @@ class Engine:
         r = self.tables[name]
         if r["tier_override"]:
             return int(r["tier_override"])
-        if r["regulator"] == "1" or r["core"] == "1":
+        if any(r.get(f) == "1" for f in self.d["tier_force_tier1_flags"]):
             t = 1
         else:
             score = sum(int(r[c] or 0) for c in CRITERIA)
@@ -155,7 +157,7 @@ class Engine:
             t = 1 if score >= th["1"] else 2 if score >= th["2"] else 3 if score >= th["3"] else 4
         for other, row in self.tables.items():  # bảng upstream của bảng Tier 1 không thấp hơn Tier 2
             if name in row["upstream"].split("|") and self.tier(other) == 1:
-                t = min(t, 2)
+                t = min(t, self.d["tier_upstream_of_tier1_max"])
         return t
 
     def upstream(self, name):
@@ -831,8 +833,9 @@ class Engine:
         """FIX-03: cập nhật cờ 'đề xuất đóng' (QF-02) và 'quá hạn' (QF-03). Engine KHÔNG bao giờ tự đóng sự cố."""
         n_pass_raw = self.d.get("suggest_close_pass_n")
         n_pass = int(n_pass_raw) if (n_pass_raw is not None and str(n_pass_raw).strip() != "") else None
-        sla = self.d.get("ack_sla_minutes")
-        has_sla = isinstance(sla, dict) and len(sla) > 0
+        sla = self.d.get("ack_sla_minutes") or {}
+        rsla = self.d.get("resolve_sla_minutes") or {}  # Q-44.3: thời hạn xử lý xong, tính từ lúc mở
+        has_sla = bool(sla or rsla)
         if not n_pass and not has_sla:
             return
         ref_now = dt(now) if now else now_vn()
@@ -868,19 +871,17 @@ class Engine:
                     sc_val = 1 if all_ok else 0
                 else:
                     sc_val = 0
-            if has_sla:
-                if inc["status"] == "mới" and not inc["acked_at"] and inc["opened_at"]:
-                    limit_min = sla.get(inc["priority"])
-                    if limit_min is not None:
-                        op_dt = dt(inc["opened_at"])
-                        if op_dt.tzinfo is None:
-                            op_dt = op_dt.replace(tzinfo=TZ_VN)
-                        elapsed_min = (ref_now - op_dt).total_seconds() / 60.0
-                        ov_val = 1 if elapsed_min > float(limit_min) else 0
-                    else:
-                        ov_val = 0
-                else:
-                    ov_val = 0
+            if has_sla and inc["opened_at"]:
+                # ponytail: tính theo đồng hồ 24/7 (sla_calendar), giờ hành chính khi Q-44.4 chốt khác
+                op_dt = dt(inc["opened_at"])
+                if op_dt.tzinfo is None:
+                    op_dt = op_dt.replace(tzinfo=TZ_VN)
+                elapsed_min = (ref_now - op_dt).total_seconds() / 60.0
+                ack_lim = sla.get(inc["priority"]) if inc["status"] == "mới" and not inc["acked_at"] else None
+                res_lim = rsla.get(inc["priority"])
+                ov_val = int(any(lim is not None and elapsed_min > float(lim) for lim in (ack_lim, res_lim)))
+            elif has_sla:
+                ov_val = 0
             self.con.execute(
                 "UPDATE incident SET suggest_close=?, overdue=? WHERE id=?",
                 (sc_val, ov_val, inc["id"]),

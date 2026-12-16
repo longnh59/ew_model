@@ -522,26 +522,43 @@
         </table>
       </div>
     </div>
-    <div class="grid2">
-      <div class="tile">
-        <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (Mức độ × Tier 1..4)</h2></div><button type="button" class="btn secondary sm" data-action="save-priority-matrix">Lưu ma trận</button></div>
-        <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
-      </div>
-      <div class="tile">
-        <div class="tile-hd"><div><h2>Tập phân đoạn kỳ vọng</h2><p>Chỉnh sửa hoặc đồng bộ tự động từ bảng danh mục / lịch sử phân vùng.</p></div><button type="button" class="btn secondary sm" data-action="save-segment-sets">Lưu phân đoạn</button></div>
-        <div class="tile-bd">
-          <div class="toolbar mb-4">
-            <select id="segSyncSource" aria-label="Chọn nguồn đồng bộ phân đoạn">
-              <option value="dm_table:dm_tinh">Bảng danh mục: dm_tinh (34 tỉnh)</option>
-              <option value="dm_table:dm_loai_giaodich">Bảng danh mục: dm_loai_giaodich</option>
-              <option value="dm_table:dm_dvhc">Bảng danh mục: dm_dvhc (còn hiệu lực)</option>
-              <option value="partition_history:src_hoso_trogiup.ma_tinh">Lịch sử phân vùng 30 ngày: ma_tinh</option>
-              <option value="partition_history:src_hoso_trogiup.loai_giao_dich">Lịch sử phân vùng 30 ngày: loai_giao_dich</option>
-            </select>
-            <button type="button" class="btn secondary sm" data-action="sync-segment-set">Đồng bộ tự động</button>
-          </div>
-          <div class="tbl-wrap" id="segmentEditor"></div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Tập phân đoạn kỳ vọng</h2><p>Chỉnh sửa hoặc đồng bộ tự động từ bảng danh mục / lịch sử phân vùng.</p></div><button type="button" class="btn secondary sm" data-action="save-segment-sets">Lưu phân đoạn</button></div>
+      <div class="tile-bd">
+        <div class="toolbar mb-4">
+          <select id="segSyncSource" aria-label="Chọn nguồn đồng bộ phân đoạn">
+            <option value="dm_table:dm_tinh">Bảng danh mục: dm_tinh (34 tỉnh)</option>
+            <option value="dm_table:dm_loai_giaodich">Bảng danh mục: dm_loai_giaodich</option>
+            <option value="dm_table:dm_dvhc">Bảng danh mục: dm_dvhc (còn hiệu lực)</option>
+            <option value="partition_history:src_hoso_trogiup.ma_tinh">Lịch sử phân vùng 30 ngày: ma_tinh</option>
+            <option value="partition_history:src_hoso_trogiup.loai_giao_dich">Lịch sử phân vùng 30 ngày: loai_giao_dich</option>
+          </select>
+          <button type="button" class="btn secondary sm" data-action="sync-segment-set">Đồng bộ tự động</button>
         </div>
+        <div class="tbl-wrap" id="segmentEditor"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4B2. THIẾT LẬP: CHÍNH SÁCH VẬN HÀNH (policy.json) -->
+  <section id="p-policy" class="hidden">
+    <div class="page-hd">
+      <div>
+        <h1>Chính sách vận hành (policy.json)</h1>
+        <p>Tách riêng khỏi ngưỡng phát hiện: phân hạng Tier, ma trận ưu tiên, SLA quá hạn/chuyển cấp, giới hạn nguồn và quy tắc thông báo.</p>
+      </div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (Mức độ × Tier 1..4)</h2><p>Quyết định P1..P4 theo mức độ nghiêm trọng và phân hạng Tier của bảng.</p></div><button type="button" class="btn secondary sm" data-action="save-priority-matrix">Lưu ma trận</button></div>
+      <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
+    </div>
+    <div class="tile">
+      <div class="tile-hd"><div><h2>Bảng khóa chính sách vận hành</h2><p>Mọi khóa đều được kiểm tra theo policy_meta.json và ghi nhật ký kiểm toán khi lưu.</p></div></div>
+      <div class="tbl-wrap">
+        <table class="compact">
+          <thead><tr><th scope="col">Mô tả &amp; Mã tham chiếu</th><th scope="col" class="nowrap">Khóa</th><th scope="col" class="nowrap">Nguồn</th><th scope="col" class="nowrap">Trạng thái áp dụng</th><th scope="col" class="min-w-260">Giá trị</th><th scope="col" class="nowrap">Lưu</th></tr></thead>
+          <tbody id="polBody"></tbody>
+        </table>
       </div>
     </div>
   </section>

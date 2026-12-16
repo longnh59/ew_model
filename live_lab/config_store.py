@@ -2,6 +2,7 @@
 
 Bảng trong config.db:
 - cfg_defaults  : tham số chung DEC-xx (k_fail, sigma_mode, cusum, psi, eta, ml, ...)
+- cfg_policy    : chính sách vận hành (Tier, ưu tiên, SLA, giới hạn nguồn, thông báo), xuất ra policy.json
 - cfg_tables    : danh mục bảng, tiêu chí tính Tier, lineage upstream, owner, deadline
 - cfg_monitors  : danh mục monitor, method, params, bật/tắt
 - cfg_holidays  : lịch nghỉ lễ / nghỉ bù Việt Nam
@@ -45,6 +46,12 @@ CONFIG_SCHEMA = """
 PRAGMA journal_mode=WAL;
 
 CREATE TABLE IF NOT EXISTS cfg_defaults (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_policy (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -234,10 +241,10 @@ MONITOR_PARAMS_SCHEMA = {
 }
 
 
-def _load_dec_meta(cfg_dir):
-    p = Path(cfg_dir) / "dec_meta.json"
+def _load_dec_meta(cfg_dir, name="dec_meta.json"):
+    p = Path(cfg_dir) / name
     if not p.exists():
-        p = Path(__file__).resolve().parent / "config" / "dec_meta.json"
+        p = Path(__file__).resolve().parent / "config" / name
     return json.loads(p.read_text("utf-8")) if p.exists() else {}
 
 
@@ -282,6 +289,16 @@ def validate_default_value(key, value, meta=None):
             raise ValueError(f"{key}: phải là object số nguyên không rỗng")
         for k, v in value.items():
             _check_num(f"{key}.{k}", v, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
+        if key == "tier_thresholds" and (set(value) != {"1", "2", "3"} or not value["1"] >= value["2"] >= value["3"]):
+            raise ValueError("tier_thresholds: phải có đủ khóa 1, 2, 3 và T1 >= T2 >= T3")
+    elif t == "str_list":
+        if not isinstance(value, list) or any(not isinstance(x, str) or not x.strip() for x in value):
+            raise ValueError(f"{key}: phải là danh sách chuỗi không rỗng")
+        if "choices" in spec and (not value or any(x not in spec["choices"] for x in value)):
+            raise ValueError(f"{key}: phải là tập con không rỗng của {spec['choices']}")
+    elif t == "dict_str":
+        if not isinstance(value, dict) or any(not isinstance(v, str) for v in value.values()):
+            raise ValueError(f"{key}: phải là object ánh xạ sang chuỗi")
     elif t == "object":
         if not isinstance(value, dict):
             raise ValueError(f"{key}: phải là object JSON")
@@ -421,6 +438,14 @@ class ConfigStore:
             d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
             for k, v in d.items():
                 self.con.execute("INSERT INTO cfg_defaults VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] == 0:
+            pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+            for k, v in pol.items():
+                # config.db cũ còn khóa chính sách trong cfg_defaults: giữ giá trị đã chỉnh rồi chuyển sang cfg_policy
+                old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (k,)).fetchone()
+                self.con.execute("INSERT INTO cfg_policy VALUES(?,?,?)",
+                                 (k, old["value_json"] if old and k != "_doc" else json.dumps(v, ensure_ascii=False), now))
+                self.con.execute("DELETE FROM cfg_defaults WHERE key=? AND key!='_doc'", (k,))
         if self.con.execute("SELECT COUNT(*) FROM cfg_tables").fetchone()[0] == 0:
             with open(self.cfg_dir / "tables.csv", encoding="utf-8", newline="") as f:
                 for r in csv.DictReader(f):
@@ -500,6 +525,7 @@ class ConfigStore:
             extra_def_path.write_text(json.dumps({"segment_sets": extra_segs}, ensure_ascii=False, indent=2), "utf-8")
         elif extra_def_path.exists():
             extra_def_path.unlink()
+        (self.cfg_dir / "policy.json").write_text(json.dumps(self.get_policy(), ensure_ascii=False, indent=2), "utf-8")
 
         # 2. tables.csv (giữ nguyên tập bảng nền an_sinh để bảo toàn RB-03) + extra_tables.csv cho domain mở rộng
         base_tbls = [r for r in self.con.execute("SELECT * FROM cfg_tables WHERE COALESCE(domain,'an_sinh')='an_sinh' ORDER BY rowid")]
@@ -592,6 +618,8 @@ class ConfigStore:
         if key == "llm_config" and isinstance(value, dict):
             # CFG-08: api_key chỉ đọc từ biến môi trường DQ_LLM_API_KEY, không lưu trong config.db
             value = {k: v for k, v in value.items() if k != "api_key"}
+        if key in self.get_policy_meta():
+            raise ValueError(f"Khóa '{key}' thuộc chính sách vận hành; sửa qua /api/policy")
         validate_default_value(key, value, self.get_dec_meta())
         old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (key,)).fetchone()
         before = json.loads(old["value_json"]) if old else None
@@ -602,11 +630,34 @@ class ConfigStore:
         self.export_to_cfg_dir()
 
     @_locked
+    def get_policy(self):
+        return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_policy ORDER BY rowid")}
+
+    def get_policy_meta(self):
+        return _load_dec_meta(self.cfg_dir, "policy_meta.json")
+
+    @_locked
+    def set_policy(self, key, value, actor="unknown", action=None):
+        """Sửa một khóa chính sách vận hành (Q-43/44/55/58); chỉ nhận khóa đã khai báo trong policy_meta.json."""
+        meta = self.get_policy_meta()
+        if key not in meta:
+            raise ValueError(f"Khóa chính sách '{key}' không có trong policy_meta.json")
+        validate_default_value(key, value, meta)
+        old = self.con.execute("SELECT value_json FROM cfg_policy WHERE key=?", (key,)).fetchone()
+        before = json.loads(old["value_json"]) if old else None
+        self.con.execute("INSERT OR REPLACE INTO cfg_policy VALUES(?,?,?)", (key, json.dumps(value, ensure_ascii=False), _now()))
+        aid = self._audit("policy", key, action or ("update" if old else "create"), before, value, actor)
+        self.con.commit()
+        self.export_to_cfg_dir()
+        return aid
+
+    @_locked
     def list_tables(self):
         """CFG-01: Tính đủ 4 nhánh luật Tier theo dq_ew/README.md §4.3 và trả tổng điểm + lý do."""
         rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
         by_name = {r["table_name"]: r for r in rows}
-        th = self.get_defaults().get("tier_thresholds", {"1": 11, "2": 7, "3": 3})
+        pol = self.get_policy()
+        th, force, up_max = pol["tier_thresholds"], pol["tier_force_tier1_flags"], pol["tier_upstream_of_tier1_max"]
         criteria = ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage")
 
         memo = {}
@@ -616,9 +667,9 @@ class ConfigStore:
             visiting = set() if visiting is None else set(visiting)
             r = by_name[name]
             sc = sum(int(r[c] or 0) for c in criteria)
-            if r["regulator"] == 1 or r["core"] == 1:
+            if any(r.get(f) == 1 for f in force):
                 auto_t = 1
-                reason = "regulator/core"
+                reason = "/".join(force)
             else:
                 auto_t = 1 if sc >= th["1"] else 2 if sc >= th["2"] else 3 if sc >= th["3"] else 4
                 reason = f"ngưỡng điểm ({sc}đ)"
@@ -633,8 +684,8 @@ class ConfigStore:
                         eff_other = calc_tier(other_name, visiting)[1]
                         if eff_other == 1:
                             t1_downstream.append(other_name)
-                if t1_downstream and auto_t > 2:
-                    auto_t = 2
+                if t1_downstream and auto_t > up_max:
+                    auto_t = up_max
                     reason = f"kế thừa từ bảng hạ nguồn T1 ({', '.join(sorted(t1_downstream))})"
             if str(r["tier_override"] or "").strip():
                 eff_t = int(str(r["tier_override"]).strip())
@@ -954,6 +1005,9 @@ class ConfigStore:
             new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
             self.con.commit()
             self.export_to_cfg_dir()
+        elif entity == "default" and eid in self.get_policy_meta():
+            # Bản ghi audit cũ của khóa đã chuyển sang chính sách vận hành: khôi phục vào cfg_policy
+            new_aid = self.set_policy(eid, before_val, actor, action=f"restore#{audit_id}")
         elif entity == "default":
             validate_default_value(eid, before_val, self.get_dec_meta())
             cur_row = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (eid,)).fetchone()
@@ -963,6 +1017,8 @@ class ConfigStore:
             new_aid = self._audit("default", eid, f"restore#{audit_id}", cur_before, before_val, actor)
             self.con.commit()
             self.export_to_cfg_dir()
+        elif entity == "policy":
+            new_aid = self.set_policy(eid, before_val, actor, action=f"restore#{audit_id}")
         elif entity == "channel":
             cur_row = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(eid),)).fetchone()
             cur_before = dict(cur_row) if cur_row else None

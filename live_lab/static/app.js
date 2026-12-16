@@ -86,10 +86,10 @@ function domBorderClass(did) {
 
 let S = {
   ov:{}, summary:{}, mx:{}, lineage:{nodes:[],edges:[]}, ml:{}, tables:[], monitors:[],
-  monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], holidays:[], maint:[],
-  schedules:[], channels:[], sources:{}, incidents:[], audit:[], aiHist:{}, llmCfg:{},
-  runs:[], domains:[], connections:[], dialects:[], assets:[], assetsByTable:{},
-  grid:null, gridAllRows:[], gridCell:null
+  monSchema:{}, monStates:{}, defaults:{}, decMeta:{}, defDiff:[], policy:{}, policyMeta:{},
+  holidays:[], maint:[], schedules:[], channels:[], sources:{}, incidents:[], audit:[],
+  aiHist:{}, llmCfg:{}, runs:[], domains:[], connections:[], dialects:[], assets:[],
+  assetsByTable:{}, grid:null, gridAllRows:[], gridCell:null
 };
 let DD = { table:'src_hoso_trogiup', category:'' };
 let OV_DOMAIN = '';
@@ -170,7 +170,7 @@ const PAGE_WS = {
   overview:'today',
   incidents:'incidents',
   tables:'assets', monitors:'assets', lineage:'assets', matrix:'assets',
-  sources:'settings', defaults:'settings', schedule:'settings', channels:'settings', aiops:'settings',
+  sources:'settings', defaults:'settings', policy:'settings', schedule:'settings', channels:'settings', aiops:'settings',
   reports:'audit', audit:'audit',
   lab:'lab'
 };
@@ -185,10 +185,11 @@ const WS_SUBTABS = {
     ]
   },
   settings: {
-    hint: 'Thiết lập hệ thống: kết nối đa CSDL, ngưỡng cảnh báo, lịch bảo trì, kênh thông báo và cấu hình ML/LLM.',
+    hint: 'Thiết lập hệ thống: kết nối đa CSDL, ngưỡng cảnh báo, chính sách vận hành, lịch bảo trì, kênh thông báo và ML/LLM.',
     tabs: [
       { page:'sources', label:'Kết nối CSDL' },
       { page:'defaults', label:'Ngưỡng cảnh báo' },
+      { page:'policy', label:'Chính sách vận hành' },
       { page:'schedule', label:'Lịch & Bảo trì' },
       { page:'channels', label:'Kênh thông báo' },
       { page:'aiops', label:'Mô hình ML & LLM' }
@@ -302,10 +303,11 @@ function renderQuickSearch(q) {
 async function refreshAll() {
   const days = document.getElementById('mxWindow')?.value || 7;
   const linUrl = '/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : '');
-  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials, assets] = await Promise.all([
+  const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, pol, polMeta, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials, assets] = await Promise.all([
     api('/api/summary?days=' + days), api(linUrl), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'),
     api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
+    api('/api/policy').catch(() => ({})), api('/api/policy-meta').catch(() => ({})),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'),
     api('/api/sources'), api('/api/incidents'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs'),
@@ -317,7 +319,8 @@ async function refreshAll() {
   S = {
     ...S, ov:summary, summary, lineage:lin, ml, tables:tbls, monitors:mons,
     monSchema:mschema || {}, monStates:monStateMap, defaults:defs, decMeta:decMeta || {},
-    defDiff:defDiff || [], holidays:hols, maint:mw, schedules:schs, channels:chs || [],
+    defDiff:defDiff || [], policy:pol || {}, policyMeta:polMeta || {},
+    holidays:hols, maint:mw, schedules:schs, channels:chs || [],
     sources:srcs || {}, incidents:incs, audit:aud, aiHist:aih, llmCfg:llmc,
     runs:runs || [], domains:doms || [], connections:conns || [], dialects:dials || [],
     assets:assets || [], assetsByTable:assetMap
@@ -342,6 +345,7 @@ async function refreshAll() {
   populateMonFilters();
   renderMonitors();
   renderDefaults();
+  renderPolicy();
   renderSched();
   renderChannels();
   renderDomainCards();
@@ -1220,13 +1224,37 @@ function renderDefaults() {
       <td class="code muted nowrap" title="Mã quyết định kỹ thuật">${esc(m.dec_id)}</td>
     </tr>`;
   }).join('');
-  const pri = S.defaults.priority || {};
-  const pOpts = ['P1','P2','P3','P4'];
-  document.getElementById('priorityEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Mức độ</th><th scope="col">T1</th><th scope="col">T2</th><th scope="col">T3</th><th scope="col">T4</th></tr></thead><tbody>` +
-    Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0, 1, 2, 3].map(ti => `<td><select data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti] === p ? 'selected' : ''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
   const segs = S.defaults.segment_sets || {};
   document.getElementById('segmentEditor').innerHTML = `<table class="compact"><thead><tr><th scope="col">Tên tập</th><th scope="col">Danh sách giá trị (mỗi dòng một mục)</th></tr></thead><tbody>` +
     Object.entries(segs).map(([sn, arr]) => `<tr><td class="code"><b>${esc(sn)}</b> (${arr.length})</td><td><textarea data-seg-name="${esc(sn)}" rows="5">${esc(arr.join('\n'))}</textarea></td></tr>`).join('') + `</tbody></table>`;
+}
+
+function renderPolicy() {
+  const pol = S.policy || {};
+  const meta = S.policyMeta || {};
+  const pri = pol.priority || S.defaults.priority || {};
+  const pOpts = ['P1','P2','P3','P4'];
+  const priEl = document.getElementById('priorityEditor');
+  if (priEl) {
+    priEl.innerHTML = `<table class="compact"><thead><tr><th scope="col">Mức độ</th><th scope="col">T1</th><th scope="col">T2</th><th scope="col">T3</th><th scope="col">T4</th></tr></thead><tbody>` +
+      Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0, 1, 2, 3].map(ti => `<td><select data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti] === p ? 'selected' : ''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
+  }
+  const bodyEl = document.getElementById('polBody');
+  if (!bodyEl) return;
+  bodyEl.innerHTML = Object.keys(pol).filter(k => !k.startsWith('_') && k !== 'priority').map(k => {
+    const m = meta[k] || { ref:'–', description:k, source:'Tự đặt', status:'', applied_in:'' };
+    const applied = m.applied_in
+      ? `<span class="tag ok" title="${esc(m.applied_in)}">Đang áp dụng</span>`
+      : `<span class="tag warn">Chưa có mã đọc</span>`;
+    return `<tr>
+      <td><div><b>${esc(m.description || k)}</b></div><div class="code muted">${esc(m.ref || '–')}</div></td>
+      <td class="code nowrap">${esc(k)}</td>
+      <td class="nowrap"><span class="tag role">${esc(m.source || 'Tự đặt')}</span> ${esc(m.status || '')}</td>
+      <td class="nowrap">${applied}</td>
+      <td><textarea class="code" rows="2" data-pol-input="${esc(k)}">${esc(JSON.stringify(pol[k]))}</textarea></td>
+      <td class="nowrap"><button type="button" class="btn secondary sm" data-action="save-policy" data-key="${esc(k)}">Lưu</button></td>
+    </tr>`;
+  }).join('');
 }
 
 function previewAndSaveDefaults() {
@@ -1994,8 +2022,18 @@ document.addEventListener('click', async (ev) => {
           if (!mat[sv]) mat[sv] = ['P4','P4','P4','P4'];
           mat[sv][ti] = sel.value;
         });
-        await api('/api/defaults', 'POST', { key:'priority', value:mat });
+        await api('/api/policy', 'POST', { key:'priority', value:mat });
         toast('Đã lưu ma trận mức ưu tiên', 'ok'); await refreshAll();
+        break;
+      }
+      case 'save-policy': {
+        const k = el.dataset.key;
+        const inp = [...document.querySelectorAll('#polBody [data-pol-input]')].find(x => x.dataset.polInput === k);
+        if (!inp) break;
+        let val;
+        try { val = JSON.parse(inp.value); } catch (e) { toast(`Giá trị '${k}' không phải JSON hợp lệ`, 'err'); return; }
+        await api('/api/policy', 'POST', { key:k, value:val });
+        toast(`Đã lưu chính sách '${k}'`, 'ok'); await refreshAll();
         break;
       }
       case 'save-segment-sets': {
