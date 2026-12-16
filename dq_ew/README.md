@@ -18,7 +18,7 @@ Khi đưa vào Antigravity: dùng README này làm ngữ cảnh. Mọi thay đ�
 | `run.py` | CLI: `simulate`, `replay`, `push`, `incidents`, `ack`, `assign`, `label`, `suggest`, `validate-sync`, `report` |
 | `collect_s2.py` | Pha 2: thu metric K-01/K-02/K-03/K-04 (gồm MET-02, MET-22, MET-29 và quy tắc đồng bộ SYNC-*) từ SingleStore |
 | `test_doc.py` | 12 test chốt (T1–T12) |
-| `test_extensions.py` | 9 test mở rộng (T13–T21) cho Holt-Winters/STL, 4 thành phần ML, Rulebook, vòng đời 4 trạng thái, Catalog, Dashboard |
+| `test_extensions.py` | 14 test mở rộng (T13–T24, POL-06, POL-07) cho Holt-Winters/STL, 4 thành phần ML, Rulebook, vòng đời 4 trạng thái, Catalog, Dashboard, quá hạn/chuyển cấp và giới hạn nguồn |
 | `defaults.json` | Giá trị khởi tạo DEC-xx, tham số Holt-Winters/STL và lớp ML: **nơi hiệu chỉnh tham số mô hình** |
 | `policy.json` | Chính sách vận hành: Tier, ma trận ưu tiên, thời hạn xử lý, giới hạn truy vấn nguồn, thông báo (mục 4.6) |
 | `tables.csv` | Bảng, điểm Tier, lineage (cột `upstream`), owner, hạn có dữ liệu |
@@ -37,7 +37,7 @@ Khi đưa vào Antigravity: dùng README này làm ngữ cảnh. Mọi thay đ�
 ## 3. Cách chạy
 
 ```bash
-python -m unittest test_doc test_extensions -v   # 21 test (T1–T21)
+python -m unittest test_doc test_extensions -v   # 26 test (T1–T24, POL-06, POL-07)
 python run.py simulate --weeks 13 --inject all   # tạo dq_ew.db và ground_truth.csv (--inject none: dữ liệu sạch; --inject 1,5: chọn episode)
 python run.py replay --auto-label                # đánh giá + gom sự cố + ghi runs/<thời điểm>/ (kèm dashboard.html)
 python run.py incidents                          # sự cố đang mở
@@ -152,29 +152,30 @@ Ngưỡng Tier (DEC-16) nằm ở `policy.json`, không nằm ở `defaults.json
 
 `policy.json` tách khỏi `defaults.json`: `defaults.json` chứa tham số mô hình phát hiện, `policy.json` chứa chính sách vận hành. Engine nạp `defaults.json` rồi nạp `policy.json`; khóa trùng thì `policy.json` thắng. Trong live_lab, giá trị lưu ở bảng `cfg_policy` của `config.db`, sửa qua trang "Chính sách vận hành" hoặc `POST /api/policy`; mỗi lần sửa ghi audit. Khoảng hợp lệ, nguồn và trạng thái áp dụng của từng khóa nằm ở `live_lab/config/policy_meta.json`.
 
-Các giá trị "Tự đặt" dưới đây chờ xác nhận theo câu hỏi ghi ở cột Q (Q-43, Q-44, Q-55, Q-58 định nghĩa tại `docs/USE_CASE_KIEM_THU_CHUC_NANG.md` mục 5). DEC-23 đến DEC-36 là mã mới; DEC-22 đã dành cho Q-09. Cột "Áp dụng" ghi "Chưa" khi chưa có mã đọc khóa đó. Việc còn lại để áp dụng các khóa này: `docs/KE_HOACH_AP_DUNG_CHINH_SACH_VAN_HANH.md` (POL-01 đến POL-10).
+Các giá trị "Tự đặt" dưới đây chờ xác nhận theo câu hỏi ghi ở cột Q (Q-43, Q-44, Q-55, Q-58 định nghĩa tại `docs/USE_CASE_KIEM_THU_CHUC_NANG.md` mục 5). DEC-23 đến DEC-37 là mã mới; DEC-22 đã dành cho Q-09. Cột "Áp dụng" ghi "Chưa" khi chưa có mã đọc khóa đó. Việc còn lại để áp dụng các khóa này: `docs/KE_HOACH_AP_DUNG_CHINH_SACH_VAN_HANH.md` (POL-01 đến POL-10).
 
 | ID | Khóa | Giá trị | Nguồn | Q | Áp dụng |
 |---|---|---|---|---|---|
 | DEC-16 | `tier_thresholds` | 11 / 7 / 3 | Tài liệu | Q-43.3 | Có |
 | DEC-23 | `tier_force_tier1_flags` | `regulator`, `core` | Tài liệu | Q-43.4 | Có |
 | DEC-24 | `tier_upstream_of_tier1_max` | 2 | Tài liệu | Q-43 | Có |
-| DEC-25 | `tier_rubric` | Thang 0–3 cho 5 tiêu chí | Tự đặt | Q-43.2 | Chưa |
-| DEC-26 | `tier_override` | Cho ghi đè, bắt buộc nêu lý do | Tự đặt | Q-43.5 | Chưa |
-| DEC-27 | `tier_review` | 90 ngày; đánh giá lại khi lineage đổi | Tự đặt | Q-43.7 | Chưa |
+| DEC-25 | `tier_rubric` | Thang 0–3 cho 5 tiêu chí | Tự đặt | Q-43.2 | Có |
+| DEC-37 | `tier_downstream_count_min` | Số bảng phía sau tối thiểu để đạt 1 / 2 / 3 điểm: 1 / 3 / 6 (theo thang `tier_rubric`) | Tự đặt | Q-43.2 | Có |
+| DEC-26 | `tier_override` | Cho ghi đè, bắt buộc nêu lý do | Tự đặt | Q-43.5 | Có |
+| DEC-27 | `tier_review` | 90 ngày; đánh giá lại khi lineage đổi | Tự đặt | Q-43.7 | Có |
 | DEC-SEV | `severity_order` | Thấp < Trung bình < Cao < Rất cao | Tự đặt | — | Có |
 | DEC-PRI | `priority` | Ma trận 4 × 4 | Tài liệu | Q-44.1 | Có |
 | QF-03 | `ack_sla_minutes` | P1 30, P2 240, P3 1.440 phút | Tự đặt | Q-44.2 | Có |
 | DEC-28 | `resolve_sla_minutes` | P1 240, P2 1.440, P3 4.320 phút | Tự đặt | Q-44.3 | Có |
 | DEC-29 | `sla_calendar` | 24x7 | Tự đặt | Q-44.4 | Có |
-| DEC-30 | `escalation` | Sau 30 phút quá hạn; người nhận: Chưa xác định | Tự đặt | Q-44.6 | Chưa |
-| DEC-31 | `p1_label_downstream` | Gắn nhãn cho mọi P1 | Tự đặt | Q-44.7 | Chưa |
+| DEC-30 | `escalation` | Sau 30 phút quá hạn; người nhận: Chưa xác định | Tự đặt | Q-44.6 | Có (chỉ đánh dấu khi `to=null`) |
+| DEC-31 | `p1_label_downstream` | Gắn nhãn cho mọi P1 | Tự đặt | Q-44.7 | Có |
 | DEC-CH | `channels` | P1 trực + chat + gắn nhãn (Q-57); P2 chat + ticket; P3 bản tin ngày; P4 dashboard | Tài liệu | Q-58 | Có |
-| DEC-32 | `source_limits.default` | Tối đa 300 giây/truy vấn; 2 truy vấn đồng thời; bộ nhớ: Chưa xác định; vượt giới hạn thì bỏ kỳ và ghi lỗi; ưu tiên theo Tier, bỏ Tier 4 khi thiếu tài nguyên | Tự đặt | Q-55 | Chưa |
-| DEC-33 | `notify_recipients_by_tier` | T1 chủ sở hữu + người dùng phía sau; T2 chủ sở hữu; T3 bản tin ngày; T4 báo cáo tuần | Tài liệu | Q-58.5 | Chưa |
-| DEC-34 | `notify_schedule` | Bản tin 08:00 hằng ngày; báo cáo tuần 08:00 thứ Hai | Tự đặt | Q-58.4 | Chưa |
-| DEC-35 | `notify_retry` | Thử tối đa 3 lần; kênh dự phòng: Chưa xác định | Tự đặt | Q-58.7 | Chưa |
-| DEC-36 | `notify_content` | Chỉ giá trị tổng hợp, không dữ liệu dòng | Tự đặt | Q-58.6 | Chưa |
+| DEC-32 | `source_limits.default` | Tối đa 300 giây/truy vấn; 2 truy vấn đồng thời; bộ nhớ: Chưa xác định; vượt giới hạn thì bỏ kỳ và ghi lỗi; ưu tiên theo Tier, bỏ Tier 4 khi thiếu tài nguyên | Tự đặt | Q-55 | Có |
+| DEC-33 | `notify_recipients_by_tier` | T1 chủ sở hữu + người dùng phía sau; T2 chủ sở hữu; T3 bản tin ngày; T4 báo cáo tuần | Tài liệu | Q-58.5 | Có (`downstream_owner` chờ Q-58.5) |
+| DEC-34 | `notify_schedule` | Bản tin 08:00 hằng ngày; báo cáo tuần 08:00 thứ Hai | Tự đặt | Q-58.4 | Có (danh sách nhận chờ Q-58.4) |
+| DEC-35 | `notify_retry` | Thử tối đa 3 lần; kênh dự phòng: Chưa xác định | Tự đặt | Q-58.7 | Có (`fallback_channel=null` bỏ qua) |
+| DEC-36 | `notify_content` | Chỉ giá trị tổng hợp, không dữ liệu dòng | Tự đặt | Q-58.6 | Có |
 
 Quá hạn (`overdue`) được bật khi sự cố chưa tiếp nhận quá `ack_sla_minutes`, hoặc chưa xử lý xong quá `resolve_sla_minutes`; cả hai tính từ lúc mở sự cố theo đồng hồ 24/7. Các mục cần chủ thể có thẩm quyền chỉ định (người nhận chuyển cấp, kênh dự phòng, tài khoản DBA, nền tảng chat, danh sách trực) giữ "Chưa xác định".
 

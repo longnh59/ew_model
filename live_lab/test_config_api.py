@@ -25,16 +25,16 @@ class ConfigApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = _make_store(tmp)
             try:
-                # 1. Ngưỡng điểm: 2+2+1+1+1 = 7 -> Tier 2; 1+0+0+0+0 = 1 -> Tier 4
+                # 1. Ngưỡng điểm: 2+2+1+1(từ 1 bảng hạ nguồn)+1 = 7 -> Tier 2; 1+0+0+0+0 = 1 -> Tier 4
                 store.upsert_table({
                     "table_name": "tbl_score_t2", "c_downstream_user": 2, "c_data_type": 2,
-                    "c_deadline": 1, "c_downstream_count": 1, "c_usage": 1,
+                    "c_deadline": 1, "c_downstream_count": 0, "c_usage": 1,
                     "regulator": 0, "core": 0, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "",
                 })
                 store.upsert_table({
                     "table_name": "tbl_score_t4", "c_downstream_user": 1, "c_data_type": 0,
                     "c_deadline": 0, "c_downstream_count": 0, "c_usage": 0,
-                    "regulator": 0, "core": 0, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "",
+                    "regulator": 0, "core": 0, "upstream": "tbl_score_t2", "owner": "u1", "deadline": "", "tier_override": "",
                 })
                 # 2. Regulator / Core -> luôn Tier 1 dù điểm = 0
                 store.upsert_table({
@@ -48,11 +48,12 @@ class ConfigApiTests(unittest.TestCase):
                     "c_deadline": 0, "c_downstream_count": 0, "c_usage": 0,
                     "regulator": 0, "core": 0, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "",
                 })
-                # 4. tier_override -> ưu tiên cao nhất
+                # 4. tier_override -> ưu tiên cao nhất (POL-08: kèm lý do bắt buộc)
                 store.upsert_table({
                     "table_name": "tbl_override_t3", "c_downstream_user": 3, "c_data_type": 3,
                     "c_deadline": 3, "c_downstream_count": 3, "c_usage": 3,
-                    "regulator": 1, "core": 1, "upstream": "", "owner": "u1", "deadline": "", "tier_override": "3",
+                    "regulator": 1, "core": 1, "upstream": "", "owner": "u1", "deadline": "",
+                    "tier_override": "3", "tier_override_reason": "Kiểm thử nhánh ghi đè Tier",
                 })
 
                 tbls = {r["table_name"]: r for r in store.list_tables()}
@@ -179,6 +180,23 @@ class ConfigApiTests(unittest.TestCase):
             try:
                 self.assertEqual(store.get_policy()["tier_thresholds"], {"1": 12, "2": 8, "3": 4})
                 self.assertNotIn("tier_thresholds", store.get_defaults())
+            finally:
+                store.con.close()
+
+    def test_CFG11_policy_new_key_added_to_existing_db(self):
+        """DEC-37: config.db đã có cfg_policy nhưng thiếu khóa mới thì khóa được bổ sung, giá trị đã chỉnh giữ nguyên."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            store.con.execute("DELETE FROM cfg_policy WHERE key='tier_downstream_count_min'")
+            store.con.execute("UPDATE cfg_policy SET value_json='{\"1\": 12, \"2\": 8, \"3\": 4}' WHERE key='tier_thresholds'")
+            store.con.commit()
+            store.con.close()
+            store = config_store.ConfigStore(Path(tmp) / "config.db", Path(tmp) / "config")
+            try:
+                pol = store.get_policy()
+                self.assertEqual(pol["tier_downstream_count_min"], {"1": 1, "2": 3, "3": 6})
+                self.assertEqual(pol["tier_thresholds"], {"1": 12, "2": 8, "3": 4})
+                store.list_tables()
             finally:
                 store.con.close()
 
@@ -408,6 +426,101 @@ class ConfigApiTests(unittest.TestCase):
                     os.environ["DQ_LLM_API_KEY"] = old_env
                 srv.shutdown()
                 srv.server_close()
+
+    def test_POL08_UC03_tier_override_reason_and_confirm(self):
+        """POL-08 (UC-03.O1, UC-03.O3): Ghi đè Tier thiếu lý do bị từ chối; có lý do được lưu kèm người & thời điểm; xác nhận Tier ghi người & thời điểm."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                # Ghi đè thiếu lý do -> ValueError (API trả 400)
+                with self.assertRaises(ValueError):
+                    store.upsert_table({"table_name": "tbl_ovr_bad", "tier_override": "2", "owner": "u1"}, actor="steward_a")
+                # Ghi đè kèm lý do -> thành công, lưu lý do, người và thời điểm
+                store.upsert_table({
+                    "table_name": "tbl_ovr_ok", "tier_override": "2",
+                    "tier_override_reason": "Bảng dùng cho báo cáo đặc thù quý", "owner": "u1",
+                }, actor="steward_a")
+                row = next(r for r in store.list_tables() if r["table_name"] == "tbl_ovr_ok")
+                self.assertEqual(row["effective_tier"], 2)
+                self.assertEqual(row["tier_override_reason"], "Bảng dùng cho báo cáo đặc thù quý")
+                self.assertEqual(row["tier_override_by"], "steward_a")
+                self.assertTrue(bool(row["tier_override_at"]))
+                # UC-03.O1: xác nhận Tier lưu người xác nhận & thời điểm xác nhận
+                conf = store.confirm_tier("tbl_ovr_ok", actor="owner_a", at="2026-09-01T08:00:00+07:00")
+                self.assertEqual(conf["tier_confirmed_by"], "owner_a")
+                self.assertEqual(conf["tier_confirmed_at"], "2026-09-01T08:00:00+07:00")
+                self.assertEqual(conf["tier_review_due"], 0)
+            finally:
+                store.con.close()
+
+    def test_POL09_SM06T4_tier_review_interval_and_lineage(self):
+        """POL-09 (SM-06.T4): Đánh dấu đến hạn đánh giá lại Tier sau 90 ngày hoặc ngay khi lineage thay đổi."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                store.upsert_table({"table_name": "tbl_rev", "owner": "u1", "upstream": ""}, actor="owner_a")
+                store.confirm_tier("tbl_rev", actor="owner_a", at="2026-09-01T08:00:00+07:00")
+                # Sau 89 ngày -> chưa đến hạn
+                r89 = next(r for r in store.list_tables(now="2026-11-29T08:00:00+07:00") if r["table_name"] == "tbl_rev")
+                self.assertEqual(r89["tier_review_due"], 0)
+                # Sau đúng 90 ngày -> bật cờ đến hạn đánh giá lại Tier
+                r90 = next(r for r in store.list_tables(now="2026-11-30T08:00:00+07:00") if r["table_name"] == "tbl_rev")
+                self.assertEqual(r90["tier_review_due"], 1)
+                self.assertIn("interval_elapsed", r90["tier_review_reason"])
+                # Xác nhận lại -> xóa cờ, rồi đổi lineage -> bật cờ ngay lập tức cho cả bảng sửa lẫn bảng upstream bị ảnh hưởng
+                store.confirm_tier("tbl_rev", actor="owner_a", at="2026-12-01T08:00:00+07:00")
+                store.confirm_tier("src_hoso_trogiup", actor="owner_src", at="2026-12-01T08:00:00+07:00")
+                store.upsert_table({"table_name": "tbl_rev", "owner": "u1", "upstream": "src_hoso_trogiup"}, actor="de")
+                by_t = {r["table_name"]: r for r in store.list_tables(now="2026-12-02T08:00:00+07:00")}
+                self.assertEqual(by_t["tbl_rev"]["tier_review_due"], 1)
+                self.assertEqual(by_t["tbl_rev"]["tier_review_reason"], "lineage_changed")
+                self.assertEqual(by_t["src_hoso_trogiup"]["tier_review_due"], 1)
+                self.assertEqual(by_t["src_hoso_trogiup"]["tier_review_reason"], "lineage_changed")
+
+                # restore_audit bảng phải giữ nguyên connection_id và 7 cột tier_*
+                store.upsert_table({
+                    "table_name": "tbl_rest", "owner": "u1", "connection_id": "conn_pg_yte",
+                    "tier_override": "2", "tier_override_reason": "Lý do ban đầu",
+                }, actor="steward_1")
+                store.confirm_tier("tbl_rest", actor="owner_1", at="2026-12-01T09:00:00+07:00")
+                store.upsert_table({
+                    "table_name": "tbl_rest", "owner": "u2", "connection_id": "conn_pg_yte",
+                    "tier_override": "3", "tier_override_reason": "Lý do mới",
+                }, actor="steward_2")
+                last_aid = store.con.execute(
+                    "SELECT id FROM cfg_audit_log WHERE entity='table' AND entity_id='tbl_rest' AND action='update' ORDER BY id DESC LIMIT 1"
+                ).fetchone()[0]
+                store.restore_audit(last_aid, actor="admin")
+                rest = next(r for r in store.list_tables(now="2026-12-02T08:00:00+07:00") if r["table_name"] == "tbl_rest")
+                self.assertEqual(rest["owner"], "u1")
+                self.assertEqual(rest["connection_id"], "conn_pg_yte")
+                self.assertEqual(rest["tier_override"], "2")
+                self.assertEqual(rest["tier_override_reason"], "Lý do ban đầu")
+                self.assertEqual(rest["tier_confirmed_by"], "owner_1")
+            finally:
+                store.con.close()
+
+    def test_POL10_UC01_tier_rubric_downstream_count(self):
+        """POL-10 (UC-01.O3): Bảng có 0, 2, 3 và 6 bảng phía sau theo lineage lần lượt đạt 0, 1, 2 và 3 điểm."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            try:
+                for name, n_kids in (("t_ds0", 0), ("t_ds2", 2), ("t_ds3", 3), ("t_ds6", 6)):
+                    store.upsert_table({"table_name": name, "owner": "u1"})
+                    for k in range(n_kids):
+                        store.upsert_table({"table_name": f"{name}_k{k}", "upstream": name, "owner": "u1"})
+                by_name = {r["table_name"]: r for r in store.list_tables()}
+                self.assertEqual((by_name["t_ds0"]["downstream_tables_count"], by_name["t_ds0"]["c_downstream_count"]), (0, 0))
+                self.assertEqual((by_name["t_ds2"]["downstream_tables_count"], by_name["t_ds2"]["c_downstream_count"]), (2, 1))
+                self.assertEqual((by_name["t_ds3"]["downstream_tables_count"], by_name["t_ds3"]["c_downstream_count"]), (3, 2))
+                self.assertEqual((by_name["t_ds6"]["downstream_tables_count"], by_name["t_ds6"]["c_downstream_count"]), (6, 3))
+                # DEC-37: mốc phải tăng dần; điểm đổi theo mốc số, không theo câu mô tả tier_rubric
+                with self.assertRaises(ValueError):
+                    store.set_policy("tier_downstream_count_min", {"1": 3, "2": 1, "3": 6}, actor="tester")
+                store.set_policy("tier_downstream_count_min", {"1": 1, "2": 2, "3": 6}, actor="tester")
+                self.assertEqual({r["table_name"]: r for r in store.list_tables()}["t_ds2"]["c_downstream_count"], 2)
+            finally:
+                store.con.close()
 
 
 if __name__ == "__main__":

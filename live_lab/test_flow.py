@@ -281,7 +281,7 @@ class FlowFixTests(unittest.TestCase):
                 scheduler.WH_DB, scheduler.MET_DB, scheduler.LOG_FILE = orig
 
     def test_FIX07_outbox_dispatch_and_p1_gate(self):
-        """FIX-07: outbox có đúng số dòng bằng bảng notification; --mode gate trả exit 1 khi có P1 mở và 0 khi đã đóng."""
+        """FIX-07 & POL-01 (Q-57): outbox có đúng số dòng bằng bảng notification; --mode gate trả exit 0 và gắn nhãn 'chưa đủ dữ liệu' khi P1 mở, gỡ nhãn khi đã đóng."""
         import subprocess
         import scheduler
         with tempfile.TemporaryDirectory() as tmp:
@@ -304,21 +304,326 @@ class FlowFixTests(unittest.TestCase):
                 lines.extend([ln for ln in fp.read_text("utf-8").splitlines() if ln.strip()])
             self.assertEqual(len(lines), notif_cnt, "Số dòng outbox phải bằng đúng số bản ghi notification")
 
-            # Kiểm tra CLI --mode gate cho bảng downstream khi P1 đang mở -> exit code 1
-            with self.assertRaises(SystemExit) as cm_blk:
+            # POL-01 (Q-57, UC-43.O1, O4): --mode gate trả exit 0 (không chặn publish) nhưng gắn nhãn 'chưa đủ dữ liệu' khi P1 mở
+            gate_open = scheduler.run_gate("rpt_tonghop_tinh_ngay", met_db=met_db, cfg_dir=cfg_dir)
+            self.assertTrue(gate_open["labeled"])
+            self.assertEqual(gate_open["label"], "chưa đủ dữ liệu")
+            self.assertFalse(gate_open["blocked"])
+            self.assertTrue(gate_open["publish_allowed"])
+            with self.assertRaises(SystemExit) as cm_open:
                 scheduler.main(["--mode", "gate", "--table", "rpt_tonghop_tinh_ngay", "--met-db", str(met_db)])
-            self.assertEqual(cm_blk.exception.code, 1)
+            self.assertEqual(cm_open.exception.code, 0)
 
-            # Đóng sự cố P1 -> --mode gate trả exit code 0
+            # Đóng sự cố P1 -> gỡ nhãn 'chưa đủ dữ liệu' (UC-43.O4)
             eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
             try:
                 eng.close(inc_id, "đã sửa", actor="tester")
                 eng.con.commit()
             finally:
                 eng.con.close()
+            gate_closed = scheduler.run_gate("rpt_tonghop_tinh_ngay", met_db=met_db, cfg_dir=cfg_dir)
+            self.assertFalse(gate_closed["labeled"])
+            self.assertIsNone(gate_closed["label"])
             with self.assertRaises(SystemExit) as cm_ok:
                 scheduler.main(["--mode", "gate", "--table", "rpt_tonghop_tinh_ngay", "--met-db", str(met_db)])
             self.assertEqual(cm_ok.exception.code, 0)
+
+    def test_POL02_notify_retry_stops_at_max_attempts(self):
+        """POL-02 (UC-42.O6): Gửi thất bại được thử lại tối đa notify_retry.max_attempts (3) lần rồi dừng ở FAILED kèm lỗi."""
+        import scheduler
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            met = Path(tmp) / "m.db"
+            out_dir = Path(tmp) / "outbox"
+            e = engine.Engine(str(met), cfg_dir=ROOT / "live_lab" / "config")
+            try:
+                e.con.execute(
+                    "INSERT INTO notification(incident_id, at, priority, channel, owner, message) VALUES(?,?,?,?,?,?)",
+                    (1, "2026-12-01T06:00:00+07:00", "P1", "webhook", "de", "retry cap test"),
+                )
+                e.con.commit()
+                chans = [{"id": 1, "priority": "P1", "channel_type": "webhook", "target": "http://127.0.0.1/always_fail", "enabled": 1}]
+                calls = []
+                with patch.object(scheduler.notifiers, "send_webhook", side_effect=lambda *a, **kw: (calls.append(1), {"sent": False, "status": 503})[1]):
+                    r1 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans)
+                    r2 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans)
+                    r3 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans)
+                    r4 = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans)
+                self.assertEqual(len(calls), 3, "Chỉ được thử tối đa 3 lần theo policy.json notify_retry.max_attempts")
+                self.assertEqual(r1["failed"], 1)
+                self.assertEqual(r2["failed"], 1)
+                self.assertEqual(r3["failed"], 1)
+                self.assertEqual(r3["exhausted"], 1)
+                self.assertEqual((r4["dispatched"], r4["failed"]), (0, 0), "Lần thứ 4 không được gửi lại nữa")
+                row = e.con.execute("SELECT status, attempts, error FROM notification_delivery").fetchone()
+                self.assertEqual(row["status"], "FAILED")
+                self.assertEqual(row["attempts"], 3)
+                self.assertTrue(bool(row["error"]))
+            finally:
+                e.con.close()
+
+    def test_POL03_POL04_POL05_UC42_schedule_content_and_recipients(self):
+        """POL-03/04/05 (UC-42.O2, O5, O7): Đúng lịch 08:00 / MON 08:00, không lặp P3 qua ngày, retry digest lỗi, lọc PII/nested metadata không làm hỏng số tổng hợp 12 chữ số, định tuyến người nhận theo Tier & owner_pattern."""
+        import scheduler
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            met = Path(tmp) / "m.db"
+            out_dir = Path(tmp) / "outbox"
+            e = engine.Engine(str(met), cfg_dir=ROOT / "dq_ew")
+            try:
+                # POL-05 (UC-42.O2): Định tuyến người nhận theo Tier từ policy.json
+                r1 = e.resolve_notification_recipients("raw_giao_dich")
+                self.assertEqual(r1["tier"], 1)
+                self.assertEqual(r1["owners"], ["owner_raw"])
+                self.assertIn("downstream_owner", r1["pending_roles"])
+                r2 = e.resolve_notification_recipients("dim_dvhc")
+                self.assertEqual((r2["tier"], r2["owners"], r2["route"]), (2, ["owner_dm"], "direct"))
+                r3 = e.resolve_notification_recipients("log_truy_cap")
+                self.assertEqual((r3["tier"], r3["route"]), (3, "daily_digest"))
+                r4 = e.resolve_notification_recipients("sandbox_phan_tich")
+                self.assertEqual((r4["tier"], r4["route"]), (4, "weekly_report"))
+
+                # POL-04 (UC-42.O7, R-25): Lược bỏ CCCD 12 số (có ngữ cảnh), SĐT, email nhưng giữ nguyên số tổng hợp 12 chữ số (storage_bytes)
+                dirty_msg = "[P1] raw_giao_dich.so_dinh_danh: CCCD 012345678901 SDT 0912345678 mail a@b.vn storage_bytes=123456789012 val=0.09"
+                clean_msg = engine.sanitize_notification_message(dirty_msg, e.d["notify_content"])
+                self.assertNotIn("012345678901", clean_msg)
+                self.assertNotIn("0912345678", clean_msg)
+                self.assertNotIn("a@b.vn", clean_msg)
+                self.assertIn("123456789012", clean_msg, "Giá trị tổng hợp 12 chữ số như storage_bytes phải được giữ nguyên")
+                self.assertIn("raw_giao_dich.so_dinh_danh", clean_msg)
+                self.assertIn("val=0.09", clean_msg)
+                clean_meta = engine.sanitize_notification_metadata(
+                    {
+                        "table_name": "raw_giao_dich",
+                        "value": 0.09,
+                        "raw_rows": [{"cccd": "012345678901"}],
+                        "sample_rows": [1, 2],
+                        "items": [
+                            {"message": "CCCD: 012345678901 storage_bytes=123456789012", "raw_rows": [{"id": 1}], "value": 5}
+                        ],
+                    },
+                    e.d["notify_content"],
+                )
+                self.assertIn("table_name", clean_meta)
+                self.assertNotIn("raw_rows", clean_meta)
+                self.assertNotIn("sample_rows", clean_meta)
+                self.assertEqual(len(clean_meta["items"]), 1)
+                self.assertNotIn("raw_rows", clean_meta["items"][0])
+                self.assertNotIn("012345678901", clean_meta["items"][0]["message"])
+                self.assertIn("123456789012", clean_meta["items"][0]["message"])
+                self.assertEqual(clean_meta["items"][0]["value"], 5)
+
+                # POL-03 + POL-05: P3 route=daily_digest không gửi tức thì trong dispatch_outbox; P1 tôn trọng owner_pattern
+                e.con.execute(
+                    "INSERT INTO incident(table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for) "
+                    "VALUES('raw_giao_dich', '[\"M.p1\"]', NULL, 'Nghiêm trọng', 'P1', 'mới', '2026-12-07T06:00:00+07:00', '2026-12-07T06:00:00+07:00', '2026-12-06')"
+                )
+                p1_iid = e.con.execute("SELECT last_insert_rowid()").fetchone()[0]
+                e.con.execute(
+                    "INSERT INTO notification(incident_id, at, priority, channel, owner, message) VALUES(?,?,?,?,?,?)",
+                    (p1_iid, "2026-12-07T06:00:00+07:00", "P1", "webhook", "owner_raw", "[P1] raw_giao_dich: val=0"),
+                )
+                e.con.execute(
+                    "INSERT INTO incident(table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for) "
+                    "VALUES('log_truy_cap', '[\"M.p3\"]', NULL, 'Cao', 'P3', 'mới', '2026-12-07T06:00:00+07:00', '2026-12-07T06:00:00+07:00', '2026-12-06')"
+                )
+                p3_iid = e.con.execute("SELECT last_insert_rowid()").fetchone()[0]
+                e.con.execute(
+                    "INSERT INTO notification(incident_id, at, priority, channel, owner, message) VALUES(?,?,?,?,?,?)",
+                    (p3_iid, "2026-12-07T06:00:00+07:00", "P3", "daily_digest", "daily_digest", "[P3] log_truy_cap: val=10"),
+                )
+                e.con.execute(
+                    "INSERT INTO incident(table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for) "
+                    "VALUES('sandbox_phan_tich', '[\"M.t4\"]', NULL, 'Thấp', 'P4', 'mới', '2026-12-06T06:00:00+07:00', '2026-12-06T06:00:00+07:00', '2026-12-06')"
+                )
+                e.con.commit()
+
+                wh_targets = []
+                chans_route = [
+                    {"id": 10, "priority": "P1", "channel_type": "webhook", "owner_pattern": "owner_raw", "target": "http://127.0.0.1/raw", "enabled": 1},
+                    {"id": 11, "priority": "P1", "channel_type": "webhook", "owner_pattern": "owner_other", "target": "http://127.0.0.1/other", "enabled": 1},
+                    {"id": 12, "priority": "P3", "channel_type": "webhook", "owner_pattern": "*", "target": "http://127.0.0.1/p3_instant", "enabled": 1},
+                ]
+                with patch.object(scheduler.notifiers, "send_webhook", side_effect=lambda msg, *a, **kw: (wh_targets.append(kw.get("webhook_url")), {"sent": True, "status": 200})[1]):
+                    disp = scheduler.dispatch_outbox(e, outbox_dir=out_dir, channels_cfg=chans_route)
+                self.assertEqual(wh_targets, ["http://127.0.0.1/raw"], "P1 chỉ gửi đúng kênh khớp owner_pattern; P3 daily_digest KHÔNG được gửi tức thì")
+                self.assertEqual(disp["dispatched"], 2)
+                p3_tr = e.con.execute(
+                    "SELECT d.transport FROM notification_delivery d JOIN notification n ON n.rowid=d.notification_rowid WHERE n.priority='P3'"
+                ).fetchone()[0]
+                self.assertEqual(p3_tr, "local_outbox", "P3 chỉ ghi nhật ký outbox chờ bản tin ngày, không gửi kênh ngoài tức thì")
+
+                # Thứ Hai 07:59 -> chưa đến giờ, chưa gửi cả 2
+                res_early = scheduler.run_scheduled_digests(e, now="2026-12-07T07:59:00+07:00", outbox_dir=out_dir, channels_cfg=[])
+                self.assertFalse(res_early["daily_digest"]["sent"])
+                self.assertFalse(res_early["weekly_report"]["sent"])
+
+                # Thứ Hai 08:00 -> gửi đúng cả bản tin P3 (1 mục) và báo cáo tuần Tier 4 (1 mục)
+                res_mon = scheduler.run_scheduled_digests(e, now="2026-12-07T08:00:00+07:00", outbox_dir=out_dir, channels_cfg=[])
+                self.assertTrue(res_mon["daily_digest"]["sent"])
+                self.assertEqual(res_mon["daily_digest"]["count"], 1)
+                self.assertTrue(res_mon["weekly_report"]["sent"])
+                self.assertEqual(res_mon["weekly_report"]["count"], 1)
+
+                # Gọi lại lúc 08:30 cùng ngày -> không gửi trùng
+                res_dup = scheduler.run_scheduled_digests(e, now="2026-12-07T08:30:00+07:00", outbox_dir=out_dir, channels_cfg=[])
+                self.assertFalse(res_dup["daily_digest"]["sent"])
+                self.assertFalse(res_dup["weekly_report"]["sent"])
+
+                # Thứ Ba 08:00 -> gửi bản tin ngày với count=0 (P3 đã gửi hôm Thứ Hai không bị lặp lại), KHÔNG gửi báo cáo tuần
+                res_tue = scheduler.run_scheduled_digests(e, now="2026-12-08T08:00:00+07:00", outbox_dir=out_dir, channels_cfg=[])
+                self.assertTrue(res_tue["daily_digest"]["sent"])
+                self.assertEqual(res_tue["daily_digest"]["count"], 0, "P3 đã gửi trong bản tin trước không được lặp lại ngày hôm sau")
+                self.assertFalse(res_tue["weekly_report"]["sent"])
+
+                # Thứ Tư 08:00 với kênh email luôn lỗi -> ghi FAILED, thử lại đúng 3 lần (max_attempts) rồi dừng
+                email_calls = []
+                email_ch = [{"id": 20, "priority": "P3", "channel_type": "email", "owner_pattern": "*", "target": "ops@example.local", "enabled": 1}]
+                with patch.object(scheduler.notifiers, "send_email_digest", side_effect=lambda *a, **kw: (email_calls.append(1), {"sent": False, "reason": "SMTP 550"})[1]):
+                    d1 = scheduler.run_scheduled_digests(e, now="2026-12-09T08:00:00+07:00", outbox_dir=out_dir, channels_cfg=email_ch)
+                    d2 = scheduler.run_scheduled_digests(e, now="2026-12-09T08:05:00+07:00", outbox_dir=out_dir, channels_cfg=email_ch)
+                    d3 = scheduler.run_scheduled_digests(e, now="2026-12-09T08:10:00+07:00", outbox_dir=out_dir, channels_cfg=email_ch)
+                    d4 = scheduler.run_scheduled_digests(e, now="2026-12-09T08:15:00+07:00", outbox_dir=out_dir, channels_cfg=email_ch)
+                self.assertEqual(len(email_calls), 3)
+                self.assertFalse(d1["daily_digest"]["sent"])
+                self.assertTrue(d1["daily_digest"]["failed"])
+                self.assertEqual(d3["daily_digest"]["attempts"], 3)
+                self.assertFalse(d4["daily_digest"]["sent"])
+                dig_row = e.con.execute(
+                    "SELECT status, attempts, error FROM notification_digest_log WHERE kind='daily_digest' AND period_key='2026-12-09'"
+                ).fetchone()
+                self.assertEqual((dig_row["status"], dig_row["attempts"]), ("FAILED", 3))
+                self.assertIn("SMTP 550", dig_row["error"])
+            finally:
+                e.con.close()
+
+    def test_POL07_collect_local_parallel_and_atomic_timeout(self):
+        """POL-07 (UC-17.O3–O5): collect_local.collect_tables_with_limits đọc song song an toàn SQLite, bỏ Tier 4 khi thiếu tài nguyên, và không để lại điểm nửa chừng khi timeout."""
+        import collect_local
+        import db_adapters
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            wh_db = Path(tmp) / "wh.db"
+            met_db = Path(tmp) / "met.db"
+            cfg_dir = ROOT / "live_lab" / "config"
+            wh = sqlite3.connect(str(wh_db))
+            try:
+                wh.execute("CREATE TABLE src_hoso_trogiup (id INT, ma_tinh TEXT, ngay_du_lieu TEXT, so_dinh_danh TEXT, so_dien_thoai TEXT, trang_thai TEXT)")
+                wh.execute("CREATE TABLE raw_giaodich_trogiup (id INT, ma_tinh TEXT, ngay_du_lieu TEXT, so_tien REAL)")
+                wh.execute("CREATE TABLE stg_giaodich_trogiup (id INT, ma_tinh TEXT, ngay_du_lieu TEXT, so_tien REAL)")
+                wh.execute("CREATE TABLE sandbox_phantich (id INT, ngay_du_lieu TEXT)")
+                wh.execute("INSERT INTO src_hoso_trogiup VALUES(1,'01','2026-12-01','012345678901','0912345678','OK')")
+                wh.execute("INSERT INTO raw_giaodich_trogiup VALUES(1,'01','2026-12-01',1000.0)")
+                wh.execute("INSERT INTO stg_giaodich_trogiup VALUES(1,'01','2026-12-01',1000.0)")
+                wh.execute("INSERT INTO sandbox_phantich VALUES(1,'2026-12-01')")
+                wh.commit()
+            finally:
+                wh.close()
+
+            e = engine.Engine(str(met_db), cfg_dir=cfg_dir)
+            try:
+                specs = {
+                    "src_hoso_trogiup": {"partition_column": "ngay_du_lieu", "key_column": "id", "null_columns": ["so_dien_thoai"]},
+                    "raw_giaodich_trogiup": {"partition_column": "ngay_du_lieu", "key_column": "id", "numeric_columns": ["so_tien"]},
+                    "sandbox_phantich": {"partition_column": "ngay_du_lieu", "key_column": "id"},
+                }
+                # 1. Thu song song nhiều bảng + bỏ Tier 4 khi resource_constrained=True
+                res = collect_local.collect_tables_with_limits(
+                    wh_db, e, "2026-12-01",
+                    table_specs=specs,
+                    source_name="local_sqlite",
+                    resource_constrained=True,
+                )
+                self.assertEqual(res["errors"], [])
+                self.assertEqual([s["table_name"] for s in res["skipped"]], ["sandbox_phantich"])
+                self.assertGreater(res["points_ingested"], 0)
+                self.assertGreater(e.con.execute("SELECT COUNT(*) FROM metric_point WHERE table_name='src_hoso_trogiup'").fetchone()[0], 0)
+                self.assertEqual(e.con.execute("SELECT COUNT(*) FROM metric_point WHERE table_name='sandbox_phantich'").fetchone()[0], 0)
+
+                # 2. Timeout giữa chừng khi thu stg_giaodich_trogiup -> 0 điểm metric_point được ghi cho bảng này, có 1 dòng collection_error
+                def _boom_timeout(*args, **kwargs):
+                    raise TimeoutError("interrupted after 300s")
+
+                with patch.object(db_adapters, "fetch_day_sqlite_points", side_effect=_boom_timeout):
+                    res_to = collect_local.collect_tables_with_limits(
+                        wh_db, e, "2026-12-01",
+                        table_specs={"stg_giaodich_trogiup": {"partition_column": "ngay_du_lieu", "key_column": "id"}},
+                        source_name="local_sqlite",
+                    )
+                self.assertEqual(len(res_to["errors"]), 1)
+                self.assertEqual(res_to["errors"][0]["reason"], "statement_timeout")
+                self.assertEqual(e.con.execute("SELECT COUNT(*) FROM metric_point WHERE table_name='stg_giaodich_trogiup'").fetchone()[0], 0)
+                self.assertEqual(e.con.execute("SELECT COUNT(*) FROM collection_error WHERE table_name='stg_giaodich_trogiup' AND reason='statement_timeout'").fetchone()[0], 1)
+            finally:
+                e.con.close()
+
+    def test_POL01_POL08_http_endpoints(self):
+        """POL-01 & POL-08 HTTP API: /api/downstream-label (khi chưa có metrics.db, khi P1 mở và sau khi đóng), /api/tables 400 thiếu lý do ghi đè và /api/tables/confirm-tier."""
+        with tempfile.TemporaryDirectory() as tmp:
+            met_db, wh_db, cfg_db, cfg_dir, inc_id = _make_sample_lab(tmp)
+            missing_met = Path(tmp) / "not_created_yet.db"
+            orig = (web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE)
+            web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR = missing_met, wh_db, cfg_dir
+            web_app.STORE = config_store.ConfigStore(cfg_db, cfg_dir)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                # 1. GET /api/downstream-label khi MET_DB chưa tồn tại -> 200, labeled=False, không tạo file rỗng
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/downstream-label?table=rpt_tonghop_tinh_ngay", timeout=10) as resp:
+                    lbl0 = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(lbl0["labeled"])
+                self.assertFalse(lbl0["blocked"])
+                self.assertTrue(lbl0["publish_allowed"])
+                self.assertFalse(missing_met.exists(), "GET /api/downstream-label không được tạo file metrics.db rỗng")
+
+                # 2. Gắn MET_DB có P1 mở -> labeled=True, label='chưa đủ dữ liệu', blocked=False
+                web_app.MET_DB = met_db
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/downstream-label?table=rpt_tonghop_tinh_ngay", timeout=10) as resp:
+                    lbl1 = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(lbl1["labeled"])
+                self.assertEqual(lbl1["label"], "chưa đủ dữ liệu")
+                self.assertFalse(lbl1["blocked"])
+                self.assertTrue(lbl1["publish_allowed"])
+
+                # 3. POST /api/tables với tier_override thiếu lý do -> 400; có lý do -> 200; confirm-tier -> 200
+                bad_tbl = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/tables",
+                    data=json.dumps({"table_name": "tbl_http_ovr", "tier_override": "2", "owner": "u1"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_400:
+                    urllib.request.urlopen(bad_tbl, timeout=10)
+                self.assertEqual(cm_400.exception.code, 400)
+
+                ok_tbl = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/tables",
+                    data=json.dumps({"table_name": "tbl_http_ovr", "tier_override": "2", "tier_override_reason": "Báo cáo đặc thù quý", "owner": "u1"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-DQ-Actor": "steward_http"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(ok_tbl, timeout=10) as resp:
+                    self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+
+                conf_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/tables/confirm-tier",
+                    data=json.dumps({"table_name": "tbl_http_ovr"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-DQ-Actor": "owner_http"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(conf_req, timeout=10) as resp:
+                    conf_body = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(conf_body["ok"])
+                self.assertEqual(conf_body["table"]["tier_confirmed_by"], "owner_http")
+                self.assertTrue(bool(conf_body["table"]["tier_confirmed_at"]))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                if hasattr(web_app.STORE, "con") and web_app.STORE.con:
+                    web_app.STORE.con.close()
+                web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
     def test_FIX08_close_incident_api_and_runs_report(self):
         """FIX-08: Đóng sự cố qua API ghi đúng close_reason & incident_event; GET /api/runs và /api/runs/<id>/report hoạt động."""

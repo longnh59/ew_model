@@ -954,27 +954,37 @@ async function jumpToGridTable(name) {
   await loadAfGrid(true);
 }
 
-/* BẢNG & TIER */
+/* BẢNG & TIER (POL-08, POL-09, POL-10) */
 function renderTables() {
-  document.getElementById('tablesBody').innerHTML = (S.tables || []).map(t => `<tr>
-    <td><b>${esc(t.table_name)}</b></td>
-    <td class="num">${t.tier_score ?? 0}</td>
-    <td><span class="tag tier">T${t.auto_tier ?? t.computed_tier}</span></td>
-    <td><span class="tag tier">T${t.effective_tier ?? t.computed_tier}</span></td>
-    <td class="wrap-cell">${esc(t.tier_reason || '–')}</td>
-    <td class="nowrap">${esc(t.owner || '–')}</td>
-    <td class="wrap-cell">${esc((t.upstream || '–').replace(/\|/g, ', '))}</td>
-    <td class="nowrap">${esc(t.deadline || '–')}</td>
-    <td class="nowrap">
-      <button type="button" class="btn ghost sm" data-action="open-table-drawer" data-table="${esc(t.table_name)}">Sửa</button>
-      <button type="button" class="btn ghost sm" data-action="jump-grid-table" data-table="${esc(t.table_name)}">Lưới</button>
-    </td>
-  </tr>`).join('');
+  document.getElementById('tablesBody').innerHTML = (S.tables || []).map(t => {
+    const revTag = t.tier_review_due ? ` <span class="tag warn" title="${esc(t.tier_review_reason || 'Đến hạn đánh giá lại Tier')}">Cần đánh giá lại Tier</span>` : '';
+    return `<tr>
+      <td><b>${esc(t.table_name)}</b>${revTag}</td>
+      <td class="num">${t.tier_score ?? 0}</td>
+      <td><span class="tag tier">T${t.auto_tier ?? t.computed_tier}</span></td>
+      <td><span class="tag tier">T${t.effective_tier ?? t.computed_tier}</span></td>
+      <td class="wrap-cell">${esc(t.tier_reason || '–')}</td>
+      <td class="nowrap">${esc(t.owner || '–')}</td>
+      <td class="wrap-cell">${esc((t.upstream || '–').replace(/\|/g, ', '))}</td>
+      <td class="nowrap">${esc(t.deadline || '–')}</td>
+      <td class="nowrap">
+        <button type="button" class="btn ghost sm" data-action="open-table-drawer" data-table="${esc(t.table_name)}">Sửa</button>
+        <button type="button" class="btn ghost sm" data-action="jump-grid-table" data-table="${esc(t.table_name)}">Lưới</button>
+      </td>
+    </tr>`;
+  }).join('');
 }
 
 function openTableDrawer(tableName=null) {
   const t = tableName ? (S.tables || []).find(x => x.table_name === tableName) : null;
   const isEdit = !!t;
+  const rub = (S.policy && S.policy.tier_rubric) || {};
+  const rubHint = k => Object.entries(rub[k] || {}).map(([pt, txt]) => `${pt}: ${txt}`).join(' · ');
+  const th = (S.policy && S.policy.tier_thresholds) || {};
+  const t1Min = th['1'], t2Min = th['2'], t3Min = th['3'];
+  const tierHint = (t1Min != null && t2Min != null && t3Min != null)
+    ? `≥${t1Min} T1, ${t2Min}–${t1Min - 1} T2, ${t3Min}–${t2Min - 1} T3, <${t3Min} T4`
+    : 'theo tier_thresholds trong policy.json';
   const body = `
     <div class="field"><label>Tên bảng <span class="req">*</span><input id="t_name" type="text" value="${esc(t ? t.table_name : '')}" ${isEdit ? 'readonly' : ''}></label></div>
     <div class="grid2">
@@ -986,16 +996,21 @@ function openTableDrawer(tableName=null) {
       <div class="field"><label>Cơ quan quản lý<select id="t_reg"><option value="0" ${!t || !t.regulator ? 'selected' : ''}>Không</option><option value="1" ${t && t.regulator ? 'selected' : ''}>Có (Tier 1)</option></select></label></div>
       <div class="field"><label>Dữ liệu cốt lõi<select id="t_core"><option value="0" ${!t || !t.core ? 'selected' : ''}>Không</option><option value="1" ${t && t.core ? 'selected' : ''}>Có (Tier 1)</option></select></label></div>
     </div>
-    <div class="muted fs-label mb-3">5 tiêu chí tính điểm Tier (≥11 T1, 7–10 T2, 3–6 T3, &lt;3 T4)</div>
+    <div class="muted fs-label mb-3">5 tiêu chí tính điểm Tier (${esc(tierHint)}). Số bảng hạ nguồn tự tính từ lineage.</div>
     <div class="grid2">
-      <div class="field"><label>Người dùng hạ nguồn (0–3)<input id="t_c1" type="number" min="0" max="5" value="${t ? (t.c_downstream_user || 0) : 0}"></label></div>
-      <div class="field"><label>Loại dữ liệu (0–3)<input id="t_c2" type="number" min="0" max="5" value="${t ? (t.c_data_type || 0) : 0}"></label></div>
-      <div class="field"><label>Độ gấp hạn nạp (0–3)<input id="t_c3" type="number" min="0" max="5" value="${t ? (t.c_deadline || 0) : 0}"></label></div>
-      <div class="field"><label>Số bảng hạ nguồn (0–3)<input id="t_c4" type="number" min="0" max="5" value="${t ? (t.c_downstream_count || 0) : 0}"></label></div>
-      <div class="field"><label>Tần suất sử dụng (0–3)<input id="t_c5" type="number" min="0" max="5" value="${t ? (t.c_usage || 0) : 0}"></label></div>
+      <div class="field"><label title="${esc(rubHint('c_downstream_user'))}">Người dùng hạ nguồn (0–3)<input id="t_c1" type="number" min="0" max="3" value="${t ? (t.c_downstream_user || 0) : 0}"><span class="muted fs-label">${esc(rubHint('c_downstream_user'))}</span></label></div>
+      <div class="field"><label title="${esc(rubHint('c_data_type'))}">Loại dữ liệu (0–3)<input id="t_c2" type="number" min="0" max="3" value="${t ? (t.c_data_type || 0) : 0}"><span class="muted fs-label">${esc(rubHint('c_data_type'))}</span></label></div>
+      <div class="field"><label title="${esc(rubHint('c_deadline'))}">Độ gấp hạn nạp (0–3)<input id="t_c3" type="number" min="0" max="3" value="${t ? (t.c_deadline || 0) : 0}"><span class="muted fs-label">${esc(rubHint('c_deadline'))}</span></label></div>
+      <div class="field"><label title="${esc(rubHint('c_downstream_count'))}">Số bảng hạ nguồn (tự tính từ lineage)<input id="t_c4" type="number" readonly value="${t ? (t.c_downstream_count || 0) : 0}"><span class="muted fs-label">${t ? `Đang có ${t.downstream_tables_count ?? 0} bảng phía sau` : 'Tự tính khi lưu'}</span></label></div>
+      <div class="field"><label title="${esc(rubHint('c_usage'))}">Tần suất sử dụng (0–3)<input id="t_c5" type="number" min="0" max="3" value="${t ? (t.c_usage || 0) : 0}"><span class="muted fs-label">${esc(rubHint('c_usage'))}</span></label></div>
       <div class="field"><label>Ghi đè Tier<input id="t_ovr" type="text" placeholder="Trống = tự tính" value="${esc(t ? t.tier_override : '')}"></label></div>
     </div>
-    ${isEdit ? `<div class="mt-3"><button type="button" class="btn secondary sm" data-action="suggest-monitors" data-table="${esc(t.table_name)}" data-tier="${t.effective_tier ?? t.computed_tier}">Gợi ý bộ kiểm tra theo Tier</button></div>` : ''}
+    <div class="field"><label>Lý do ghi đè Tier (bắt buộc khi đặt Ghi đè Tier)<input id="t_ovr_reason" type="text" placeholder="Nêu rõ lý do ghi đè Tier" value="${esc(t ? (t.tier_override_reason || '') : '')}"></label></div>
+    ${isEdit && t.tier_confirmed_at ? `<div class="muted fs-label mb-3">Xác nhận Tier gần nhất: <b>${esc(t.tier_confirmed_by || '–')}</b> lúc ${fmtDateTime(t.tier_confirmed_at)}</div>` : ''}
+    ${isEdit ? `<div class="toolbar mt-3">
+      <button type="button" class="btn secondary sm" data-action="confirm-tier" data-table="${esc(t.table_name)}">Xác nhận Tier</button>
+      <button type="button" class="btn secondary sm" data-action="suggest-monitors" data-table="${esc(t.table_name)}" data-tier="${t.effective_tier ?? t.computed_tier}">Gợi ý bộ kiểm tra theo Tier</button>
+    </div>` : ''}
   `;
   const foot = (isEdit ? `<button type="button" class="btn danger" data-action="del-table" data-table="${esc(t.table_name)}">Xóa bảng</button>` : `<button type="button" class="btn secondary" data-action="close-drawer">Hủy</button>`) +
     `<button type="button" class="btn primary" data-action="save-table">Lưu cấu hình bảng</button>`;
@@ -1950,9 +1965,14 @@ document.addEventListener('click', async (ev) => {
           regulator: +document.getElementById('t_reg').value, core: +document.getElementById('t_core').value,
           c_downstream_user: +document.getElementById('t_c1').value, c_data_type: +document.getElementById('t_c2').value,
           c_deadline: +document.getElementById('t_c3').value, c_downstream_count: +document.getElementById('t_c4').value,
-          c_usage: +document.getElementById('t_c5').value, tier_override: document.getElementById('t_ovr').value
+          c_usage: +document.getElementById('t_c5').value, tier_override: document.getElementById('t_ovr').value,
+          tier_override_reason: document.getElementById('t_ovr_reason')?.value || ''
         });
         closeDrawer(); toast('Đã lưu cấu hình bảng', 'ok'); await refreshAll();
+        break;
+      case 'confirm-tier':
+        await api('/api/tables/confirm-tier', 'POST', { table_name: el.dataset.table });
+        closeDrawer(); toast(`Đã xác nhận Tier cho bảng ${el.dataset.table}`, 'ok'); await refreshAll();
         break;
       case 'del-table':
         if (!confirm(`Xác nhận xóa bảng '${el.dataset.table}'?`)) return;

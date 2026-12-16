@@ -41,7 +41,17 @@
     "status": "Chờ xác nhận",
     "range_text": "Object tiêu chí → {0..3: mô tả}",
     "type": "object",
-    "applied_in": null
+    "applied_in": "static/app.js (openTableDrawer)"
+  },
+  "tier_downstream_count_min": {
+    "ref": "DEC-37 · Q-43.2",
+    "description": "Số bảng phía sau (theo lineage) tối thiểu để tiêu chí 'số bảng phía sau' đạt 1 / 2 / 3 điểm",
+    "source": "Tự đặt",
+    "status": "Chờ xác nhận",
+    "range_text": "Số nguyên >= 1, mốc 1 <= mốc 2 <= mốc 3",
+    "type": "dict_int",
+    "min": 1,
+    "applied_in": "engine.score_downstream_count, config_store.list_tables"
   },
   "tier_override": {
     "ref": "DEC-26 · Q-43.5",
@@ -50,7 +60,7 @@
     "status": "Chờ xác nhận",
     "range_text": "allowed, requires_reason: true/false",
     "type": "object",
-    "applied_in": null
+    "applied_in": "config_store.upsert_table, config_store.confirm_tier, static/app.js (openTableDrawer)"
   },
   "tier_review": {
     "ref": "DEC-27 · Q-43.7",
@@ -59,7 +69,7 @@
     "status": "Chờ xác nhận",
     "range_text": "interval_days >= 1",
     "type": "object",
-    "applied_in": null,
+    "applied_in": "config_store.list_tables, config_store.upsert_table, config_store.confirm_tier",
     "fields": {
       "interval_days": {
         "type": "int",
@@ -124,7 +134,7 @@
     "status": "Chờ xác nhận",
     "range_text": "after_overdue_minutes >= 1; to: Chưa xác định",
     "type": "object",
-    "applied_in": null,
+    "applied_in": "engine.refresh_incident_flags",
     "fields": {
       "after_overdue_minutes": {
         "type": "int",
@@ -139,7 +149,7 @@
     "status": "Chờ xác nhận",
     "range_text": "all | hard_deadline_only",
     "type": "enum",
-    "applied_in": null,
+    "applied_in": "notifiers.get_downstream_label_status, scheduler.run_gate, web_app._get_downstream_label",
     "choices": [
       "all",
       "hard_deadline_only"
@@ -161,7 +171,7 @@
     "status": "Chờ xác nhận",
     "range_text": "Object tên nguồn → giới hạn",
     "type": "object",
-    "applied_in": null
+    "applied_in": "db_adapters.run_with_source_limits, db_adapters.BaseAdapter.statement_timeout_sql, collect_s2.main, collect_local.collect_tables_with_limits"
   },
   "notify_recipients_by_tier": {
     "ref": "DEC-33 · Q-58.5",
@@ -170,7 +180,7 @@
     "status": "Chờ xác nhận",
     "range_text": "Object Tier → danh sách loại người nhận",
     "type": "object",
-    "applied_in": null
+    "applied_in": "engine.resolve_notification_recipients, scheduler.dispatch_outbox"
   },
   "notify_schedule": {
     "ref": "DEC-34 · Q-58.4",
@@ -179,7 +189,7 @@
     "status": "Chờ xác nhận",
     "range_text": "HH:MM; thứ + HH:MM",
     "type": "object",
-    "applied_in": null
+    "applied_in": "scheduler.run_scheduled_digests, scheduler.run_k03"
   },
   "notify_retry": {
     "ref": "DEC-35 · Q-58.7 · BUG-06",
@@ -188,7 +198,7 @@
     "status": "Chờ xác nhận",
     "range_text": "max_attempts >= 1; fallback_channel: Chưa xác định",
     "type": "object",
-    "applied_in": null,
+    "applied_in": "scheduler.dispatch_outbox",
     "fields": {
       "max_attempts": {
         "type": "int",
@@ -203,7 +213,7 @@
     "status": "Chờ xác nhận",
     "range_text": "aggregate_only (tên bảng, tên cột, giá trị tổng hợp; không dữ liệu dòng)",
     "type": "enum",
-    "applied_in": null,
+    "applied_in": "engine.sanitize_notification_message, engine.sanitize_notification_metadata, notifiers.py",
     "choices": [
       "aggregate_only"
     ]

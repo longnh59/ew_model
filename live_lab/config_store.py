@@ -12,6 +12,7 @@ Bảng trong config.db:
 import csv
 import functools
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -41,6 +42,7 @@ import asset_spec
 import db_adapters
 
 TZ_VN = timezone(timedelta(hours=7))
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -291,6 +293,8 @@ def validate_default_value(key, value, meta=None):
             _check_num(f"{key}.{k}", v, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
         if key == "tier_thresholds" and (set(value) != {"1", "2", "3"} or not value["1"] >= value["2"] >= value["3"]):
             raise ValueError("tier_thresholds: phải có đủ khóa 1, 2, 3 và T1 >= T2 >= T3")
+        if key == "tier_downstream_count_min" and (set(value) != {"1", "2", "3"} or not value["1"] <= value["2"] <= value["3"]):
+            raise ValueError("tier_downstream_count_min: phải có đủ khóa 1, 2, 3 và mốc 1 <= mốc 2 <= mốc 3")
     elif t == "str_list":
         if not isinstance(value, list) or any(not isinstance(x, str) or not x.strip() for x in value):
             raise ValueError(f"{key}: phải là danh sách chuỗi không rỗng")
@@ -400,6 +404,22 @@ class ConfigStore:
             self.con.execute("ALTER TABLE cfg_tables ADD COLUMN domain TEXT DEFAULT 'an_sinh'")
         if "connection_id" not in t_cols:
             self.con.execute("ALTER TABLE cfg_tables ADD COLUMN connection_id TEXT DEFAULT ''")
+        # POL-08 & POL-09: Cột lưu lý do ghi đè Tier, xác nhận Tier và đánh giá lại Tier
+        for col, ddl in (
+            ("tier_override_reason", "TEXT DEFAULT ''"),
+            ("tier_override_by", "TEXT DEFAULT ''"),
+            ("tier_override_at", "TEXT DEFAULT ''"),
+            ("tier_confirmed_by", "TEXT DEFAULT ''"),
+            ("tier_confirmed_at", "TEXT DEFAULT ''"),
+            ("tier_review_due", "INTEGER DEFAULT 0"),
+            ("tier_review_reason", "TEXT DEFAULT ''"),
+        ):
+            if col not in t_cols:
+                self.con.execute(f"ALTER TABLE cfg_tables ADD COLUMN {col} {ddl}")
+        # POL-01 (Q-57): Chuyển đổi loại kênh cũ block_downstream sang label_downstream
+        self.con.execute(
+            "UPDATE cfg_channels SET channel_type='label_downstream' WHERE channel_type='block_downstream'"
+        )
         self.con.commit()
 
     def _seed_assets_if_empty(self):
@@ -438,8 +458,14 @@ class ConfigStore:
             d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
             for k, v in d.items():
                 self.con.execute("INSERT INTO cfg_defaults VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
-        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] == 0:
-            pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+        pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] > 0:
+            # config.db đã có: chỉ bổ sung khóa chính sách mới (ví dụ DEC-37), không ghi đè giá trị đã chỉnh
+            for k, v in pol.items():
+                if self.con.execute("SELECT 1 FROM cfg_policy WHERE key=?", (k,)).fetchone() is None:
+                    self.con.execute("INSERT INTO cfg_policy VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
+                    self._audit("policy", k, "migrate_add", None, v, actor="system")
+        else:
             for k, v in pol.items():
                 # config.db cũ còn khóa chính sách trong cfg_defaults: giữ giá trị đã chỉnh rồi chuyển sang cfg_policy
                 old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (k,)).fetchone()
@@ -475,7 +501,8 @@ class ConfigStore:
         if self.con.execute("SELECT COUNT(*) FROM cfg_schedules").fetchone()[0] == 0:
             defaults_sched = [
                 ("DQ_EW_Daily_Batch_K01_K02", "daily", "DAILY", "05:00", 24, 1, "ETL 6 tầng + thu metric K-01/K-02 sau batch"),
-                ("DQ_EW_Metadata_K03", "k03", "HOURLY", "00:05", 1, 1, "Thu metadata & heartbeat collector định kỳ mỗi giờ"),
+                ("DQ_EW_Metadata_K03", "k03", "HOURLY", "00:05", 1, 1,
+                 "Thu metadata & heartbeat mỗi giờ; gửi bản tin P3 / báo cáo tuần Tier 4 khi tới giờ notify_schedule"),
                 ("DQ_EW_Governance_K04", "k04", "DAILY", "06:00", 24, 1, "Kiểm tra quản trị & tuân thủ Bộ quy tắc hằng ngày"),
             ]
             for s in defaults_sched:
@@ -483,7 +510,7 @@ class ConfigStore:
         if self.con.execute("SELECT COUNT(*) FROM cfg_channels").fetchone()[0] == 0:
             for pri, ctype, target, dedup in (
                 ("P1", "local_outbox", "live_lab/outbox", 60),
-                ("P1", "block_downstream", "airflow_gate", 0),
+                ("P1", "label_downstream", "downstream_label", 0),
                 ("P2", "local_outbox", "live_lab/outbox", 120),
                 ("P3", "local_outbox", "live_lab/outbox", 1440),
             ):
@@ -652,13 +679,38 @@ class ConfigStore:
         return aid
 
     @_locked
-    def list_tables(self):
-        """CFG-01: Tính đủ 4 nhánh luật Tier theo dq_ew/README.md §4.3 và trả tổng điểm + lý do."""
+    def list_tables(self, now=None):
+        """CFG-01, POL-09 & POL-10: Tính đủ 4 nhánh luật Tier, tự chấm c_downstream_count từ lineage và đánh dấu hạn đánh giá lại Tier."""
+        import engine as _eng
         rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
         by_name = {r["table_name"]: r for r in rows}
         pol = self.get_policy()
         th, force, up_max = pol["tier_thresholds"], pol["tier_force_tier1_flags"], pol["tier_upstream_of_tier1_max"]
+        ds_mins = pol["tier_downstream_count_min"]
+        rev_cfg = pol["tier_review"]
+        rev_days = int(rev_cfg["interval_days"])
         criteria = ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage")
+
+        # Xây đồ thị ngược để đếm số bảng hạ nguồn (POL-10 / UC-01.O3)
+        rev_edges = {}
+        for r in rows:
+            for u in (r.get("upstream") or "").split("|"):
+                u = u.strip()
+                if u:
+                    rev_edges.setdefault(u, []).append(r["table_name"])
+
+        def downstream_count(tbl_name):
+            seen, todo = set(), list(rev_edges.get(tbl_name, []))
+            while todo:
+                d = todo.pop()
+                if d not in seen and d != tbl_name:
+                    seen.add(d)
+                    todo.extend(rev_edges.get(d, []))
+            return len(seen)
+
+        ref_now = datetime.fromisoformat(now) if now else datetime.now(TZ_VN)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=TZ_VN)
 
         memo = {}
         def calc_tier(name, visiting=None):
@@ -666,7 +718,9 @@ class ConfigStore:
                 return memo[name]
             visiting = set() if visiting is None else set(visiting)
             r = by_name[name]
-            sc = sum(int(r[c] or 0) for c in criteria)
+            ds_cnt = downstream_count(name)
+            ds_pts = _eng.score_downstream_count(ds_cnt, ds_mins)
+            sc = sum(ds_pts if c == "c_downstream_count" else int(r[c] or 0) for c in criteria)
             if any(r.get(f) == 1 for f in force):
                 auto_t = 1
                 reason = "/".join(force)
@@ -689,47 +743,143 @@ class ConfigStore:
                     reason = f"kế thừa từ bảng hạ nguồn T1 ({', '.join(sorted(t1_downstream))})"
             if str(r["tier_override"] or "").strip():
                 eff_t = int(str(r["tier_override"]).strip())
-                eff_reason = f"override (tự tính T{auto_t}: {reason})"
+                ovr_rsn = str(r.get("tier_override_reason") or "").strip()
+                eff_reason = f"override (tự tính T{auto_t}: {reason})" + (f" · lý do: {ovr_rsn}" if ovr_rsn else "")
             else:
                 eff_t = auto_t
                 eff_reason = reason
-            memo[name] = (auto_t, eff_t, sc, eff_reason)
+            memo[name] = (auto_t, eff_t, sc, eff_reason, ds_cnt, ds_pts)
             return memo[name]
 
         for r in rows:
-            auto_t, eff_t, sc, reason = calc_tier(r["table_name"])
+            auto_t, eff_t, sc, reason, ds_cnt, ds_pts = calc_tier(r["table_name"])
+            r["downstream_tables_count"] = ds_cnt
+            r["c_downstream_count"] = ds_pts
             r["tier_score"] = sc
             r["auto_tier"] = auto_t
             r["effective_tier"] = eff_t
             r["computed_tier"] = eff_t
             r["tier_reason"] = reason
+            # POL-09 (SM-06.T4): Đánh dấu đến hạn đánh giá lại Tier sau interval_days kể từ lần xác nhận
+            review_due = int(r.get("tier_review_due") or 0)
+            review_reason = str(r.get("tier_review_reason") or "")
+            conf_at = str(r.get("tier_confirmed_at") or "").strip()
+            if conf_at and not review_due:
+                try:
+                    cdt = datetime.fromisoformat(conf_at)
+                    if cdt.tzinfo is None:
+                        cdt = cdt.replace(tzinfo=TZ_VN)
+                    if (ref_now - cdt).days >= rev_days:
+                        review_due = 1
+                        review_reason = f"interval_elapsed ({rev_days} ngày)"
+                except ValueError as exc:
+                    _LOGGER.warning("Bỏ qua tier_confirmed_at không hợp lệ cho bảng %s (%s): %s", r.get("table_name"), conf_at, exc)
+            r["tier_review_due"] = review_due
+            r["tier_review_reason"] = review_reason
         return rows
 
     @_locked
     def upsert_table(self, data, actor="unknown"):
         name = str(data["table_name"]).strip()
         if not IDENT_RE.match(name):
-            raise ValueError(f"BUG-01: Tên bảng '{name}' không hợp lệ (chỉ gồm A-Z, a-z, 0-9, _, . và bắt đầu bằng chữ cái hoặc _)")
+            raise ValueError(f"BUG-01: Tên bảng '{name}' không hợp lệ (chỉ gồm A-Z, a-z, 0-9, _ và bắt đầu bằng chữ cái hoặc _)")
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
+        pol = self.get_policy()
+        ovr_cfg = pol.get("tier_override") if isinstance(pol.get("tier_override"), dict) else {}
+        rev_cfg = pol.get("tier_review") if isinstance(pol.get("tier_review"), dict) else {}
+        now = _now()
+
+        ovr_val = str(data.get("tier_override", "") or "").strip()
+        ovr_reason = str(data.get("tier_override_reason", "") or "").strip()
+        ovr_by = old["tier_override_by"] if old and "tier_override_by" in old.keys() else ""
+        ovr_at = old["tier_override_at"] if old and "tier_override_at" in old.keys() else ""
+        if ovr_val:
+            if ovr_val not in ("1", "2", "3", "4"):
+                raise ValueError(f"tier_override phải thuộc 1..4 hoặc để trống, nhận '{ovr_val}'")
+            if ovr_cfg.get("allowed") is False:
+                raise ValueError("Chính sách tier_override hiện không cho phép ghi đè Tier")
+            if not ovr_reason and old and str(old["tier_override"] or "").strip() == ovr_val:
+                ovr_reason = str(old["tier_override_reason"] or "").strip()
+            if ovr_cfg.get("requires_reason", True) and not ovr_reason:
+                raise ValueError("Ghi đè Tier (tier_override) bắt buộc phải nêu lý do (tier_override_reason)")
+            if not old or str(old["tier_override"] or "").strip() != ovr_val or str(old["tier_override_reason"] or "").strip() != ovr_reason:
+                ovr_by = (actor or "").strip() or "unknown"
+                ovr_at = now
+        else:
+            ovr_reason, ovr_by, ovr_at = "", "", ""
+
         domain = str(data.get("domain") or (old["domain"] if old and "domain" in old.keys() else "an_sinh")).strip() or "an_sinh"
         conn_id = str(data.get("connection_id") if "connection_id" in data else (old["connection_id"] if old and "connection_id" in old.keys() else "") or "").strip()
+        new_up = str(data.get("upstream", "") or "")
+
+        # POL-09 (SM-06.T4): đánh dấu đánh giá lại Tier ngay khi lineage thay đổi
+        conf_by = old["tier_confirmed_by"] if old and "tier_confirmed_by" in old.keys() else ""
+        conf_at = old["tier_confirmed_at"] if old and "tier_confirmed_at" in old.keys() else ""
+        rev_due = int(old["tier_review_due"] or 0) if old and "tier_review_due" in old.keys() else 0
+        rev_reason = str(old["tier_review_reason"] or "") if old and "tier_review_reason" in old.keys() else ""
+        affected_upstreams = set()
+        if rev_cfg.get("on_lineage_change", True):
+            old_ups = sorted(u.strip() for u in (old["upstream"] or "").split("|") if u.strip()) if old else []
+            new_ups = sorted(u.strip() for u in new_up.split("|") if u.strip())
+            if old and old_ups != new_ups:
+                rev_due = 1
+                rev_reason = "lineage_changed"
+                affected_upstreams = set(old_ups) ^ set(new_ups)
+            elif not old and new_ups:
+                affected_upstreams = set(new_ups)
+
         vals = (
-            name, str(data.get("tier_override", "")),
+            name, ovr_val,
             int(data.get("c_downstream_user", 0) or 0), int(data.get("c_data_type", 0) or 0),
             int(data.get("c_deadline", 0) or 0), int(data.get("c_downstream_count", 0) or 0),
             int(data.get("c_usage", 0) or 0), int(data.get("regulator", 0) or 0),
-            int(data.get("core", 0) or 0), str(data.get("upstream", "")),
-            str(data.get("owner", "")), str(data.get("deadline", "")), _now(), domain, conn_id,
+            int(data.get("core", 0) or 0), new_up,
+            str(data.get("owner", "")), str(data.get("deadline", "")), now, domain, conn_id,
+            ovr_reason, ovr_by, ovr_at, conf_by, conf_at, rev_due, rev_reason,
         )
         self.con.execute(
             "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
-            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain,connection_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
+            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain,connection_id,"
+            "tier_override_reason,tier_override_by,tier_override_at,tier_confirmed_by,tier_confirmed_at,"
+            "tier_review_due,tier_review_reason) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
         )
-        self._audit("table", name, "update" if old else "create", before, {**data, "domain": domain, "connection_id": conn_id}, actor)
+        for up_tbl in sorted(affected_upstreams):
+            self.con.execute(
+                "UPDATE cfg_tables SET tier_review_due=1, tier_review_reason=? WHERE table_name=?",
+                ("lineage_changed", up_tbl),
+            )
+        self._audit(
+            "table", name, "update" if old else "create", before,
+            {**data, "domain": domain, "connection_id": conn_id, "tier_override_reason": ovr_reason,
+             "tier_override_by": ovr_by, "tier_override_at": ovr_at,
+             # R-30 / POL-09: ghi lại các bảng upstream bị đánh dấu đánh giá lại Tier do lineage đổi
+             # ponytail: khôi phục audit không gỡ cờ của các bảng này; steward gỡ bằng xác nhận Tier
+             "tier_review_flagged": sorted(affected_upstreams)},
+            actor,
+        )
         self.con.commit()
         self.export_to_cfg_dir()
+
+    @_locked
+    def confirm_tier(self, table_name, actor="unknown", at=None):
+        """POL-08 & POL-09 (UC-03.O1, SM-06.T2/T4): Chủ sở hữu xác nhận Tier kèm người & thời điểm; xóa cờ đến hạn đánh giá lại."""
+        name = str(table_name or "").strip()
+        old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
+        if not old:
+            raise ValueError(f"Không tìm thấy bảng '{name}'")
+        before = dict(old)
+        ts = str(at).strip() if at else _now()
+        act = (actor or "").strip() or "unknown"
+        self.con.execute(
+            "UPDATE cfg_tables SET tier_confirmed_by=?, tier_confirmed_at=?, tier_review_due=0, tier_review_reason='', updated_at=? WHERE table_name=?",
+            (act, ts, ts, name),
+        )
+        after = dict(self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone())
+        self._audit("table", name, "confirm_tier", before, after, act)
+        self.con.commit()
+        return next(r for r in self.list_tables(now=ts) if r["table_name"] == name)
 
     @_locked
     def delete_table(self, name, actor="unknown"):
@@ -847,7 +997,7 @@ class ConfigStore:
         self.export_to_cfg_dir()
 
     # ---------- CFG-05: Kênh thông báo & chống gửi trùng ----------
-    VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "block_downstream")
+    VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "label_downstream")
     FORBIDDEN_SECRET_KEYS = ("password", "smtp_password", "token", "webhook_token", "api_key", "secret")
 
     @_locked
@@ -990,17 +1140,33 @@ class ConfigStore:
         elif entity == "table":
             cur_row = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (eid,)).fetchone()
             cur_before = dict(cur_row) if cur_row else None
+            def _pick(col, default=""):
+                if col in before_val:
+                    return before_val[col]
+                if cur_before and col in cur_before:
+                    return cur_before[col]
+                return default
             self.con.execute(
                 "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
-                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (eid, str(before_val.get("tier_override", "")),
+                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain,connection_id,"
+                "tier_override_reason,tier_override_by,tier_override_at,tier_confirmed_by,tier_confirmed_at,"
+                "tier_review_due,tier_review_reason) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, str(before_val.get("tier_override", "") or ""),
                  int(before_val.get("c_downstream_user", 0) or 0), int(before_val.get("c_data_type", 0) or 0),
                  int(before_val.get("c_deadline", 0) or 0), int(before_val.get("c_downstream_count", 0) or 0),
                  int(before_val.get("c_usage", 0) or 0), int(before_val.get("regulator", 0) or 0),
-                 int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "")),
-                 str(before_val.get("owner", "")), str(before_val.get("deadline", "")), now,
-                 str(before_val.get("domain", "an_sinh") or "an_sinh")),
+                 int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "") or ""),
+                 str(before_val.get("owner", "") or ""), str(before_val.get("deadline", "") or ""), now,
+                 str(_pick("domain", "an_sinh") or "an_sinh"),
+                 str(_pick("connection_id", "") or ""),
+                 str(_pick("tier_override_reason", "") or ""),
+                 str(_pick("tier_override_by", "") or ""),
+                 str(_pick("tier_override_at", "") or ""),
+                 str(_pick("tier_confirmed_by", "") or ""),
+                 str(_pick("tier_confirmed_at", "") or ""),
+                 int(_pick("tier_review_due", 0) or 0),
+                 str(_pick("tier_review_reason", "") or "")),
             )
             new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
             self.con.commit()

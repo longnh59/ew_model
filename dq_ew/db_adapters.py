@@ -11,15 +11,16 @@ Hỗ trợ 7 hệ quản trị CSDL:
 
 Nguyên tắc RB-04: Module chỉ dùng thư viện chuẩn Python; driver ngoài chỉ import lười khi chạy thật.
 """
+import concurrent.futures
 import importlib
 import importlib.util
 import sqlite3
+import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
 
 import asset_spec
-
 
 class BaseAdapter:
     """Lớp cơ sở sinh truy vấn SQL push-down chuẩn cho một dialect CSDL."""
@@ -48,6 +49,14 @@ class BaseAdapter:
 
     def regex_fail_expr(self, col, pattern):
         return f"({self.qid(col)} IS NULL OR {self.qid(col)} = '')"
+
+    def statement_timeout_sql(self, timeout_s):
+        """POL-07 (UC-17.O4): Câu lệnh giới hạn thời gian chạy truy vấn theo dialect (None nếu áp qua driver/callback)."""
+        return None
+
+    def driver_timeout_kwargs(self, timeout_s):
+        """POL-07 (UC-17.O4): Tham số timeout cấp driver khi dialect không dùng câu lệnh SQL session."""
+        return {}
 
     def build_agg_sql(self, full_tbl, part_col, spec):
         p = self.param_token
@@ -252,6 +261,9 @@ class PostgresAdapter(BaseAdapter):
     def regex_fail_expr(self, col, pattern):
         return f"COALESCE({self.qid(col)}, '') !~ '{pattern}'"
 
+    def statement_timeout_sql(self, timeout_s):
+        return f"SET statement_timeout = {max(1, int(timeout_s)) * 1000}"
+
     def build_table_stats_sql(self, schema, table):
         p = self.param_token
         return (
@@ -300,6 +312,13 @@ class MySQLSingleStoreAdapter(BaseAdapter):
 
     def regex_fail_expr(self, col, pattern):
         return f"COALESCE({self.qid(col)}, '') NOT RLIKE '{pattern}'"
+
+    def statement_timeout_sql(self, timeout_s):
+        """POL-07 (UC-17.O4): SingleStore bỏ qua max_execution_time; thời gian chạy áp qua Resource Pool QUERY_TIMEOUT và driver read_timeout."""
+        return None
+
+    def driver_timeout_kwargs(self, timeout_s):
+        return {"read_timeout": max(1, int(timeout_s))}
 
     def build_schema_sql(self, schema, table):
         p = self.param_token
@@ -352,6 +371,13 @@ class SQLServerAdapter(BaseAdapter):
     def regex_fail_expr(self, col, pattern):
         return f"PATINDEX('[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T%', COALESCE({self.qid(col)}, '')) = 0"
 
+    def statement_timeout_sql(self, timeout_s):
+        """POL-07 (UC-17.O4): SQL Server áp timeout truy vấn ở tầng driver (cursor/connection timeout); không dùng LOCK_TIMEOUT."""
+        return None
+
+    def driver_timeout_kwargs(self, timeout_s):
+        return {"timeout": max(1, int(timeout_s))}
+
     def build_schema_sql(self, schema, table):
         p = self.param_token
         return (
@@ -403,6 +429,13 @@ class OracleAdapter(BaseAdapter):
     def regex_fail_expr(self, col, pattern):
         return f"NOT REGEXP_LIKE(NVL({self.qid(col)}, ''), '{pattern}')"
 
+    def statement_timeout_sql(self, timeout_s):
+        """POL-07 (UC-17.O4): Oracle áp timeout qua driver call_timeout (ms); tránh ALTER SESSION SET MAX_IDLE_TIME (ORA-02248)."""
+        return None
+
+    def driver_timeout_kwargs(self, timeout_s):
+        return {"call_timeout": max(1, int(timeout_s)) * 1000}
+
     def build_schema_sql(self, schema, table):
         return (
             "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE FROM ALL_TAB_COLUMNS "
@@ -448,6 +481,9 @@ class ClickHouseAdapter(BaseAdapter):
 
     def regex_fail_expr(self, col, pattern):
         return f"NOT match(ifNull({self.qid(col)}, ''), '{pattern}')"
+
+    def statement_timeout_sql(self, timeout_s):
+        return f"SET max_execution_time = {max(1, int(timeout_s))}"
 
     def build_schema_sql(self, schema, table):
         return (
@@ -584,15 +620,130 @@ def test_connection(conn_cfg):
     }
 
 
-def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
-    """Thu metric push-down cho 1 bảng trên SQLite bằng SQLiteAdapter và nạp vào Engine."""
+def resolve_source_limits(policy_source_limits, source_name="default"):
+    """POL-07 (UC-17): Lấy giới hạn tài nguyên cho nguồn; chưa khai báo riêng thì dùng khóa 'default' của source_limits (policy.json)."""
+    cfg = policy_source_limits if isinstance(policy_source_limits, dict) else {}
+    base = dict(cfg.get("default") or {})
+    if source_name and source_name != "default" and isinstance(cfg.get(source_name), dict):
+        base.update(cfg[source_name])
+    return base
+
+
+def _is_timeout_error(exc):
+    if isinstance(exc, TimeoutError):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("interrupted", "timeout", "timed out", "max_execution_time", "canceling statement", "query_timeout"))
+
+
+def run_with_source_limits(tasks, policy_source_limits, source_name="default", resource_constrained=False, error_sink=None):
+    """POL-07 (UC-17.O3–O5): Thực thi danh sách tác vụ đo có giới hạn số truy vấn đồng thời, thứ tự Tier, timeout và bỏ Tier 4 khi thiếu tài nguyên.
+
+    Mỗi phần tử trong `tasks` là dict: {"table_name": str, "tier": int, "fn": callable(timeout_s)}.
+    """
+    limits = resolve_source_limits(policy_source_limits, source_name)
+    timeout_s = float(limits["statement_timeout_s"])
+    max_conc = max(1, int(limits["max_concurrent"]))
+    tier_prio = bool(limits.get("tier_priority", True))
+    skip_t4 = bool(limits.get("skip_tier4_when_constrained", True))
+
+    indexed = list(enumerate(tasks))
+    if tier_prio:
+        indexed.sort(key=lambda pair: (int(pair[1].get("tier", 4)), pair[0]))
+
+    ordered_tasks = [t for _, t in indexed]
+    skipped = []
+    runnable = []
+    for t in ordered_tasks:
+        tier = int(t.get("tier", 4))
+        if resource_constrained and skip_t4 and tier == 4:
+            rec = {
+                "table_name": t.get("table_name", ""),
+                "tier": tier,
+                "status": "SKIPPED",
+                "reason": "skip_tier4_when_constrained",
+                "detail": f"Bỏ qua bảng Tier 4 '{t.get('table_name', '')}' do nguồn '{source_name}' thiếu tài nguyên",
+            }
+            skipped.append(rec)
+            if callable(error_sink):
+                error_sink(rec)
+        else:
+            runnable.append(t)
+
+    sem = threading.Semaphore(max_conc)
+    active_lock = threading.Lock()
+    active_now = [0]
+    max_observed_conc = [0]
+    start_order = []
+    results = []
+    errors = []
+
+    def _run_one(task):
+        with sem:
+            with active_lock:
+                active_now[0] += 1
+                if active_now[0] > max_observed_conc[0]:
+                    max_observed_conc[0] = active_now[0]
+                start_order.append(task.get("table_name", ""))
+            try:
+                val = task["fn"](timeout_s)
+                return {"table_name": task.get("table_name", ""), "tier": int(task.get("tier", 4)), "status": "OK", "result": val}
+            except Exception as exc:
+                is_to = _is_timeout_error(exc)
+                return {
+                    "table_name": task.get("table_name", ""),
+                    "tier": int(task.get("tier", 4)),
+                    "status": "ERROR",
+                    "reason": "statement_timeout" if is_to else "collection_error",
+                    "detail": (f"Vượt thời gian chạy tối đa {timeout_s}s: {exc}" if is_to else str(exc)),
+                }
+            finally:
+                with active_lock:
+                    active_now[0] -= 1
+
+    # Khi max_concurrent == 1 chạy tuần tự để giữ đúng thứ tự tuyệt đối; khi > 1 dùng ThreadPoolExecutor(max_workers=max_conc)
+    if max_conc == 1:
+        outcomes = [_run_one(t) for t in runnable]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_conc) as pool:
+            futs = [pool.submit(_run_one, t) for t in runnable]
+            outcomes = [f.result() for f in futs]
+
+    for o in outcomes:
+        if o["status"] == "OK":
+            results.append(o)
+        else:
+            if callable(error_sink):
+                error_sink(o)
+            errors.append(o)
+
+    return {
+        "limits": limits,
+        "start_order": start_order,
+        "max_observed_concurrent": max_observed_conc[0],
+        "results": results,
+        "errors": errors,
+        "skipped": skipped,
+    }
+
+
+def fetch_day_sqlite_points(db_path, table, spec, day, collected_at, segment_sets=None, timeout_s=None):
+    """POL-07 (UC-17.O3–O4): Pha đọc chỉ-đọc chạy được song song trên kết nối SQLite riêng; trả (points, seg_batches) nguyên tử.
+
+    Nếu bất kỳ truy vấn con nào vượt timeout_s -> ném OperationalError(interrupted) trước khi ghi bất kỳ điểm nào vào Engine.
+    """
     if isinstance(spec, dict) and ("asset_fqn" in spec or "period" in spec):
         spec = asset_spec.spec_to_legacy_dict(spec)
     q = build_queries("sqlite", table, spec)
     base = {"table_name": table, "observed_for": day, "collected_at": collected_at}
-    pts = 0
+    seg_sets = segment_sets if isinstance(segment_sets, dict) else {}
+    points = []
+    seg_batches = []
     wh = db_path if isinstance(db_path, sqlite3.Connection) else sqlite3.connect(str(db_path))
     close_after = not isinstance(db_path, sqlite3.Connection)
+    deadline = (time.monotonic() + float(timeout_s)) if timeout_s is not None else None
+    if deadline is not None:
+        wh.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
     try:
         cur = wh.cursor()
         cur.execute(q["agg"], (day,))
@@ -601,46 +752,37 @@ def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
         agg = dict(zip(names, row)) if row else {"n": 0}
         n = float(agg.get("n") or 0.0)
 
-        eng.ingest({**base, "metric": "rows_inserted", "value": n})
-        pts += 1
+        points.append({**base, "metric": "rows_inserted", "value": n})
 
         for c in spec.get("null_columns", []):
             v = float(agg.get(f"null__{c}") or 0.0)
-            eng.ingest({**base, "metric": "null_rate", "column_name": c,
-                        "value": (v / n if n else 0.0), "numerator": v, "denominator": n})
-            pts += 1
+            points.append({**base, "metric": "null_rate", "column_name": c,
+                           "value": (v / n if n else 0.0), "numerator": v, "denominator": n})
 
         for c in spec.get("distinct_columns", []):
-            eng.ingest({**base, "metric": "distinct_approx", "column_name": c,
-                        "value": float(agg.get(f"distinct__{c}") or 0.0)})
-            pts += 1
+            points.append({**base, "metric": "distinct_approx", "column_name": c,
+                           "value": float(agg.get(f"distinct__{c}") or 0.0)})
 
         for c in spec.get("numeric_columns", []):
             for stat in ("mean", "max"):
-                eng.ingest({**base, "metric": "numeric_profile", "column_name": c,
-                            "segment_key": stat, "value": float(agg.get(f"{stat}__{c}") or 0.0)})
-                pts += 1
+                points.append({**base, "metric": "numeric_profile", "column_name": c,
+                               "segment_key": stat, "value": float(agg.get(f"{stat}__{c}") or 0.0)})
 
         for c, seg_set in (spec.get("segment_columns") or {}).items():
             counts = {str(k): float(v) for k, v in wh.execute(q[f"group__{c}"], (day,)).fetchall() if k is not None}
-            if seg_set and seg_set in eng.d.get("segment_sets", {}):
-                before_n = eng.con.execute("SELECT COUNT(*) FROM metric_point").fetchone()[0]
-                eng.ingest_segments({**base, "column_name": c, "metric": "segment_row_count"}, counts, seg_set)
-                pts += len(list(eng.d["segment_sets"][seg_set])) + sum(1 for k in counts if k not in eng.d["segment_sets"][seg_set])
+            if seg_set and seg_set in seg_sets:
+                seg_batches.append(({**base, "column_name": c, "metric": "segment_row_count"}, counts, seg_set))
             else:
                 for sk, sv in counts.items():
-                    eng.ingest({**base, "column_name": c, "metric": "segment_row_count", "segment_key": sk, "value": sv})
-                    pts += 1
+                    points.append({**base, "column_name": c, "metric": "segment_row_count", "segment_key": sk, "value": sv})
 
         for c in spec.get("category_columns", []):
             dist = {str(k): float(v) for k, v in wh.execute(q[f"group__{c}"], (day,)).fetchall() if k is not None}
-            eng.ingest({**base, "metric": "category_distribution", "column_name": c, "payload": dist})
-            pts += 1
+            points.append({**base, "metric": "category_distribution", "column_name": c, "payload": dist})
 
         if spec.get("key_column"):
             dup = float(wh.execute(q["dup_exact"], (day,)).fetchone()[0]) if float(agg.get("dup_approx") or 0) > 0 else 0.0
-            eng.ingest({**base, "metric": "duplicate_count", "column_name": spec["key_column"], "value": dup})
-            pts += 1
+            points.append({**base, "metric": "duplicate_count", "column_name": spec["key_column"], "value": dup})
 
         for qk, sql_rule in q.items():
             if not qk.startswith("rule__"):
@@ -650,7 +792,7 @@ def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
             if rr is not None:
                 fail_cnt = float(rr[0] or 0.0)
                 total_cnt = float(rr[1] if len(rr) > 1 and rr[1] is not None else n)
-                eng.ingest({
+                points.append({
                     **base,
                     "metric": "rule_fail_rate",
                     "segment_key": rid,
@@ -658,7 +800,6 @@ def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
                     "numerator": fail_cnt,
                     "denominator": total_cnt,
                 })
-                pts += 1
 
         if "sync_rules" in q:
             sync = spec["sync_fields"]
@@ -672,19 +813,39 @@ def collect_day_sqlite(eng, db_path, table, spec, day, collected_at):
                 ("SYNC-DATE", "date_col", "ngay_capnhat"),
             ), start=1):
                 fv = float(sr[idx] or 0)
-                eng.ingest({**base, "metric": "rule_fail_rate", "column_name": sync.get(col_key, def_col),
-                            "segment_key": code, "value": (fv / stotal if stotal else 0.0),
-                            "numerator": fv, "denominator": stotal})
-                pts += 1
+                points.append({**base, "metric": "rule_fail_rate", "column_name": sync.get(col_key, def_col),
+                               "segment_key": code, "value": (fv / stotal if stotal else 0.0),
+                               "numerator": fv, "denominator": stotal})
 
         cols = wh.execute(q["schema"]).fetchall()
-        eng.ingest({**base, "metric": "schema_snapshot", "payload": {r[1]: f"{r[2]}|{'NO' if r[3] else 'YES'}" for r in cols}})
-        pts += 1
+        points.append({**base, "metric": "schema_snapshot", "payload": {r[1]: f"{r[2]}|{'NO' if r[3] else 'YES'}" for r in cols}})
 
         tot = wh.execute(q["table_stats"]).fetchone()
-        eng.ingest({**base, "metric": "row_count", "value": float(tot[0] if tot else 0)})
-        pts += 1
+        points.append({**base, "metric": "row_count", "value": float(tot[0] if tot else 0)})
     finally:
+        if deadline is not None:
+            wh.set_progress_handler(None, 0)
         if close_after:
             wh.close()
+    return points, seg_batches
+
+
+def ingest_fetched_points(eng, points, seg_batches):
+    """Pha ghi nguyên tử trên main thread vào Engine sau khi toàn bộ truy vấn của bảng hoàn tất."""
+    pts = 0
+    for p in points:
+        eng.ingest(p)
+        pts += 1
+    for base, counts, seg_set in seg_batches:
+        eng.ingest_segments(base, counts, seg_set)
+        pts += len(list(eng.d["segment_sets"][seg_set])) + sum(1 for k in counts if k not in eng.d["segment_sets"][seg_set])
     return pts
+
+
+def collect_day_sqlite(eng, db_path, table, spec, day, collected_at, timeout_s=None):
+    """Thu metric push-down nguyên tử cho 1 bảng trên SQLite (POL-07 / UC-17.O4: lỗi/timeout không để lại điểm dở dang)."""
+    points, seg_batches = fetch_day_sqlite_points(
+        db_path, table, spec, day, collected_at,
+        segment_sets=eng.d.get("segment_sets"), timeout_s=timeout_s,
+    )
+    return ingest_fetched_points(eng, points, seg_batches)

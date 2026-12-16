@@ -10,6 +10,7 @@
     "c_downstream_count": {"0": "Không có bảng phía sau", "1": "1 đến 2 bảng", "2": "3 đến 5 bảng", "3": "Từ 6 bảng trở lên"},
     "c_usage": {"0": "Không có truy vấn trong 30 ngày", "1": "Dưới 10 truy vấn/ngày", "2": "10 đến 99 truy vấn/ngày", "3": "Từ 100 truy vấn/ngày trở lên"}
   },
+  "tier_downstream_count_min": {"1": 1, "2": 3, "3": 6},
   "tier_override": {"allowed": true, "requires_reason": true},
   "tier_review": {"interval_days": 90, "on_lineage_change": true},
   "severity_order": ["Thấp", "Trung bình", "Cao", "Rất cao"],

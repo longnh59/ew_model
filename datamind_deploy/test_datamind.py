@@ -289,7 +289,7 @@ class DatamindIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             cfg_dir = Path(td) / "cfg"
             cfg_dir.mkdir()
-            for fname in ("defaults.json", "tables.csv", "monitors.csv", "holidays.csv"):
+            for fname in ("defaults.json", "policy.json", "tables.csv", "monitors.csv", "holidays.csv"):
                 (cfg_dir / fname).write_text((ROOT / "live_lab" / "config" / fname).read_text("utf-8"), "utf-8")
             store = config_store.ConfigStore(Path(td) / "config.db", cfg_dir)
             try:
@@ -362,10 +362,22 @@ class DatamindIntegrationTests(unittest.TestCase):
             e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": "2026-12-01",
                       "collected_at": "2026-12-02T05:00:00+07:00", "value": 0})
             e.replay()
-            # Kiểm tra cổng chặn P1 lan truyền sang bảng downstream mart_bao_cao_ngay
-            gate = notifiers.check_table_blocked(e, "mart_bao_cao_ngay")
-            self.assertTrue(gate["blocked"])
-            self.assertEqual(gate["blocking_incidents"][0]["table_name"], "raw_giao_dich")
+            # POL-01 (Q-57, UC-43.O1): P1 gắn nhãn 'chưa đủ dữ liệu' cho bảng phía sau theo lineage, KHÔNG chặn publish
+            gate = notifiers.get_downstream_label_status(e, "mart_bao_cao_ngay")
+            self.assertTrue(gate["labeled"])
+            self.assertEqual(gate["label"], notifiers.DOWNSTREAM_LABEL_TEXT)
+            self.assertFalse(gate["blocked"])
+            self.assertTrue(gate["publish_allowed"])
+            self.assertEqual(gate["p1_incidents"][0]["table_name"], "raw_giao_dich")
+            # UC-43.O2: bảng không có quan hệ lineage với raw_giao_dich không bị gắn nhãn
+            unrel = notifiers.get_downstream_label_status(e, "log_truy_cap")
+            self.assertFalse(unrel["labeled"])
+            self.assertIsNone(unrel["label"])
+            # Kiểm tra phạm vi hard_deadline_only
+            e.d["p1_label_downstream"] = "hard_deadline_only"
+            e.tables["mart_bao_cao_ngay"]["deadline"] = ""
+            self.assertFalse(notifiers.get_downstream_label_status(e, "mart_bao_cao_ngay")["labeled"])
+            e.d["p1_label_downstream"] = "all"
             # SIM-02: Kiểm tra gửi webhook thật qua đường gửi duy nhất scheduler.dispatch_outbox
             with tempfile.TemporaryDirectory() as td:
                 res = scheduler.dispatch_outbox(
@@ -380,6 +392,20 @@ class DatamindIntegrationTests(unittest.TestCase):
             self.assertEqual(res["failed"], 0)
             self.assertEqual(len(_MockServer.received_webhooks), 1)
             self.assertIn("[P1]", _MockServer.received_webhooks[0]["text"])
+            # UC-43.O4: đóng sự cố P1 thì nhãn được gỡ
+            p1_id = gate["p1_incidents"][0]["id"]
+            e.close(p1_id, "đã sửa", actor="tester")
+            e.con.commit()
+            after_close = notifiers.get_downstream_label_status(e, "mart_bao_cao_ngay")
+            self.assertFalse(after_close["labeled"])
+            self.assertIsNone(after_close["label"])
+            # UC-43.O3: sự cố P2–P4 không gây gắn nhãn
+            e.con.execute(
+                "INSERT INTO incident(table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for) "
+                "VALUES('raw_giao_dich', '[\"M.p2\"]', NULL, 'Cao', 'P2', 'mới', '2026-12-02T05:10:00+07:00', '2026-12-02T05:10:00+07:00', '2026-12-01')"
+            )
+            e.con.commit()
+            self.assertFalse(notifiers.get_downstream_label_status(e, "mart_bao_cao_ngay")["labeled"])
         finally:
             e.con.close()
 

@@ -516,7 +516,7 @@ class ReviewFixesRegressionTests(unittest.TestCase):
                 ]
                 calls = []
 
-                def fake_webhook(msg, priority="P1", metadata=None, webhook_url=None, timeout=10):
+                def fake_webhook(msg, priority="P1", metadata=None, webhook_url=None, timeout=10, **_kw):
                     calls.append(webhook_url)
                     if webhook_url.endswith("/flaky") and calls.count(webhook_url) == 1:
                         return {"sent": False, "status": 503}

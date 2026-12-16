@@ -6,12 +6,10 @@ Nguyên tắc an toàn & bảo mật (bám sát tài liệu 32 trang):
    khi chưa cấu hình API key, tự động chạy bộ suy luận chẩn đoán cục bộ (Hybrid Diagnostic Engine) để PoC hoạt động 100% offline.
 3. Agent xử lý theo mô hình Plan -> Verify (SQL Read-Only) -> Execute (có kiểm soát / Dry-Run trước) -> Audit Log.
 """
-import hashlib
 import json
 import logging
 import os
 import re
-import secrets
 import sqlite3
 import sys
 import time
@@ -77,17 +75,7 @@ def _run_readonly_sql(wh_db, sql, max_rows=10, timeout_sec=None):
     except Exception as exc:
         return {"status": "ERROR", "rows": [], "error": str(exc)}
 
-_LOCAL_PII_SALT = secrets.token_hex(16)
 USER_SEGMENT_METRICS = {"access_volume"}
-
-
-def hash_user_segment(segment_key, salt=None):
-    """CFG-08: Băm định danh người dùng (GV04 / access_volume) bằng SHA-256 có muối cục bộ trước khi gửi LLM."""
-    if not segment_key:
-        return ""
-    s = salt or os.environ.get("DQ_PII_SALT") or _LOCAL_PII_SALT
-    digest = hashlib.sha256(f"{s}:{segment_key}".encode("utf-8")).hexdigest()[:16]
-    return f"usr_{digest}"
 
 
 def _is_user_segment_anomaly(anom):
@@ -104,6 +92,9 @@ import db_adapters
 import engine
 import ml_layer
 import scheduler
+
+# AGENTS.md mục 4: một bản cài đặt duy nhất ở engine, giữ tên ai_ops.hash_user_segment cho nơi gọi cũ
+hash_user_segment = engine.hash_user_segment
 
 AI_SCHEMA = """
 CREATE TABLE IF NOT EXISTS ai_diagnosis (

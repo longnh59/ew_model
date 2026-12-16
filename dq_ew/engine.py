@@ -1,9 +1,13 @@
 """Engine cảnh báo sớm: kho chỉ số (SQLite), cấu hình, Tier, đánh giá monitor, sự cố, báo cáo."""
 import csv
 import difflib
+import hashlib
 import json
 import logging
 import math
+import os
+import re
+import secrets
 import shutil
 import sqlite3
 import statistics as st
@@ -59,11 +63,15 @@ CREATE TABLE IF NOT EXISTS incident(
   id INTEGER PRIMARY KEY, table_name TEXT, monitor_ids TEXT, parent_id INTEGER, severity TEXT, priority TEXT,
   status TEXT, opened_at TEXT, first_anomaly_at TEXT, last_anomaly_for TEXT,
   closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT,
-  suggest_close INTEGER DEFAULT 0, overdue INTEGER DEFAULT 0);
+  suggest_close INTEGER DEFAULT 0, overdue INTEGER DEFAULT 0,
+  overdue_at TEXT, escalated INTEGER DEFAULT 0, escalated_at TEXT, escalated_to TEXT);
 CREATE TABLE IF NOT EXISTS incident_event(
   incident_id INTEGER, at TEXT, action TEXT, actor TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS notification(incident_id INTEGER, at TEXT, priority TEXT, channel TEXT, owner TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS ground_truth(episode INTEGER PRIMARY KEY, label TEXT, start TEXT, end TEXT);
+CREATE TABLE IF NOT EXISTS collection_error(
+  id INTEGER PRIMARY KEY, at TEXT, source_name TEXT, table_name TEXT,
+  observed_for TEXT, reason TEXT, detail TEXT);
 """
 
 
@@ -74,6 +82,75 @@ def read_csv(path):
 
 def dt(s):
     return datetime.fromisoformat(s)
+
+
+_NOTIFY_ALLOWED_META_KEYS = frozenset({
+    "notification_rowid", "incident_id", "at", "dispatched_at", "priority", "channel",
+    "owner", "message", "transport", "table_name", "column_name", "monitor_id",
+    "metric", "value", "lo", "hi", "score", "tier", "recipients", "digest_date",
+    "report_week", "count", "items", "roles", "owners", "route", "pending_roles",
+    "status", "observed_for",
+})
+_PII_CONTEXT_CCCD_RE = re.compile(r"(?i)(\b(?:cccd|cmnd|so_dinh_danh|id_congdan|ma_dinh_danh)\s*[:=#]?\s*)\d{12}\b")
+_PII_PHONE_RE = re.compile(r"(?i)(\b(?:sdt|so_dien_thoai|phone|tel)\s*[:=#]?\s*)?(\b0(?:3|5|7|8|9)\d{8}\b)")
+_PII_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PII_ROW_KV_RE = re.compile(r"(?i)\b(?:ho_ten|dia_chi|raw_rows|sample_rows|records)\s*[:=]\s*[^,;|\n]+")
+_LOCAL_PII_SALT = None
+
+
+def hash_user_segment(segment_key, salt=None):
+    """CFG-08, R-25: Băm định danh người dùng (GV04 / access_volume) trước khi gửi LLM, log hoặc thông báo."""
+    if not segment_key:
+        return ""
+    global _LOCAL_PII_SALT
+    s = salt or os.environ.get("DQ_PII_SALT")
+    if not s:
+        if _LOCAL_PII_SALT is None:
+            # ponytail: muối ngẫu nhiên theo tiến trình, mã băm đổi sau mỗi lần khởi động; production phải đặt DQ_PII_SALT
+            logger.warning("DQ_PII_SALT chưa đặt: dùng muối tạm, mã băm người dùng không ổn định giữa các lần khởi động")
+            _LOCAL_PII_SALT = secrets.token_hex(16)
+        s = _LOCAL_PII_SALT
+    return "usr_" + hashlib.sha256(f"{s}:{segment_key}".encode("utf-8")).hexdigest()[:16]
+
+
+def sanitize_notification_message(message, mode="aggregate_only"):
+    """POL-04 (UC-42.O7, R-25): Lược bỏ PII/dữ liệu dòng khỏi chuỗi thông báo mà không làm hỏng số liệu tổng hợp 12 chữ số."""
+    text = str(message or "")
+    if str(mode or "aggregate_only").strip() != "aggregate_only":
+        return text
+    text = _PII_CONTEXT_CCCD_RE.sub(r"\1[REDACTED_ID]", text)
+    text = _PII_PHONE_RE.sub(lambda m: (m.group(1) or "") + "[REDACTED_PHONE]", text)
+    text = _PII_EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    text = _PII_ROW_KV_RE.sub("[REDACTED_FIELD]", text)
+    return text
+
+
+def sanitize_notification_metadata(metadata, mode="aggregate_only"):
+    """POL-04 (UC-42.O7, R-25): Duyệt đệ quy mọi dict/list lồng, chỉ giữ khóa tổng hợp được phép; loại bỏ dữ liệu dòng thô."""
+    if not isinstance(metadata, dict):
+        return {}
+    if str(mode or "aggregate_only").strip() != "aggregate_only":
+        return dict(metadata)
+
+    def _clean_val(val):
+        if isinstance(val, str):
+            return sanitize_notification_message(val, mode)
+        if isinstance(val, dict):
+            return {k: _clean_val(v) for k, v in val.items() if k in _NOTIFY_ALLOWED_META_KEYS}
+        if isinstance(val, list):
+            return [_clean_val(it) for it in val]
+        return val
+
+    return {k: _clean_val(v) for k, v in metadata.items() if k in _NOTIFY_ALLOWED_META_KEYS}
+
+
+def score_downstream_count(count, mins):
+    """POL-10 (UC-01.O3, Q-43.2), DEC-37: Quy đổi số bảng phía sau theo lineage thành điểm 0..3.
+
+    `mins` là tier_downstream_count_min {"1": a, "2": b, "3": c}: số bảng tối thiểu để đạt 1/2/3 điểm.
+    """
+    n = max(0, int(count or 0))
+    return max((int(k) for k, v in (mins or {}).items() if n >= int(v)), default=0)
 
 
 class Engine:
@@ -140,11 +217,31 @@ class Engine:
         for col, ddl in (
             ("suggest_close", "INTEGER DEFAULT 0"),
             ("overdue", "INTEGER DEFAULT 0"),
+            ("overdue_at", "TEXT"),
+            ("escalated", "INTEGER DEFAULT 0"),
+            ("escalated_at", "TEXT"),
+            ("escalated_to", "TEXT"),
         ):
             if col not in inc_cols:
                 self.con.execute(f"ALTER TABLE incident ADD COLUMN {col} {ddl}")
 
-    # ---------- Tier (DEC-16) ----------
+    # ---------- Tier (DEC-16, POL-10) ----------
+    def downstream(self, name):
+        """POL-10 (UC-01.O3): Tập tất cả bảng nằm phía sau `name` theo quan hệ lineage (bắc cầu)."""
+        rev = defaultdict(list)
+        for tbl, row in self.tables.items():
+            for u in (row.get("upstream") or "").split("|"):
+                u = u.strip()
+                if u:
+                    rev[u].append(tbl)
+        seen, todo = [], list(rev.get(name, []))
+        while todo:
+            d = todo.pop()
+            if d not in seen and d != name:
+                seen.append(d)
+                todo.extend(rev.get(d, []))
+        return seen
+
     def tier(self, name):
         r = self.tables[name]
         if r["tier_override"]:
@@ -152,13 +249,41 @@ class Engine:
         if any(r.get(f) == "1" for f in self.d["tier_force_tier1_flags"]):
             t = 1
         else:
-            score = sum(int(r[c] or 0) for c in CRITERIA)
+            # POL-10 (UC-01.O3), DEC-37: điểm c_downstream_count tính từ lineage theo tier_downstream_count_min
+            ds_pts = score_downstream_count(len(self.downstream(name)), self.d["tier_downstream_count_min"])
+            score = sum(ds_pts if c == "c_downstream_count" else int(r[c] or 0) for c in CRITERIA)
             th = self.d["tier_thresholds"]
             t = 1 if score >= th["1"] else 2 if score >= th["2"] else 3 if score >= th["3"] else 4
         for other, row in self.tables.items():  # bảng upstream của bảng Tier 1 không thấp hơn Tier 2
             if name in row["upstream"].split("|") and self.tier(other) == 1:
                 t = min(t, self.d["tier_upstream_of_tier1_max"])
         return t
+
+    def resolve_notification_recipients(self, table_name):
+        """POL-05 (UC-42.O2): Định tuyến người nhận theo Tier từ notify_recipients_by_tier; downstream_owner chờ Q-58.5."""
+        tbl = self.tables.get(table_name) or {}
+        tier = int(tbl.get("tier") or (self.tier(table_name) if table_name in self.tables else 4))
+        by_tier = self.d.get("notify_recipients_by_tier") if isinstance(self.d.get("notify_recipients_by_tier"), dict) else {}
+        roles = list(by_tier.get(str(tier)) or [])
+        owners = []
+        pending_roles = []
+        route = "direct"
+        if "owner" in roles and tbl.get("owner"):
+            owners.append(str(tbl["owner"]).strip())
+        if "downstream_owner" in roles:
+            # Q-58.5 chưa xác định nguồn xác định người dùng phía sau -> đánh dấu chờ, không tự đặt danh tính
+            pending_roles.append("downstream_owner")
+        if "daily_digest" in roles and not owners:
+            route = "daily_digest"
+        elif "weekly_report" in roles and not owners:
+            route = "weekly_report"
+        return {
+            "tier": tier,
+            "roles": roles,
+            "owners": owners,
+            "route": route,
+            "pending_roles": pending_roles,
+        }
 
     def upstream(self, name):
         seen, todo = [], [u for u in self.tables[name]["upstream"].split("|") if u]
@@ -192,6 +317,14 @@ class Engine:
             logger.warning("FIX-02: clamped future timestamp %s -> %s (%s)", ts_str, clamped, context)
             return clamped
         return ts_str
+
+    def log_collection_error(self, source_name, table_name, observed_for, reason, detail="", at=None):
+        """POL-07 (UC-17.O4–O5): Ghi nhận lỗi/bỏ qua khi truy vấn đo vượt giới hạn tài nguyên nguồn."""
+        ts = at or now_vn_iso()
+        self.con.execute(
+            "INSERT INTO collection_error(at, source_name, table_name, observed_for, reason, detail) VALUES(?,?,?,?,?,?)",
+            (ts, str(source_name or "default"), str(table_name or ""), str(observed_for or ""), str(reason or ""), str(detail or "")),
+        )
 
     def ingest(self, p):
         p = {"column_name": "", "segment_key": "", "numerator": None, "denominator": None,
@@ -727,9 +860,23 @@ class Engine:
                     ml_note = f" [ML p_real={prob:.2f}]"
                     if self._ml_clf.should_demote(pri, prob, d.get("ml", {}).get("demote_threshold", 0.35)):
                         channel = "daily_digest"
+                col_tag = f".{mon['column_name']}" if mon.get("column_name") else ""
+                # POL-04 / R-25: Băm định danh người dùng (GV04 / access_volume) nếu xuất hiện trong detail
+                det_txt = str(res["detail"] or "")
+                raw_seg = str(p.get("segment_key") or "")
+                if raw_seg and (mon.get("metric") == "access_volume" or str(mon.get("monitor_id") or "").startswith("GV04.")):
+                    det_txt = det_txt.replace(raw_seg, hash_user_segment(raw_seg))
+                raw_msg = f"[{pri}] {table}{col_tag}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {det_txt}{ml_note}"
+                safe_msg = sanitize_notification_message(raw_msg, d.get("notify_content", "aggregate_only"))
+                # POL-05 (UC-42.O2): Tôn trọng tuyến theo Tier (không fallback sang owner bảng khi Tier 3/4 chỉ đi digest/weekly)
+                recip = self.resolve_notification_recipients(table)
+                if recip["route"] in ("daily_digest", "weekly_report") and pri != "P1":
+                    channel = recip["route"]
+                    owner_str = recip["route"]
+                else:
+                    owner_str = recip["owners"][0] if recip["owners"] else self.tables[table]["owner"]
                 self.con.execute("INSERT INTO notification VALUES(?,?,?,?,?,?)",
-                                 (iid, p["collected_at"], pri, channel, self.tables[table]["owner"],
-                                  f"[{pri}] {table}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {res['detail']}{ml_note}"))
+                                 (iid, p["collected_at"], pri, channel, owner_str, safe_msg))
         self.con.execute(f"UPDATE result SET incident_id=? WHERE rowid IN ({','.join('?' * len(ids))})", (iid, *ids))
         return iid
 
@@ -779,14 +926,14 @@ class Engine:
     def ack(self, iid, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã tiếp nhận' (vòng đời 4 trạng thái)."""
         ts_now = self._clamp_ts(at, "ack") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=?, overdue=0 WHERE id=? AND status!=?",
+        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=?, overdue=0, overdue_at=NULL WHERE id=? AND status!=?",
                          (ts_now, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, "ack", actor, note))
 
     def assign(self, iid, assignee, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã giao' cho người xử lý."""
         ts_now = self._clamp_ts(at, "assign") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status='đã giao', assignee=?, overdue=0 WHERE id=? AND status!=?",
+        self.con.execute("UPDATE incident SET status='đã giao', assignee=?, overdue=0, overdue_at=NULL WHERE id=? AND status!=?",
                          (assignee, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)",
                          (iid, ts_now, "assign", actor, f"assignee={assignee}" + (f"; {note}" if note else "")))
@@ -830,25 +977,34 @@ class Engine:
                 self.close(inc["id"], "đã sửa", at=day)
 
     def refresh_incident_flags(self, now=None):
-        """FIX-03: cập nhật cờ 'đề xuất đóng' (QF-02) và 'quá hạn' (QF-03). Engine KHÔNG bao giờ tự đóng sự cố."""
+        """FIX-03 & POL-06 (UC-55, SM-04.T7–T9): cập nhật cờ 'đề xuất đóng', 'quá hạn' và 'chuyển cấp'. Engine KHÔNG tự đóng sự cố."""
         n_pass_raw = self.d.get("suggest_close_pass_n")
         n_pass = int(n_pass_raw) if (n_pass_raw is not None and str(n_pass_raw).strip() != "") else None
         sla = self.d.get("ack_sla_minutes") or {}
         rsla = self.d.get("resolve_sla_minutes") or {}  # Q-44.3: thời hạn xử lý xong, tính từ lúc mở
+        esc_cfg = self.d.get("escalation") if isinstance(self.d.get("escalation"), dict) else {}
+        esc_after = esc_cfg.get("after_overdue_minutes")
+        esc_to = esc_cfg.get("to")
         has_sla = bool(sla or rsla)
         if not n_pass and not has_sla:
             return
         ref_now = dt(now) if now else now_vn()
         if ref_now.tzinfo is None:
             ref_now = ref_now.replace(tzinfo=TZ_VN)
+        ref_iso = ref_now.isoformat(timespec="seconds")
 
         open_incs = self.con.execute(
-            "SELECT id, monitor_ids, priority, status, opened_at, acked_at, suggest_close, overdue "
+            "SELECT id, monitor_ids, priority, status, opened_at, acked_at, suggest_close, overdue, overdue_at, escalated, escalated_at, escalated_to "
             "FROM incident WHERE status != ?", (CLOSED,)
         ).fetchall()
         for inc in open_incs:
             sc_val = int(inc["suggest_close"] or 0)
             ov_val = int(inc["overdue"] or 0)
+            ov_at = inc["overdue_at"]
+            esc_val = int(inc["escalated"] or 0)
+            esc_at = inc["escalated_at"]
+            esc_target = inc["escalated_to"]
+
             if n_pass and n_pass > 0:
                 pairs = self.con.execute(
                     "SELECT DISTINCT monitor_id, segment_key FROM result WHERE incident_id=? AND status IN ('WARN','FAIL')",
@@ -871,6 +1027,7 @@ class Engine:
                     sc_val = 1 if all_ok else 0
                 else:
                     sc_val = 0
+
             if has_sla and inc["opened_at"]:
                 # ponytail: tính theo đồng hồ 24/7 (sla_calendar), giờ hành chính khi Q-44.4 chốt khác
                 op_dt = dt(inc["opened_at"])
@@ -879,12 +1036,39 @@ class Engine:
                 elapsed_min = (ref_now - op_dt).total_seconds() / 60.0
                 ack_lim = sla.get(inc["priority"]) if inc["status"] == "mới" and not inc["acked_at"] else None
                 res_lim = rsla.get(inc["priority"])
-                ov_val = int(any(lim is not None and elapsed_min > float(lim) for lim in (ack_lim, res_lim)))
+                breached_lims = [float(lim) for lim in (ack_lim, res_lim) if lim is not None and elapsed_min > float(lim)]
+                if breached_lims:
+                    ov_val = 1
+                    # Mốc bắt đầu quá hạn xác định theo hạn SLA nhỏ nhất đã bị vượt (khớp mốc phút UC-55)
+                    overdue_since = op_dt + timedelta(minutes=min(breached_lims))
+                    if not ov_at:
+                        ov_at = overdue_since.isoformat(timespec="seconds")
+                    # POL-06 (UC-55.O2, SM-04.T9): quá hạn vượt after_overdue_minutes -> đánh dấu chuyển cấp & ghi lịch sử
+                    if esc_after is not None and not esc_val:
+                        ov_elapsed = (ref_now - overdue_since).total_seconds() / 60.0
+                        if ov_elapsed > float(esc_after):
+                            esc_val = 1
+                            esc_at = ref_iso
+                            esc_target = str(esc_to).strip() if esc_to else None
+                            note_txt = (
+                                f"Chuyển cấp sau {int(esc_after)} phút quá hạn"
+                                + (f" tới {esc_target}" if esc_target else " (to=null, chỉ đánh dấu theo Q-44.6)")
+                            )
+                            self.con.execute(
+                                "INSERT INTO incident_event VALUES(?,?,?,?,?)",
+                                (inc["id"], ref_iso, "escalate", "engine", note_txt),
+                            )
+                            # Khi escalation.to là null: chỉ đánh dấu và ghi lịch sử, KHÔNG gửi thông báo
+                else:
+                    ov_val = 0
+                    ov_at = None
             elif has_sla:
                 ov_val = 0
+                ov_at = None
+
             self.con.execute(
-                "UPDATE incident SET suggest_close=?, overdue=? WHERE id=?",
-                (sc_val, ov_val, inc["id"]),
+                "UPDATE incident SET suggest_close=?, overdue=?, overdue_at=?, escalated=?, escalated_at=?, escalated_to=? WHERE id=?",
+                (sc_val, ov_val, ov_at, esc_val, esc_at, esc_target, inc["id"]),
             )
 
     def replay(self, auto_label=False, now=None, refresh_ml=True):
