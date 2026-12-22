@@ -169,7 +169,7 @@ def score_downstream_count(count, rubric=None):
 
 
 class Engine:
-    def __init__(self, db=":memory:", cfg_dir=HERE):
+    def __init__(self, db=":memory:", cfg_dir=HERE, feature_flags=None):
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
@@ -181,6 +181,8 @@ class Engine:
         if not pol_path.exists():
             pol_path = HERE / "policy.json"
         self.d.update(json.loads(pol_path.read_text("utf-8")))
+        if isinstance(feature_flags, dict):
+            self.d.setdefault("spm02", {}).update({k: bool(v) for k, v in feature_flags.items()})
         extra_def_path = self.cfg_dir / "extra_defaults.json"
         if extra_def_path.exists():
             extra_def = json.loads(extra_def_path.read_text("utf-8"))
@@ -311,6 +313,138 @@ class Engine:
                 seen.append(u)
                 todo += [x for x in self.tables[u]["upstream"].split("|") if x]
         return seen
+
+    def flag(self, name):
+        """Đọc trạng thái feature flag SP-M02 (mặc định False để rollback tức thì)."""
+        return bool((self.d.get("spm02") or {}).get(name, False))
+
+    def classify_calendar_regime(self, table_name, day_str):
+        """SP-M02 Agent 2: Phân loại chế độ lịch độc lập với exclude_from_training/detection."""
+        d10 = str(day_str or "")[:10]
+        if self.is_in_maintenance(table_name, d10):
+            return "maintenance"
+        if d10 in self.holidays:
+            return "holiday"
+        d_obj = dt(d10).date()
+        if (d_obj + timedelta(days=1)).isoformat() in self.holidays:
+            return "pre_holiday"
+        if (d_obj - timedelta(days=1)).isoformat() in self.holidays:
+            return "post_holiday"
+        is_eom = (d_obj + timedelta(days=1)).month != d_obj.month
+        if is_eom and d_obj.month in (3, 6, 9, 12):
+            return "end_of_quarter"
+        if is_eom:
+            return "end_of_month"
+        if d_obj.weekday() >= 5:
+            return "weekend"
+        return "weekday"
+
+    def _eval_holiday_safety(self, mon, p, r, regime):
+        """SP-M02 Agent 2: Tách exclude_from_training vs exclude_from_detection + critical_safety_check cho ngày lễ."""
+        cfg = self.d.get("holiday_safety") or {}
+        table = p["table_name"]
+        tier = self.tables.get(table, {}).get("tier", 4)
+        min_hol = int(cfg.get("min_holiday_history", 3))
+        tier_max = int(cfg.get("tier_critical_max", 1))
+        val = p.get("value")
+
+        # 1. Kiểm tra lịch sử ngày lễ quá khứ (chỉ dùng các kỳ ngày lễ trước observed_for)
+        hol_rows = [
+            float(x["value"])
+            for x in self.con.execute(
+                "SELECT observed_for, value FROM metric_point "
+                "WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? "
+                "AND is_final=1 AND observed_for<? ORDER BY observed_for",
+                (table, p["column_name"], p["metric"], p["segment_key"], p["observed_for"]),
+            ).fetchall()
+            if x["value"] is not None and str(x["observed_for"])[:10] in self.holidays
+        ][-self.d["max_points"]:]
+
+        if len(hol_rows) >= min_hol and val is not None:
+            kf = self.k_fail(mon)
+            status, m, s, lo, hi, z = detect.mad_band(
+                hol_rows, float(val), kf, kf - self.d["k_warn_offset"], small_sample_t=True, min_rel_sigma=0.10
+            )
+            return {
+                **r,
+                "status": status,
+                "value": float(val),
+                "lo": lo,
+                "hi": hi,
+                "score": abs(z),
+                "detail": f"[regime={regime}] holiday_baseline n={len(hol_rows)} m={m:.6g} σ={s:.4g} z={z:.2f}",
+                "bump": abs(z) >= self.d["big_deviation_factor"] * kf,
+            }
+
+        # 2. Thiếu lịch sử ngày lễ: KHÔNG tự bịa ngưỡng học; chạy critical_safety_check cho bảng Tier quan trọng!
+        if tier <= tier_max:
+            norm_hist, _ = self.history_all(mon, p)
+            metric = p["metric"]
+            drop_ratio = float(cfg.get("critical_drop_ratio", 0.50))
+            spike_factor = float(cfg.get("critical_spike_factor", 3.0))
+            if val is None:
+                return {
+                    **r,
+                    "status": "FAIL",
+                    "score": 99.0,
+                    "detail": f"[regime={regime}] critical_safety_check: thiếu dữ liệu / nguồn không phản hồi ngày lễ",
+                    "bump": True,
+                }
+            fval = float(val)
+            is_vol_metric = metric in ("rows_inserted", "segment_row_count", "rows_changed", "row_count")
+            is_rate_metric = metric in ("null_rate", "orphan_rate", "rule_fail_rate")
+            if is_vol_metric:
+                if fval <= 0.0:
+                    return {
+                        **r,
+                        "status": "FAIL",
+                        "value": fval,
+                        "score": 99.0,
+                        "detail": f"[regime={regime}] critical_safety_check: mất toàn bộ dữ liệu ngày lễ (val={fval})",
+                        "bump": True,
+                    }
+                if norm_hist:
+                    norm_med = st.median(norm_hist)
+                    floor_safe = norm_med * (1.0 - drop_ratio)
+                    if norm_med > 0 and fval < floor_safe:
+                        z_like = abs(norm_med - fval) / max(norm_med * 0.1, 1e-6)
+                        return {
+                            **r,
+                            "status": "FAIL",
+                            "value": fval,
+                            "lo": floor_safe,
+                            "score": z_like,
+                            "detail": f"[regime={regime}] critical_safety_check: giảm >{int(drop_ratio*100)}% ngày lễ ({fval:.0f} < {floor_safe:.0f})",
+                            "bump": True,
+                        }
+            elif is_rate_metric and norm_hist:
+                norm_med = max(st.median(norm_hist), 0.005)
+                ceil_safe = max(0.05, norm_med * spike_factor)
+                if fval > ceil_safe:
+                    return {
+                        **r,
+                        "status": "FAIL",
+                        "value": fval,
+                        "hi": ceil_safe,
+                        "score": fval / max(norm_med, 1e-6),
+                        "detail": f"[regime={regime}] critical_safety_check: đột biến tỷ lệ lỗi ngày lễ ({fval:.4f} > {ceil_safe:.4f})",
+                        "bump": True,
+                    }
+
+        return {
+            **r,
+            "status": "SKIP",
+            "detail": f"[regime={regime}] thiếu lịch sử ngày lễ (n={len(hol_rows)}<{min_hol}); đạt critical_safety_check",
+        }
+
+    def _calendar_regime_history(self, mon, p, regime):
+        """Lấy lịch sử cùng chế độ lịch (end_of_month / end_of_quarter) strictly < observed_for."""
+        rows, _ = self.learn_rows(mon, p)
+        if regime == "end_of_quarter":
+            same = [v for o, v in rows if self.classify_calendar_regime(p["table_name"], o) in ("end_of_quarter", "end_of_month")]
+        else:
+            same = [v for o, v in rows if self.classify_calendar_regime(p["table_name"], o) == regime]
+        return same[-self.d["max_points"]:]
 
     def is_in_maintenance(self, table_name, day_str):
         """Kiểm tra kỳ dữ liệu có nằm trong cửa sổ bảo trì / nạp bù chủ động (14,2% nguyên nhân theo tài liệu)."""
@@ -578,13 +712,40 @@ class Engine:
         method, prm, d = mon["method"], mon["params"], self.d
         r = {"status": "PASS", "value": p["value"], "lo": None, "hi": None, "score": None, "detail": "", "bump": False}
         if method in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") and p["excluded"]:
-            return {**r, "status": "SKIP", "detail": "ngày lễ / bảo trì chủ động / điểm loại trừ"}
+            if not self.flag("holiday_calendar_safety"):
+                return {**r, "status": "SKIP", "detail": "ngày lễ / bảo trì chủ động / điểm loại trừ"}
+            regime = self.classify_calendar_regime(p["table_name"], p["observed_for"])
+            if regime == "maintenance" or str(p["observed_for"])[:10] not in self.holidays:
+                return {**r, "status": "SKIP", "detail": f"[regime={regime}] bảo trì được phê duyệt / điểm loại trừ"}
+            return self._eval_holiday_safety(mon, p, r, regime)
         if method in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") and p.get("is_final") == 0 and p.get("_enforce_settle"):
             return {**r, "status": "SKIP", "detail": "kỳ chưa đóng (chưa qua settle window), chỉ chạy quy tắc tĩnh"}
         if p["denominator"] is not None and p["denominator"] < prm.get("min_denominator", d["min_denominator"]):
             return {**r, "status": "SKIP", "detail": f"mẫu số {p['denominator']:.0f} < tối thiểu"}
 
         if method == "MAD":
+            # SP-M02 Agent 2: Calendar-aware EOM / EOQ baseline (tránh báo động giả mùa chốt sổ cuối tháng/quý)
+            if self.flag("holiday_calendar_safety") and (d.get("holiday_safety") or {}).get("eom_eoq_enabled", True):
+                cal_reg = self.classify_calendar_regime(p["table_name"], p["observed_for"])
+                if cal_reg in ("end_of_month", "end_of_quarter") and p["value"] is not None:
+                    eom_min = int((d.get("holiday_safety") or {}).get("eom_eoq_min_history", 2))
+                    eom_hist = self._calendar_regime_history(mon, p, cal_reg)
+                    if len(eom_hist) >= eom_min:
+                        kf = self.k_fail(mon)
+                        status, m, s, lo, hi, z = detect.mad_band(
+                            eom_hist, float(p["value"]), kf, kf - d["k_warn_offset"],
+                            small_sample_t=True, min_rel_sigma=0.12,
+                        )
+                        return {
+                            **r,
+                            "status": status,
+                            "value": float(p["value"]),
+                            "lo": lo,
+                            "hi": hi,
+                            "score": abs(z),
+                            "detail": f"[regime={cal_reg}] m={m:.6g} σ={s:.4g} z={z:.2f} (n={len(eom_hist)})",
+                            "bump": abs(z) >= d["big_deviation_factor"] * kf,
+                        }
             hist, cur = self.history(mon, p)
             kf = self.k_fail(mon)
             min_pts = prm.get("min_points", d["min_points"])

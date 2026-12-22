@@ -28,6 +28,41 @@
   "big_deviation_factor": 2,
   "shadow_back": {"false_alarms": 3, "window": 8},
   "fp_tolerance": 0.01,
+  "spm02": {
+    "holiday_calendar_safety": false,
+    "hybrid_eta_stall": false,
+    "calendar_aware_seasonality": false,
+    "cusum_recovery_and_regime": false,
+    "schema_contract_classification": false
+  },
+  "holiday_safety": {
+    "critical_drop_ratio": 0.50,
+    "critical_spike_factor": 3.0,
+    "min_holiday_history": 3,
+    "eom_eoq_min_history": 2,
+    "eom_eoq_enabled": true,
+    "tier_critical_max": 1
+  },
+  "hybrid_eta": {
+    "stall_rate_threshold": 5.0,
+    "stall_min_duration_min": 25.0,
+    "slow_tail_progress_trigger": 0.45,
+    "deceleration_ratio_trigger": 0.55,
+    "early_warmup_progress_max": 0.35,
+    "recovery_accel_ratio": 1.35,
+    "rolling_window": 3,
+    "ml_oos_cv_min_batches": 12
+  },
+  "cusum_recovery": {
+    "recovery_reset_n": 3,
+    "decay_factor": 0.5,
+    "regime_shift_persist_days": 10
+  },
+  "schema_contract": {
+    "contract_mode": "backward_compatible",
+    "allow_additive_nullable": true,
+    "strict_tables": []
+  },
   "segment_sets": {
     "tinh": ["Hà Nội", "Huế", "Lai Châu", "Điện Biên", "Sơn La", "Lạng Sơn", "Quảng Ninh", "Thanh Hóa",
              "Nghệ An", "Hà Tĩnh", "Cao Bằng", "Tuyên Quang", "Lào Cai", "Thái Nguyên", "Phú Thọ", "Bắc Ninh",
