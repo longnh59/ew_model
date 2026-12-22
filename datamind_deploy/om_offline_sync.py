@@ -25,6 +25,7 @@ import openmetadata_adapter
 
 MIGRATION_ID = "sp03_om_sync_outbox_v1"
 MIGRATION_V2_ID = "sp05b_outbox_hardening_v2"
+MIGRATION_V3_ID = "sp05c_fake_om_persistence_v3"
 
 # Chỉ 2 trạng thái đã xác nhận được phép đẩy ra OM ở giai đoạn pilot (docs/SP01_OM_OFFLINE.md).
 ALLOWED_OUTBOUND_STATUS = {
@@ -35,6 +36,21 @@ ALLOWED_OUTBOUND_STATUS = {
 }
 LOCAL_ONLY_STATUS = {"WARN", "SKIP", "SHADOW", "MISSING", "UNKNOWN"}
 PRIORITY_RANK = {"P1": 1, "P2": 2, "P3": 3, "P4": 4}
+
+
+def map_ew_status_to_om(ew_status):
+    """F-18: Hợp đồng ánh xạ trạng thái duy nhất SP-01 dùng chung cho toàn bộ integration layer.
+
+    - FAIL/FAILED -> 'Failed'
+    - PASS/SUCCESS -> 'Success'
+    - WARN/SKIP/SHADOW/MISSING/UNKNOWN hoặc rỗng/None -> None (giữ cục bộ, KHÔNG ép thành Failed/Success).
+    """
+    st = str(ew_status or "").strip().upper()
+    if not st or st in LOCAL_ONLY_STATUS:
+        return None
+    if st in ALLOWED_OUTBOUND_STATUS:
+        return ALLOWED_OUTBOUND_STATUS[st]
+    return None
 
 
 @dataclass(frozen=True)
@@ -269,9 +285,70 @@ def rollback_hardening_v2(con):
     return True
 
 
-def migrate_down(con):
-    """Quay lui hoàn toàn toàn bộ bảng SP-03/SP-05B (tương thích kiểm thử SP-03)."""
+def migrate_up_v3(con):
+    """SP-05C (F-16): Bảng lưu bền vững trạng thái FakeOMTransport trên SQLite (idempotent)."""
+    migrate_up(con)
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS om_fake_test_cases (
+            tc_fqn TEXT PRIMARY KEY,
+            payload_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS om_fake_test_results (
+            res_id TEXT PRIMARY KEY,
+            tc_fqn TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS om_fake_incidents (
+            inc_id TEXT PRIMARY KEY,
+            correlation_key TEXT NOT NULL,
+            occurrence_seq INTEGER NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS om_fake_tasks (
+            task_id TEXT PRIMARY KEY,
+            correlation_key TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+        """
+    )
+    con.execute(
+        """
+        INSERT OR IGNORE INTO om_schema_migrations(migration_id, applied_at, description)
+        VALUES(?, ?, ?)
+        """,
+        (MIGRATION_V3_ID, _now_iso(), "SP-05C persistent FakeOMTransport tables"),
+    )
+    con.commit()
+    return MIGRATION_V3_ID
+
+
+def rollback_persistence_v3(con):
+    """Quay lui v3 -> v2: gỡ bảng om_fake_* nhưng BẢO TOÀN toàn bộ om_outbox, om_id_map, DLQ, audit."""
     for tbl in (
+        "om_fake_tasks",
+        "om_fake_incidents",
+        "om_fake_test_results",
+        "om_fake_test_cases",
+    ):
+        con.execute(f"DROP TABLE IF EXISTS {tbl}")
+    row = con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='om_schema_migrations'"
+    ).fetchone()
+    if row:
+        con.execute("DELETE FROM om_schema_migrations WHERE migration_id = ?", (MIGRATION_V3_ID,))
+    con.commit()
+    return True
+
+
+def migrate_down(con):
+    """Quay lui hoàn toàn toàn bộ bảng SP-03/SP-05B/SP-05C (tương thích kiểm thử SP-03)."""
+    for tbl in (
+        "om_fake_tasks",
+        "om_fake_incidents",
+        "om_fake_test_results",
+        "om_fake_test_cases",
         "om_dead_letter_queue",
         "om_reconcile_log",
         "om_notifications_sent",
@@ -284,27 +361,29 @@ def migrate_down(con):
     ).fetchone()
     if row:
         con.execute(
-            "DELETE FROM om_schema_migrations WHERE migration_id IN (?, ?)",
-            (MIGRATION_ID, MIGRATION_V2_ID),
+            "DELETE FROM om_schema_migrations WHERE migration_id IN (?, ?, ?)",
+            (MIGRATION_ID, MIGRATION_V2_ID, MIGRATION_V3_ID),
         )
     con.commit()
     return True
 
 
 class FakeOMTransport:
-    """Transport giả lập OpenMetadata trong bộ nhớ (không socket, thread-safe, hỗ trợ tiêm lỗi).
+    """Transport giả lập OpenMetadata (hỗ trợ lưu bền vững SQLite khi truyền con, thread-safe, tiêm lỗi).
 
     Mô phỏng:
     - PUT /dataQuality/testCases (tách riêng test_case_id và test_case_fqn, cấm autoCloseIncident).
     - POST /dataQuality/testCases/testCaseResults/{fqn} (hỗ trợ event_version, content_hash,
       chuyển cấp priority, bảo vệ trạng thái mới khỏi dữ liệu cũ, mở occurrence mới khi tái phát sau Resolved,
       hợp nhất downstream impacts).
+    - Lưu bền vững vào SQLite (om_fake_*) để phục hồi đầy đủ sau restart toàn tiến trình (F-16).
     - Tiêm lỗi: offline, fail_before_write_once (timeout trước ghi), fail_after_write_once (timeout sau ghi).
     """
 
-    def __init__(self, policy=None):
+    def __init__(self, policy=None, con=None):
         self._lock = threading.RLock()
         self.policy = policy or IncidentPolicy()
+        self.con = con
         self.offline = False
         self.fail_before_write_once = False
         self.fail_after_write_once = False
@@ -314,6 +393,68 @@ class FakeOMTransport:
         self.occurrences_by_root = {}  # correlation_key -> list[dict]
         self.tasks = {}  # task_id -> dict
         self.call_log = []
+        if self.con is not None:
+            migrate_up_v3(self.con)
+            self._load_from_db()
+
+    def _load_from_db(self):
+        if self.con is None:
+            return
+        for row in self.con.execute("SELECT tc_fqn, payload_json FROM om_fake_test_cases").fetchall():
+            self.test_cases[row[0]] = json.loads(row[1])
+        for row in self.con.execute(
+            "SELECT tc_fqn, payload_json FROM om_fake_test_results ORDER BY seq ASC"
+        ).fetchall():
+            self.results_by_fqn.setdefault(row[0], []).append(json.loads(row[1]))
+        for row in self.con.execute(
+            "SELECT correlation_key, payload_json FROM om_fake_incidents ORDER BY occurrence_seq ASC"
+        ).fetchall():
+            inc = json.loads(row[1])
+            self.occurrences_by_root.setdefault(row[0], []).append(inc)
+            self.incidents_by_root[row[0]] = inc
+        for row in self.con.execute("SELECT task_id, payload_json FROM om_fake_tasks").fetchall():
+            self.tasks[row[0]] = json.loads(row[1])
+
+    def _persist_test_case(self, record):
+        if self.con is None:
+            return
+        self.con.execute(
+            "INSERT OR REPLACE INTO om_fake_test_cases(tc_fqn, payload_json) VALUES(?, ?)",
+            (record["fullyQualifiedName"], json.dumps(record, ensure_ascii=False)),
+        )
+        self.con.commit()
+
+    def _persist_result(self, tc_fqn, record, seq):
+        if self.con is None:
+            return
+        self.con.execute(
+            "INSERT OR REPLACE INTO om_fake_test_results(res_id, tc_fqn, seq, payload_json) VALUES(?, ?, ?, ?)",
+            (record["id"], tc_fqn, int(seq), json.dumps(record, ensure_ascii=False)),
+        )
+        self.con.commit()
+
+    def _persist_incident(self, inc):
+        if self.con is None or not inc:
+            return
+        self.con.execute(
+            "INSERT OR REPLACE INTO om_fake_incidents(inc_id, correlation_key, occurrence_seq, payload_json) VALUES(?, ?, ?, ?)",
+            (
+                inc["id"],
+                inc["correlation_key"],
+                int(inc.get("occurrence_seq", 1)),
+                json.dumps(inc, ensure_ascii=False),
+            ),
+        )
+        self.con.commit()
+
+    def _persist_task(self, task):
+        if self.con is None or not task:
+            return
+        self.con.execute(
+            "INSERT OR REPLACE INTO om_fake_tasks(task_id, correlation_key, payload_json) VALUES(?, ?, ?)",
+            (task["id"], task["correlation_key"], json.dumps(task, ensure_ascii=False)),
+        )
+        self.con.commit()
 
     def _check_online(self, op):
         self.call_log.append({"op": op, "offline": self.offline})
@@ -338,6 +479,7 @@ class FakeOMTransport:
                 "description": payload.get("description", ""),
             }
             self.test_cases[tc_fqn] = record
+            self._persist_test_case(record)
             return deepcopy(record)
 
     def _open_new_occurrence(self, correlation_key, tc_fqn, priority, ts, event_version, downstream_impacts):
@@ -436,6 +578,7 @@ class FakeOMTransport:
                     "testResultValue": deepcopy(body["testResultValue"]),
                 }
                 results.append(existing_res)
+                self._persist_result(tc_fqn, existing_res, len(results))
 
             inc = self.incidents_by_root.get(root_incident_key)
             task = None
@@ -512,6 +655,12 @@ class FakeOMTransport:
                         state_event = "ignored_older_success"
                     task = self.tasks.get(inc["task_id"])
 
+            # Lưu bền vững trạng thái incident & task trước khi mô phỏng lỗi sau ghi
+            if inc is not None:
+                self._persist_incident(inc)
+            if task is not None:
+                self._persist_task(task)
+
             # Mô phỏng lỗi/timeout XẢY RA SAU KHI máy chủ đã ghi thành công!
             if self.fail_after_write_once:
                 self.fail_after_write_once = False
@@ -551,6 +700,8 @@ class FakeOMTransport:
             inc = self.incidents_by_root.get(task["correlation_key"])
             if inc and inc["status"] == "New":
                 inc["status"] = "InProgress"
+                self._persist_incident(inc)
+            self._persist_task(task)
             return deepcopy(task)
 
     def manual_close_incident(
@@ -603,6 +754,8 @@ class FakeOMTransport:
             task = self.tasks.get(inc["task_id"])
             if task:
                 task["status"] = "Closed"
+                self._persist_task(task)
+            self._persist_incident(inc)
             return deepcopy(inc)
 
 
