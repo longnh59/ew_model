@@ -1258,6 +1258,13 @@ class Engine:
             res_st = dq_statistical.dispatch_statistical_dq(method, p.get("payload") or "{}", params=prm)
             return {**r, **res_st}
 
+        if method in ("DQ_SCHEMA", "DQ_PIPELINE", "DQ_TIMELINESS", "DQ_CONTRACT"):
+            if not self.flag("dq_pipeline_contract"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_pipeline_contract đang tắt"}
+            import dq_pipeline_contract
+            res_pc = dq_pipeline_contract.dispatch_pipeline_contract(method, p.get("payload") or "{}", params=prm)
+            return {**r, **res_pc}
+
         raise ValueError(f"method không hỗ trợ: {method}")
 
     def evaluate(self, p):
