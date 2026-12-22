@@ -60,6 +60,40 @@ SOURCE_SCENARIO_LABELS = {
 }
 
 
+class SystemClock:
+    """Đồng hồ hệ thống thực (F-38) có thể thay thế bằng FakeClock khi kiểm thử."""
+
+    def now_ms(self):
+        return int(time.time() * 1000)
+
+    def now_iso(self):
+        return datetime.fromtimestamp(self.now_ms() / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class FakeClock:
+    """Đồng hồ tất định có thể tiêm vào dịch vụ để kiểm thử TTL, restart, clock skew (F-38)."""
+
+    def __init__(self, initial_ms):
+        self._now_ms = int(initial_ms)
+
+    def now_ms(self):
+        return int(self._now_ms)
+
+    def now_iso(self):
+        return datetime.fromtimestamp(self._now_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def advance_ms(self, delta_ms):
+        self._now_ms += int(delta_ms)
+        return self._now_ms
+
+    def advance_seconds(self, seconds):
+        return self.advance_ms(int(seconds * 1000))
+
+    def set_ms(self, ts_ms):
+        self._now_ms = int(ts_ms)
+        return self._now_ms
+
+
 def _now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -278,6 +312,14 @@ def _init_workspace_tables(con):
             event_version INTEGER NOT NULL DEFAULT 1,
             last_measure_status TEXT NOT NULL DEFAULT 'initial_fail',
             last_success_at_ms INTEGER,
+            synced_priority TEXT NOT NULL DEFAULT '',
+            synced_downstream_ids_json TEXT NOT NULL DEFAULT '[]',
+            synced_ew_status TEXT NOT NULL DEFAULT '',
+            event_time_ms INTEGER,
+            ingestion_time_ms INTEGER,
+            processing_time_ms INTEGER,
+            verification_time_ms INTEGER,
+            close_time_ms INTEGER,
             updated_at TEXT NOT NULL
         );
 
@@ -305,20 +347,32 @@ def _init_workspace_tables(con):
         """
     )
     con.commit()
-    # Nâng cấp tại chỗ cho DB cũ (F-29): bổ sung last_measure_status và last_success_at_ms
+    # Nâng cấp tại chỗ cho DB cũ (F-29, F-37, F-38)
     meta_cols = {row[1] for row in con.execute("PRAGMA table_info(om_workspace_incident_meta)").fetchall()}
-    if "last_measure_status" not in meta_cols:
-        con.execute("ALTER TABLE om_workspace_incident_meta ADD COLUMN last_measure_status TEXT NOT NULL DEFAULT 'initial_fail'")
-    if "last_success_at_ms" not in meta_cols:
-        con.execute("ALTER TABLE om_workspace_incident_meta ADD COLUMN last_success_at_ms INTEGER")
+    for col_name, col_ddl in (
+        ("last_measure_status", "TEXT NOT NULL DEFAULT 'initial_fail'"),
+        ("last_success_at_ms", "INTEGER"),
+        ("synced_priority", "TEXT NOT NULL DEFAULT ''"),
+        ("synced_downstream_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("synced_ew_status", "TEXT NOT NULL DEFAULT ''"),
+        ("event_time_ms", "INTEGER"),
+        ("ingestion_time_ms", "INTEGER"),
+        ("processing_time_ms", "INTEGER"),
+        ("verification_time_ms", "INTEGER"),
+        ("close_time_ms", "INTEGER"),
+    ):
+        if col_name not in meta_cols:
+            con.execute(f"ALTER TABLE om_workspace_incident_meta ADD COLUMN {col_name} {col_ddl}")
     con.commit()
 
 
 class OfflineWorkspaceService:
     """Dịch vụ backend E2E dùng EW Engine thật, SQLite bền vững trên đĩa, FakeOMTransport và RBAC/AI SP-05C."""
 
-    def __init__(self, db_dir=None, seed_scenarios=True):
+    def __init__(self, db_dir=None, seed_scenarios=True, clock=None, max_clock_skew_ms=5000):
         self._lock = threading.RLock()
+        self.clock = clock if clock is not None else SystemClock()
+        self.max_clock_skew_ms = int(max_clock_skew_ms)
         self._tmp_dir_obj = None
         if db_dir is None:
             self._tmp_dir_obj = tempfile.TemporaryDirectory(prefix="ew_sp05c_")
@@ -434,6 +488,8 @@ class OfflineWorkspaceService:
             d["original_evidence"] = json.loads(d.pop("original_evidence_json"))
             rem_raw = d.pop("remeasure_evidence_json")
             d["remeasurement_evidence"] = json.loads(rem_raw) if rem_raw else None
+            ds_raw = d.pop("synced_downstream_ids_json", "[]")
+            d["synced_downstream_ids"] = json.loads(ds_raw) if ds_raw else []
             self.incident_meta[d["correlation_key"]] = d
 
     def _save_incident_meta(self, meta):
@@ -443,8 +499,11 @@ class OfflineWorkspaceService:
                 correlation_key, ew_incident_id, table_name, asset_id, asset_fqn,
                 monitor_id, safe_monitor_id, column_name, metric, operator, period,
                 original_result_id, original_evidence_json, remeasure_evidence_json,
-                last_ts_ms, event_version, last_measure_status, last_success_at_ms, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_ts_ms, event_version, last_measure_status, last_success_at_ms,
+                synced_priority, synced_downstream_ids_json, synced_ew_status,
+                event_time_ms, ingestion_time_ms, processing_time_ms,
+                verification_time_ms, close_time_ms, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 meta["correlation_key"],
@@ -467,7 +526,15 @@ class OfflineWorkspaceService:
                 int(meta["event_version"]),
                 str(meta.get("last_measure_status") or "initial_fail"),
                 meta.get("last_success_at_ms"),
-                _now_iso(),
+                str(meta.get("synced_priority") or ""),
+                json.dumps(sorted(str(x) for x in (meta.get("synced_downstream_ids") or [])), ensure_ascii=False),
+                str(meta.get("synced_ew_status") or ""),
+                meta.get("event_time_ms"),
+                meta.get("ingestion_time_ms"),
+                meta.get("processing_time_ms"),
+                meta.get("verification_time_ms"),
+                meta.get("close_time_ms"),
+                self.clock.now_iso(),
             ),
         )
         self.om_con.commit()
@@ -623,8 +690,90 @@ class OfflineWorkspaceService:
                     continue
                 corr_key = f"EW-INC-{inc_id:03d}"
 
-                # F-30: Nếu sự cố đã được đồng bộ trước đó -> GIỮ NGUYÊN original_evidence, remeasurement_evidence, event_version!
+                # F-30 + F-37: Nếu sự cố đã được đồng bộ trước đó -> GIỮ NGUYÊN original_evidence & remeasurement_evidence,
+                # KHÔNG reset event_version, NHƯNG vẫn đồng bộ thay đổi thực tế về priority, downstream_impacts & lifecycle!
                 if corr_key in self.incident_meta:
+                    meta = deepcopy(self.incident_meta[corr_key])
+                    ew_priority = str(inc["priority"])
+                    ew_status_str = str(inc["status"])
+                    ew_impacts = self._compute_downstream_impacts(asset["asset_id"], inc_id)
+                    ew_impact_ids = sorted(str(d["id"]) for d in ew_impacts if d.get("id"))
+
+                    prev_priority = str(meta.get("synced_priority") or "")
+                    prev_impact_ids = sorted(str(x) for x in (meta.get("synced_downstream_ids") or []))
+                    prev_ew_status = str(meta.get("synced_ew_status") or "")
+
+                    # Khởi tạo baseline cho DB cũ chưa có cột synced_* để không đẩy trùng vô cớ
+                    om_existing = None
+                    try:
+                        om_existing = self.transport.get_incident(corr_key)
+                    except (ConnectionError, TimeoutError):
+                        om_existing = None
+                    if not prev_priority and om_existing is not None:
+                        prev_priority = str(om_existing.get("priority") or ew_priority)
+                        prev_impact_ids = sorted(str(d.get("id")) for d in (om_existing.get("downstream_impacts") or []) if d.get("id"))
+                        prev_ew_status = ew_status_str
+                        meta["synced_priority"] = prev_priority
+                        meta["synced_downstream_ids"] = prev_impact_ids
+                        meta["synced_ew_status"] = prev_ew_status
+                        self._save_incident_meta(meta)
+
+                    priority_changed = ew_priority != prev_priority
+                    downstream_changed = ew_impact_ids != prev_impact_ids
+                    lifecycle_changed = ew_status_str != prev_ew_status
+
+                    if not (priority_changed or downstream_changed or lifecycle_changed):
+                        synced.append(corr_key)
+                        continue
+
+                    next_ver = int(meta["event_version"]) + 1
+                    proc_ms = self.clock.now_ms()
+                    update_ts_ms = max(int(meta["last_ts_ms"]), proc_ms)
+                    cur_ev = meta.get("remeasurement_evidence") or meta["original_evidence"]
+                    cur_agg = deepcopy(cur_ev.get("aggregates") or {"observed": 0.0, "threshold": 0.0})
+                    cur_ew_outbound = "PASS" if meta.get("last_measure_status") == "verified_pass" else "FAIL"
+
+                    self.worker.enqueue_ew_result(
+                        monitor_id=meta["safe_monitor_id"],
+                        root_incident_key=corr_key,
+                        priority=ew_priority,
+                        period=meta["period"],
+                        ew_status=cur_ew_outbound,
+                        timestamp_ms=update_ts_ms,
+                        aggregates=cur_agg,
+                        downstream_impacts=ew_impacts,
+                        event_version=next_ver,
+                        is_root_cause=True,
+                    )
+                    meta["event_version"] = next_ver
+                    meta["last_ts_ms"] = update_ts_ms
+                    meta["processing_time_ms"] = proc_ms
+                    meta["synced_priority"] = ew_priority
+                    meta["synced_downstream_ids"] = ew_impact_ids
+                    meta["synced_ew_status"] = ew_status_str
+                    self._save_incident_meta(meta)
+                    self.authorizer.record_audit(
+                        actor_id="bot-ew-sync",
+                        action="sync_engine_incident_delta",
+                        outcome="enqueued",
+                        reason=(
+                            f"priority:{prev_priority}->{ew_priority}; "
+                            f"downstream_changed={downstream_changed}; lifecycle:{prev_ew_status}->{ew_status_str}"
+                        ),
+                        asset=asset,
+                        target_id=corr_key,
+                        before_state={
+                            "priority": prev_priority,
+                            "downstream_ids": prev_impact_ids,
+                            "ew_status": prev_ew_status,
+                        },
+                        after_state={
+                            "priority": ew_priority,
+                            "downstream_ids": ew_impact_ids,
+                            "ew_status": ew_status_str,
+                            "event_version": next_ver,
+                        },
+                    )
                     synced.append(corr_key)
                     continue
 
@@ -706,6 +855,7 @@ class OfflineWorkspaceService:
                 )
 
                 orig_ev = self._make_evidence_snapshot(res_row, primary_mid, agg, op, event_version=1)
+                proc_ms = self.clock.now_ms()
                 meta = {
                     "correlation_key": corr_key,
                     "ew_incident_id": inc_id,
@@ -724,7 +874,15 @@ class OfflineWorkspaceService:
                     "last_ts_ms": ts_ms,
                     "event_version": 1,
                     "last_measure_status": "verified_fail" if om_status == "Failed" else "verified_pass",
-                    "last_success_at_ms": ts_ms if om_status == "Success" else None,
+                    "last_success_at_ms": proc_ms if om_status == "Success" else None,
+                    "synced_priority": str(inc["priority"]),
+                    "synced_downstream_ids": sorted(str(d["id"]) for d in impacts if d.get("id")),
+                    "synced_ew_status": str(inc["status"]),
+                    "event_time_ms": ts_ms,
+                    "ingestion_time_ms": ts_ms,
+                    "processing_time_ms": proc_ms,
+                    "verification_time_ms": proc_ms if om_status == "Success" else None,
+                    "close_time_ms": None,
                 }
                 self._save_incident_meta(meta)
                 # F-20: khởi tạo trạng thái nguồn mặc định là 'unfixed_still_fail' (chưa khắc phục!)
@@ -1155,8 +1313,8 @@ class OfflineWorkspaceService:
                 },
             }
 
-    def remeasure_incident(self, session_id, corr_key):
-        """F-20 & F-22: Đo lại theo trạng thái thực của nguồn giả lập, KHÔNG tự tạo dữ liệu sạch và KHÔNG lấy monitor khác."""
+    def remeasure_incident(self, session_id, corr_key, event_time_ms=None, ingestion_time_ms=None):
+        """F-20, F-22, F-19, F-38: Đọc nguồn có trạng thái độc lập, tách 5 mốc thời gian và chặn kết quả đến muộn."""
         with self._lock:
             pid = self.resolve_session(session_id)
             if not pid:
@@ -1168,6 +1326,25 @@ class OfflineWorkspaceService:
             auth = self.authorizer.authorize(pid, "trigger_remeasure", asset)
             if not auth["allowed"]:
                 return {"status_code": 403, "error": "Từ chối quyền đo lại", "authz": auth}
+
+            # F-38: Chặn kết quả đến muộn (event_time_ms cũ hơn mốc xác minh mới hơn) để không gia hạn TTL sai!
+            existing_ver_ms = meta.get("verification_time_ms")
+            if event_time_ms is not None and existing_ver_ms is not None and int(event_time_ms) < int(existing_ver_ms):
+                self.authorizer.record_audit(
+                    actor_id=pid,
+                    action="trigger_remeasure",
+                    outcome="rejected_late_result",
+                    reason=f"event_time_ms={event_time_ms} cũ hơn verification_time_ms={existing_ver_ms}",
+                    asset=asset,
+                    target_id=corr_key,
+                )
+                return {
+                    "status_code": 409,
+                    "error": (
+                        f"Từ chối kết quả đo lại đến muộn (event_time_ms={event_time_ms} < "
+                        f"verification_time_ms={existing_ver_ms}); không được gia hạn TTL (F-38)"
+                    ),
+                }
 
             src_read = self._read_simulated_source_measurement(meta)
             if not src_read["ok"]:
@@ -1250,8 +1427,15 @@ class OfflineWorkspaceService:
                 (meta["monitor_id"],),
             ).fetchone()
             res_ts_ms = _iso_to_ms(res_row["collected_at"])
-            new_ts_ms = max(int(meta["last_ts_ms"]) + 60000, res_ts_ms)
+            ev_ts_ms = int(event_time_ms) if event_time_ms is not None else res_ts_ms
+            ing_ts_ms = int(ingestion_time_ms) if ingestion_time_ms is not None else self.clock.now_ms()
+            proc_ts_ms = self.clock.now_ms()
+            ver_ts_ms = proc_ts_ms
+            new_ts_ms = max(int(meta["last_ts_ms"]), ev_ts_ms, proc_ts_ms)
             meta["last_ts_ms"] = new_ts_ms
+            meta["event_time_ms"] = ev_ts_ms
+            meta["ingestion_time_ms"] = ing_ts_ms
+            meta["processing_time_ms"] = proc_ts_ms
 
             agg, op = self._extract_threshold_for_result(meta["monitor_id"], res_row)
             ew_outbound = "PASS" if om_status == "Success" else "FAIL"
@@ -1270,13 +1454,14 @@ class OfflineWorkspaceService:
             flush_stats = self.worker.flush_outbox()
             after_inc = self.transport.get_incident(corr_key)
 
-            # F-19 & F-29: cập nhật remeasurement_evidence tách biệt + last_measure_status & last_success_at_ms!
+            # F-19, F-29, F-38: cập nhật remeasurement_evidence + 5 mốc thời gian tách biệt
             meta["remeasurement_evidence"] = self._make_evidence_snapshot(
                 res_row, meta["monitor_id"], agg, op, event_version=meta["event_version"]
             )
             if om_status == "Success":
                 meta["last_measure_status"] = "verified_pass"
-                meta["last_success_at_ms"] = new_ts_ms
+                meta["last_success_at_ms"] = ver_ts_ms
+                meta["verification_time_ms"] = ver_ts_ms
             else:
                 meta["last_measure_status"] = "verified_fail"
             self._save_incident_meta(meta)
@@ -1293,6 +1478,7 @@ class OfflineWorkspaceService:
                     "latest_result_status": after_inc["latest_result_status"],
                     "status": after_inc["status"],
                     "observed": measured_val,
+                    "verification_time_ms": meta.get("verification_time_ms"),
                 },
             )
             return {
@@ -1302,6 +1488,12 @@ class OfflineWorkspaceService:
                 "remeasurement_evidence": meta["remeasurement_evidence"],
                 "incident": after_inc,
                 "flush": flush_stats,
+                "timestamps": {
+                    "event_time_ms": ev_ts_ms,
+                    "ingestion_time_ms": ing_ts_ms,
+                    "processing_time_ms": proc_ts_ms,
+                    "verification_time_ms": meta.get("verification_time_ms"),
+                },
             }
 
     def close_incident(
@@ -1345,8 +1537,12 @@ class OfflineWorkspaceService:
                 (meta["ew_incident_id"],),
             ).fetchone()
 
-            # --- BƯỚC 1: VALIDATE TẤT CẢ ĐIỀU KIỆN TRƯỚC BẤT KỲ GHI NÀO (chống split-brain F-17 & F-29) ---
-            close_ts_ms = int(meta["last_ts_ms"]) + 60000
+            # --- BƯỚC 1: VALIDATE TẤT CẢ ĐIỀU KIỆN TRƯỚC BẤT KỲ GHI NÀO (F-17, F-29, F-38) ---
+            # F-38: Dùng đồng hồ tiêm được (self.clock.now_ms()), TUYỆT ĐỐI KHÔNG tự cộng +60000ms vào last_ts_ms!
+            close_ts_ms = self.clock.now_ms()
+            ver_ref_ms = meta.get("last_success_at_ms")
+            if ver_ref_ms is None:
+                ver_ref_ms = meta.get("verification_time_ms")
             val_err = None
             if close_reason not in ew_engine.CLOSE_REASONS:
                 val_err = f"Lý do đóng không hợp lệ: {close_reason!r}. Chỉ chấp nhận: {ew_engine.CLOSE_REASONS}"
@@ -1367,14 +1563,19 @@ class OfflineWorkspaceService:
                             f"Không được đóng thông thường vì lần đo gần nhất không xác minh được ({last_m}); "
                             "hãy đo lại PASS hoặc dùng lý do ngoại lệ được duyệt (F-29)"
                         )
+                    elif ver_ref_ms is not None and (close_ts_ms - int(ver_ref_ms)) < -self.max_clock_skew_ms:
+                        val_err = (
+                            f"Phát hiện sai lệch đồng hồ lùi (close_time_ms={close_ts_ms} < "
+                            f"verification_time_ms={ver_ref_ms}); từ chối đóng để bảo vệ kiểm tra TTL (F-38)"
+                        )
                     elif (
                         self.policy.evidence_max_age_ms is not None
-                        and meta.get("last_success_at_ms") is not None
-                        and (close_ts_ms - int(meta["last_success_at_ms"])) > int(self.policy.evidence_max_age_ms)
+                        and ver_ref_ms is not None
+                        and (close_ts_ms - int(ver_ref_ms)) > int(self.policy.evidence_max_age_ms)
                     ):
                         val_err = (
-                            f"Bằng chứng đo lại PASS đã hết hiệu lực (tuổi > {self.policy.evidence_max_age_ms}ms); "
-                            "cần đo lại mới trước khi đóng (F-29)"
+                            f"Bằng chứng đo lại PASS đã hết hiệu lực (tuổi {close_ts_ms - int(ver_ref_ms)}ms > "
+                            f"{self.policy.evidence_max_age_ms}ms); cần đo lại mới trước khi đóng (F-29/F-38)"
                         )
                     elif self.policy.require_downstream_verification_to_close:
                         required_ids = {
@@ -1483,9 +1684,12 @@ class OfflineWorkspaceService:
                     "reconcile_pending": True,
                 }
 
+            meta["close_time_ms"] = close_ts_ms
+            meta["synced_ew_status"] = ew_engine.CLOSED
+            self._save_incident_meta(meta)
             self.om_con.execute(
                 "UPDATE om_close_reconcile_queue SET state = 'completed', last_error = '', updated_at = ? WHERE correlation_key = ?",
-                (_now_iso(), corr_key),
+                (self.clock.now_iso(), corr_key),
             )
             self.om_con.commit()
             self.authorizer.record_audit(
@@ -1496,9 +1700,24 @@ class OfflineWorkspaceService:
                 asset=asset,
                 target_id=corr_key,
                 before_state={"status": before_inc["status"], "latest_result_status": before_inc["latest_result_status"]},
-                after_state={"status": closed_inc["status"], "ew_status": ew_engine.CLOSED, "closed_by": pid},
+                after_state={
+                    "status": closed_inc["status"],
+                    "ew_status": ew_engine.CLOSED,
+                    "closed_by": pid,
+                    "close_time_ms": close_ts_ms,
+                },
             )
-            return {"status_code": 200, "incident": closed_inc}
+            return {
+                "status_code": 200,
+                "incident": closed_inc,
+                "timestamps": {
+                    "event_time_ms": meta.get("event_time_ms"),
+                    "ingestion_time_ms": meta.get("ingestion_time_ms"),
+                    "processing_time_ms": meta.get("processing_time_ms"),
+                    "verification_time_ms": meta.get("verification_time_ms"),
+                    "close_time_ms": close_ts_ms,
+                },
+            }
 
     def reconcile_close_states(self):
         """F-27: Luôn ĐỌC LẠI trạng thái OM trước khi đóng EW; OM offline hoặc OM chưa Resolved thì giữ nguyên EW."""

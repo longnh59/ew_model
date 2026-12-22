@@ -644,6 +644,24 @@ class FakeOMTransport:
                 if inc is not None and inc["status"] != "Resolved":
                     latest_key = (inc.get("latest_result_ts_ms", 0), inc.get("latest_event_version", 0))
                     incoming_key = (ts, ev_ver)
+                    merged_impacts = _merge_downstream_impacts(inc.get("downstream_impacts"), downstream_impacts)
+                    inc["downstream_impacts"] = merged_impacts
+                    escalated_on_success = False
+                    cur_rank = PRIORITY_RANK.get(inc["priority"], 99)
+                    new_rank = PRIORITY_RANK.get(priority, 99)
+                    if new_rank < cur_rank:
+                        old_p = inc["priority"]
+                        inc["priority"] = priority
+                        inc.setdefault("escalation_history", []).append(
+                            {"at_ms": ts, "from": old_p, "to": priority}
+                        )
+                        escalated_on_success = True
+                    elif new_rank > cur_rank and self.policy.allow_priority_downgrade:
+                        old_p = inc["priority"]
+                        inc["priority"] = priority
+                        inc.setdefault("escalation_history", []).append(
+                            {"at_ms": ts, "from": old_p, "to": priority}
+                        )
                     if incoming_key >= latest_key:
                         # Q-59: Ghi nhận đo lại đạt nhưng KHÔNG tự đóng nếu auto_close_on_success=False
                         inc["latest_result_status"] = "Success"
@@ -651,11 +669,14 @@ class FakeOMTransport:
                         inc["latest_event_version"] = ev_ver
                         inc["remeasured_ok_at_ms"] = ts
                         inc["manual_close_required"] = not self.policy.auto_close_on_success
-                        state_event = "remeasured_success"
+                        state_event = "escalated" if escalated_on_success else "remeasured_success"
                     else:
                         # Sự kiện Success cũ hơn mốc Failed mới hơn -> giữ nguyên Failed!
-                        state_event = "ignored_older_success"
+                        state_event = "escalated" if escalated_on_success else "ignored_older_success"
                     task = self.tasks.get(inc["task_id"])
+                    if task:
+                        task["priority"] = inc["priority"]
+                        task["downstream_impacts"] = deepcopy(merged_impacts)
 
             # Lưu bền vững trạng thái incident & task trước khi mô phỏng lỗi sau ghi
             if inc is not None:
@@ -1282,11 +1303,12 @@ class OfflineIntegrationWorker:
                     continue
 
                 self._update_id_map_incident(row["monitor_id"], inc_out, resp["task"])
-                if status == "Failed" and inc_out and resp.get("state_event") in (
-                    "opened",
-                    "reopened_new_occurrence",
-                    "escalated",
-                    "updated",
+                if inc_out and (
+                    resp.get("state_event") == "escalated"
+                    or (
+                        status == "Failed"
+                        and resp.get("state_event") in ("opened", "reopened_new_occurrence", "updated")
+                    )
                 ):
                     self._emit_notification_once(
                         inc_out["id"],
