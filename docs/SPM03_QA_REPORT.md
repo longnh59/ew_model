@@ -1,9 +1,9 @@
 # SP-M03 — Báo Cáo Đảm Bảo Chất Lượng & Thẩm Định Độc Lập (QA Report)
 
-**Mã sprint:** SP-M03 — Input Reliability, ETA Robustness & Operational Safety  
-**Nhánh:** `feat/spm03-input-reliability-eta-robustness`  
-**Base commit:** `16325c57dbf27574b7a3e3071d70ec59cb671521`  
-**Vai trò thực hiện:** Agent 7 — Independent QA & Security/Reliability Reviewer (điều phối tuần tự bởi Tech Lead; công bố minh bạch trong Báo cáo tổng kết)
+- **Mã sprint:** SP-M03 — Input Reliability, ETA Robustness & Operational Safety
+- **Nhánh:** `feat/spm03-input-reliability-eta-robustness`
+- **Base commit:** `16325c57dbf27574b7a3e3071d70ec59cb671521`
+- **Vai trò thực hiện:** Agent 7 — Independent QA & Security/Reliability Reviewer (điều phối tuần tự bởi Tech Lead; công bố minh bạch trong Báo cáo tổng kết)
 
 ---
 
