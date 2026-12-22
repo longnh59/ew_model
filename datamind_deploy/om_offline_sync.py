@@ -37,6 +37,24 @@ ALLOWED_OUTBOUND_STATUS = {
 LOCAL_ONLY_STATUS = {"WARN", "SKIP", "SHADOW", "MISSING", "UNKNOWN"}
 PRIORITY_RANK = {"P1": 1, "P2": 2, "P3": 3, "P4": 4}
 
+# F-40 / F-41 (SP-M02 Agent 5): Phân tách rõ 7 loại sự kiện tích hợp —
+# KHÔNG bao giờ tạo TestCaseResult mới từ thay đổi metadata hoặc lifecycle!
+INTEGRATION_EVENT_TYPES = (
+    "MeasurementRecorded",
+    "MeasurementUnavailable",
+    "PriorityChanged",
+    "DownstreamChanged",
+    "IncidentAcknowledged",
+    "IncidentAssigned",
+    "IncidentClosed",
+)
+METADATA_ONLY_EVENT_TYPES = frozenset({
+    "PriorityChanged",
+    "DownstreamChanged",
+    "IncidentAcknowledged",
+    "IncidentAssigned",
+})
+
 
 def map_ew_status_to_om(ew_status):
     """F-18: Hợp đồng ánh xạ trạng thái duy nhất SP-01 dùng chung cho toàn bộ integration layer.
@@ -202,6 +220,7 @@ def migrate_up(con):
         ("claimed_by", "TEXT NOT NULL DEFAULT ''"),
         ("lease_expires_at_ms", "INTEGER NOT NULL DEFAULT 0"),
         ("lease_version", "INTEGER NOT NULL DEFAULT 0"),
+        ("event_type", "TEXT NOT NULL DEFAULT 'MeasurementRecorded'"),
     )
     for col_name, col_ddl in alter_specs:
         if col_name not in cols:
@@ -696,6 +715,71 @@ class FakeOMTransport:
                 "state_event": state_event,
             }
 
+    def patch_incident_metadata(
+        self,
+        root_incident_key,
+        *,
+        priority=None,
+        downstream_impacts=None,
+        event_type="PriorityChanged",
+        ts_ms=0,
+    ):
+        """F-40: Cập nhật priority / downstream_impacts trên OM mà TUYỆT ĐỐI KHÔNG tạo TestCaseResult hay đổi latest_result_status."""
+        with self._lock:
+            self._check_online(f"PATCH incident/{root_incident_key} ({event_type})")
+            self.call_log.append(
+                ("PATCH", f"/api/v1/dataQuality/testCases/testCaseIncidentStatus/{root_incident_key}", event_type)
+            )
+            if self.fail_before_write_once:
+                self.fail_before_write_once = False
+                raise TimeoutError("Simulated timeout before metadata patch write")
+
+            inc = self.incidents_by_root.get(root_incident_key)
+            if inc is None:
+                raise KeyError(f"Không tìm thấy incident {root_incident_key}")
+
+            state_event = "metadata_updated"
+            if downstream_impacts is not None:
+                merged = _merge_downstream_impacts(inc.get("downstream_impacts"), downstream_impacts)
+                inc["downstream_impacts"] = merged
+
+            if priority is not None:
+                cur_rank = PRIORITY_RANK.get(inc["priority"], 99)
+                new_rank = PRIORITY_RANK.get(priority, 99)
+                if new_rank < cur_rank:
+                    old_p = inc["priority"]
+                    inc["priority"] = priority
+                    inc.setdefault("escalation_history", []).append(
+                        {"at_ms": int(ts_ms), "from": old_p, "to": priority}
+                    )
+                    state_event = "escalated"
+                elif new_rank > cur_rank and self.policy.allow_priority_downgrade:
+                    old_p = inc["priority"]
+                    inc["priority"] = priority
+                    inc.setdefault("escalation_history", []).append(
+                        {"at_ms": int(ts_ms), "from": old_p, "to": priority}
+                    )
+                    state_event = "downgraded_by_policy"
+
+            task = self.tasks.get(inc["task_id"])
+            if task:
+                task["priority"] = inc["priority"]
+                task["downstream_impacts"] = deepcopy(inc.get("downstream_impacts") or [])
+                self._persist_task(task)
+
+            self._persist_incident(inc)
+
+            if self.fail_after_write_once:
+                self.fail_after_write_once = False
+                raise TimeoutError("Simulated timeout after metadata patch write")
+
+            return {
+                "result": {"id": f"meta-{event_type}-{inc['id']}-{int(ts_ms)}"},
+                "incident": deepcopy(inc),
+                "task": deepcopy(task) if task else None,
+                "state_event": state_event,
+            }
+
     def list_test_case_results(self, tc_fqn):
         with self._lock:
             self._check_online(f"GET testCaseResults/{tc_fqn}")
@@ -857,6 +941,73 @@ class OfflineIntegrationWorker:
     def get_id_map(self, monitor_id):
         row = self.con.execute("SELECT * FROM om_id_map WHERE monitor_id = ?", (monitor_id,)).fetchone()
         return dict(row) if row else None
+
+    def enqueue_metadata_event(
+        self,
+        *,
+        monitor_id,
+        root_incident_key,
+        event_type,
+        priority,
+        period,
+        timestamp_ms,
+        downstream_impacts,
+        event_version=1,
+    ):
+        """F-40: Đưa sự kiện cập nhật metadata (PriorityChanged / DownstreamChanged) vào outbox KHÔNG tạo TestCaseResult."""
+        if event_type not in METADATA_ONLY_EVENT_TYPES:
+            raise ValueError(f"event_type metadata không hợp lệ: {event_type!r}")
+        id_map = self.get_id_map(monitor_id)
+        if not id_map:
+            raise KeyError(f"Chưa có ánh xạ om_id_map cho monitor_id={monitor_id}")
+
+        ev_ver = int(event_version)
+        ds_ids = sorted(str(d.get("id") or d.get("fqn") or "") for d in (downstream_impacts or []))
+        c_hash = hashlib.sha256(
+            f"{event_type}:{root_incident_key}:{priority}:v{ev_ver}:{','.join(ds_ids)}".encode("utf-8")
+        ).hexdigest()[:16]
+        idem_key = f"META:{event_type}:{monitor_id}:{period}:v{ev_ver}:{timestamp_ms}:{c_hash}"
+        now = _now_iso()
+        cur = self.con.execute(
+            """
+            INSERT OR IGNORE INTO om_outbox(
+                idempotency_key, monitor_id, asset_id, asset_fqn, test_case_fqn,
+                root_incident_key, priority, period, event_version, timestamp_ms,
+                om_status, aggregates_json, downstream_impacts_json, state,
+                attempts, processing_attempts, write_attempts, content_hash,
+                next_retry_at_ms, claimed_by, lease_expires_at_ms,
+                last_error, remote_result_id, created_at, updated_at, event_type
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Success', '{}', ?, 'pending', 0, 0, 0, ?, 0, '', 0, '', '', ?, ?, ?)
+            """,
+            (
+                idem_key,
+                monitor_id,
+                id_map["asset_id"],
+                id_map["asset_fqn"],
+                id_map["test_case_fqn"],
+                root_incident_key,
+                priority,
+                period,
+                ev_ver,
+                int(timestamp_ms),
+                json.dumps(downstream_impacts or [], ensure_ascii=False),
+                c_hash,
+                now,
+                now,
+                event_type,
+            ),
+        )
+        self.con.commit()
+        outbox_row = self.con.execute(
+            "SELECT id FROM om_outbox WHERE idempotency_key = ?", (idem_key,)
+        ).fetchone()
+        return {
+            "queued": cur.rowcount == 1,
+            "deduplicated": cur.rowcount == 0,
+            "idempotency_key": idem_key,
+            "outbox_id": outbox_row["id"] if outbox_row else None,
+            "event_type": event_type,
+        }
 
     def enqueue_ew_result(
         self,
@@ -1254,10 +1405,8 @@ class OfflineIntegrationWorker:
                         stats["reconciled"] += 1
                         continue
 
-                # 3. Dựng payload chuẩn SP-01, tăng write_attempts CÓ FENCING rồi gọi transport
-                method, path, body = openmetadata_adapter.preview_test_result(
-                    tc_fqn, ts, status, aggregates
-                )
+                # 3. Phân luồng theo loại sự kiện (F-40): Metadata/PriorityChanged KHÔNG tạo TestCaseResult!
+                ev_type = str(row.get("event_type") or "MeasurementRecorded")
                 row["write_attempts"] = int(row["write_attempts"]) + 1
                 ok_w = self._fenced_update(
                     """
@@ -1274,16 +1423,28 @@ class OfflineIntegrationWorker:
                     stats["lease_lost"] += 1
                     continue
 
-                resp = self.transport.post_test_case_result(
-                    method,
-                    path,
-                    body,
-                    root_key,
-                    row["priority"],
-                    impacts,
-                    event_version=ev_ver,
-                    content_hash=c_hash,
-                )
+                if ev_type in METADATA_ONLY_EVENT_TYPES:
+                    resp = self.transport.patch_incident_metadata(
+                        root_key,
+                        priority=row["priority"],
+                        downstream_impacts=impacts,
+                        event_type=ev_type,
+                        ts_ms=ts,
+                    )
+                else:
+                    method, path, body = openmetadata_adapter.preview_test_result(
+                        tc_fqn, ts, status, aggregates
+                    )
+                    resp = self.transport.post_test_case_result(
+                        method,
+                        path,
+                        body,
+                        root_key,
+                        row["priority"],
+                        impacts,
+                        event_version=ev_ver,
+                        content_hash=c_hash,
+                    )
                 inc_out = resp["incident"]
 
                 # F-28: Xác minh lại fencing token TRƯỚC KHI ghi 'sent', cập nhật id_map hoặc phát thông báo!

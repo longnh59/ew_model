@@ -344,6 +344,21 @@ def _init_workspace_tables(con):
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS om_workflow_conflicts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            correlation_key TEXT NOT NULL,
+            ew_incident_id INTEGER NOT NULL,
+            conflict_type TEXT NOT NULL,
+            ew_status TEXT NOT NULL,
+            om_status TEXT NOT NULL,
+            source_of_truth TEXT NOT NULL DEFAULT 'openmetadata',
+            detail TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'needs_reconcile',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(correlation_key, conflict_type, ew_status, om_status)
+        );
         """
     )
     con.commit()
@@ -373,6 +388,8 @@ class OfflineWorkspaceService:
         self._lock = threading.RLock()
         self.clock = clock if clock is not None else SystemClock()
         self.max_clock_skew_ms = int(max_clock_skew_ms)
+        # F-41 Source of Truth: EW owns measurements; OM owns workflow in integrated mode
+        self.workflow_source_of_truth = "openmetadata"
         self._tmp_dir_obj = None
         if db_dir is None:
             self._tmp_dir_obj = tempfile.TemporaryDirectory(prefix="ew_sp05c_")
@@ -672,8 +689,19 @@ class OfflineWorkspaceService:
             "event_version": int(event_version),
         }
 
+    def list_workflow_conflicts(self, state=None):
+        """F-41: Liệt kê các xung đột workflow giữa EW và OM cần đối soát."""
+        with self._lock:
+            if state:
+                rows = self.om_con.execute(
+                    "SELECT * FROM om_workflow_conflicts WHERE state = ? ORDER BY id DESC", (state,)
+                ).fetchall()
+            else:
+                rows = self.om_con.execute("SELECT * FROM om_workflow_conflicts ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
+
     def sync_engine_incidents_to_om(self):
-        """Đọc sự cố gốc thật từ EW Engine, dùng hợp đồng SP-01 (F-18), chống ghi đè version (F-30) & cấm mượn monitor khác (F-31)."""
+        """Đọc sự cố gốc thật từ EW Engine, phân tách 7 loại sự kiện (F-40) và phát hiện xung đột workflow (F-41)."""
         with self._lock:
             roots = self.engine.con.execute(
                 "SELECT * FROM incident WHERE parent_id IS NULL ORDER BY id ASC"
@@ -681,6 +709,8 @@ class OfflineWorkspaceService:
             synced = []
             skipped_local = []
             needs_reconcile = []
+            workflow_conflicts = []
+            event_types_emitted = []
             for inc in roots:
                 inc_id = inc["id"]
                 table_name = inc["table_name"]
@@ -690,8 +720,10 @@ class OfflineWorkspaceService:
                     continue
                 corr_key = f"EW-INC-{inc_id:03d}"
 
-                # F-30 + F-37: Nếu sự cố đã được đồng bộ trước đó -> GIỮ NGUYÊN original_evidence & remeasurement_evidence,
-                # KHÔNG reset event_version, NHƯNG vẫn đồng bộ thay đổi thực tế về priority, downstream_impacts & lifecycle!
+                # F-30 + F-37 + F-40 + F-41:
+                # - Bảo toàn original_evidence & remeasurement_evidence, không reset event_version.
+                # - F-41: Nếu EW tự đóng trực tiếp trong khi OM (source of truth workflow) vẫn mở -> GHI XUNG ĐỘT & needs_reconcile!
+                # - F-40: Priority/Downstream thay đổi đi qua enqueue_metadata_event (KHÔNG tạo TestCaseResult mới!).
                 if corr_key in self.incident_meta:
                     meta = deepcopy(self.incident_meta[corr_key])
                     ew_priority = str(inc["priority"])
@@ -703,7 +735,6 @@ class OfflineWorkspaceService:
                     prev_impact_ids = sorted(str(x) for x in (meta.get("synced_downstream_ids") or []))
                     prev_ew_status = str(meta.get("synced_ew_status") or "")
 
-                    # Khởi tạo baseline cho DB cũ chưa có cột synced_* để không đẩy trùng vô cớ
                     om_existing = None
                     try:
                         om_existing = self.transport.get_incident(corr_key)
@@ -718,6 +749,48 @@ class OfflineWorkspaceService:
                         meta["synced_ew_status"] = prev_ew_status
                         self._save_incident_meta(meta)
 
+                    # F-41: Phát hiện xung đột Source-of-Truth (EW đã đóng nhưng OM vẫn đang mở!)
+                    om_status_now = str(om_existing.get("status") or "Unknown") if om_existing else "Unknown"
+                    if ew_status_str == ew_engine.CLOSED and om_existing is not None and om_status_now != "Resolved":
+                        detail = (
+                            f"Xung đột workflow (F-41): EW đóng trực tiếp sự cố {corr_key} ('{ew_status_str}') "
+                            f"nhưng OM (source_of_truth={self.workflow_source_of_truth}) vẫn ở trạng thái '{om_status_now}'; "
+                            "không tạo TestCaseResult giả và không đánh dấu đóng thành công."
+                        )
+                        now_iso = self.clock.now_iso()
+                        self.om_con.execute(
+                            """
+                            INSERT OR IGNORE INTO om_workflow_conflicts(
+                                correlation_key, ew_incident_id, conflict_type, ew_status, om_status,
+                                source_of_truth, detail, state, created_at, updated_at
+                            ) VALUES(?, ?, 'ew_closed_while_om_open', ?, ?, ?, ?, 'needs_reconcile', ?, ?)
+                            """,
+                            (corr_key, inc_id, ew_status_str, om_status_now, self.workflow_source_of_truth, detail, now_iso, now_iso),
+                        )
+                        self.worker._log_reconcile(None, meta["safe_monitor_id"], "workflow_conflict", detail)
+                        self.om_con.commit()
+                        self.authorizer.record_audit(
+                            actor_id="bot-ew-sync",
+                            action="sync_workflow_conflict",
+                            outcome="needs_reconcile",
+                            reason=detail,
+                            asset=asset,
+                            target_id=corr_key,
+                            before_state={"ew_status": prev_ew_status, "om_status": om_status_now},
+                            after_state={"ew_status": ew_status_str, "om_status": om_status_now},
+                        )
+                        conflict_rec = {
+                            "correlation_key": corr_key,
+                            "ew_incident_id": inc_id,
+                            "conflict_type": "ew_closed_while_om_open",
+                            "ew_status": ew_status_str,
+                            "om_status": om_status_now,
+                            "reason": detail,
+                        }
+                        workflow_conflicts.append(conflict_rec)
+                        needs_reconcile.append(conflict_rec)
+                        continue
+
                     priority_changed = ew_priority != prev_priority
                     downstream_changed = ew_impact_ids != prev_impact_ids
                     lifecycle_changed = ew_status_str != prev_ew_status
@@ -726,25 +799,28 @@ class OfflineWorkspaceService:
                         synced.append(corr_key)
                         continue
 
+                    # F-40: Chỉ phát sự kiện metadata (PriorityChanged / DownstreamChanged / IncidentAcknowledged),
+                    # TUYỆT ĐỐI KHÔNG gọi enqueue_ew_result (không tạo TestCaseResult giả!)
                     next_ver = int(meta["event_version"]) + 1
                     proc_ms = self.clock.now_ms()
                     update_ts_ms = max(int(meta["last_ts_ms"]), proc_ms)
-                    cur_ev = meta.get("remeasurement_evidence") or meta["original_evidence"]
-                    cur_agg = deepcopy(cur_ev.get("aggregates") or {"observed": 0.0, "threshold": 0.0})
-                    cur_ew_outbound = "PASS" if meta.get("last_measure_status") == "verified_pass" else "FAIL"
+                    ev_type = (
+                        "PriorityChanged"
+                        if priority_changed
+                        else ("DownstreamChanged" if downstream_changed else "IncidentAcknowledged")
+                    )
 
-                    self.worker.enqueue_ew_result(
+                    self.worker.enqueue_metadata_event(
                         monitor_id=meta["safe_monitor_id"],
                         root_incident_key=corr_key,
+                        event_type=ev_type,
                         priority=ew_priority,
                         period=meta["period"],
-                        ew_status=cur_ew_outbound,
                         timestamp_ms=update_ts_ms,
-                        aggregates=cur_agg,
                         downstream_impacts=ew_impacts,
                         event_version=next_ver,
-                        is_root_cause=True,
                     )
+                    event_types_emitted.append(ev_type)
                     meta["event_version"] = next_ver
                     meta["last_ts_ms"] = update_ts_ms
                     meta["processing_time_ms"] = proc_ms
@@ -754,10 +830,10 @@ class OfflineWorkspaceService:
                     self._save_incident_meta(meta)
                     self.authorizer.record_audit(
                         actor_id="bot-ew-sync",
-                        action="sync_engine_incident_delta",
+                        action=f"sync_{ev_type}",
                         outcome="enqueued",
                         reason=(
-                            f"priority:{prev_priority}->{ew_priority}; "
+                            f"event_type={ev_type}; priority:{prev_priority}->{ew_priority}; "
                             f"downstream_changed={downstream_changed}; lifecycle:{prev_ew_status}->{ew_status_str}"
                         ),
                         asset=asset,
@@ -772,6 +848,7 @@ class OfflineWorkspaceService:
                             "downstream_ids": ew_impact_ids,
                             "ew_status": ew_status_str,
                             "event_version": next_ver,
+                            "event_type": ev_type,
                         },
                     )
                     synced.append(corr_key)
@@ -894,6 +971,7 @@ class OfflineWorkspaceService:
                     (asset["asset_id"], res_row["metric"], str(res_row["observed_for"]), _now_iso()),
                 )
                 self.om_con.commit()
+                event_types_emitted.append("MeasurementRecorded")
                 synced.append(corr_key)
 
             flush_stats = self.worker.flush_outbox()
@@ -901,6 +979,8 @@ class OfflineWorkspaceService:
                 "synced_keys": synced,
                 "skipped_local": skipped_local,
                 "needs_reconcile": needs_reconcile,
+                "workflow_conflicts": workflow_conflicts,
+                "event_types_emitted": event_types_emitted,
                 "flush": flush_stats,
             }
 
