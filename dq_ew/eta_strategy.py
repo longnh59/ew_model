@@ -89,9 +89,10 @@ def extract_eta_features(
     if len(checkpoints_so_far) >= 2:
         prev_el = max(0.0, float(checkpoints_so_far[-2].get("elapsed_min") or 0.0))
         checkpoint_gap_min = max(0.0, elapsed_min - prev_el)
+        missing_checkpoint_detected = checkpoint_gap_min > (expected_step_min * 1.8)
     else:
         checkpoint_gap_min = elapsed_min
-    missing_checkpoint_detected = checkpoint_gap_min > (expected_step_min * 1.8)
+        missing_checkpoint_detected = False
 
     # Required average rate to meet deadline from now
     time_left_to_sla_min = float(fixed_sla_min) - elapsed_min
@@ -122,6 +123,7 @@ def extract_eta_features(
     hist_early_recovery_count = 0
     hist_early_slow_total = 0
     hist_median_mid_rate_vals: list[float] = []
+    hist_late_rates: list[float] = []
     hist_completion_durations: list[float] = []
     if historical_batches:
         for hb in historical_batches:
@@ -136,6 +138,8 @@ def extract_eta_features(
             late_r = [float(x.get("rate_per_s") or 0.0) for x in cps_h if (float(x.get("loaded") or 0.0) / max(float(x.get("total") or 1.0), 1.0)) >= 0.55]
             if mid_r:
                 hist_median_mid_rate_vals.append(st.median(mid_r))
+            if late_r:
+                hist_late_rates.extend(r for r in late_r if r > 0)
             if early_r and late_r and st.fmean(early_r) > 0:
                 hist_tail_ratios.append(st.fmean(late_r) / st.fmean(early_r))
             # Check empirical historical recovery rate for runs that started below required speed in first 60 min
@@ -147,20 +151,27 @@ def extract_eta_features(
                 hist_early_slow_total += 1
                 if fin_h <= fixed_sla_min:
                     hist_early_recovery_count += 1
-            # Match checkpoints at similar progress (+/- 0.14) and similar current rate (within 0.65x..1.55x)
+            # Match checkpoints at similar progress (+/- 0.14) and scale-normalized rate (handles batch size changes!)
+            cur_norm_rate = current_rate / max(float(expected_total), 1.0)
             for x in cps_h[:-1]:
                 tot_h = max(float(x.get("total") or 1.0), 1.0)
                 p_h = float(x.get("loaded") or 0.0) / tot_h
                 r_h = max(0.0, float(x.get("rate_per_s") or 0.0))
+                h_norm_rate = r_h / tot_h
                 if abs(p_h - progress_pct) <= 0.14 and (
                     (current_rate <= stall_th and r_h <= stall_th)
-                    or (current_rate > stall_th and 0.65 * current_rate <= r_h <= 1.55 * current_rate)
+                    or (current_rate > stall_th and 0.65 * cur_norm_rate <= h_norm_rate <= 1.55 * cur_norm_rate)
                 ):
                     hist_similar_rem.append(float(x.get("actual_remaining_min") or 0.0))
 
     hist_recovery_rate = (
         round(hist_early_recovery_count / hist_early_slow_total, 4)
         if hist_early_slow_total >= 3
+        else None
+    )
+    hist_p90_late_rate = (
+        round(sorted(hist_late_rates)[int(0.90 * (len(hist_late_rates) - 1))], 4)
+        if len(hist_late_rates) >= 5
         else None
     )
 
@@ -193,6 +204,7 @@ def extract_eta_features(
         "hist_similar_p80_rem": sorted(hist_similar_rem)[int(0.8 * (len(hist_similar_rem) - 1))] if len(hist_similar_rem) >= 5 else None,
         "hist_tail_ratio_median": st.median(hist_tail_ratios) if len(hist_tail_ratios) >= 4 else None,
         "hist_median_mid_rate": st.median(hist_median_mid_rate_vals) if len(hist_median_mid_rate_vals) >= 3 else None,
+        "hist_p90_late_rate": hist_p90_late_rate,
         "hist_median_duration_min": st.median(hist_completion_durations) if len(hist_completion_durations) >= 3 else None,
         "hist_recovery_rate": hist_recovery_rate,
         "hist_early_slow_total": hist_early_slow_total,
@@ -807,23 +819,91 @@ def evaluate_eta_decision(
             immediate_trigger = True
             trigger_reason = "immediate_final_window"
 
-    # Determine observational batch_condition (extended by Agent 3 recovery-aware classifier below)
+    # Agent 3 (F-49): Strictly causal 7-condition batch classification & recovery-aware risk monitoring
+    elapsed_min = float(feat.get("elapsed_min") or 0.0)
+    fixed_sla = float(clock["fixed_sla_min"])
+    elapsed_ratio = elapsed_min / max(fixed_sla, 1.0)
+    progress_pct = float(feat.get("progress_pct") or 0.0)
+    cur_r = float(feat.get("current_rate") or 0.0)
+    rem_rows = float(feat.get("remaining_rows") or 0.0)
+    rate_vs_init = float(feat.get("rate_vs_init") or 1.0)
+    step_accel = float(feat.get("step_accel") or 0.0)
+    volatility = float(feat.get("rate_volatility") or 0.0)
+    n_cps = int(feat.get("n_checkpoints") or 0)
+
+    # Physical recovery feasibility: could the batch finish within SLA if throughput ramps up to
+    # historical p90 late-phase speed or causal warm-up peak factor?
+    peak_factor = float(pcfg.get("recovery_peak_rate_factor", 2.6))
+    hist_p90 = feat.get("hist_p90_late_rate")
+    feasible_peak_rate = max(
+        cur_r * peak_factor,
+        float(hist_p90) if (hist_p90 is not None and float(hist_p90) > 0) else 0.0,
+    )
+    feasible_recovery_rem_min = ((rem_rows / feasible_peak_rate) / 60.0) if (feasible_peak_rate > 1e-6 and rem_rows > 0) else 0.0
+    recovery_feasible = (elapsed_min + feasible_recovery_rem_min) <= fixed_sla
+    recovery_probability = feat.get("hist_recovery_rate")  # None unless >=3 causal historical early-slow runs
+
+    in_warmup_budget = (
+        elapsed_ratio <= float(pcfg.get("warmup_max_elapsed_ratio", 0.55))
+        and time_left >= float(pcfg.get("warmup_min_time_left_min", 100.0))
+        and progress_pct <= float(pcfg.get("warmup_max_progress_pct", 0.42))
+    )
+    is_decelerating = (
+        pred.get("selected_method") == "deceleration_current_rate"
+        or (progress_pct >= 0.35 and rate_vs_init <= 0.65)
+        or (n_cps >= 2 and step_accel <= -0.35)
+    )
+
     if pred["status"] == "UNAVAILABLE":
         batch_condition = "insufficient_data"
     elif pred.get("stall_detected"):
         batch_condition = "stalled"
-    elif pred.get("selected_method") == "deceleration_current_rate":
+    elif pred.get("selected_method") == "deceleration_current_rate" or (is_decelerating and pred.get("breach_predicted")):
         batch_condition = "fast_start_slow_tail"
     elif feat.get("missing_checkpoint_detected"):
         batch_condition = "missing_checkpoint"
-    elif clock["startup_delay_min"] >= float(pcfg.get("upstream_delay_threshold_min", 40.0)) and float(feat.get("progress_pct") or 0.0) < 0.25:
+    elif clock["startup_delay_min"] >= float(pcfg.get("upstream_delay_threshold_min", 40.0)) and progress_pct < 0.25:
         batch_condition = "upstream_delayed_start"
     elif pred.get("breach_predicted"):
-        batch_condition = "sustained_slow"
+        if in_warmup_budget and (not is_decelerating) and recovery_feasible:
+            batch_condition = "early_slow_recovery_feasible"
+        elif (
+            time_left >= float(pcfg.get("warmup_min_time_left_min", 100.0))
+            and not is_decelerating
+            and (
+                (n_cps <= 1 and float(pred.get("late_margin_min") or 0.0) <= 20.0)
+                or (volatility >= 0.35 and float(pred.get("late_margin_min") or 0.0) <= 25.0)
+            )
+        ):
+            batch_condition = "low_confidence_sla_risk"
+        else:
+            batch_condition = "sustained_slow"
     else:
         batch_condition = "on_track"
 
+    # Separate risk-monitoring recommendation from active operational P1 incident policy (default: shadow mode!)
+    recovery_policy_mode = str(pcfg.get("recovery_policy_mode", "shadow"))
+    risk_monitor_candidate = (
+        recovery_aware
+        and status == "WARN"
+        and not immediate_trigger
+        and batch_condition in ("early_slow_recovery_feasible", "low_confidence_sla_risk")
+    )
+    monitoring_tier = "OPERATIONAL"
+    shadow_recommendation = None
     shadow_note = ""
+    if risk_monitor_candidate:
+        if recovery_policy_mode == "risk_monitor":
+            status = "RISK_MONITOR"
+            monitoring_tier = "RISK_MONITOR"
+            trigger_reason = f"risk_monitor_{batch_condition}"
+            shadow_note = " [RISK_MONITOR:deferred_p1]"
+        else:
+            # Default shadow mode: NEVER silently change active P1 policy; log recommendation transparently
+            monitoring_tier = "SHADOW_RISK_MONITOR"
+            shadow_recommendation = "RISK_MONITOR"
+            shadow_note = " [SHADOW:would_risk_monitor]"
+
     if pred["status"] == "UNAVAILABLE":
         det_msg = f"[PARITY:{pred['selected_method']}] UNAVAILABLE ({pred.get('unavailable_reason')})"
     elif pred.get("stall_detected"):
@@ -839,6 +919,11 @@ def evaluate_eta_decision(
         "clock": clock,
         "model_prediction": pred,
         "status": status,
+        "monitoring_tier": monitoring_tier,
+        "shadow_recommendation": shadow_recommendation,
+        "recovery_policy_mode": recovery_policy_mode,
+        "recovery_feasible": recovery_feasible,
+        "recovery_probability": recovery_probability,
         "bump": status == "FAIL",
         "immediate_trigger": immediate_trigger,
         "trigger_reason": trigger_reason,
