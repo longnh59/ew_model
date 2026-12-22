@@ -171,6 +171,21 @@ def migrate_up(con):
             PRIMARY KEY (upstream_asset_id, downstream_asset_id),
             FOREIGN KEY (upstream_asset_id) REFERENCES om_catalog_assets(asset_id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS om_governance_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            actor_type TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL,
+            asset_id TEXT NOT NULL DEFAULT '',
+            asset_fqn TEXT NOT NULL DEFAULT '',
+            target_id TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            before_state_json TEXT NOT NULL DEFAULT '{}',
+            after_state_json TEXT NOT NULL DEFAULT '{}'
+        );
         """
     )
     con.execute(
@@ -188,6 +203,7 @@ def migrate_down(con):
     """Quay lui hoàn toàn schema SP-02 (chỉ gỡ các bảng do SP-02 tạo)."""
     con.execute("PRAGMA foreign_keys = OFF")
     for tbl in (
+        "om_governance_audit",
         "om_lineage_edges",
         "om_asset_fqn_history",
         "om_asset_owners",
@@ -601,58 +617,202 @@ class CatalogRepository:
 
 
 class PolicyAuthorizer:
-    """Bộ kiểm tra quyền RBAC/Policy cục bộ (Đề xuất Q-26).
+    """Bộ kiểm tra quyền RBAC/Policy cục bộ (Đề xuất Q-26 — SP-02 & SP-05B).
 
     QUY TẮC BẮT BUỘC:
-    1. Thiếu định danh, phiên không hợp lệ hoặc tài khoản bị thu hồi -> TỪ CHỐI.
+    1. Từ chối mặc định khi thiếu định danh, thiếu action, thiếu asset, thiếu/không xác định domain.
     2. KHÔNG BAO GIỜ suy ra quyền từ owner_refs (kể cả khi principal.id nằm trong owner_refs).
     3. Phải khớp đồng thời: (a) loại chủ thể (user vs bot), (b) vai trò cho phép hành động,
        và (c) chính sách cho phép phạm vi domain/team của tài nguyên.
     4. Biết URL trực tiếp (direct_url=True) không bỏ qua kiểm tra quyền.
+    5. Mọi thao tác giao việc/thu hồi/đổi nhóm/từ chối truy cập đều ghi nhận audit có before/after.
     """
 
-    def __init__(self, fixture, matrix=None):
+    def __init__(self, fixture, matrix=None, audit_con=None):
         self.principals = deepcopy(fixture.get("principals", {}))
         self.policies = deepcopy(fixture.get("policies", []))
+        self.teams = {t["id"]: deepcopy(t) for t in fixture.get("teams", [])}
+        self.known_domains = {
+            str(d.get("fqn") or d.get("name") or "").strip()
+            for d in fixture.get("domains", [])
+            if str(d.get("fqn") or d.get("name") or "").strip()
+        }
         self.matrix = matrix or Q26_PROPOSED_PERMISSION_MATRIX
+        self.audit_con = audit_con
+        if self.audit_con is not None:
+            self.audit_con.row_factory = sqlite3.Row
+            migrate_up(self.audit_con)
 
-    def revoke_principal(self, principal_id, revoked_at=None):
+    def record_audit(
+        self,
+        *,
+        actor_id,
+        action,
+        outcome,
+        reason="",
+        asset=None,
+        target_id="",
+        before_state=None,
+        after_state=None,
+    ):
+        if self.audit_con is None:
+            return None
+        p = self.principals.get(actor_id or "", {})
+        actor_type = p.get("principal_type") or ("system" if actor_id else "anonymous")
+        asset_id = str((asset or {}).get("asset_id") or (asset or {}).get("id") or "")
+        asset_fqn = str((asset or {}).get("fqn") or (asset or {}).get("fullyQualifiedName") or "")
+        cur = self.audit_con.execute(
+            """
+            INSERT INTO om_governance_audit(
+                at, actor_id, actor_type, action, asset_id, asset_fqn, target_id,
+                outcome, reason, before_state_json, after_state_json
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                _now_iso(),
+                str(actor_id or ""),
+                actor_type,
+                str(action or ""),
+                asset_id,
+                asset_fqn,
+                str(target_id or ""),
+                str(outcome),
+                str(reason or ""),
+                json.dumps(before_state if before_state is not None else {}, ensure_ascii=False, sort_keys=True),
+                json.dumps(after_state if after_state is not None else {}, ensure_ascii=False, sort_keys=True),
+            ),
+        )
+        self.audit_con.commit()
+        return cur.lastrowid
+
+    def list_audit_events(self, limit=100):
+        if self.audit_con is None:
+            return []
+        rows = self.audit_con.execute(
+            "SELECT * FROM om_governance_audit ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["before_state"] = json.loads(d.pop("before_state_json") or "{}")
+            d["after_state"] = json.loads(d.pop("after_state_json") or "{}")
+            out.append(d)
+        return out
+
+    def revoke_principal(self, principal_id, revoked_at=None, actor_id="iam_admin"):
         if principal_id in self.principals:
+            before = {
+                "active": self.principals[principal_id].get("active"),
+                "revoked_at": self.principals[principal_id].get("revoked_at"),
+            }
             self.principals[principal_id]["active"] = False
             self.principals[principal_id]["revoked_at"] = revoked_at or _now_iso()
-
-    def authorize(self, principal_id, action, asset, direct_url=False):
-        if not principal_id or principal_id not in self.principals:
-            return {
-                "allowed": False,
-                "reason": "missing_or_unknown_principal",
-                "direct_url_bypass_blocked": bool(direct_url),
-                "q26_status": self.matrix["status"],
+            after = {
+                "active": False,
+                "revoked_at": self.principals[principal_id]["revoked_at"],
             }
+            self.record_audit(
+                actor_id=actor_id,
+                action="revoke_principal",
+                outcome="applied",
+                reason="principal_revoked",
+                target_id=principal_id,
+                before_state=before,
+                after_state=after,
+            )
+
+    def change_user_teams(self, principal_id, new_team_ids, actor_id="iam_admin"):
+        if principal_id not in self.principals:
+            raise KeyError(f"Không tìm thấy principal {principal_id}")
+        clean_teams = [str(t) for t in (new_team_ids or [])]
+        for tid in clean_teams:
+            if tid not in self.teams:
+                raise ValueError(f"Nhóm không tồn tại: {tid}")
+        before = {"team_ids": list(self.principals[principal_id].get("team_ids") or [])}
+        self.principals[principal_id]["team_ids"] = clean_teams
+        after = {"team_ids": clean_teams}
+        self.record_audit(
+            actor_id=actor_id,
+            action="change_user_teams",
+            outcome="applied",
+            reason="team_membership_updated",
+            target_id=principal_id,
+            before_state=before,
+            after_state=after,
+        )
+        return deepcopy(self.principals[principal_id])
+
+    def _finish_decision(self, principal_id, action, asset, decision, log_denied=True):
+        if not decision["allowed"] and log_denied:
+            self.record_audit(
+                actor_id=principal_id,
+                action=action or "unknown_action",
+                outcome="denied",
+                reason=decision["reason"],
+                asset=asset,
+                before_state={},
+                after_state={"allowed": False},
+            )
+        return decision
+
+    def authorize(self, principal_id, action, asset, direct_url=False, log_denied=True):
+        if not principal_id or principal_id not in self.principals:
+            return self._finish_decision(
+                principal_id, action, asset,
+                {
+                    "allowed": False,
+                    "reason": "missing_or_unknown_principal",
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+                log_denied=log_denied,
+            )
+        if not isinstance(action, str) or not action.strip() or not isinstance(asset, dict):
+            return self._finish_decision(
+                principal_id, action, asset,
+                {
+                    "allowed": False,
+                    "reason": "missing_asset_or_action",
+                    "principal_id": principal_id,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+                log_denied=log_denied,
+            )
+
         principal = self.principals[principal_id]
         if not principal.get("active") or principal.get("revoked_at"):
-            return {
-                "allowed": False,
-                "reason": "principal_revoked",
-                "principal_id": principal_id,
-                "direct_url_bypass_blocked": bool(direct_url),
-                "q26_status": self.matrix["status"],
-            }
+            return self._finish_decision(
+                principal_id, action, asset,
+                {
+                    "allowed": False,
+                    "reason": "principal_revoked",
+                    "principal_id": principal_id,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+                log_denied=log_denied,
+            )
 
         ptype = principal.get("principal_type")
         roles = list(principal.get("roles") or [])
-        owner_ids = {o.get("id") for o in (asset or {}).get("owner_refs", [])}
+        owner_ids = {o.get("id") for o in asset.get("owner_refs", [])}
 
         # Nếu không có role nào -> từ chối ngay cả khi chủ thể là owner của bảng!
         if not roles:
-            return {
-                "allowed": False,
-                "reason": "owner_does_not_grant_permission" if principal_id in owner_ids else "no_assigned_role",
-                "principal_id": principal_id,
-                "is_listed_owner": principal_id in owner_ids,
-                "direct_url_bypass_blocked": bool(direct_url),
-                "q26_status": self.matrix["status"],
-            }
+            return self._finish_decision(
+                principal_id, action, asset,
+                {
+                    "allowed": False,
+                    "reason": "owner_does_not_grant_permission" if principal_id in owner_ids else "no_assigned_role",
+                    "principal_id": principal_id,
+                    "is_listed_owner": principal_id in owner_ids,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+                log_denied=log_denied,
+            )
 
         role_defs = self.matrix["roles"]
         matched_roles = []
@@ -663,34 +823,57 @@ class PolicyAuthorizer:
             if ptype not in rdef["principal_types"]:
                 continue
             if action in rdef["denied_explicit"]:
-                return {
-                    "allowed": False,
-                    "reason": "action_explicitly_denied_for_role",
-                    "principal_id": principal_id,
-                    "role": role_name,
-                    "direct_url_bypass_blocked": bool(direct_url),
-                    "q26_status": self.matrix["status"],
-                }
+                return self._finish_decision(
+                    principal_id, action, asset,
+                    {
+                        "allowed": False,
+                        "reason": "action_explicitly_denied_for_role",
+                        "principal_id": principal_id,
+                        "role": role_name,
+                        "direct_url_bypass_blocked": bool(direct_url),
+                        "q26_status": self.matrix["status"],
+                    },
+                    log_denied=log_denied,
+                )
             if action in rdef["actions"]:
                 matched_roles.append(role_name)
 
         if not matched_roles:
-            return {
-                "allowed": False,
-                "reason": "action_not_permitted_by_role",
-                "principal_id": principal_id,
-                "principal_type": ptype,
-                "direct_url_bypass_blocked": bool(direct_url),
-                "q26_status": self.matrix["status"],
-            }
+            return self._finish_decision(
+                principal_id, action, asset,
+                {
+                    "allowed": False,
+                    "reason": "action_not_permitted_by_role",
+                    "principal_id": principal_id,
+                    "principal_type": ptype,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+                log_denied=log_denied,
+            )
 
-        domain_fqn = str((asset or {}).get("domain_fqn") or (asset or {}).get("domain") or "").strip()
+        # BUG-IAM-01 (SP-05B): Domain bị thiếu hoặc không thuộc danh mục domain đã đăng ký -> TỪ CHỐI MẶC ĐỊNH!
+        domain_fqn = str(asset.get("domain_fqn") or asset.get("domain") or "").strip()
+        if not domain_fqn or (self.known_domains and domain_fqn not in self.known_domains):
+            return self._finish_decision(
+                principal_id, action, asset,
+                {
+                    "allowed": False,
+                    "reason": "missing_or_unknown_domain",
+                    "principal_id": principal_id,
+                    "domain_fqn": domain_fqn,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+                log_denied=log_denied,
+            )
+
         p_teams = set(principal.get("team_ids") or [])
 
         for pol in self.policies:
             if pol.get("effect") != "allow":
                 continue
-            if domain_fqn and domain_fqn not in set(pol.get("domains") or []):
+            if domain_fqn not in set(pol.get("domains") or []):
                 continue
             if not set(matched_roles).intersection(pol.get("roles") or []):
                 continue
@@ -707,12 +890,157 @@ class PolicyAuthorizer:
                 "q26_status": self.matrix["status"],
             }
 
+        return self._finish_decision(
+            principal_id, action, asset,
+            {
+                "allowed": False,
+                "reason": "owner_does_not_grant_permission" if principal_id in owner_ids else "out_of_policy_scope",
+                "principal_id": principal_id,
+                "is_listed_owner": principal_id in owner_ids,
+                "direct_url_bypass_blocked": bool(direct_url),
+                "q26_status": self.matrix["status"],
+            },
+            log_denied=log_denied,
+        )
+
+    def authorize_evidence_access(self, principal_id, evidence_asset_id, repo, expected_asset_id=None, direct_url=False):
+        """Ràng buộc truy cập bằng chứng với asset_id đã xác thực trong CatalogRepository."""
+        ev_id = str(evidence_asset_id or "").strip()
+        if not ev_id:
+            return self._finish_decision(
+                principal_id, "view_evidence_aggregate", None,
+                {"allowed": False, "reason": "unverified_asset_id", "q26_status": self.matrix["status"]},
+            )
+        if expected_asset_id and ev_id != str(expected_asset_id).strip():
+            return self._finish_decision(
+                principal_id, "view_evidence_aggregate", {"asset_id": ev_id},
+                {
+                    "allowed": False,
+                    "reason": "evidence_asset_mismatch",
+                    "evidence_asset_id": ev_id,
+                    "expected_asset_id": expected_asset_id,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+            )
+        verified_asset = repo.get_by_id(ev_id)
+        if verified_asset is None:
+            return self._finish_decision(
+                principal_id, "view_evidence_aggregate", {"asset_id": ev_id},
+                {
+                    "allowed": False,
+                    "reason": "unverified_asset_id",
+                    "evidence_asset_id": ev_id,
+                    "direct_url_bypass_blocked": bool(direct_url),
+                    "q26_status": self.matrix["status"],
+                },
+            )
+        res = self.authorize(principal_id, "view_evidence_aggregate", verified_asset, direct_url=direct_url)
+        res["verified_asset_id"] = verified_asset["asset_id"]
+        res["verified_asset_fqn"] = verified_asset["fqn"]
+        return res
+
+    def validate_and_record_assignment(
+        self,
+        *,
+        actor_id,
+        assignee_id,
+        assignee_type,
+        asset,
+        before_state=None,
+        action="reassign_incident",
+    ):
+        """Xác minh cả người giao lẫn người/nhóm nhận trước khi giao việc bằng ID hợp lệ và ghi audit."""
+        actor_check = self.authorize(actor_id, action, asset)
+        if not actor_check["allowed"]:
+            return {
+                "allowed": False,
+                "reason": f"actor_not_authorized:{actor_check['reason']}",
+                "actor_check": actor_check,
+            }
+
+        atype = str(assignee_type or "").strip().lower()
+        aid = str(assignee_id or "").strip()
+        if atype not in ("user", "team") or not aid:
+            res = {"allowed": False, "reason": "invalid_assignee_spec"}
+            self.record_audit(
+                actor_id=actor_id, action=action, outcome="denied",
+                reason=res["reason"], asset=asset, target_id=aid,
+                before_state=before_state, after_state={},
+            )
+            return res
+
+        if atype == "user":
+            target = self.principals.get(aid)
+            if not target or target.get("principal_type") != "user":
+                res = {"allowed": False, "reason": "assignee_not_valid_human_user"}
+                self.record_audit(
+                    actor_id=actor_id, action=action, outcome="denied",
+                    reason=res["reason"], asset=asset, target_id=aid,
+                    before_state=before_state, after_state={},
+                )
+                return res
+            recip_check = self.authorize(aid, "claim_incident", asset, log_denied=False)
+            if not recip_check["allowed"]:
+                res = {
+                    "allowed": False,
+                    "reason": f"recipient_not_authorized:{recip_check['reason']}",
+                    "recipient_check": recip_check,
+                }
+                self.record_audit(
+                    actor_id=actor_id, action=action, outcome="denied",
+                    reason=res["reason"], asset=asset, target_id=aid,
+                    before_state=before_state, after_state={},
+                )
+                return res
+            assignee_info = {
+                "id": target["id"],
+                "type": "user",
+                "name": target.get("display_name") or target["name"],
+            }
+        else:
+            team = self.teams.get(aid)
+            if not team:
+                res = {"allowed": False, "reason": "assignee_team_not_found"}
+                self.record_audit(
+                    actor_id=actor_id, action=action, outcome="denied",
+                    reason=res["reason"], asset=asset, target_id=aid,
+                    before_state=before_state, after_state={},
+                )
+                return res
+            domain_fqn = str((asset or {}).get("domain_fqn") or (asset or {}).get("domain") or "").strip()
+            team_allowed = any(
+                pol.get("effect") == "allow"
+                and domain_fqn in set(pol.get("domains") or [])
+                and aid in set(pol.get("teams") or [])
+                and bool(set(pol.get("roles") or []).intersection({"operator", "steward", "admin"}))
+                for pol in self.policies
+            )
+            if not domain_fqn or not team_allowed:
+                res = {"allowed": False, "reason": "recipient_team_out_of_scope"}
+                self.record_audit(
+                    actor_id=actor_id, action=action, outcome="denied",
+                    reason=res["reason"], asset=asset, target_id=aid,
+                    before_state=before_state, after_state={},
+                )
+                return res
+            assignee_info = {"id": team["id"], "type": "team", "name": team["name"]}
+
+        after_state = {"assignee_id": assignee_info["id"], "assignee_type": assignee_info["type"]}
+        self.record_audit(
+            actor_id=actor_id,
+            action=action,
+            outcome="allowed",
+            reason="assignment_verified",
+            asset=asset,
+            target_id=assignee_info["id"],
+            before_state=before_state,
+            after_state=after_state,
+        )
         return {
-            "allowed": False,
-            "reason": "owner_does_not_grant_permission" if principal_id in owner_ids else "out_of_policy_scope",
-            "principal_id": principal_id,
-            "is_listed_owner": principal_id in owner_ids,
-            "direct_url_bypass_blocked": bool(direct_url),
+            "allowed": True,
+            "reason": "assignment_verified",
+            "assignee": assignee_info,
             "q26_status": self.matrix["status"],
         }
 
