@@ -7,7 +7,7 @@
 | Hệ thiết kế gốc | Carbon Design System của IBM, giấy phép Apache 2.0 |
 | Font | IBM Plex Sans, IBM Plex Mono, giấy phép SIL Open Font License 1.1 |
 | Màn hình mẫu | `docs/ui_prototype/index.html` |
-| Trạng thái | Chờ phê duyệt |
+| Trạng thái | Đã duyệt định hướng D01–D12 cho nguyên mẫu live_lab. [Tiếp quản và nghiệm thu](ANTIGRAVITY_UI.md) |
 
 ## 1. MỤC ĐÍCH VÀ NGUYÊN TẮC CHỌN HỆ THIẾT KẾ
 
@@ -43,7 +43,7 @@ Giao diện có hai chủ đề: Sáng (nền dịu xanh-xám, nhấn Indigo) v�
 | `--text-primary` | `#111827` | `#f1f5f9` | Chữ chính |
 | `--text-secondary` | `#475569` | `#cbd5e1` | Nhãn, chú thích |
 | `--text-on-color` | `#ffffff` | `#ffffff` | Chữ trên nút màu |
-| `--interactive` | `#4f46e5` | `#818cf8` | Nút chính, liên kết, viền focus |
+| `--interactive` | `#4338ca` | `#a5b4fc` | Nút chính, liên kết, viền focus |
 | `--shell` | `#1e1b4b` | `#090d18` | Thanh tiêu đề trên cùng |
 | `--dom-ansinh`, `--dom-yte`, `--dom-dancu`, `--dom-thue`, `--dom-nganhang`, `--dom-giaoduc` | 6 màu nhấn định danh Domain | 6 màu sáng tương ứng | Chấm màu chip Domain, viền trái thẻ Domain |
 
@@ -54,8 +54,10 @@ Giao diện có hai chủ đề: Sáng (nền dịu xanh-xám, nhấn Indigo) v�
 | `--support-error` | `#dc2626` | `#fb7185` | FAIL, sự cố P1 |
 | `--support-warning` | `#f59e0b` | `#fbbf24` | WARN, sự cố P2 (luôn đi kèm viền hoặc chữ đậm) |
 | `--support-success` | `#16a34a` | `#4ade80` | PASS |
-| `--support-info` | `#4338ca` | `#818cf8` | Thông tin, sự cố P3 |
+| `--support-info` | `#4338ca` | `#a5b4fc` | Thông tin, sự cố P3 |
 | `--support-neutral` | `#94a3b8` | `#94a3b8` | SKIP, SHADOW, chưa có dữ liệu, P4 |
+
+Cặp chữ và nền theo D08–10 dùng `--ink-error` trên `--bg-error`, `--ink-pass` trên `--bg-success`, `--text-warning` trên `--bg-warning`, `--ink-neutral` trên `--bg-neutral`. Kiểm tra tự động cả hai chủ đề trong test_UI05. Mục tiêu WCAG 2.2 AA cần kiểm thêm tương tác và bố cục.
 
 **DS-02.** Màu ngữ nghĩa chỉ dùng cho trạng thái và mức ưu tiên. Tier, tên bảng, nhóm metric và mọi thuộc tính không phải trạng thái không được dùng các màu này.
 
@@ -91,33 +93,35 @@ Giao diện có hai chủ đề: Sáng (nền dịu xanh-xám, nhấn Indigo) v�
 
 ## 3. BỐ CỤC VÀ ĐIỀU HƯỚNG
 
-**DS-10. Khung giao diện.** Thanh tiêu đề trên cùng cao 48 px, nền `--shell`, gồm nút thu gọn menu, logo `dq_ew`, ô tìm nhảy nhanh (`Ctrl+K`), thời điểm dữ liệu mới nhất, nút làm mới và nút chuyển chủ đề. Thanh điều hướng bên trái rộng 256 px (thu gọn còn 68 px), nền `--layer-01`.
+**DS-10. Khung giao diện.** Thanh tiêu đề trên cùng cao 48 px, nền `--shell`, gồm nút thu gọn menu, logo EW và nhãn môi trường, ô tìm nhảy nhanh (`Ctrl+K`), thời điểm dữ liệu mới nhất, nút làm mới và nút chuyển chủ đề. Thanh điều hướng bên trái rộng 224 px (thu gọn còn 64 px), nền `--layer-01`.
 
-**DS-11. Không gian làm việc & Sub-tab.** Điều hướng trái thu gọn còn 5 không gian tác vụ có biểu tượng SVG và dòng mô tả ngắn; các màn hình phụ bên trong hiển thị thanh sub-tab ngang kèm dòng hướng dẫn thao tác 1 dòng:
+**DS-11. Năm nhóm công việc.** Giữ mã trang cũ. Mỗi chức năng có một nơi quản lý chính. Điều hướng cấp hai nằm cạnh nhau theo tác vụ. Dưới 1180 px dùng menu mở theo yêu cầu, từ 1180 đến 1439 px mặc định thu gọn và từ 1440 px mở rộng. Lựa chọn cá nhân được ưu tiên.
 
-| Không gian làm việc | Sub-tab / Màn hình |
+| Nhóm | Nội dung |
 |---|---|
-| Tổng quan vận hành | Airflow Grid, Ma trận nhóm kiểm tra, 34 Tỉnh/Thành + Thanh quy trình 5 bước |
-| Sự cố & AI Ops | Danh sách sự cố | ML, Chẩn đoán LLM & Agent |
-| Lineage & Nạp thử | Đồ thị DAG đa domain & Kích hoạt K-01..K-05 |
-| Cấu hình hệ thống | Đa CSDL & Domain | Bảng & Tier | Monitor | Tham số DEC | Bảo trì & Lịch | Kênh thông báo |
-| Báo cáo & Kiểm toán | Báo cáo lần chạy | Lịch sử thay đổi |
+| Giám sát | Ca trực, Lưới theo ngày, Phân đoạn |
+| Sự cố | Hồ sơ, lọc chờ duyệt, bằng chứng, lịch sử và kế hoạch AI |
+| Tài sản | Danh mục và Tier, Kiểm tra, Phụ thuộc |
+| Báo cáo | Lần chạy, Bàn giao ca, Lịch sử thay đổi, Lịch sử AI |
+| Thiết lập | Nguồn, Lịch, Ngưỡng, Chính sách, Kênh gửi, Mô hình |
+
+Phòng thử chỉ xuất hiện trong Lab. Đọc [D01–D12 và U01–U08](EW_UI_Design_Review.md) để đối chiếu TOGAF, C4, trạng thái và hành vi đã chọn. Tài liệu này mô tả đích thiết kế. Bảng tiến độ trong hướng dẫn tiếp quản nêu rõ phần chưa nghiệm thu.
 
 **DS-12. Số đếm trên điều hướng.** Chỉ mục Sự cố có số đếm, bằng số sự cố gốc đang mở. Không đặt số đếm có định nghĩa khác lên điều hướng.
 
 **DS-13. Bố cục trang.** Mỗi trang gồm: tiêu đề trang (`--type-heading-03`) kèm một dòng mô tả; hàng KPI (nếu có); nội dung. Chiều rộng nội dung tối đa 1584 px, lưới 16 cột.
 
-**DS-14. Chi tiết.** Xem hoặc sửa một đối tượng (sự cố, monitor, bảng) mở ngăn kéo bên phải rộng 480 px; không chuyển trang, không dùng hộp thoại cho biểu mẫu dài.
+**DS-14. Chi tiết.** Xem hoặc sửa một đối tượng (sự cố, monitor, bảng) mở ngăn kéo bên phải rộng 640 px trên desktop, toàn khung dưới 1180 px; không chuyển trang, không dùng hộp thoại cho biểu mẫu dài.
 
 ### 3.1. Bố cục phong cách Apache Airflow trên nền Carbon (DS-15..DS-18)
 
 Giữ nguyên toàn bộ token màu, chữ, khoảng cách và quy tắc nghiệm thu Carbon (`NT-01..NT-06`), đồng thời áp dụng cấu trúc trực quan của Apache Airflow cho giám sát bảng đa CSDL:
 
-- **DS-15. Airflow Grid View (Bảng × Ngày).** Màn hình Tổng quan dùng chế độ Grid mặc định gồm thanh lọc theo Domain ở trên, biểu đồ cột chồng số kết quả lỗi/cảnh báo/đạt theo từng ngày, cột trái cố định nhóm theo Domain kèm nhãn loại CSDL (`SQLite`, `PostgreSQL`, `ClickHouse`, `Oracle`, `SingleStore`, `SQL Server`, `DuckDB`), và lưới ô vuông trạng thái `20×20 px` (`PASS`/`WARN`/`FAIL`/`SKIP`/`NONE`) đánh dấu ô đang chọn bằng viền `--interactive`.
-- **DS-16. Split Inspector Panel.** Bên phải Airflow Grid đặt bảng chi tiết chia đôi (`400 px` trên màn hình rộng, tự xếp xuống dưới dưới `1180 px`) gồm 3 tab: `Chi tiết` (monitor và sự cố trong ngày của ô đang chọn), `Monitor & Biểu đồ` (danh sách monitor và biểu đồ chuỗi thời gian + dải dự báo), `SQL & Log` (câu lệnh SQL push-down sinh theo dialect CSDL của domain).
+- **DS-15. Airflow Grid View (Bảng × Ngày).** Ca trực mở hàng đợi trước. Lưới theo ngày ở ngay cạnh, cho phép đặt làm mặc định, gồm thanh lọc theo Domain ở trên, biểu đồ cột chồng số kết quả lỗi/cảnh báo/đạt theo từng ngày, cột trái cố định nhóm theo Domain kèm nhãn loại CSDL (`SQLite`, `PostgreSQL`, `ClickHouse`, `Oracle`, `SingleStore`, `SQL Server`, `DuckDB`), và lưới ô vuông trạng thái `24×24 px` (`PASS`/`WARN`/`FAIL`/`SKIP`/`NONE`) đánh dấu ô đang chọn bằng viền `--interactive`.
+- **DS-16. Split Inspector Panel.** Bên phải Airflow Grid đặt bảng chi tiết chia đôi (`400 px` trên màn hình rộng, tự xếp xuống dưới dưới `1180 px`) gồm 4 tab, thêm Đặc tả chỉ đọc bên cạnh `Chi tiết` (monitor và sự cố trong ngày của ô đang chọn), `Monitor & Biểu đồ` (danh sách monitor và biểu đồ chuỗi thời gian + dải dự báo), `SQL` (câu lệnh SQL push-down sinh theo dialect CSDL của domain).
 - **DS-17. Airflow Graph View (`#p-lineage`).** Sơ đồ phụ thuộc có bộ lọc Domain ở thanh công cụ; mỗi thẻ bảng có thanh nhấn trạng thái dọc `4 px` ở cạnh trái (`--support-error`, `--support-warning`, `--support-success`), nhãn loại CSDL và tóm tắt Tier/monitor/dòng/sự cố; bấm nút bất kỳ mở ngăn kéo chi tiết bên phải kèm liên kết chuyển về ô mới nhất trên Grid.
-- **DS-18. Kết nối đa CSDL & Nạp Domain (`#p-sources`).** Quản lý danh sách kết nối `cfg_connections` không lưu bí mật trực tiếp, hỗ trợ `Kiểm tra kết nối`, `Xem SQL (Dry-Run)` cho cả 7 dialect (`sqlite`, `duckdb`, `postgresql`, `mysql_singlestore`, `sqlserver`, `oracle`, `clickhouse`), và bảng điều khiển nạp dữ liệu cho 6 domain nghiệp vụ.
-- **DS-19. Cây khám phá tài sản kiểu OpenMetadata Explore (`#p-overview`).** Thay thế dải chip ngang bằng thanh điều hướng biểu tượng mảnh `64 px` ngoài cùng kết hợp cột **Explore Tài sản** `264 px` có thể ẩn/hiện: lọc tìm nhanh, chuyển 3 trục phân nhóm (`Domain` | `CSDL` | `Tier`), lọc trạng thái (`Tất cả` | `Có lỗi` | `Cảnh báo` | `Ổn định`), mở/đóng từng nhóm để chọn thẳng bảng, cùng **Breadcrumb** định vị và tab **Đặc tả** chỉ đọc (`cfg_assets`) ngay trong Split Inspector.
+- **DS-18. Kết nối đa CSDL & Nạp Domain (`#p-sources`).** Quản lý danh sách kết nối `cfg_connections` không lưu bí mật trực tiếp, hỗ trợ `Kiểm tra kết nối`, `Xem SQL (Dry-Run)` cho cả 7 dialect (`sqlite`, `duckdb`, `postgresql`, `mysql_singlestore`, `sqlserver`, `oracle`, `clickhouse`), và chuyển nạp dữ liệu mẫu sang Phòng thử.
+- **DS-19. Cây khám phá tài sản kiểu OpenMetadata Explore (`#p-grid`).** Thay thế dải chip ngang bằng thanh điều hướng biểu tượng mảnh `64 px` ngoài cùng kết hợp cột **Explore Tài sản** `228 px` có thể ẩn/hiện: lọc tìm nhanh, chuyển 3 trục phân nhóm (`Domain` | `CSDL` | `Tier`), lọc trạng thái (`Tất cả` | `Có lỗi` | `Cảnh báo` | `Ổn định`), mở/đóng từng nhóm để chọn thẳng bảng, cùng **Breadcrumb** định vị và tab **Đặc tả** chỉ đọc (`cfg_assets`) ngay trong Split Inspector.
 
 ## 4. TRẠNG THÁI VÀ MỨC ƯU TIÊN
 
@@ -212,8 +216,8 @@ Một màn hình đạt khi thỏa mãn toàn bộ điều kiện dưới đây.
 
 | ID | Nội dung | Mục chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| QD-01 | Chấp thuận dùng ngôn ngữ thiết kế Carbon và font IBM Plex | Toàn bộ tài liệu | Chờ phê duyệt |
-| QD-02 | Chủ đề mặc định khi mở giao diện (Sáng hay Tối) | DS-10 | Chờ xác nhận; màn hình mẫu dùng Sáng |
-| QD-03 | Có cần tuân theo nhận diện của đơn vị (logo, màu chủ đạo) không | DS-10, bảng 2.1 | Chờ xác nhận |
+| QD-01 | Chấp thuận dùng ngôn ngữ thiết kế Carbon và font IBM Plex | Toàn bộ tài liệu | Duyệt D08 |
+| QD-02 | Chủ đề mặc định khi mở giao diện (Sáng hay Tối) | DS-10 | D09, theo hệ điều hành lần đầu rồi nhớ lựa chọn |
+| QD-03 | Có cần tuân theo nhận diện của đơn vị (logo, màu chủ đạo) không | DS-10, bảng 2.1 | D09, giữ nhận diện dự án |
 
 Giá trị token tại Mục 2 lấy theo tài liệu công khai của Carbon Design System (chủ đề g10, g100); chưa đối chiếu với phiên bản Carbon mới nhất.
