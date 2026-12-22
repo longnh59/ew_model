@@ -23,16 +23,16 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Run dq_ew core, extension, SP-M02 & SP-M02.1 model tests (RB-02)
+      - name: Run dq_ew core, extension, SP-M02, SP-M02.1 & SP-M03 model tests (RB-02)
         working-directory: dq_ew
-        run: python -W default -m unittest test_doc test_extensions test_spm02_holiday_calendar test_spm02_hybrid_eta test_spm02_seasonality_drift_schema test_spm02_1_eta_correctness test_spm02_1_engine_parity test_spm02_1_recovery_and_history -v
+        run: python -W default -m unittest test_doc test_extensions test_spm02_holiday_calendar test_spm02_hybrid_eta test_spm02_seasonality_drift_schema test_spm02_1_eta_correctness test_spm02_1_engine_parity test_spm02_1_recovery_and_history test_spm03_input_contracts test_spm03_batch_lifecycle test_spm03_expected_total test_spm03_uncertainty_eta -v
 
       - name: Run live_lab flow, config API, AI Ops, multi-DB, asset spec, and regression tests
         run: python -W default -m unittest live_lab.test_flow live_lab.test_config_api live_lab.test_ai_ops live_lab.test_multi_db_domains live_lab.test_asset_spec live_lab.test_improvements -v
 
-      - name: Run datamind_deploy & SP-01..SP-M02 hardening tests
+      - name: Run datamind_deploy & SP-01..SP-M03 hardening tests
         working-directory: datamind_deploy
-        run: python -W default -m unittest test_datamind test_sp02_iam_catalog test_sp03_integration_sync test_sp04_sp05_ai_prototype test_sp05b_sync_hardening test_sp05b_iam_governance test_sp05b_ai_diagnostics test_sp05b_e2e_workspace test_sp05c_persistence_recovery test_sp05c_incident_consistency test_sp05c_evidence_ai_quality test_sp05c_realistic_source_catalog test_sp05c_ui_ux test_sp05c1_integrity_fixes test_spm01_1_integration_fixes test_spm02_integration_events -v
+        run: python -W default -m unittest test_datamind test_sp02_iam_catalog test_sp03_integration_sync test_sp04_sp05_ai_prototype test_sp05b_sync_hardening test_sp05b_iam_governance test_sp05b_ai_diagnostics test_sp05b_e2e_workspace test_sp05c_persistence_recovery test_sp05c_incident_consistency test_sp05c_evidence_ai_quality test_sp05c_realistic_source_catalog test_sp05c_ui_ux test_sp05c1_integrity_fixes test_spm01_1_integration_fixes test_spm02_integration_events test_spm03_notification_reliability -v
 
-      - name: Run SP-M01 v1, SP-M01.1 v2, SP-M02 v2.1 & SP-M02.1 v2.2 benchmark tests
-        run: python -W default -m unittest benchmarks.early_warning.test_benchmark benchmarks.early_warning_v2.test_benchmark benchmarks.early_warning_v2_1.test_benchmark benchmarks.early_warning_v2_2.test_benchmark -v
+      - name: Run SP-M01 v1, SP-M01.1 v2, SP-M02 v2.1, SP-M02.1 v2.2 & SP-M03 v2.3 benchmark tests
+        run: python -W default -m unittest benchmarks.early_warning.test_benchmark benchmarks.early_warning_v2.test_benchmark benchmarks.early_warning_v2_1.test_benchmark benchmarks.early_warning_v2_2.test_benchmark benchmarks.early_warning_v2_3.test_benchmark -v
