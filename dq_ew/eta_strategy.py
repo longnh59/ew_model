@@ -492,6 +492,16 @@ def predict_eta_strategy(
             eta_rem = lin_rem
             confidence = "MEDIUM_DECELERATING"
         elif (
+            feat["n_checkpoints"] >= 2
+            and feat["rate_vs_init"] >= 1.50
+            and feat["step_accel"] >= 0.35
+        ):
+            # Symmetric to deceleration_current_rate: when observed throughput accelerates sharply
+            # (+50% vs initial rate), avoid 60m smoothing lag from old warm-up checkpoints!
+            selected = "acceleration_current_rate"
+            eta_rem = lin_rem
+            confidence = "MEDIUM_ACCELERATING"
+        elif (
             feat["progress_pct"] <= float(c["early_warmup_progress_max"])
             and (
                 feat["step_accel"] >= (float(c["recovery_accel_ratio"]) - 1.0)
@@ -505,7 +515,14 @@ def predict_eta_strategy(
             else:
                 eta_rem = lin_rem
             confidence = "MEDIUM_EARLY_WARMUP"
-        elif feat["hist_similar_p80_rem"] is not None and feat["progress_pct"] >= 0.40:
+        elif (
+            feat["hist_similar_p80_rem"] is not None
+            and feat["progress_pct"] >= 0.40
+            and feat.get("hist_tail_ratio_median") is not None
+            and float(feat["hist_tail_ratio_median"]) < 0.75
+        ):
+            # Only apply historical tail guard when typical past batches genuinely decelerate in tail
+            # (prevents mixed historical outliers from inflating healthy on-time runs!)
             base_rem = med_rem if feat["rate_volatility"] > 0.25 else sm_rem
             if base_rem is not None and feat["hist_similar_p80_rem"] > base_rem * 1.25:
                 selected = "historical_tail_guard"
