@@ -189,6 +189,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             cols = {c["name"]: c.get("dataTypeDisplay", c.get("dataType", "VARCHAR")) for c in item.get("columns", [])}
             ext = item.get("extension") or {}
             tables.append({
+                "asset_id": item.get("id", ""),
                 "table_name": item["name"],
                 "fqn": item.get("fullyQualifiedName", item["name"]),
                 "owner": owner,
