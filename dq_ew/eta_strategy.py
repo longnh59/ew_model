@@ -38,18 +38,27 @@ DEFAULT_HYBRID_CFG = {
 def extract_eta_features(
     checkpoints_so_far: list[dict[str, Any]],
     *,
-    expected_total: float,
+    expected_total: float | None,
     fixed_sla_min: float,
     historical_batches: list[dict[str, Any]] | None = None,
     cfg: dict[str, Any] | None = None,
+    expected_step_min: float = 30.0,
 ) -> dict[str, Any]:
     """Extract strictly causal features observable up to the latest checkpoint t."""
     c = {**DEFAULT_HYBRID_CFG, **(cfg or {})}
-    if not checkpoints_so_far or expected_total <= 0:
-        return {"insufficient_data": True}
+    if not checkpoints_so_far or expected_total is None or expected_total <= 0 or fixed_sla_min <= 0:
+        return {"insufficient_data": True, "unavailable_reason": "missing_checkpoints_or_target"}
 
     cur = checkpoints_so_far[-1]
-    rates = [max(0.0, float(cp.get("rate_per_s") or 0.0)) for cp in checkpoints_so_far]
+    if cur.get("loaded") is None or cur.get("rate_per_s") is None or cur.get("elapsed_min") is None:
+        return {"insufficient_data": True, "unavailable_reason": "missing_required_checkpoint_fields"}
+
+    raw_rates = [float(cp["rate_per_s"]) for cp in checkpoints_so_far if cp.get("rate_per_s") is not None]
+    if not raw_rates:
+        return {"insufficient_data": True, "unavailable_reason": "missing_rate_values"}
+    raw_current_rate = float(cur["rate_per_s"])
+    negative_rate_detected = raw_current_rate < 0.0
+    rates = [max(0.0, r) for r in raw_rates]
     current_rate = rates[-1]
     w = max(1, int(c["rolling_window"]))
     rolling_median_rate = st.median(rates[-w:])
@@ -63,16 +72,34 @@ def extract_eta_features(
     step_accel = (current_rate - prev_rate) / max(prev_rate, 1e-6) if len(rates) >= 2 else 0.0
     rate_vs_init = current_rate / max(init_rate, 1e-6) if init_rate > 0 else 1.0
 
-    elapsed_min = float(cur.get("elapsed_min") or 0.0)
-    loaded = float(cur.get("loaded") or 0.0)
-    progress_pct = max(0.0, min(1.0, loaded / max(expected_total, 1.0)))
-    remaining_rows = max(0.0, expected_total - loaded)
+    # Cumulative linear slope of rate across observed checkpoints (positive = accelerating warm-up)
+    if len(rates) >= 2:
+        rate_slope_per_step = (rates[-1] - rates[0]) / float(len(rates) - 1)
+        rate_trend_ratio = (rates[-1] / max(rates[0], 1e-6)) if rates[0] > 0 else 1.0
+    else:
+        rate_slope_per_step = 0.0
+        rate_trend_ratio = 1.0
+
+    elapsed_min = max(0.0, float(cur["elapsed_min"]))
+    loaded = max(0.0, float(cur["loaded"]))
+    batch_completed = loaded >= float(expected_total)
+    progress_pct = max(0.0, min(1.0, loaded / max(float(expected_total), 1.0)))
+    remaining_rows = max(0.0, float(expected_total) - loaded)
 
     if len(checkpoints_so_far) >= 2:
-        prev_el = float(checkpoints_so_far[-2].get("elapsed_min") or 0.0)
+        prev_el = max(0.0, float(checkpoints_so_far[-2].get("elapsed_min") or 0.0))
         checkpoint_gap_min = max(0.0, elapsed_min - prev_el)
     else:
         checkpoint_gap_min = elapsed_min
+    missing_checkpoint_detected = checkpoint_gap_min > (expected_step_min * 1.8)
+
+    # Required average rate to meet deadline from now
+    time_left_to_sla_min = float(fixed_sla_min) - elapsed_min
+    required_rate_to_sla = (
+        (remaining_rows / max(time_left_to_sla_min * 60.0, 1.0))
+        if (remaining_rows > 0 and time_left_to_sla_min > 0)
+        else (math.inf if remaining_rows > 0 else 0.0)
+    )
 
     # Compute consecutive stalled duration strictly from checkpoints <= t
     stall_th = float(c["stall_rate_threshold"])
@@ -92,16 +119,34 @@ def extract_eta_features(
     # Causal historical similarity lookup (past completed batches ONLY, matched by progress & rate band)
     hist_similar_rem: list[float] = []
     hist_tail_ratios: list[float] = []
+    hist_early_recovery_count = 0
+    hist_early_slow_total = 0
+    hist_median_mid_rate_vals: list[float] = []
+    hist_completion_durations: list[float] = []
     if historical_batches:
         for hb in historical_batches:
             cps_h = hb.get("checkpoints") or []
             if len(cps_h) < 3:
                 continue
-            # Estimate observed tail-vs-early rate ratio from past completed batches
+            fin_h = float(hb.get("actual_finish_min") or cps_h[-1].get("elapsed_min") or 0.0)
+            if fin_h > 0:
+                hist_completion_durations.append(fin_h)
             early_r = [float(x.get("rate_per_s") or 0.0) for x in cps_h if (float(x.get("loaded") or 0.0) / max(float(x.get("total") or 1.0), 1.0)) < 0.55]
+            mid_r = [float(x.get("rate_per_s") or 0.0) for x in cps_h if 0.30 <= (float(x.get("loaded") or 0.0) / max(float(x.get("total") or 1.0), 1.0)) <= 0.75]
             late_r = [float(x.get("rate_per_s") or 0.0) for x in cps_h if (float(x.get("loaded") or 0.0) / max(float(x.get("total") or 1.0), 1.0)) >= 0.55]
+            if mid_r:
+                hist_median_mid_rate_vals.append(st.median(mid_r))
             if early_r and late_r and st.fmean(early_r) > 0:
                 hist_tail_ratios.append(st.fmean(late_r) / st.fmean(early_r))
+            # Check empirical historical recovery rate for runs that started below required speed in first 60 min
+            first_cp = cps_h[0]
+            first_tot = max(float(first_cp.get("total") or 1.0), 1.0)
+            first_r = float(first_cp.get("rate_per_s") or 0.0)
+            first_el = float(first_cp.get("elapsed_min") or 0.0)
+            if first_el <= 65.0 and first_r > stall_th and first_el + ((max(0.0, first_tot - float(first_cp.get("loaded") or 0.0)) / first_r) / 60.0) > fixed_sla_min:
+                hist_early_slow_total += 1
+                if fin_h <= fixed_sla_min:
+                    hist_early_recovery_count += 1
             # Match checkpoints at similar progress (+/- 0.14) and similar current rate (within 0.65x..1.55x)
             for x in cps_h[:-1]:
                 tot_h = max(float(x.get("total") or 1.0), 1.0)
@@ -113,25 +158,44 @@ def extract_eta_features(
                 ):
                     hist_similar_rem.append(float(x.get("actual_remaining_min") or 0.0))
 
+    hist_recovery_rate = (
+        round(hist_early_recovery_count / hist_early_slow_total, 4)
+        if hist_early_slow_total >= 3
+        else None
+    )
+
     return {
         "insufficient_data": False,
+        "unavailable_reason": None,
+        "raw_current_rate": raw_current_rate,
+        "negative_rate_detected": negative_rate_detected,
+        "batch_completed": batch_completed,
         "current_rate": current_rate,
         "rolling_median_rate": rolling_median_rate,
         "smoothed_rate": smoothed_rate,
         "rate_volatility": rate_volatility,
         "step_accel": step_accel,
         "rate_vs_init": rate_vs_init,
+        "rate_slope_per_step": rate_slope_per_step,
+        "rate_trend_ratio": rate_trend_ratio,
+        "n_checkpoints": len(checkpoints_so_far),
         "elapsed_min": elapsed_min,
         "progress_pct": progress_pct,
         "remaining_rows": remaining_rows,
         "checkpoint_gap_min": checkpoint_gap_min,
+        "missing_checkpoint_detected": missing_checkpoint_detected,
         "stalled_duration_min": stalled_duration_min,
         "fixed_sla_min": fixed_sla_min,
-        "time_left_to_sla_min": fixed_sla_min - elapsed_min,
+        "time_left_to_sla_min": time_left_to_sla_min,
+        "required_rate_to_sla": required_rate_to_sla,
         "hist_similar_count": len(hist_similar_rem),
         "hist_similar_median_rem": st.median(hist_similar_rem) if len(hist_similar_rem) >= 3 else None,
         "hist_similar_p80_rem": sorted(hist_similar_rem)[int(0.8 * (len(hist_similar_rem) - 1))] if len(hist_similar_rem) >= 5 else None,
         "hist_tail_ratio_median": st.median(hist_tail_ratios) if len(hist_tail_ratios) >= 4 else None,
+        "hist_median_mid_rate": st.median(hist_median_mid_rate_vals) if len(hist_median_mid_rate_vals) >= 3 else None,
+        "hist_median_duration_min": st.median(hist_completion_durations) if len(hist_completion_durations) >= 3 else None,
+        "hist_recovery_rate": hist_recovery_rate,
+        "hist_early_slow_total": hist_early_slow_total,
         "is_weekend": bool(cur.get("is_weekend", False)),
     }
 
@@ -239,22 +303,24 @@ def fit_oos_gated_ml_eta(
 def predict_eta_strategy(
     checkpoints_so_far: list[dict[str, Any]],
     *,
-    expected_total: float,
+    expected_total: float | None,
     fixed_sla_min: float,
     strategy: str = "hybrid_eta",
     historical_batches: list[dict[str, Any]] | None = None,
     ml_model: ml_layer.MLEtaPredictor | None = None,
     cfg: dict[str, Any] | None = None,
+    allow_ml_fallback: bool = True,
 ) -> dict[str, Any]:
     """Evaluate a configurable ETA candidate strategy strictly from observable features at t.
 
-    Candidates:
-      - linear_eta
-      - smoothed_eta
-      - robust_rolling_median_eta
-      - stall_detector
-      - ml_eta
-      - hybrid_eta (feature-driven selector, zero archetype/scenario/GT routing)
+    SP-M02.1 (F-48):
+      - Every strategy defines its own explicit stall and availability contract.
+      - Whenever ETA is available, predicted_finish_min and breach_predicted are ALWAYS
+        computed consistently (elapsed_min + eta_remaining_min > fixed_sla_min).
+      - A shared stall_detected indicator NEVER suppresses breach_predicted for another strategy.
+      - When data/rate is missing, negative, or zero (without a dedicated stall alert),
+        returns explicit status='UNAVAILABLE', available=False, breach_predicted=None
+        (NEVER silently defaults to breach_predicted=False / PASS).
     """
     c = {**DEFAULT_HYBRID_CFG, **(cfg or {})}
     feat = extract_eta_features(
@@ -264,19 +330,53 @@ def predict_eta_strategy(
         historical_batches=historical_batches,
         cfg=c,
     )
-    if feat.get("insufficient_data"):
+
+    def _unavailable(reason: str, conf: str, stall_policy: str, sel: str = "unavailable") -> dict[str, Any]:
         return {
             "strategy": strategy,
-            "selected_method": "insufficient_data",
+            "selected_method": sel,
+            "strategy_stall_policy": stall_policy,
             "available": False,
+            "availability_state": "UNAVAILABLE",
+            "unavailable_reason": reason,
             "stall_detected": False,
             "eta_remaining_min": None,
-            "eta_confidence": "INSUFFICIENT_DATA",
-            "breach_predicted": False,
+            "predicted_finish_min": None,
+            "eta_confidence": conf,
+            "late_margin_min": None,
+            "breach_predicted": None,
             "breach_risk_score": None,
-            "status": "SKIP",
+            "status": "UNAVAILABLE",
             "features": feat,
         }
+
+    stall_policies = {
+        "linear_eta": "extrapolate_rate",
+        "smoothed_eta": "extrapolate_smoothed_rate",
+        "robust_rolling_median_eta": "extrapolate_median_rate",
+        "stall_detector": "separate_stall_alert",
+        "ml_eta": "ml_regression",
+        "hybrid_eta": "separate_stall_alert",
+    }
+    if strategy not in stall_policies:
+        raise ValueError(f"Unknown ETA strategy: {strategy}")
+    stall_policy = stall_policies[strategy]
+
+    if feat.get("insufficient_data"):
+        return _unavailable(
+            str(feat.get("unavailable_reason") or "insufficient_data"),
+            "INSUFFICIENT_DATA",
+            stall_policy,
+            sel="insufficient_data",
+        )
+
+    if feat.get("negative_rate_detected"):
+        return _unavailable(
+            "negative_rate",
+            "UNAVAILABLE_NEGATIVE_RATE",
+            stall_policy,
+            sel=f"{strategy}_invalid_rate",
+        )
 
     rem_rows = feat["remaining_rows"]
     elapsed = feat["elapsed_min"]
@@ -284,13 +384,35 @@ def predict_eta_strategy(
     sm_r = feat["smoothed_rate"]
     med_r = feat["rolling_median_rate"]
 
+    # Already completed batch: exact deterministic finish time, no stall or extrapolation needed
+    if feat.get("batch_completed") or rem_rows <= 0.0:
+        late_margin = elapsed - float(fixed_sla_min)
+        breach_pred = late_margin > 0.0
+        margin_clamped = max(-180.0, min(180.0, late_margin))
+        risk_score = round(1.0 / (1.0 + math.exp(-margin_clamped / 25.0)), 4)
+        return {
+            "strategy": strategy,
+            "selected_method": "batch_completed",
+            "strategy_stall_policy": stall_policy,
+            "available": True,
+            "availability_state": "AVAILABLE",
+            "unavailable_reason": None,
+            "stall_detected": False,
+            "eta_remaining_min": 0.0,
+            "predicted_finish_min": round(elapsed, 2),
+            "eta_confidence": "COMPLETED",
+            "late_margin_min": round(late_margin, 2),
+            "breach_predicted": breach_pred,
+            "breach_risk_score": risk_score,
+            "status": "FAIL" if breach_pred else "PASS",
+            "features": feat,
+        }
+
     stall_th = float(c["stall_rate_threshold"])
     stall_dur_th = float(c["stall_min_duration_min"])
     stall_detected = (cur_r <= stall_th) or (feat["stalled_duration_min"] >= stall_dur_th)
 
     def _rem_from_rate(rate: float) -> float | None:
-        if rem_rows <= 0:
-            return 0.0
         if rate <= 1e-6:
             return None
         return (rem_rows / rate) / 60.0
@@ -300,47 +422,60 @@ def predict_eta_strategy(
     med_rem = _rem_from_rate(med_r)
 
     ml_rem = None
-    if ml_model is not None and ml_model.active and ml_model.weights is not None and cur_r > 0:
+    if ml_model is not None and ml_model.active and ml_model.weights is not None and cur_r > 1e-6:
         x = ml_model._features(elapsed, feat["progress_pct"], rem_rows, cur_r, feat["is_weekend"])
         ml_rem = max(0.0, sum(w * xi for w, xi in zip(ml_model.weights, x)))
 
     selected = strategy
     eta_rem: float | None = None
     confidence = "HIGH"
-    breach_pred = False
-    late_margin: float | None = None
+    uses_dedicated_stall = False
 
     if strategy == "linear_eta":
         eta_rem = lin_rem
+        if eta_rem is None:
+            return _unavailable("zero_current_rate", "UNAVAILABLE_ZERO_RATE", stall_policy, sel="linear_eta")
     elif strategy == "smoothed_eta":
         eta_rem = sm_rem
+        if eta_rem is None:
+            return _unavailable("zero_smoothed_rate", "UNAVAILABLE_ZERO_RATE", stall_policy, sel="smoothed_eta")
     elif strategy == "robust_rolling_median_eta":
         eta_rem = med_rem
+        if eta_rem is None:
+            return _unavailable("zero_rolling_median_rate", "UNAVAILABLE_ZERO_RATE", stall_policy, sel="robust_rolling_median_eta")
     elif strategy == "stall_detector":
         if stall_detected:
+            uses_dedicated_stall = True
             eta_rem = None
             confidence = "LOW_STALLED"
-            breach_pred = True
         else:
             eta_rem = med_rem
+            if eta_rem is None:
+                return _unavailable("zero_rolling_median_rate", "UNAVAILABLE_ZERO_RATE", stall_policy, sel="stall_detector")
     elif strategy == "ml_eta":
-        eta_rem = ml_rem if ml_rem is not None else sm_rem
-        if ml_rem is None:
+        if ml_rem is not None:
+            eta_rem = ml_rem
+        elif allow_ml_fallback and sm_rem is not None:
+            eta_rem = sm_rem
             confidence = "FALLBACK_SMOOTHED"
+        else:
+            return _unavailable(
+                "ml_model_or_rate_unavailable",
+                "UNAVAILABLE_ML_MODEL",
+                stall_policy,
+                sel="ml_eta",
+            )
     elif strategy == "hybrid_eta":
         # Purely observable-feature routing (F-43: zero archetype / scenario / GT knowledge!)
         if stall_detected:
-            # Dedicated stall path: do NOT pretend 5000-min ETA is high-confidence!
+            uses_dedicated_stall = True
             selected = "stall_detector"
             eta_rem = None
             confidence = "LOW_STALLED"
-            breach_pred = True
-            late_margin = 90.0  # high risk margin for risk_score without fabricating ETA
         elif (
             feat["progress_pct"] >= float(c["slow_tail_progress_trigger"])
             and feat["rate_vs_init"] <= float(c["deceleration_ratio_trigger"])
         ):
-            # Observed mid/late-stage sharp deceleration: trust immediate current_rate (no lag from fast early phase!)
             selected = "deceleration_current_rate"
             eta_rem = lin_rem
             confidence = "MEDIUM_DECELERATING"
@@ -351,7 +486,6 @@ def predict_eta_strategy(
                 or (feat["hist_similar_median_rem"] is not None and (elapsed + feat["hist_similar_median_rem"]) < fixed_sla_min - 15.0)
             )
         ):
-            # Observable early-stage acceleration or similar past batches completing comfortably on time -> avoid premature FP
             selected = "early_warmup_historical_blend"
             hist_rem = feat["hist_similar_median_rem"]
             if hist_rem is not None and med_rem is not None:
@@ -360,7 +494,6 @@ def predict_eta_strategy(
                 eta_rem = lin_rem
             confidence = "MEDIUM_EARLY_WARMUP"
         elif feat["hist_similar_p80_rem"] is not None and feat["progress_pct"] >= 0.40:
-            # When enough similar past batches exist in mid-run, guard P1 safety with conservative upper blend if past runs slowed down
             base_rem = med_rem if feat["rate_volatility"] > 0.25 else sm_rem
             if base_rem is not None and feat["hist_similar_p80_rem"] > base_rem * 1.25:
                 selected = "historical_tail_guard"
@@ -372,31 +505,43 @@ def predict_eta_strategy(
         else:
             selected = "robust_rolling_median" if feat["rate_volatility"] > 0.25 else "smoothed_eta"
             eta_rem = med_rem if feat["rate_volatility"] > 0.25 else sm_rem
-    else:
-        raise ValueError(f"Unknown ETA strategy: {strategy}")
 
-    if not stall_detected:
-        if eta_rem is None:
-            breach_pred = True
-            late_margin = 60.0
-            confidence = "LOW_ZERO_RATE"
-        else:
-            late_margin = (elapsed + eta_rem) - fixed_sla_min
-            breach_pred = late_margin > 0.0
+        if not uses_dedicated_stall and eta_rem is None:
+            return _unavailable("zero_effective_rate", "UNAVAILABLE_ZERO_RATE", stall_policy, sel=selected)
+
+    if uses_dedicated_stall:
+        # Dedicated stall branch: never fabricate 5000-min ETA, flag breach risk explicitly
+        late_margin = 90.0
+        breach_pred = True
+        predicted_finish_min = None
+        availability_state = "STALLED_UNAVAILABLE"
+        status = "FAIL" if feat["stalled_duration_min"] >= 45.0 else "WARN"
+    else:
+        assert eta_rem is not None
+        predicted_finish_min = elapsed + eta_rem
+        late_margin = predicted_finish_min - float(fixed_sla_min)
+        breach_pred = late_margin > 0.0
+        availability_state = "AVAILABLE"
+        if feat.get("missing_checkpoint_detected") and confidence == "HIGH":
+            confidence = "MEDIUM_CHECKPOINT_GAP"
+        status = "WARN" if breach_pred else "PASS"
 
     # F-46: Explicitly named uncalibrated `breach_risk_score` (NOT called calibrated probability!)
-    margin_clamped = max(-180.0, min(180.0, float(late_margin or 0.0)))
+    margin_clamped = max(-180.0, min(180.0, float(late_margin)))
     risk_score = round(1.0 / (1.0 + math.exp(-margin_clamped / 25.0)), 4)
 
-    status = "FAIL" if (stall_detected and feat["stalled_duration_min"] >= 45.0) else ("WARN" if breach_pred else "PASS")
     return {
         "strategy": strategy,
         "selected_method": selected,
+        "strategy_stall_policy": stall_policy,
         "available": eta_rem is not None,
+        "availability_state": availability_state,
+        "unavailable_reason": "stalled_near_zero_rate" if uses_dedicated_stall else None,
         "stall_detected": stall_detected,
         "eta_remaining_min": round(eta_rem, 2) if eta_rem is not None else None,
+        "predicted_finish_min": round(predicted_finish_min, 2) if predicted_finish_min is not None else None,
         "eta_confidence": confidence,
-        "late_margin_min": round(float(late_margin), 2) if late_margin is not None else None,
+        "late_margin_min": round(float(late_margin), 2),
         "breach_predicted": breach_pred,
         "breach_risk_score": risk_score,
         "status": status,
