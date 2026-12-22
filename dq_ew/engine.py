@@ -17,6 +17,7 @@ from pathlib import Path
 
 import detect
 import dashboard
+import eta_strategy
 import ml_layer
 
 logger = logging.getLogger("dq_ew")
@@ -884,9 +885,11 @@ class Engine:
         if method == "ETA":
             c = {**d["eta"], **prm}
             pl = json.loads(p["payload"] or "{}")
-            rates = [json.loads(x["payload"])["rate"] for x in self.con.execute(
-                "SELECT payload FROM metric_point WHERE table_name=? AND metric=? AND observed_for=? AND collected_at<? "
-                "ORDER BY collected_at", (p["table_name"], p["metric"], p["observed_for"], p["collected_at"]))] + [pl["rate"]]
+            prev_rows = self.con.execute(
+                "SELECT collected_at, value, payload FROM metric_point WHERE table_name=? AND metric=? AND observed_for=? AND collected_at<? "
+                "ORDER BY collected_at", (p["table_name"], p["metric"], p["observed_for"], p["collected_at"])
+            ).fetchall()
+            rates = [json.loads(x["payload"])["rate"] for x in prev_rows] + [pl["rate"]]
             expected = pl.get("expected_total")
             if expected is None:
                 vol = {"monitor_id": mon["monitor_id"], "seasonality": "dow", "params": {}}
@@ -899,6 +902,47 @@ class Engine:
             hh, mm = map(int, deadline_hm.split(":"))
             deadline = (dt(p["observed_for"][:10]) + timedelta(days=c["deadline_day_offset"])).replace(
                 hour=hh, minute=mm, tzinfo=now.tzinfo)
+            if self.flag("hybrid_eta_stall"):
+                first_ts = dt(prev_rows[0]["collected_at"]) if prev_rows else now
+                sla_min = max(1.0, (deadline - first_ts).total_seconds() / 60.0)
+                cps = []
+                for x in prev_rows:
+                    xpl = json.loads(x["payload"] or "{}")
+                    cps.append({
+                        "elapsed_min": max(0.0, (dt(x["collected_at"]) - first_ts).total_seconds() / 60.0),
+                        "loaded": float(x["value"] or 0.0),
+                        "total": float(expected),
+                        "rate_per_s": float(xpl.get("rate") or 0.0),
+                        "is_weekend": dt(p["observed_for"][:10]).weekday() >= 5,
+                    })
+                cps.append({
+                    "elapsed_min": max(0.0, (now - first_ts).total_seconds() / 60.0),
+                    "loaded": float(p["value"] or 0.0),
+                    "total": float(expected),
+                    "rate_per_s": float(pl.get("rate") or 0.0),
+                    "is_weekend": dt(p["observed_for"][:10]).weekday() >= 5,
+                })
+                hyb = eta_strategy.predict_eta_strategy(
+                    cps,
+                    expected_total=float(expected),
+                    fixed_sla_min=sla_min,
+                    strategy=prm.get("strategy", "hybrid_eta"),
+                    ml_model=self._ml_eta.get(p["table_name"]),
+                    cfg=d.get("hybrid_eta"),
+                )
+                det_msg = (
+                    f"[HYBRID:{hyb['selected_method']}] STALL detected (conf={hyb['eta_confidence']})"
+                    if hyb["stall_detected"]
+                    else f"[HYBRID:{hyb['selected_method']}] rem={hyb['eta_remaining_min']}p, margin={hyb['late_margin_min']:+.1f}p, risk_score={hyb['breach_risk_score']}"
+                )
+                return {
+                    **r,
+                    "status": hyb["status"],
+                    "score": hyb["late_margin_min"] if hyb["late_margin_min"] is not None else 999.0,
+                    "value": p["value"] / expected,
+                    "detail": det_msg,
+                    "bump": hyb["status"] == "FAIL",
+                }
             rate_eff = detect.smoothed_rate(rates, c["alpha"], c["cv_trigger"])
             # ML thành phần 4: dùng MLEtaPredictor nếu đã huấn luyện và MAE < công thức tuyến tính
             ml_pred = self._ml_eta.get(p["table_name"])
