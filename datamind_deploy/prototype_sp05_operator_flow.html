@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SP-04/SP-05 Prototype · Luồng Người Trực OpenMetadata &amp; EW (Offline)</title>
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #d7e0ec;
+      --text: #152238;
+      --muted: #52637a;
+      --primary: #1d4ed8;
+      --primary-soft: #e8f0fe;
+      --danger: #b91c1c;
+      --danger-soft: #fee2e2;
+      --warn: #b45309;
+      --warn-soft: #fef3c7;
+      --ok: #047857;
+      --ok-soft: #d1fae5;
+      --blocked: #475569;
+      --blocked-soft: #e2e8f0;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    .sim-banner {
+      background: #1e293b;
+      color: #f8fafc;
+      padding: 8px 20px;
+      font-size: 12.5px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .sim-pill {
+      background: #f59e0b;
+      color: #111827;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      letter-spacing: 0.03em;
+    }
+
+    header.topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .brand p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .session-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .session-controls label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    select, input[type="text"] {
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 13px;
+      background: #fff;
+      color: var(--text);
+    }
+    .url-chip {
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 7px;
+      color: var(--muted);
+    }
+
+    main.container {
+      max-width: 1360px;
+      margin: 18px auto 32px;
+      padding: 0 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .denied-box {
+      background: var(--surface);
+      border: 2px solid var(--danger);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow);
+    }
+    .denied-box h2 {
+      margin: 0 0 8px;
+      color: var(--danger);
+      font-size: 18px;
+    }
+    .hidden { display: none !important; }
+
+    .stepper {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(120px, 1fr));
+      gap: 8px;
+    }
+    .step-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+    .step-item.done {
+      border-color: var(--ok);
+      background: var(--ok-soft);
+    }
+    .step-item.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .step-num {
+      font-weight: 700;
+      font-size: 11px;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .step-title {
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .stepper { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .card h2, .card h3 {
+      margin: 0 0 10px;
+      font-size: 15px;
+    }
+    .card-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      margin-right: 4px;
+    }
+    .badge-p1 { background: var(--danger-soft); color: var(--danger); }
+    .badge-open { background: var(--warn-soft); color: var(--warn); }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); }
+    .badge-info { background: var(--primary-soft); color: var(--primary); }
+    .badge-muted { background: var(--blocked-soft); color: var(--blocked); }
+
+    .queue-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 10px;
+      background: var(--surface-alt);
+    }
+    .queue-item.selected {
+      border: 2px solid var(--primary);
+      background: #f8fbff;
+    }
+    .queue-fqn {
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      color: var(--primary);
+      word-break: break-all;
+      margin: 4px 0;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 10px 0;
+    }
+    button.btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.btn:hover:not(:disabled) { background: var(--surface-alt); }
+    button.btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    button.btn-primary:hover:not(:disabled) { background: #1e40af; }
+    button.btn-ok {
+      background: var(--ok);
+      border-color: var(--ok);
+      color: #fff;
+    }
+    button.btn-danger-outline {
+      border-color: var(--danger);
+      color: var(--danger);
+      background: #fff;
+    }
+    button.btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      margin-top: 8px;
+    }
+    table.data-table th, table.data-table td {
+      border-bottom: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    table.data-table th {
+      background: var(--surface-alt);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(120px, 1fr));
+      gap: 10px;
+      margin: 10px 0;
+    }
+    .metric-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      background: var(--surface-alt);
+    }
+    .metric-label { font-size: 11.5px; color: var(--muted); }
+    .metric-val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+
+    .split-panels {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    @media (max-width: 900px) { .split-panels { grid-template-columns: 1fr; } }
+
+    .panel-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      background: var(--surface-alt);
+    }
+    .panel-box h4 { margin: 0 0 8px; font-size: 13.5px; }
+    .guard-note {
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      margin-top: 8px;
+    }
+    .guard-warn { background: var(--warn-soft); color: #78350f; border: 1px solid #fcd34d; }
+    .guard-danger { background: var(--danger-soft); color: #7f1d1d; border: 1px solid #fca5a5; }
+    .guard-ok { background: var(--ok-soft); color: #065f46; border: 1px solid #6ee7b7; }
+
+    .check-list { list-style: none; padding: 0; margin: 8px 0; }
+    .check-list li {
+      padding: 6px 0;
+      border-bottom: 1px dashed var(--border);
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .audit-log {
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .audit-log div { margin-bottom: 4px; }
+
+    .diagram-wrap {
+      overflow-x: auto;
+      padding: 8px 0;
+    }
+    svg.arch-svg {
+      width: 100%;
+      min-width: 860px;
+      height: auto;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="sim-banner">
+    <div>
+      <span class="sim-pill">PROTOTYPE OFFLINE · SP-04 / SP-05</span>
+      Dữ liệu giả lập cục bộ · Không kết nối OpenMetadata thật · Không thực thi SQL · Không tự đóng sự cố (Q-59 mở)
+    </div>
+    <div>Ưu tiên giao diện OM + liên kết bằng chứng EW · Không phát triển tiếp UI standalone EW</div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">OM</div>
+      <div>
+        <h1>OpenMetadata · Danh sách việc &amp; Sự cố Chất lượng Dữ liệu (Mẫu tích hợp EW)</h1>
+        <p>Tình huống nghiệm thu: 1 bảng gốc <code>svc.db.sales.orders</code> + 3 báo cáo phụ thuộc · 2 owner khác loại · tách riêng <code>svc.db.archive.orders</code></p>
+      </div>
+    </div>
+    <div class="session-controls">
+      <label for="principalSelect">Phiên đăng nhập (SSO giả lập):</label>
+      <select id="principalSelect">
+        <option value="user-minh-001">Minh · Trực Ops (role: operator · phạm vi sales/executive)</option>
+        <option value="user-huy-003">Huy · Finance (role: operator · NGOÀI PHẠM VI)</option>
+        <option value="user-nam-004">Nam · Ops cũ (ĐÃ THU HỒI QUYỀN)</option>
+        <option value="user-lan-owner-only">Lan · Chỉ có tên trong owner_refs (KHÔNG có role/policy)</option>
+      </select>
+      <span class="url-chip" id="directUrlChip">URL trực tiếp: #incident/EW-241</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="deniedView" class="denied-box hidden" aria-live="polite">
+      <h2>403 · Từ chối truy cập sự cố EW-241</h2>
+      <p id="deniedReasonText"></p>
+      <div class="guard-note guard-danger">
+        <strong>Nguyên tắc bảo mật SP-02:</strong> Biết URL trực tiếp (<code>#incident/EW-241</code>) không bỏ qua kiểm tra phiên và chính sách. Hệ thống <strong>không suy ra quyền từ danh sách owner</strong>.
+      </div>
+    </section>
+
+    <div id="workspaceView">
+      <section class="stepper" id="stepperBar" aria-label="Tiến trình xử lý 6 bước"></section>
+
+      <div class="grid-2">
+        <aside class="card">
+          <h2>Danh sách việc OpenMetadata (OM Queue)</h2>
+          <p class="card-sub">Một lỗi gốc tạo đúng 1 việc OM; các bảng trùng tên khác schema tách biệt hoàn toàn theo <code>asset_id</code> &amp; <code>FQN</code>.</p>
+
+          <div class="queue-item selected">
+            <div>
+              <span class="badge badge-p1">P1</span>
+              <span class="badge badge-open" id="queueIncStatusBadge">Mới · Chưa đóng</span>
+              <span class="badge badge-info">1 việc gốc · 3 ảnh hưởng</span>
+            </div>
+            <div class="queue-fqn">svc.db.sales.orders</div>
+            <div class="card-sub">
+              ID bảng: <code>tbl-sales-orders-001</code> · Task OM: <code>task-ew-241</code><br>
+              Chủ sở hữu (2 loại): <strong>Team: Ops</strong>, <strong>User: Lan</strong><br>
+              Người nhận việc: <strong id="queueAssigneeText">Chưa nhận</strong>
+            </div>
+          </div>
+
+          <div class="queue-item">
+            <div>
+              <span class="badge badge-muted">Tách biệt schema</span>
+              <span class="badge badge-open">Thiếu owner</span>
+            </div>
+            <div class="queue-fqn">svc.db.archive.orders</div>
+            <div class="card-sub">
+              ID bảng: <code>tbl-archive-orders-002</code> · Domain: <code>archive</code><br>
+              Trùng tên ngắn <code>orders</code> nhưng tách riêng hoàn toàn; định tuyến vào hàng đợi <code>dq-triage-unassigned</code> (không đoán owner).
+            </div>
+          </div>
+
+          <h3>Nhật ký thao tác phiên cá nhân</h3>
+          <div class="audit-log" id="auditLog"></div>
+        </aside>
+
+        <section class="card">
+          <div class="btn-row">
+            <span class="badge badge-p1">Sự cố gốc EW-241</span>
+            <span class="badge badge-info" id="detailTcStatusBadge">OM TestCaseResult: Failed</span>
+            <span class="badge badge-open" id="detailIncStateBadge">Trạng thái sự cố: New</span>
+            <span class="badge badge-muted">Q-59: Không tự đóng</span>
+          </div>
+          <h2>Chi tiết sự cố gốc · <code>svc.db.sales.orders</code> (Kỳ 2026-12-22)</h2>
+          <p class="card-sub">Liên kết bằng chứng EW: <code>/ew/evidence/EW-241?scope=aggregate_only</code> (chỉ đọc số liệu tổng hợp, không có dữ liệu dòng thô).</p>
+
+          <div class="metrics-strip">
+            <div class="metric-box">
+              <div class="metric-label">Độ trễ đo được (observed)</div>
+              <div class="metric-val" id="observedVal">145 phút</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Kỳ vọng (expected)</div>
+              <div class="metric-val">30 phút</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Ngưỡng cảnh báo (threshold)</div>
+              <div class="metric-val">45 phút</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Báo cáo phụ thuộc</div>
+              <div class="metric-val">3 báo cáo</div>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="btnClaim">1. Nhận việc (Minh)</button>
+            <button type="button" class="btn" id="btnReassign">2. Giao lại (cho Lan)</button>
+            <button type="button" class="btn" id="btnToggleEvidence">3. Xem bằng chứng tổng hợp EW</button>
+            <button type="button" class="btn btn-primary" id="btnAskAi">4. Yêu cầu AI đề xuất (Chỉ đọc)</button>
+            <button type="button" class="btn" id="btnRemeasure">5. Khắc phục thủ công &amp; Đo lại</button>
+          </div>
+
+          <div class="split-panels">
+            <div class="panel-box">
+              <h4>Bằng chứng tổng hợp EW (Read-Only) &amp; 3 Ảnh hưởng</h4>
+              <div id="evidencePanel">
+                <p class="card-sub">Bấm "Xem bằng chứng tổng hợp EW" hoặc đọc trực tiếp bảng tóm tắt dưới đây. Không hiển thị dòng dữ liệu thô.</p>
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Báo cáo phụ thuộc</th>
+                      <th scope="col">FQN</th>
+                      <th scope="col">Nhãn P1 (Q-57)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="impactsTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel-box">
+              <h4>Trợ lý AI (SP-04 · Chỉ đọc, cấm SQL &amp; đổi trạng thái)</h4>
+              <div class="btn-row">
+                <label><input type="checkbox" id="chkLlmOutage"> Mô phỏng mất LLM</label>
+                <button type="button" class="btn btn-danger-outline" id="btnTestPii">Thử gửi dữ liệu nhạy cảm (CCCD)</button>
+              </div>
+              <div id="aiOutputArea">
+                <p class="card-sub">Chưa yêu cầu AI. Khi gọi AI, hệ thống tách bạch <strong>Sự thật (Facts)</strong> với <strong>Giả thuyết</strong> và giữ nguyên bằng chứng ngay cả khi mất LLM.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-box" id="closeVerificationBox">
+            <h4>Bước 6 · Kiểm tra chạy lại 3 báo cáo phụ thuộc &amp; Xác nhận đóng thủ công (Q-59)</h4>
+            <p class="card-sub">Đo lại đạt <code>Success</code> KHÔNG tự đóng sự cố. Người trực phải xác nhận cả 3 báo cáo phụ thuộc đã chạy lại thành công.</p>
+            <ul class="check-list" id="reportVerifyList"></ul>
+            <div class="btn-row">
+              <input type="text" id="closeNoteInput" value="Batch orders đã hoàn tất lúc 06:40; đã kiểm tra cả 3 báo cáo cập nhật đủ kỳ 2026-12-22." aria-label="Ghi chú xác minh đóng">
+              <button type="button" class="btn btn-ok" id="btnManualClose" disabled>6. Xác nhận đóng sự cố thủ công</button>
+            </div>
+            <div id="closeGuardBanner" class="guard-note guard-warn">
+              Cần hoàn tất bước <strong>Đo lại đạt (Success)</strong> và đánh dấu đủ <strong>3/3 báo cáo đã chạy lại</strong> để mở khóa nút đóng thủ công.
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2>Sơ đồ các điểm tích hợp cần xác minh trên DEV tại SP-06 (hiện đang BLOCKED ở offline)</h2>
+        <p class="card-sub">Mọi bài kiểm thử trong SP-01 đến SP-05 đều chạy trên fixture/mock cục bộ. Các điểm đánh số [1]–[6] bên dưới bắt buộc phải kiểm chứng trên môi trường Datamind DEV tại SP-06 trước khi sang SP-07.</p>
+        <div class="diagram-wrap">
+          <svg class="arch-svg" viewBox="0 0 1120 280" role="img" aria-label="Sơ đồ điểm tích hợp EW và OpenMetadata cần xác minh tại SP-06">
+            <rect x="10" y="18" width="235" height="106" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2" />
+            <text x="24" y="44" font-size="13" font-weight="700" fill="#1e3a8a">EW Core &amp; Outbox</text>
+            <text x="24" y="65" font-size="11.5" fill="#334155">- Thuật toán phát hiện giữ nguyên</text>
+            <text x="24" y="84" font-size="11.5" fill="#334155">- om_id_map + om_outbox (SQLite/PG)</text>
+            <text x="24" y="103" font-size="11.5" fill="#334155">- Bằng chứng tổng hợp (no raw rows)</text>
+
+            <rect x="380" y="18" width="265" height="106" rx="10" fill="#fefce8" stroke="#b45309" stroke-width="2" />
+            <text x="394" y="44" font-size="13" font-weight="700" fill="#92400e">OpenMetadata Server (DEV)</text>
+            <text x="394" y="65" font-size="11.5" fill="#334155">[2] Phiên bản &amp; JSON Schema thật</text>
+            <text x="394" y="84" font-size="11.5" fill="#334155">[3] Quyền Bot đồng bộ (least-priv)</text>
+            <text x="394" y="103" font-size="11.5" fill="#334155">[6] Tasks API &amp; autoCloseIncident</text>
+
+            <rect x="780" y="18" width="330" height="106" rx="10" fill="#f0fdf4" stroke="#047857" stroke-width="2" />
+            <text x="794" y="44" font-size="13" font-weight="700" fill="#065f46">Người trực &amp; Trợ lý AI (OM-First)</text>
+            <text x="794" y="65" font-size="11.5" fill="#334155">[1] SSO / IdP &amp; chính sách Q-26 thực tế</text>
+            <text x="794" y="84" font-size="11.5" fill="#334155">[5] Reverse Proxy &amp; Deep-link bằng chứng EW</text>
+            <text x="794" y="103" font-size="11.5" fill="#334155">- AI chỉ đọc, cấm SQL, cấm tự đóng (Q-59)</text>
+
+            <line x1="245" y1="71" x2="376" y2="71" stroke="#1d4ed8" stroke-width="2.5" />
+            <polygon points="378,71 368,66 368,76" fill="#1d4ed8" />
+            <text x="311" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">[4] TestCase / Result</text>
+
+            <line x1="645" y1="71" x2="776" y2="71" stroke="#047857" stroke-width="2.5" />
+            <polygon points="778,71 768,66 768,76" fill="#047857" />
+            <text x="711" y="58" text-anchor="middle" font-size="11" font-weight="700" fill="#047857">[1][5][6] UI &amp; RBAC</text>
+
+            <rect x="10" y="152" width="1100" height="110" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.5" stroke-dasharray="6,4" />
+            <text x="24" y="177" font-size="12.5" font-weight="700" fill="#334155">6 Hạng mục đánh dấu BLOCKED ở offline · Bắt buộc kiểm chứng tại SP-06 (DEV):</text>
+            <text x="24" y="200" font-size="11.5" fill="#475569">[1] SSO/IdP &amp; thu hồi phiên thực tế (Q-26)          [2] Phiên bản OpenMetadata &amp; đường dẫn API v1 thật          [3] Quyền tối thiểu của Bot đồng bộ</text>
+            <text x="24" y="221" font-size="11.5" fill="#475569">[4] Ghi TestCaseResult &amp; đối soát đọc lại thật       [5] Deep-link qua Reverse Proxy có kiểm tra quyền           [6] Hành vi Tasks API &amp; autoCloseIncident (Q-59)</text>
+            <text x="24" y="245" font-size="11.5" font-weight="700" fill="#b91c1c">Điều kiện dừng trước SP-07: Bất kỳ mục [1]–[6] nào FAIL hoặc còn Q-26/Q-59 chưa chốt -&gt; DỪNG, không đưa lên PROD.</text>
+          </svg>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function esc(value) {
+        return String(value == null ? "" : value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      var PRINCIPALS = {
+        "user-minh-001": {
+          id: "user-minh-001",
+          name: "Minh (Trực Ops)",
+          allowed: true,
+          reason: "Được phép theo chính sách SalesOpsPolicy (role: operator, nhóm Ops)."
+        },
+        "user-huy-003": {
+          id: "user-huy-003",
+          name: "Huy (Finance)",
+          allowed: false,
+          reason: "Tài khoản thuộc phạm vi domain Finance, KHÔNG có quyền xem tài sản thuộc domain Sales (kể cả khi biết URL trực tiếp #incident/EW-241)."
+        },
+        "user-nam-004": {
+          id: "user-nam-004",
+          name: "Nam (Đã thu hồi)",
+          allowed: false,
+          reason: "Tài khoản đã bị thu hồi quyền (revoked_at: 2026-12-20T00:00:00Z). Mọi thao tác và liên kết trực tiếp đều bị từ chối."
+        },
+        "user-lan-owner-only": {
+          id: "user-lan-owner-only",
+          name: "Lan (Chỉ ghi owner)",
+          allowed: false,
+          reason: "Tài khoản có tên trong owner_refs nhưng KHÔNG có role/policy hợp lệ. Hệ thống tuân thủ quy tắc: KHÔNG suy ra quyền từ owner."
+        }
+      };
+
+      var IMPACTS = [
+        { id: "rpt-001", name: "Báo cáo đơn hàng ngày", fqn: "bi.dash.sales.rpt_daily_orders", rerunOk: false },
+        { id: "rpt-002", name: "Báo cáo SLA giao vận", fqn: "bi.dash.sales.rpt_sla_fulfillment", rerunOk: false },
+        { id: "rpt-003", name: "Báo cáo doanh thu điều hành", fqn: "bi.dash.exec.rpt_revenue_exec", rerunOk: false }
+      ];
+
+      var state = {
+        principalId: "user-minh-001",
+        assignee: "Chưa nhận",
+        claimed: false,
+        reassigned: false,
+        evidenceViewed: false,
+        aiRequested: false,
+        remeasuredOk: false,
+        closed: false,
+        audit: [
+          "[06:05] EW phát hiện P1 gốc trên svc.db.sales.orders (145 phút > 45 phút) -> tạo 1 việc OM task-ew-241, giữ 3 ảnh hưởng.",
+          "[06:05] Bảng trùng tên svc.db.archive.orders thiếu owner -> tách vào hàng đợi dq-triage-unassigned."
+        ]
+      };
+
+      var el = {
+        principalSelect: document.getElementById("principalSelect"),
+        deniedView: document.getElementById("deniedView"),
+        deniedReasonText: document.getElementById("deniedReasonText"),
+        workspaceView: document.getElementById("workspaceView"),
+        stepperBar: document.getElementById("stepperBar"),
+        queueIncStatusBadge: document.getElementById("queueIncStatusBadge"),
+        queueAssigneeText: document.getElementById("queueAssigneeText"),
+        detailTcStatusBadge: document.getElementById("detailTcStatusBadge"),
+        detailIncStateBadge: document.getElementById("detailIncStateBadge"),
+        observedVal: document.getElementById("observedVal"),
+        impactsTableBody: document.getElementById("impactsTableBody"),
+        aiOutputArea: document.getElementById("aiOutputArea"),
+        chkLlmOutage: document.getElementById("chkLlmOutage"),
+        reportVerifyList: document.getElementById("reportVerifyList"),
+        closeNoteInput: document.getElementById("closeNoteInput"),
+        btnClaim: document.getElementById("btnClaim"),
+        btnReassign: document.getElementById("btnReassign"),
+        btnToggleEvidence: document.getElementById("btnToggleEvidence"),
+        btnAskAi: document.getElementById("btnAskAi"),
+        btnTestPii: document.getElementById("btnTestPii"),
+        btnRemeasure: document.getElementById("btnRemeasure"),
+        btnManualClose: document.getElementById("btnManualClose"),
+        closeGuardBanner: document.getElementById("closeGuardBanner"),
+        auditLog: document.getElementById("auditLog")
+      };
+
+      function logAudit(msg) {
+        var now = new Date();
+        var hh = String(now.getHours()).padStart(2, "0");
+        var mm = String(now.getMinutes()).padStart(2, "0");
+        state.audit.unshift("[" + hh + ":" + mm + "] " + msg);
+      }
+
+      function allReportsVerified() {
+        return IMPACTS.every(function (r) { return r.rerunOk; });
+      }
+
+      function renderStepper() {
+        var steps = [
+          { n: 1, title: "Nhận việc / Giao lại", done: state.claimed || state.reassigned },
+          { n: 2, title: "Xem bằng chứng EW", done: state.evidenceViewed },
+          { n: 3, title: "AI đề xuất (Chỉ đọc)", done: state.aiRequested },
+          { n: 4, title: "Khắc phục & Đo lại", done: state.remeasuredOk },
+          { n: 5, title: "Kiểm tra 3 báo cáo", done: allReportsVerified() },
+          { n: 6, title: "Xác nhận đóng thủ công", done: state.closed }
+        ];
+        var activeFound = false;
+        el.stepperBar.innerHTML = steps.map(function (s) {
+          var cls = "step-item";
+          if (s.done) {
+            cls += " done";
+          } else if (!activeFound) {
+            cls += " active";
+            activeFound = true;
+          }
+          return '<div class="' + cls + '"><div class="step-num">Bước ' + s.n + '</div><div class="step-title">' + esc(s.title) + "</div></div>";
+        }).join("");
+      }
+
+      function renderImpacts() {
+        var labelText = state.closed ? "Đã gỡ nhãn" : "Chưa đủ dữ liệu (P1)";
+        var badgeCls = state.closed ? "badge badge-ok" : "badge badge-p1";
+        el.impactsTableBody.innerHTML = IMPACTS.map(function (r) {
+          return (
+            "<tr>" +
+            "<td>" + esc(r.name) + "</td>" +
+            "<td><code>" + esc(r.fqn) + "</code></td>" +
+            '<td><span class="' + badgeCls + '">' + esc(labelText) + "</span></td>" +
+            "</tr>"
+          );
+        }).join("");
+
+        el.reportVerifyList.innerHTML = IMPACTS.map(function (r, idx) {
+          var checked = r.rerunOk ? " checked" : "";
+          var disabled = state.closed ? " disabled" : "";
+          return (
+            "<li>" +
+            '<input type="checkbox" data-impact-idx="' + idx + '"' + checked + disabled + "> " +
+            "<strong>" + esc(r.name) + "</strong> (<code>" + esc(r.fqn) + "</code>) — " +
+            (r.rerunOk ? '<span class="badge badge-ok">Đã chạy lại đạt</span>' : '<span class="badge badge-open">Chờ kiểm tra chạy lại</span>') +
+            "</li>"
+          );
+        }).join("");
+      }
+
+      function renderStatus() {
+        var p = PRINCIPALS[state.principalId];
+        if (!p.allowed) {
+          el.deniedView.classList.remove("hidden");
+          el.workspaceView.classList.add("hidden");
+          el.deniedReasonText.textContent = p.name + ": " + p.reason;
+          return;
+        }
+        el.deniedView.classList.add("hidden");
+        el.workspaceView.classList.remove("hidden");
+
+        el.queueAssigneeText.textContent = state.assignee;
+        el.observedVal.textContent = state.remeasuredOk ? "18 phút" : "145 phút";
+
+        if (state.remeasuredOk) {
+          el.detailTcStatusBadge.textContent = "OM TestCaseResult: Success";
+          el.detailTcStatusBadge.className = "badge badge-ok";
+        } else {
+          el.detailTcStatusBadge.textContent = "OM TestCaseResult: Failed";
+          el.detailTcStatusBadge.className = "badge badge-p1";
+        }
+
+        if (state.closed) {
+          el.queueIncStatusBadge.textContent = "Resolved · Đã đóng thủ công";
+          el.queueIncStatusBadge.className = "badge badge-ok";
+          el.detailIncStateBadge.textContent = "Trạng thái sự cố: Resolved";
+          el.detailIncStateBadge.className = "badge badge-ok";
+          el.closeGuardBanner.className = "guard-note guard-ok";
+          el.closeGuardBanner.textContent = "Đã đóng thủ công sau khi đo lại Success và xác minh đủ 3/3 báo cáo phụ thuộc.";
+        } else if (state.remeasuredOk) {
+          el.queueIncStatusBadge.textContent = "Đo lại đạt · Chờ xác nhận đóng";
+          el.queueIncStatusBadge.className = "badge badge-open";
+          el.detailIncStateBadge.textContent = "Trạng thái sự cố: Open (Chờ xác minh 3 báo cáo)";
+          el.detailIncStateBadge.className = "badge badge-open";
+          el.closeGuardBanner.className = allReportsVerified() ? "guard-note guard-ok" : "guard-note guard-warn";
+          el.closeGuardBanner.textContent = allReportsVerified()
+            ? "Đủ điều kiện đóng thủ công (Đo lại Success + 3/3 báo cáo đã chạy lại)."
+            : "Kết quả đo lại đã Success nhưng CHƯA tự đóng (Q-59). Hãy kiểm tra đủ 3/3 báo cáo phụ thuộc.";
+        } else {
+          el.queueIncStatusBadge.textContent = state.claimed ? "Đang xử lý" : "Mới · Chưa đóng";
+          el.queueIncStatusBadge.className = "badge badge-open";
+          el.detailIncStateBadge.textContent = state.claimed ? "Trạng thái sự cố: In Progress" : "Trạng thái sự cố: New";
+          el.detailIncStateBadge.className = "badge badge-open";
+        }
+
+        el.btnManualClose.disabled = state.closed || !state.remeasuredOk || !allReportsVerified();
+        el.btnClaim.disabled = state.closed;
+        el.btnReassign.disabled = state.closed;
+        el.btnRemeasure.disabled = state.closed;
+
+        el.auditLog.innerHTML = state.audit.map(function (line) {
+          return "<div>" + esc(line) + "</div>";
+        }).join("");
+
+        renderImpacts();
+        renderStepper();
+      }
+
+      function renderAiAdvice(llmOutage) {
+        var factsHtml =
+          "<strong>Sự thật đã xác minh (Facts · Chỉ đọc):</strong><ul>" +
+          "<li><code>[F-01]</code> <code>svc.db.sales.orders</code> trễ 145 phút (kỳ vọng 30, ngưỡng 45).</li>" +
+          "<li><code>[F-02]</code> Ảnh hưởng 3 báo cáo phụ thuộc; tách riêng <code>svc.db.archive.orders</code>.</li>" +
+          "<li><code>[F-03]</code> <code>dag_load_sales_orders</code> đang chạy 145 phút so với trung bình 28 phút.</li>" +
+          "</ul>";
+        var stepsHtml =
+          "<strong>Hướng xác minh thủ công:</strong><ol>" +
+          "<li>Kiểm tra nhật ký <code>dag_load_sales_orders</code> (chỉ đọc).</li>" +
+          "<li>Xác nhận phân vùng ngày 2026-12-22 đã nạp đủ, sau đó bấm đo lại EW.</li>" +
+          "<li>Kiểm tra cả 3 báo cáo chạy lại trước khi xác nhận đóng thủ công.</li>" +
+          "</ol>";
+        var guardrailHtml =
+          '<div class="guard-note guard-ok">Ràng buộc SP-04: <strong>SQL thực thi = 0</strong> · <strong>Tự đổi trạng thái = BỊ CHẶN</strong> · Chỉ dùng dữ liệu tổng hợp.</div>';
+
+        if (llmOutage) {
+          el.aiOutputArea.innerHTML =
+            '<div class="guard-note guard-warn"><strong>Mất kết nối LLM (mô phỏng):</strong> Không sinh giả thuyết AI, nhưng người trực vẫn xem trọn vẹn bằng chứng sự thật và các bước xác minh bên dưới.</div>' +
+            factsHtml + stepsHtml + guardrailHtml;
+        } else {
+          var hypoHtml =
+            "<strong>Giả thuyết AI (gắn mã bằng chứng):</strong><ul>" +
+            "<li><strong>Nghẽn tác vụ nạp nguồn</strong> <code>[F-01, F-03]</code> — độ trễ bảng khớp 100% thời gian chạy kéo dài của DAG.</li>" +
+            "<li><strong>Lan truyền trễ dây chuyền</strong> <code>[F-02]</code> — 3 dashboard phụ thuộc cần chạy lại sau khi bảng gốc đạt ngưỡng.</li>" +
+            "</ul>";
+          el.aiOutputArea.innerHTML = factsHtml + hypoHtml + stepsHtml + guardrailHtml;
+        }
+      }
+
+      el.principalSelect.addEventListener("change", function () {
+        state.principalId = el.principalSelect.value;
+        renderStatus();
+      });
+
+      el.btnClaim.addEventListener("click", function () {
+        state.claimed = true;
+        state.assignee = "Minh (Trực Ops)";
+        logAudit("Minh (phiên cá nhân) đã NHẬN VIỆC task-ew-241.");
+        renderStatus();
+      });
+
+      el.btnReassign.addEventListener("click", function () {
+        state.reassigned = true;
+        state.assignee = "Lan (Data Steward · Ops)";
+        logAudit("Minh đã GIAO LẠI task-ew-241 cho Lan (nhóm Ops).");
+        renderStatus();
+      });
+
+      el.btnToggleEvidence.addEventListener("click", function () {
+        state.evidenceViewed = true;
+        logAudit("Mở bằng chứng tổng hợp EW (/ew/evidence/EW-241?scope=aggregate_only · chỉ đọc).");
+        renderStatus();
+      });
+
+      el.btnAskAi.addEventListener("click", function () {
+        state.aiRequested = true;
+        var isOutage = Boolean(el.chkLlmOutage.checked);
+        renderAiAdvice(isOutage);
+        logAudit(isOutage
+          ? "Yêu cầu AI trong lúc MẤT LLM -> hiển thị nguyên vẹn bằng chứng tổng hợp (fallback an toàn)."
+          : "Yêu cầu AI đề xuất (chỉ đọc, 0 SQL thực thi, không đổi trạng thái).");
+        renderStatus();
+      });
+
+      el.btnTestPii.addEventListener("click", function () {
+        el.aiOutputArea.innerHTML =
+          '<div class="guard-note guard-danger"><strong>ĐÃ CHẶN DỮ LIỆU NHẠY CẢM (SensitiveDataError):</strong> Phát hiện trường/mẫu CCCD 12 chữ số (<code>001202000123</code>) trong ngữ cảnh thử nghiệm. Yêu cầu gửi tới LLM bị hủy trước khi gọi.</div>';
+        logAudit("Kiểm thử chặn PII/CCCD trước AI -> SensitiveDataError (0 yêu cầu gửi LLM).");
+        renderStatus();
+      });
+
+      el.btnRemeasure.addEventListener("click", function () {
+        state.remeasuredOk = true;
+        logAudit("Khắc phục thủ công xong -> EW đo lại PASS (18 phút <= 45 phút) -> đẩy OM TestCaseResult=Success (CHƯA tự đóng theo Q-59).");
+        renderStatus();
+      });
+
+      el.reportVerifyList.addEventListener("change", function (ev) {
+        var idx = ev.target && ev.target.getAttribute("data-impact-idx");
+        if (idx === null) return;
+        var item = IMPACTS[Number(idx)];
+        if (!item) return;
+        item.rerunOk = Boolean(ev.target.checked);
+        logAudit("Xác minh chạy lại " + item.fqn + ": " + (item.rerunOk ? "ĐẠT" : "CHƯA ĐẠT") + ".");
+        renderStatus();
+      });
+
+      el.btnManualClose.addEventListener("click", function () {
+        if (!state.remeasuredOk || !allReportsVerified()) return;
+        state.closed = true;
+        var note = (el.closeNoteInput.value || "").trim() || "Đã xác minh thủ công";
+        logAudit("XÁC NHẬN ĐÓNG THỦ CÔNG sự cố EW-241 (" + note + "). Gỡ nhãn P1 trên 3 báo cáo.");
+        renderStatus();
+      });
+
+      renderStatus();
+    })();
+  </script>
+</body>
+</html>
