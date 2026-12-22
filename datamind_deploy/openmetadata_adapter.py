@@ -4,6 +4,7 @@ Tất cả đường dẫn API OpenMetadata được tập trung tại OM_API_PA
 Mọi thông tin xác thực chỉ đọc từ biến môi trường OM_JWT_TOKEN; địa chỉ máy chủ đọc từ OM_BASE_URL.
 """
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -24,6 +25,7 @@ OM_API_PATHS = {
     "tables_list": "/tables",
     "table_by_name": "/tables/name/{fqn}",
     "lineage_by_table_name": "/lineage/table/name/{fqn}",
+    "test_result": "/dataQuality/testCases/testCaseResults/{fqn}",
     "test_cases_list": "/dataQuality/testCases",
     "test_cases_upsert": "/dataQuality/testCases",
     "test_case_by_name": "/dataQuality/testCases/name/{name}",
@@ -64,6 +66,35 @@ def api_path(key, **params):
     tpl = OM_API_PATHS[key]
     encoded = {k: urllib.parse.quote(str(v), safe="") for k, v in params.items()}
     return tpl.format(**encoded)
+
+
+def _identifier(value, field, qualified=False):
+    if (not isinstance(value, str) or not value.strip() or value != value.strip()
+            or not value.isprintable() or any(c in value for c in "<>") or "::" in value
+            or (qualified and ("." not in value or any(not t.strip() for t in value.split("."))))):
+        raise ValueError(f"Thiếu hoặc sai {field}")
+    return value
+
+
+def preview_test_result(test_case_fqn, timestamp_ms, status, aggregates):
+    """CON-06: Chỉ dựng yêu cầu cho số liệu tổng hợp đã duyệt, không gửi HTTP."""
+    fqn = _identifier(test_case_fqn, "TestCase FQN", qualified=True)
+    if type(timestamp_ms) is not int or not 10**12 <= timestamp_ms < 10**13:
+        raise ValueError("Pilot yêu cầu timestamp mili giây 13 chữ số")
+    if status not in ("Failed", "Success"):
+        raise ValueError("Pilot chỉ nhận kết quả đã xác nhận")
+    if not isinstance(aggregates, dict) or not aggregates:
+        raise ValueError("Thiếu số liệu tổng hợp")
+    values = []
+    for name, value in aggregates.items():
+        if (name not in ("observed", "expected", "threshold")
+                or type(value) not in (int, float)
+                or (type(value) is float and not math.isfinite(value))):
+            raise ValueError("Chỉ nhận chỉ số tổng hợp hữu hạn được phép")
+        values.append({"name": name, "value": str(value)})
+    return "POST", api_path("test_result", fqn=fqn), {
+        "timestamp": timestamp_ms, "testCaseStatus": status, "testResultValue": values,
+    }
 
 
 class OpenMetadataAdapter(catalog.CatalogAdapter):
@@ -161,6 +192,10 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
                 "table_name": item["name"],
                 "fqn": item.get("fullyQualifiedName", item["name"]),
                 "owner": owner,
+                "owner_refs": [
+                    {key: ref[key] for key in ("id", "type", "name", "fullyQualifiedName") if key in ref}
+                    for ref in (owners or ([item["owner"]] if item.get("owner") else []))
+                ],
                 "tier_override": str(tier) if tier else "",
                 "schema": cols,
                 "extension": ext,
@@ -262,9 +297,12 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
 
     # --- 4 thao tác chuẩn của CatalogAdapter ---
     def create_or_update_monitor(self, spec):
-        fqn = spec.get("asset_fqn") or spec.get("fullyQualifiedName") or spec["table_name"]
+        fqn = _identifier(spec.get("asset_fqn") or spec.get("fullyQualifiedName"),
+                          "asset_fqn", qualified=True)
+        definition = _identifier(spec.get("test_definition_fqn"), "test_definition_fqn")
         return self._req("PUT", api_path("test_cases_upsert"), {
-            "name": spec["monitor_id"],
+            "name": _identifier(spec.get("monitor_id"), "monitor_id"),
+            "testDefinition": definition,
             "description": f"dq_ew {spec.get('met_id', '')} ({spec.get('method', '')})",
             "entityLink": f"<#E::table::{fqn}>",
         })

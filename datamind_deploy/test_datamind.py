@@ -217,8 +217,68 @@ class _MockServer(BaseHTTPRequestHandler):
             _MockServer.created_props.add(payload["name"])
             return self._json(200, {"ok": True})
         if self.path == "/api/v1/dataQuality/testCases":
+            if not all(payload.get(k) for k in ("name", "testDefinition", "entityLink")):
+                return self._json(400, {"error": "Thiếu trường TestCase"})
             return self._json(200, {"ok": True, "entityLink": payload.get("entityLink")})
         self._json(404, {"error": "not found"})
+
+
+class OfflineContractTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.adapter = openmetadata_adapter.OpenMetadataAdapter(base_url="", jwt_token="")
+        self.adapter._req = Mock()
+        self.spec = dict(monitor_id="EW01", asset_fqn="svc.db.sales.orders",
+                         test_definition_fqn="fixtureDefinition")
+
+    def test_case_payload(self):
+        self.adapter.create_or_update_monitor(self.spec)
+        method, path, body = self.adapter._req.call_args.args
+        self.assertEqual((method, path), ("PUT", "/dataQuality/testCases"))
+        self.assertEqual(body["testDefinition"], "fixtureDefinition")
+        self.assertEqual(body["entityLink"], "<#E::table::svc.db.sales.orders>")
+        self.assertEqual(body["name"], "EW01")
+
+    def test_invalid_case_never_sent(self):
+        for delta in [dict(asset_fqn=None, table_name="orders"), dict(asset_fqn="orders"),
+                      dict(test_definition_fqn=" "), dict(monitor_id=None)]:
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                self.adapter.create_or_update_monitor({**self.spec, **delta})
+        self.adapter._req.assert_not_called()
+
+    def test_owners_and_same_short_name(self):
+        refs = [dict(id="1", type="team", name="Ops"), dict(id="2", type="user", name="Lan")]
+        self.adapter.fetch_tables_raw = lambda **kw: [
+            dict(name="orders", fullyQualifiedName="svc.db." + schema + ".orders",
+                 owners=owners, columns=[], tags=[])
+            for schema, owners in [("sales", refs), ("archive", [])]]
+        first, second = self.adapter.fetch_tables_metadata()
+        self.assertEqual(first["owner_refs"], refs)
+        self.assertEqual(second["owner_refs"], [])
+        self.assertNotEqual(first["fqn"], second["fqn"])
+
+    def test_result_preview(self):
+        for status in ("Failed", "Success"):
+            method, path, body = openmetadata_adapter.preview_test_result(
+                "svc.db.sales.orders.EW/01", 1800000000000, status, {"observed": 0})
+            self.assertEqual(method, "POST")
+            self.assertEqual(path, "/dataQuality/testCases/testCaseResults/svc.db.sales.orders.EW%2F01")
+            self.assertEqual(body, dict(timestamp=1800000000000, testCaseStatus=status,
+                                        testResultValue=[dict(name="observed", value="0")]))
+
+    def test_no_implicit_success(self):
+        for status in ("WARN", "SKIP", "SHADOW", "UNKNOWN", None):
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                openmetadata_adapter.preview_test_result("a.b.c.d.e", 1800000000000, status,
+                                                         {"observed": 1})
+
+    def test_invalid_result(self):
+        for values in [{}, {"email": 1}, {"observed": "raw"}, {"observed": True},
+                       {"expected": float("nan")}, {"threshold": float("inf")}]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                openmetadata_adapter.preview_test_result("a.b.c.d.e", 1800000000000, "Failed", values)
+        with self.assertRaises(ValueError):
+            openmetadata_adapter.preview_test_result("a.b.c.d.e", 1800000000, "Failed", {"observed": 1})
 
 
 class DatamindIntegrationTests(unittest.TestCase):
@@ -273,6 +333,7 @@ class DatamindIntegrationTests(unittest.TestCase):
             # entityLink dùng FQN
             put_tc = adp.create_or_update_monitor({
                 "monitor_id": "M1",
+                "test_definition_fqn": "fixtureDefinition",
                 "table_name": "fct_chitra_ngay",
                 "asset_fqn": "dwh.public.fct_chitra_ngay",
             })
