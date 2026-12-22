@@ -1265,6 +1265,13 @@ class Engine:
             res_pc = dq_pipeline_contract.dispatch_pipeline_contract(method, p.get("payload") or "{}", params=prm)
             return {**r, **res_pc}
 
+        if method == "DQ_RECONCILIATION":
+            if not self.flag("dq_reconciliation"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_reconciliation đang tắt"}
+            import dq_reconciliation
+            res_rec = dq_reconciliation.dispatch_reconciliation(p.get("payload") or "{}", params=prm)
+            return {**r, **res_rec}
+
         raise ValueError(f"method không hỗ trợ: {method}")
 
     def evaluate(self, p):
