@@ -19,6 +19,7 @@ import batch_lifecycle
 import detect
 import dashboard
 import eta_strategy
+import eta_uncertainty
 import ml_layer
 
 logger = logging.getLogger("dq_ew")
@@ -194,7 +195,12 @@ class Engine:
                 else:
                     self.d.setdefault("spm02", {})[k] = bool(v)
         if isinstance(eta_cfg_overrides, dict):
-            self.d.setdefault("spm02_1_eta", {}).update(eta_cfg_overrides)
+            s3_keys = set((self.d.get("spm03_eta") or {}).keys())
+            for k, v in eta_cfg_overrides.items():
+                if k in s3_keys:
+                    self.d.setdefault("spm03_eta", {})[k] = v
+                else:
+                    self.d.setdefault("spm02_1_eta", {})[k] = v
         extra_def_path = self.cfg_dir / "extra_defaults.json"
         if extra_def_path.exists():
             extra_def = json.loads(extra_def_path.read_text("utf-8"))
@@ -1054,9 +1060,45 @@ class Engine:
                         deadline_day_offset=c["deadline_day_offset"],
                         default_batch_start_hm=str(pcfg.get("default_batch_start_hm", "01:00")),
                     )
+                consec_n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"]["WARN"]
+                if (
+                    self.flag("expected_total_estimator")
+                    or self.flag("uncertainty_aware_eta")
+                    or self.flag("adaptive_total_estimation")
+                ):
+                    dec = eta_uncertainty.evaluate_uncertainty_aware_eta(
+                        all_rows,
+                        observed_for=p["observed_for"],
+                        deadline_hm=deadline_hm,
+                        deadline_day_offset=c["deadline_day_offset"],
+                        fallback_expected_total=float(expected) if expected is not None else None,
+                        strategy=prm.get("strategy", "hybrid_eta"),
+                        historical_batches=hist_batches,
+                        ml_model=self._ml_eta.get(p["table_name"]),
+                        hybrid_cfg=d.get("hybrid_eta"),
+                        parity_cfg=pcfg,
+                        spm03_cfg={**(d.get("spm03_eta") or {}), **prm},
+                        consecutive_n=consec_n,
+                        recovery_aware=self.flag("recovery_aware_eta"),
+                        use_expected_total_estimator=self.flag("expected_total_estimator") or self.flag("adaptive_total_estimation"),
+                        use_uncertainty_aware_eta=self.flag("uncertainty_aware_eta"),
+                        use_adaptive_total_estimation=self.flag("adaptive_total_estimation"),
+                        holidays=self.holidays,
+                    )
+                    eff_tot = dec.get("effective_expected_total") or expected
+                    return {
+                        **r,
+                        "status": dec["status"],
+                        "score": dec["score"],
+                        "value": (float(p["value"]) / float(eff_tot)) if (p["value"] is not None and eff_tot) else None,
+                        "detail": dec["detail"],
+                        "bump": dec["bump"],
+                        "immediate_trigger": dec["immediate_trigger"],
+                        "reason_code": dec["reason_code"],
+                        "eta_decision": dec,
+                    }
                 if expected is None and hist_batches:
                     expected = st.median([hb["expected_total"] for hb in hist_batches if hb.get("expected_total")])
-                consec_n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"]["WARN"]
                 dec = eta_strategy.evaluate_eta_decision(
                     all_rows,
                     observed_for=p["observed_for"],

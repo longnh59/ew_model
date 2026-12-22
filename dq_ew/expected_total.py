@@ -113,9 +113,15 @@ def compare_historical_estimators(
     dow_vals = [p["total"] for p in pts if target_dow is not None and p["dow"] == target_dow]
     dow_est = float(st.median(dow_vals)) if len(dow_vals) >= 3 else med
 
-    # Calendar regime (holiday / EOM / EOQ / weekend / weekday)
+    # Calendar regime (holiday / EOM / EOQ / weekend / weekday); EOQ is a superset of EOM
     t_tag = _calendar_tag(target_date, holidays)
-    reg_vals = [p["total"] for p in pts if _calendar_tag(p["observed_for"], holidays) == t_tag]
+    if t_tag == "eom":
+        reg_vals = [p["total"] for p in pts if _calendar_tag(p["observed_for"], holidays) in ("eom", "eoq")]
+    elif t_tag == "eoq":
+        eoq_only = [p["total"] for p in pts if _calendar_tag(p["observed_for"], holidays) == "eoq"]
+        reg_vals = eoq_only if len(eoq_only) >= 2 else [p["total"] for p in pts if _calendar_tag(p["observed_for"], holidays) in ("eom", "eoq")]
+    else:
+        reg_vals = [p["total"] for p in pts if _calendar_tag(p["observed_for"], holidays) == t_tag]
     reg_est = float(st.median(reg_vals)) if len(reg_vals) >= 2 else dow_est
 
     # Rolling recent profile (detects upward/downward trend & regime shift without lagging!)
@@ -384,10 +390,9 @@ def estimate_expected_total(
             qst = ec.InputQualityStatus.DEGRADED
             fb_reason = "corroborated_or_large_surge_accepted"
         elif adaptive:
-            # Moderate uncorroborated discrepancy (+/-4%..35%): Empirical-Bayes inverse-variance shrinkage!
+            # Moderate uncorroborated discrepancy (+/-4%..35%): Empirical-Bayes shrinkage n / (n + k0)
             # Avoids BOTH under-estimate P1 misses (-5..-20%) AND over-estimate false alarms (+5..+20%)!
-            n_strength = min(1.0, n_hist / 10.0)
-            w_hist = 0.78 * n_strength
+            w_hist = min(0.88, n_hist / (n_hist + 1.5))
             pt = (1.0 - w_hist) * primary_v + w_hist * hist_point
             lo = min(primary_v, float(hist_lo or hist_point))
             hi = max(primary_v, float(hist_hi or hist_point))

@@ -74,7 +74,7 @@ class TestSPM03ExpectedTotalEstimation(unittest.TestCase):
         self.assertGreater(c_up["estimators"]["rolling_profile"], c_up["estimators"]["median"])
 
         # EOM & Holiday calendar regime detection
-        hb_eom = _hist_series([1_000_000.0] * 60, start="2026-05-01")
+        hb_eom = _hist_series([1_000_000.0] * 65, start="2026-05-01")
         for b in hb_eom:
             if b["observed_for"] in ("2026-05-31", "2026-06-30"):
                 b["actual_total"] = 1_400_000.0
