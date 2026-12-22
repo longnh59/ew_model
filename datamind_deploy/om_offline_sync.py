@@ -63,6 +63,7 @@ class IncidentPolicy:
     require_downstream_verification_to_close: bool = True
     allow_non_fix_close_reasons: tuple = ("báo động giả", "thay đổi có chủ đích", "không xử lý")
     reopen_creates_new_occurrence: bool = True
+    evidence_max_age_ms: int | None = None  # F-29: hiệu lực bằng chứng đo lại cấu hình được (None = chưa đặt hạn)
     policy_status: str = "CONFIGURABLE_PENDING_Q59"
 
 
@@ -200,6 +201,7 @@ def migrate_up(con):
         ("next_retry_at_ms", "INTEGER NOT NULL DEFAULT 0"),
         ("claimed_by", "TEXT NOT NULL DEFAULT ''"),
         ("lease_expires_at_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ("lease_version", "INTEGER NOT NULL DEFAULT 0"),
     )
     for col_name, col_ddl in alter_specs:
         if col_name not in cols:
@@ -1010,22 +1012,26 @@ class OfflineIntegrationWorker:
             now_iso = _now_iso()
             for r in rows:
                 new_proc = int(r["processing_attempts"]) + 1
+                new_lease_ver = int(r["lease_version"]) + 1 if "lease_version" in r.keys() else 1
                 self.con.execute(
                     """
                     UPDATE om_outbox
                        SET state = 'in_progress',
                            claimed_by = ?,
                            lease_expires_at_ms = ?,
+                           lease_version = ?,
                            processing_attempts = ?,
                            attempts = ?,
                            updated_at = ?
                      WHERE id = ?
                     """,
-                    (self.worker_id, lease_until, new_proc, new_proc, now_iso, r["id"]),
+                    (self.worker_id, lease_until, new_lease_ver, new_proc, new_proc, now_iso, r["id"]),
                 )
                 d = dict(r)
                 d["processing_attempts"] = new_proc
                 d["attempts"] = new_proc
+                d["claimed_by"] = self.worker_id
+                d["lease_version"] = new_lease_ver
                 claimed.append(d)
             self.con.commit()
             return claimed
@@ -1033,16 +1039,34 @@ class OfflineIntegrationWorker:
             self.con.rollback()
             raise
 
+    def _owns_lease(self, ob_id, lease_version):
+        """F-28 (F-26 ban đầu): Kiểm tra fencing token (claimed_by, lease_version, state='in_progress')."""
+        row = self.con.execute(
+            """
+            SELECT 1 FROM om_outbox
+             WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
+            """,
+            (ob_id, self.worker_id, int(lease_version)),
+        ).fetchone()
+        return row is not None
+
+    def _fenced_update(self, sql, params):
+        """Thực thi UPDATE có điều kiện fencing token; trả True nếu còn giữ lease, False nếu mất lease."""
+        cur = self.con.execute(sql, params)
+        return cur.rowcount == 1
+
     def _move_to_dlq(self, row, reason):
         now_iso = _now_iso()
-        self.con.execute(
+        ok = self._fenced_update(
             """
             UPDATE om_outbox
                SET state = 'dead_letter', last_error = ?, claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
-             WHERE id = ?
+             WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
             """,
-            (reason, now_iso, row["id"]),
+            (reason, now_iso, row["id"], self.worker_id, int(row["lease_version"])),
         )
+        if not ok:
+            return False
         self.con.execute(
             """
             INSERT OR REPLACE INTO om_dead_letter_queue(
@@ -1069,9 +1093,10 @@ class OfflineIntegrationWorker:
             "moved_to_dlq",
             f"Vượt ngưỡng max_retries={self.max_retries} (priority={row['priority']}): {reason}",
         )
+        return True
 
     def flush_outbox(self, batch_size=50, now_ms=None):
-        """Xả outbox theo thứ tự thời gian (timestamp_ms, event_version, id) có đối soát nội dung + version."""
+        """Xả outbox theo thứ tự thời gian (timestamp_ms, event_version, id) có fencing token & đối soát."""
         if not self.publisher_enabled:
             return {
                 "publisher_enabled": False,
@@ -1080,11 +1105,15 @@ class OfflineIntegrationWorker:
                 "ignored_stale": 0,
                 "retryable": 0,
                 "dead_lettered": 0,
+                "lease_lost": 0,
             }
 
         cur_ms = _now_ms() if now_ms is None else int(now_ms)
         claimed_rows = self._claim_batch(batch_size=batch_size, now_ms=cur_ms)
+        return self._process_claimed_rows(claimed_rows, cur_ms=cur_ms)
 
+    def _process_claimed_rows(self, claimed_rows, cur_ms, _force_error=None):
+        """Xử lý danh sách bản ghi đã nhận lease; mọi cập nhật trạng thái đều kiểm tra fencing token (F-28)."""
         stats = {
             "publisher_enabled": True,
             "sent": 0,
@@ -1092,10 +1121,12 @@ class OfflineIntegrationWorker:
             "ignored_stale": 0,
             "retryable": 0,
             "dead_lettered": 0,
+            "lease_lost": 0,
         }
 
         for idx, row in enumerate(claimed_rows):
             ob_id = row["id"]
+            lease_ver = int(row.get("lease_version", 0))
             tc_fqn = row["test_case_fqn"]
             ts = int(row["timestamp_ms"])
             ev_ver = int(row["event_version"])
@@ -1106,6 +1137,21 @@ class OfflineIntegrationWorker:
             c_hash = row["content_hash"] or _content_hash(tc_fqn, ts, status, ev_ver, aggregates)
 
             try:
+                if _force_error is not None:
+                    raise _force_error
+
+                # Kiểm tra fencing token trước khi gọi mạng/ghi nhận
+                if not self._owns_lease(ob_id, lease_ver):
+                    self._log_reconcile(
+                        ob_id,
+                        row["monitor_id"],
+                        "lease_lost_fenced",
+                        f"Worker {self.worker_id} mất lease (v{lease_ver}); bỏ qua xử lý.",
+                    )
+                    self.con.commit()
+                    stats["lease_lost"] += 1
+                    continue
+
                 # 1. Kiểm tra sự kiện đến muộn so với incident đã đóng (chỉ bỏ qua khi ts < closed_at_ms!)
                 remote_inc = self.transport.get_incident(root_key)
                 if (
@@ -1114,14 +1160,19 @@ class OfflineIntegrationWorker:
                     and remote_inc.get("closed_at_ms") is not None
                     and ts < int(remote_inc["closed_at_ms"])
                 ):
-                    self.con.execute(
+                    ok = self._fenced_update(
                         """
                         UPDATE om_outbox
                            SET state = 'ignored_stale', claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
-                         WHERE id = ?
+                         WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
                         """,
-                        (_now_iso(), ob_id),
+                        (_now_iso(), ob_id, self.worker_id, lease_ver),
                     )
+                    if not ok:
+                        self._log_reconcile(ob_id, row["monitor_id"], "lease_lost_fenced", f"Mất lease v{lease_ver} trước ignored_stale.")
+                        self.con.commit()
+                        stats["lease_lost"] += 1
+                        continue
                     self._log_reconcile(
                         ob_id,
                         row["monitor_id"],
@@ -1148,6 +1199,20 @@ class OfflineIntegrationWorker:
                     )
                     if matched is not None:
                         inc_now = self.transport.get_incident(root_key)
+                        ok = self._fenced_update(
+                            """
+                            UPDATE om_outbox
+                               SET state = 'reconciled', remote_result_id = ?, last_error = '',
+                                   claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
+                             WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
+                            """,
+                            (matched["id"], _now_iso(), ob_id, self.worker_id, lease_ver),
+                        )
+                        if not ok:
+                            self._log_reconcile(ob_id, row["monitor_id"], "lease_lost_fenced", f"Mất lease v{lease_ver} trước reconciled.")
+                            self.con.commit()
+                            stats["lease_lost"] += 1
+                            continue
                         self._update_id_map_incident(row["monitor_id"], inc_now, None)
                         if status == "Failed" and inc_now:
                             self._emit_notification_once(
@@ -1158,15 +1223,6 @@ class OfflineIntegrationWorker:
                                 inc_now.get("downstream_impacts") or impacts,
                                 "incident_active",
                             )
-                        self.con.execute(
-                            """
-                            UPDATE om_outbox
-                               SET state = 'reconciled', remote_result_id = ?, last_error = '',
-                                   claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
-                             WHERE id = ?
-                            """,
-                            (matched["id"], _now_iso(), ob_id),
-                        )
                         self._log_reconcile(
                             ob_id,
                             row["monitor_id"],
@@ -1177,16 +1233,25 @@ class OfflineIntegrationWorker:
                         stats["reconciled"] += 1
                         continue
 
-                # 3. Dựng payload chuẩn SP-01, tăng write_attempts và gọi transport
+                # 3. Dựng payload chuẩn SP-01, tăng write_attempts CÓ FENCING rồi gọi transport
                 method, path, body = openmetadata_adapter.preview_test_result(
                     tc_fqn, ts, status, aggregates
                 )
                 row["write_attempts"] = int(row["write_attempts"]) + 1
-                self.con.execute(
-                    "UPDATE om_outbox SET write_attempts = ?, updated_at = ? WHERE id = ?",
-                    (row["write_attempts"], _now_iso(), ob_id),
+                ok_w = self._fenced_update(
+                    """
+                    UPDATE om_outbox
+                       SET write_attempts = ?, updated_at = ?
+                     WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
+                    """,
+                    (row["write_attempts"], _now_iso(), ob_id, self.worker_id, lease_ver),
                 )
                 self.con.commit()
+                if not ok_w:
+                    self._log_reconcile(ob_id, row["monitor_id"], "lease_lost_fenced", f"Mất lease v{lease_ver} trước write_attempts.")
+                    self.con.commit()
+                    stats["lease_lost"] += 1
+                    continue
 
                 resp = self.transport.post_test_case_result(
                     method,
@@ -1199,6 +1264,23 @@ class OfflineIntegrationWorker:
                     content_hash=c_hash,
                 )
                 inc_out = resp["incident"]
+
+                # F-28: Xác minh lại fencing token TRƯỚC KHI ghi 'sent', cập nhật id_map hoặc phát thông báo!
+                ok_sent = self._fenced_update(
+                    """
+                    UPDATE om_outbox
+                       SET state = 'sent', remote_result_id = ?, last_error = '',
+                           claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
+                     WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
+                    """,
+                    (resp["result"]["id"], _now_iso(), ob_id, self.worker_id, lease_ver),
+                )
+                if not ok_sent:
+                    self._log_reconcile(ob_id, row["monitor_id"], "lease_lost_fenced", f"Mất lease v{lease_ver} trước khi ghi sent.")
+                    self.con.commit()
+                    stats["lease_lost"] += 1
+                    continue
+
                 self._update_id_map_incident(row["monitor_id"], inc_out, resp["task"])
                 if status == "Failed" and inc_out and resp.get("state_event") in (
                     "opened",
@@ -1221,58 +1303,56 @@ class OfflineIntegrationWorker:
                         "older_success_did_not_override_failed",
                         f"Success ts={ts} cũ hơn mốc Failed mới nhất trên {root_key}; giữ nguyên Failed.",
                     )
-
-                self.con.execute(
-                    """
-                    UPDATE om_outbox
-                       SET state = 'sent', remote_result_id = ?, last_error = '',
-                           claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
-                     WHERE id = ?
-                    """,
-                    (resp["result"]["id"], _now_iso(), ob_id),
-                )
                 self.con.commit()
                 stats["sent"] += 1
 
             except (ConnectionError, TimeoutError) as exc:
                 err_msg = str(exc)
                 if int(row["processing_attempts"]) >= self.max_retries:
-                    self._move_to_dlq(row, err_msg)
-                    self.con.commit()
-                    stats["dead_lettered"] += 1
+                    moved = self._move_to_dlq(row, err_msg)
+                    if not moved:
+                        self._log_reconcile(ob_id, row["monitor_id"], "lease_lost_fenced", f"Worker {self.worker_id} mất lease v{lease_ver} khi lỗi; không ghi DLQ.")
+                        self.con.commit()
+                        stats["lease_lost"] += 1
+                    else:
+                        self.con.commit()
+                        stats["dead_lettered"] += 1
                 else:
                     delay_ms = self.base_backoff_ms * (2 ** max(0, int(row["processing_attempts"]) - 1))
                     next_at = cur_ms + delay_ms
-                    self.con.execute(
+                    ok_retry = self._fenced_update(
                         """
                         UPDATE om_outbox
                            SET state = 'failed_retryable', last_error = ?,
                                next_retry_at_ms = ?, claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
-                         WHERE id = ?
+                         WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
                         """,
-                        (err_msg, next_at, _now_iso(), ob_id),
+                        (err_msg, next_at, _now_iso(), ob_id, self.worker_id, lease_ver),
                     )
-                    self._log_reconcile(ob_id, row["monitor_id"], "retryable_error", err_msg)
-                    self.con.commit()
-                    stats["retryable"] += 1
-                # Nếu mất kết nối hoàn toàn, trả lại các bản ghi còn lại trong lô về pending để giữ thứ tự
+                    if not ok_retry:
+                        self._log_reconcile(ob_id, row["monitor_id"], "lease_lost_fenced", f"Worker {self.worker_id} mất lease v{lease_ver} khi timeout muộn; không ghi đè state.")
+                        self.con.commit()
+                        stats["lease_lost"] += 1
+                    else:
+                        self._log_reconcile(ob_id, row["monitor_id"], "retryable_error", err_msg)
+                        self.con.commit()
+                        stats["retryable"] += 1
+                # Nếu mất kết nối hoàn toàn, chỉ trả lại các bản ghi còn lại MÀ WORKER NÀY CÒN GIỮ LEASE!
                 if isinstance(exc, ConnectionError):
-                    rem_ids = [r["id"] for r in claimed_rows[idx + 1:]]
-                    if rem_ids:
-                        placeholders = ",".join("?" for _ in rem_ids)
+                    for rem_r in claimed_rows[idx + 1:]:
                         self.con.execute(
-                            f"""
+                            """
                             UPDATE om_outbox
                                SET state = 'pending',
                                    processing_attempts = MAX(0, processing_attempts - 1),
                                    attempts = MAX(0, attempts - 1),
                                    claimed_by = '',
                                    lease_expires_at_ms = 0
-                             WHERE id IN ({placeholders}) AND state = 'in_progress'
+                             WHERE id = ? AND claimed_by = ? AND lease_version = ? AND state = 'in_progress'
                             """,
-                            rem_ids,
+                            (rem_r["id"], self.worker_id, int(rem_r.get("lease_version", 0))),
                         )
-                        self.con.commit()
+                    self.con.commit()
                     break
 
         return stats

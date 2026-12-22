@@ -276,6 +276,8 @@ def _init_workspace_tables(con):
             remeasure_evidence_json TEXT,
             last_ts_ms INTEGER NOT NULL,
             event_version INTEGER NOT NULL DEFAULT 1,
+            last_measure_status TEXT NOT NULL DEFAULT 'initial_fail',
+            last_success_at_ms INTEGER,
             updated_at TEXT NOT NULL
         );
 
@@ -302,6 +304,13 @@ def _init_workspace_tables(con):
         );
         """
     )
+    con.commit()
+    # Nâng cấp tại chỗ cho DB cũ (F-29): bổ sung last_measure_status và last_success_at_ms
+    meta_cols = {row[1] for row in con.execute("PRAGMA table_info(om_workspace_incident_meta)").fetchall()}
+    if "last_measure_status" not in meta_cols:
+        con.execute("ALTER TABLE om_workspace_incident_meta ADD COLUMN last_measure_status TEXT NOT NULL DEFAULT 'initial_fail'")
+    if "last_success_at_ms" not in meta_cols:
+        con.execute("ALTER TABLE om_workspace_incident_meta ADD COLUMN last_success_at_ms INTEGER")
     con.commit()
 
 
@@ -434,8 +443,8 @@ class OfflineWorkspaceService:
                 correlation_key, ew_incident_id, table_name, asset_id, asset_fqn,
                 monitor_id, safe_monitor_id, column_name, metric, operator, period,
                 original_result_id, original_evidence_json, remeasure_evidence_json,
-                last_ts_ms, event_version, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_ts_ms, event_version, last_measure_status, last_success_at_ms, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 meta["correlation_key"],
@@ -456,6 +465,8 @@ class OfflineWorkspaceService:
                 else None,
                 int(meta["last_ts_ms"]),
                 int(meta["event_version"]),
+                str(meta.get("last_measure_status") or "initial_fail"),
+                meta.get("last_success_at_ms"),
                 _now_iso(),
             ),
         )
@@ -595,13 +606,14 @@ class OfflineWorkspaceService:
         }
 
     def sync_engine_incidents_to_om(self):
-        """Đọc sự cố gốc thật từ EW Engine, dùng hợp đồng trạng thái SP-01 (F-18) và lưu bền vững."""
+        """Đọc sự cố gốc thật từ EW Engine, dùng hợp đồng SP-01 (F-18), chống ghi đè version (F-30) & cấm mượn monitor khác (F-31)."""
         with self._lock:
             roots = self.engine.con.execute(
                 "SELECT * FROM incident WHERE parent_id IS NULL ORDER BY id ASC"
             ).fetchall()
             synced = []
             skipped_local = []
+            needs_reconcile = []
             for inc in roots:
                 inc_id = inc["id"]
                 table_name = inc["table_name"]
@@ -609,9 +621,31 @@ class OfflineWorkspaceService:
                 asset = self.catalog.get_by_id(asset_id) if asset_id else None
                 if not asset:
                     continue
+                corr_key = f"EW-INC-{inc_id:03d}"
+
+                # F-30: Nếu sự cố đã được đồng bộ trước đó -> GIỮ NGUYÊN original_evidence, remeasurement_evidence, event_version!
+                if corr_key in self.incident_meta:
+                    synced.append(corr_key)
+                    continue
+
                 mids = json.loads(inc["monitor_ids"] or "[]")
-                primary_mid = mids[0] if mids else f"EW_{table_name}"
-                # F-19: lấy chính xác dòng result gốc đầu tiên mở sự cố (kèm rowid AS result_id)
+                primary_mid = mids[0] if mids else ""
+                if not primary_mid:
+                    reason = f"Sự cố EW #{inc_id} thiếu monitor_ids; không thể xác định result chính xác"
+                    self.worker._log_reconcile(None, f"ew_inc_{inc_id}", "missing_exact_monitor_result", reason)
+                    self.om_con.commit()
+                    self.authorizer.record_audit(
+                        actor_id="bot-ew-sync",
+                        action="sync_engine_incident",
+                        outcome="needs_reconcile",
+                        reason=reason,
+                        asset=asset,
+                        target_id=corr_key,
+                    )
+                    needs_reconcile.append({"ew_incident_id": inc_id, "correlation_key": corr_key, "reason": reason})
+                    continue
+
+                # F-31: CHỈ lấy result khớp chính xác cả incident_id VÀ monitor_id; TUYỆT ĐỐI KHÔNG fallback monitor khác!
                 res_row = self.engine.con.execute(
                     """
                     SELECT rowid AS result_id, *
@@ -623,11 +657,18 @@ class OfflineWorkspaceService:
                     (inc_id, primary_mid),
                 ).fetchone()
                 if res_row is None:
-                    res_row = self.engine.con.execute(
-                        "SELECT rowid AS result_id, * FROM result WHERE incident_id = ? ORDER BY rowid ASC LIMIT 1",
-                        (inc_id,),
-                    ).fetchone()
-                if res_row is None:
+                    reason = f"Không tìm thấy result khớp (incident_id={inc_id}, monitor_id={primary_mid}); cấm mượn monitor khác (F-31)"
+                    self.worker._log_reconcile(None, primary_mid.replace(".", "_"), "missing_exact_monitor_result", reason)
+                    self.om_con.commit()
+                    self.authorizer.record_audit(
+                        actor_id="bot-ew-sync",
+                        action="sync_engine_incident",
+                        outcome="needs_reconcile",
+                        reason=reason,
+                        asset=asset,
+                        target_id=corr_key,
+                    )
+                    needs_reconcile.append({"ew_incident_id": inc_id, "correlation_key": corr_key, "monitor_id": primary_mid, "reason": reason})
                     continue
 
                 # F-18: Dùng chung hợp đồng trạng thái SP-01 (không ép WARN -> FAIL hay SKIP -> PASS!)
@@ -639,7 +680,6 @@ class OfflineWorkspaceService:
 
                 agg, op = self._extract_threshold_for_result(primary_mid, res_row)
                 impacts = self._compute_downstream_impacts(asset["asset_id"], inc_id)
-                corr_key = f"EW-INC-{inc_id:03d}"
                 ts_ms = _iso_to_ms(res_row["collected_at"])
                 mon_def = self.engine.mon_by_id.get(primary_mid, {})
                 safe_mon_id = primary_mid.replace(".", "_")
@@ -683,6 +723,8 @@ class OfflineWorkspaceService:
                     "remeasurement_evidence": None,
                     "last_ts_ms": ts_ms,
                     "event_version": 1,
+                    "last_measure_status": "verified_fail" if om_status == "Failed" else "verified_pass",
+                    "last_success_at_ms": ts_ms if om_status == "Success" else None,
                 }
                 self._save_incident_meta(meta)
                 # F-20: khởi tạo trạng thái nguồn mặc định là 'unfixed_still_fail' (chưa khắc phục!)
@@ -697,7 +739,12 @@ class OfflineWorkspaceService:
                 synced.append(corr_key)
 
             flush_stats = self.worker.flush_outbox()
-            return {"synced_keys": synced, "skipped_local": skipped_local, "flush": flush_stats}
+            return {
+                "synced_keys": synced,
+                "skipped_local": skipped_local,
+                "needs_reconcile": needs_reconcile,
+                "flush": flush_stats,
+            }
 
     # --- F-20: Quản lý trạng thái nguồn dữ liệu giả lập độc lập với chức năng đo lại ---
 
@@ -1126,6 +1173,10 @@ class OfflineWorkspaceService:
             if not src_read["ok"]:
                 kind = src_read["kind"]
                 http_code = 503 if kind == "source_disconnected" else 422
+                # F-29: Cập nhật trạng thái lần đo gần nhất không xác minh được để chặn đóng bằng PASS cũ!
+                meta["last_measure_status"] = f"failed_{kind}"
+                self._save_incident_meta(meta)
+                cur_om_status = self.transport.get_incident(corr_key)["latest_result_status"]
                 self.authorizer.record_audit(
                     actor_id=pid,
                     action="trigger_remeasure",
@@ -1133,8 +1184,8 @@ class OfflineWorkspaceService:
                     reason=src_read["error"],
                     asset=asset,
                     target_id=corr_key,
-                    before_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"]},
-                    after_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"]},
+                    before_state={"latest_result_status": cur_om_status},
+                    after_state={"latest_result_status": cur_om_status, "last_measure_status": meta["last_measure_status"]},
                 )
                 return {"status_code": http_code, "error": src_read["error"], "kind": kind}
 
@@ -1155,6 +1206,8 @@ class OfflineWorkspaceService:
             # F-22: TUYỆT ĐỐI KHÔNG rơi về eval_out[0] của monitor khác!
             matched = next((r for r in eval_out if r["monitor_id"] == meta["monitor_id"]), None)
             if matched is None:
+                meta["last_measure_status"] = "failed_monitor_missing"
+                self._save_incident_meta(meta)
                 self.authorizer.record_audit(
                     actor_id=pid,
                     action="trigger_remeasure",
@@ -1163,7 +1216,7 @@ class OfflineWorkspaceService:
                     asset=asset,
                     target_id=corr_key,
                     before_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"]},
-                    after_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"]},
+                    after_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"], "last_measure_status": "failed_monitor_missing"},
                 )
                 return {
                     "status_code": 422,
@@ -1172,6 +1225,8 @@ class OfflineWorkspaceService:
 
             om_status = om_offline_sync.map_ew_status_to_om(matched["status"])
             if om_status is None:
+                meta["last_measure_status"] = "local_only_status"
+                self._save_incident_meta(meta)
                 self.authorizer.record_audit(
                     actor_id=pid,
                     action="trigger_remeasure",
@@ -1180,7 +1235,7 @@ class OfflineWorkspaceService:
                     asset=asset,
                     target_id=corr_key,
                     before_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"]},
-                    after_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"]},
+                    after_state={"latest_result_status": self.transport.get_incident(corr_key)["latest_result_status"], "last_measure_status": "local_only_status"},
                 )
                 return {
                     "status_code": 422,
@@ -1215,10 +1270,15 @@ class OfflineWorkspaceService:
             flush_stats = self.worker.flush_outbox()
             after_inc = self.transport.get_incident(corr_key)
 
-            # F-19: cập nhật remeasurement_evidence tách biệt, giữ nguyên original_evidence bất biến!
+            # F-19 & F-29: cập nhật remeasurement_evidence tách biệt + last_measure_status & last_success_at_ms!
             meta["remeasurement_evidence"] = self._make_evidence_snapshot(
                 res_row, meta["monitor_id"], agg, op, event_version=meta["event_version"]
             )
+            if om_status == "Success":
+                meta["last_measure_status"] = "verified_pass"
+                meta["last_success_at_ms"] = new_ts_ms
+            else:
+                meta["last_measure_status"] = "verified_fail"
             self._save_incident_meta(meta)
 
             self.authorizer.record_audit(
@@ -1252,8 +1312,9 @@ class OfflineWorkspaceService:
         verified_downstream_ids=None,
         close_reason="đã sửa",
         _inject_ew_close_error=False,
+        _inject_om_disconnect_before_close=False,
     ):
-        """F-17 & F-25: Validate toàn bộ điều kiện (gồm ew_engine.CLOSE_REASONS) TRƯỚC MỌI GHI + reconciliation khi lỗi giữa 2 bước."""
+        """F-17, F-25, F-27, F-29: Validate toàn bộ điều kiện trước ghi; phân biệt pending/remote_confirmed/needs_reconcile/completed."""
         with self._lock:
             pid = self.resolve_session(session_id)
             if not pid:
@@ -1266,13 +1327,26 @@ class OfflineWorkspaceService:
             if not auth["allowed"]:
                 return {"status_code": 403, "error": "Từ chối quyền đóng sự cố", "authz": auth}
 
-            before_inc = self.transport.get_incident(corr_key)
+            try:
+                before_inc = self.transport.get_incident(corr_key)
+            except (ConnectionError, TimeoutError) as exc:
+                self.authorizer.record_audit(
+                    actor_id=pid,
+                    action="manual_close_incident",
+                    outcome="failed_om_offline",
+                    reason=str(exc),
+                    asset=asset,
+                    target_id=corr_key,
+                )
+                return {"status_code": 503, "error": f"OpenMetadata đang mất kết nối trước khi kiểm tra trạng thái: {exc}"}
+
             ew_row = self.engine.con.execute(
                 "SELECT id, status FROM incident WHERE id = ?",
                 (meta["ew_incident_id"],),
             ).fetchone()
 
-            # --- BƯỚC 1: VALIDATE TẤT CẢ ĐIỀU KIỆN TRƯỚC BẤT KỲ GHI NÀO (chống split-brain F-17) ---
+            # --- BƯỚC 1: VALIDATE TẤT CẢ ĐIỀU KIỆN TRƯỚC BẤT KỲ GHI NÀO (chống split-brain F-17 & F-29) ---
+            close_ts_ms = int(meta["last_ts_ms"]) + 60000
             val_err = None
             if close_reason not in ew_engine.CLOSE_REASONS:
                 val_err = f"Lý do đóng không hợp lệ: {close_reason!r}. Chỉ chấp nhận: {ew_engine.CLOSE_REASONS}"
@@ -1285,8 +1359,23 @@ class OfflineWorkspaceService:
             else:
                 is_non_fix = close_reason in self.policy.allow_non_fix_close_reasons
                 if not is_non_fix:
+                    last_m = str(meta.get("last_measure_status") or "initial_fail")
                     if self.policy.require_remeasure_success_to_close and before_inc.get("latest_result_status") != "Success":
                         val_err = "Không được đóng sự cố khi chưa có kết quả đo lại thành công (latest_result_status != Success)"
+                    elif self.policy.require_remeasure_success_to_close and last_m != "verified_pass":
+                        val_err = (
+                            f"Không được đóng thông thường vì lần đo gần nhất không xác minh được ({last_m}); "
+                            "hãy đo lại PASS hoặc dùng lý do ngoại lệ được duyệt (F-29)"
+                        )
+                    elif (
+                        self.policy.evidence_max_age_ms is not None
+                        and meta.get("last_success_at_ms") is not None
+                        and (close_ts_ms - int(meta["last_success_at_ms"])) > int(self.policy.evidence_max_age_ms)
+                    ):
+                        val_err = (
+                            f"Bằng chứng đo lại PASS đã hết hiệu lực (tuổi > {self.policy.evidence_max_age_ms}ms); "
+                            "cần đo lại mới trước khi đóng (F-29)"
+                        )
                     elif self.policy.require_downstream_verification_to_close:
                         required_ids = {
                             str(d.get("id") or d.get("fqn"))
@@ -1306,12 +1395,16 @@ class OfflineWorkspaceService:
                     reason=val_err,
                     asset=asset,
                     target_id=corr_key,
-                    before_state={"status": before_inc["status"] if before_inc else None, "close_reason": close_reason},
+                    before_state={
+                        "status": before_inc["status"] if before_inc else None,
+                        "close_reason": close_reason,
+                        "last_measure_status": meta.get("last_measure_status"),
+                    },
                     after_state={"status": before_inc["status"] if before_inc else None},
                 )
                 return {"status_code": 400, "error": val_err}
 
-            # --- BƯỚC 2: GHI HÀNG ĐỢI ĐỐI SOÁT TRƯỚC KHI THỰC THI 2 BƯỚC ĐÓNG OM -> EW ---
+            # --- BƯỚC 2: GHI HÀNG ĐỢI ĐỐI SOÁT (state='pending') -> ĐÓNG OM -> remote_confirmed -> ĐÓNG EW -> completed ---
             now_iso = _now_iso()
             self.om_con.execute(
                 """
@@ -1324,14 +1417,44 @@ class OfflineWorkspaceService:
             )
             self.om_con.commit()
 
-            closed_inc = self.worker.manual_close_incident(
-                corr_key,
-                closed_at_ms=int(meta["last_ts_ms"]) + 60000,
-                actor=pid,
-                verification_note=verification_note,
-                close_reason=close_reason,
-                verified_downstream_ids=verified_downstream_ids or [],
+            try:
+                if _inject_om_disconnect_before_close:
+                    self.transport.offline = True
+                closed_inc = self.worker.manual_close_incident(
+                    corr_key,
+                    closed_at_ms=close_ts_ms,
+                    actor=pid,
+                    verification_note=verification_note,
+                    close_reason=close_reason,
+                    verified_downstream_ids=verified_downstream_ids or [],
+                )
+            except (ConnectionError, TimeoutError) as exc:
+                self.om_con.execute(
+                    "UPDATE om_close_reconcile_queue SET state = 'pending', last_error = ?, updated_at = ? WHERE correlation_key = ?",
+                    (str(exc), _now_iso(), corr_key),
+                )
+                self.om_con.commit()
+                self.authorizer.record_audit(
+                    actor_id=pid,
+                    action="manual_close_incident",
+                    outcome="failed_om_offline",
+                    reason=str(exc),
+                    asset=asset,
+                    target_id=corr_key,
+                    before_state={"om_status": before_inc["status"], "ew_status": ew_row["status"]},
+                    after_state={"om_status": before_inc["status"], "ew_status": ew_row["status"]},
+                )
+                return {
+                    "status_code": 503,
+                    "error": f"Mất kết nối OpenMetadata khi đóng sự cố; giữ nguyên EW chưa đóng (F-27): {exc}",
+                }
+
+            # OM đã xác nhận đóng thành công -> nâng trạng thái hàng đợi sang remote_confirmed!
+            self.om_con.execute(
+                "UPDATE om_close_reconcile_queue SET state = 'remote_confirmed', last_error = '', updated_at = ? WHERE correlation_key = ?",
+                (_now_iso(), corr_key),
             )
+            self.om_con.commit()
 
             try:
                 if _inject_ew_close_error:
@@ -1356,7 +1479,7 @@ class OfflineWorkspaceService:
                 )
                 return {
                     "status_code": 500,
-                    "error": f"Lỗi khi đồng bộ đóng sang EW Engine (đã đưa vào hàng đợi đối soát): {exc}",
+                    "error": f"Lỗi khi đồng bộ đóng sang EW Engine (OM đã remote_confirmed, đưa vào đối soát): {exc}",
                     "reconcile_pending": True,
                 }
 
@@ -1378,13 +1501,68 @@ class OfflineWorkspaceService:
             return {"status_code": 200, "incident": closed_inc}
 
     def reconcile_close_states(self):
-        """F-17: Đối soát lại các sự cố bị lỗi giữa 2 bước ghi OM và EW Engine để hết lệch trạng thái."""
+        """F-27: Luôn ĐỌC LẠI trạng thái OM trước khi đóng EW; OM offline hoặc OM chưa Resolved thì giữ nguyên EW."""
         with self._lock:
             pending = self.om_con.execute(
-                "SELECT * FROM om_close_reconcile_queue WHERE state IN ('pending', 'needs_reconcile')"
+                """
+                SELECT * FROM om_close_reconcile_queue
+                 WHERE state IN ('pending', 'remote_confirmed', 'needs_reconcile')
+                """
             ).fetchall()
             reconciled = 0
+            deferred_offline = 0
+            aborted_remote_open = 0
+
             for row in pending:
+                corr_key = row["correlation_key"]
+                meta = self.incident_meta.get(corr_key)
+                asset = self.catalog.get_by_id(meta["asset_id"]) if meta else None
+
+                # 1. Bắt buộc đọc lại trạng thái thực tế từ OM trước khi quyết định đóng EW!
+                try:
+                    om_inc = self.transport.get_incident(corr_key)
+                except (ConnectionError, TimeoutError) as exc:
+                    self.om_con.execute(
+                        "UPDATE om_close_reconcile_queue SET last_error = ?, updated_at = ? WHERE correlation_key = ?",
+                        (str(exc), _now_iso(), corr_key),
+                    )
+                    self.om_con.commit()
+                    self.authorizer.record_audit(
+                        actor_id="bot-ew-sync",
+                        action="reconcile_close_state",
+                        outcome="deferred_om_offline",
+                        reason=str(exc),
+                        asset=asset,
+                        target_id=corr_key,
+                    )
+                    deferred_offline += 1
+                    continue
+
+                # 2. Nếu OM chưa ở trạng thái Resolved -> KHÔNG được đóng EW, hủy/đóng bản ghi pending lỗi!
+                if not om_inc or om_inc.get("status") != "Resolved":
+                    self.om_con.execute(
+                        """
+                        UPDATE om_close_reconcile_queue
+                           SET state = 'aborted_remote_open',
+                               last_error = 'OM chưa Resolved khi đọc lại đối soát; giữ nguyên EW đang mở',
+                               updated_at = ?
+                         WHERE correlation_key = ?
+                        """,
+                        (_now_iso(), corr_key),
+                    )
+                    self.om_con.commit()
+                    self.authorizer.record_audit(
+                        actor_id="bot-ew-sync",
+                        action="reconcile_close_state",
+                        outcome="remote_not_closed",
+                        reason=f"OM status={om_inc.get('status') if om_inc else None}; không đóng EW Engine",
+                        asset=asset,
+                        target_id=corr_key,
+                    )
+                    aborted_remote_open += 1
+                    continue
+
+                # 3. OM đã xác nhận Resolved -> đóng EW idempotent và chuyển completed
                 ew_row = self.engine.con.execute(
                     "SELECT status FROM incident WHERE id = ?",
                     (row["ew_incident_id"],),
@@ -1398,12 +1576,27 @@ class OfflineWorkspaceService:
                     )
                     self.engine.con.commit()
                 self.om_con.execute(
-                    "UPDATE om_close_reconcile_queue SET state = 'reconciled', last_error = '', updated_at = ? WHERE correlation_key = ?",
-                    (_now_iso(), row["correlation_key"]),
+                    "UPDATE om_close_reconcile_queue SET state = 'completed', last_error = '', updated_at = ? WHERE correlation_key = ?",
+                    (_now_iso(), corr_key),
                 )
                 self.om_con.commit()
+                self.authorizer.record_audit(
+                    actor_id="bot-ew-sync",
+                    action="reconcile_close_state",
+                    outcome="reconciled",
+                    reason="OM đã Resolved; đã đồng bộ đóng EW Engine thành công",
+                    asset=asset,
+                    target_id=corr_key,
+                    before_state={"ew_status": ew_row["status"] if ew_row else None, "queue_state": row["state"]},
+                    after_state={"ew_status": ew_engine.CLOSED, "queue_state": "completed"},
+                )
                 reconciled += 1
-            return {"reconciled_count": reconciled}
+
+            return {
+                "reconciled_count": reconciled,
+                "deferred_offline": deferred_offline,
+                "aborted_remote_open": aborted_remote_open,
+            }
 
     # --- F-24: Audit & Giám sát tích hợp lọc theo quyền ---
 
