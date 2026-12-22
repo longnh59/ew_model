@@ -1,22 +1,30 @@
-"""SP-03 (Offline): Transport giả OpenMetadata, ánh xạ ID, Outbox bền vững & Đối soát.
+"""SP-03 & SP-05B (Offline): Transport giả OpenMetadata, Máy trạng thái sự cố, Outbox bền vững & Đối soát.
 
 Thuần offline (không mở socket, không gọi mạng, không dùng token hay máy chủ OM thật).
-Tuân thủ hợp đồng SP-01 trong openmetadata_adapter.py:
-- Mọi TestCaseResult đều đi qua openmetadata_adapter.preview_test_result(...)
+Tuân thủ hợp đồng SP-01 trong openmetadata_adapter.py và yêu cầu hardening SP-05B:
+- Mọi TestCaseResult đều đi qua openmetadata_adapter.preview_test_result(...).
 - Tách riêng asset_id, asset_fqn, test_case_id, test_case_fqn, om_incident_id, om_task_id.
-- Không truyền autoCloseIncident (Q-59 đang mở); Success KHÔNG tự đóng incident.
-- WARN / SKIP / SHADOW / MISSING giữ cục bộ, không ép thành Success.
-- Một lỗi gốc tạo đúng một việc (1 incident + 1 task), giữ nguyên 3 ảnh hưởng, không mất P1, không phát thông báo kép.
+- Tách correlation_key khỏi occurrence (tái phát sau Resolved mở occurrence mới + task mới).
+- Chuyển cấp P3 -> P2 -> P1, không hạ priority ngoài chính sách, không mất thông báo P1, chống thông báo trùng.
+- Không ghi đè trạng thái mới hơn bằng sự kiện đến muộn (đồng hồ đơn điệu theo timestamp + event_version).
+- Hỗ trợ hiệu chỉnh cùng timestamp khi tăng event_version và đối soát cả nội dung + phiên bản.
+- Không truyền autoCloseIncident (Q-59 đang mở); mọi chính sách chưa chốt đều cấu hình qua IncidentPolicy.
+- Outbox tách processing_attempts vs write_attempts, backoff, max_retries, dead-letter queue có audit,
+  phân lô batch_size, lease nguyên tử cho nhiều worker đồng thời, và migration/rollback bảo toàn dữ liệu.
 """
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
 import sqlite3
+import threading
+import time
 
 import openmetadata_adapter
 
 MIGRATION_ID = "sp03_om_sync_outbox_v1"
+MIGRATION_V2_ID = "sp05b_outbox_hardening_v2"
 
 # Chỉ 2 trạng thái đã xác nhận được phép đẩy ra OM ở giai đoạn pilot (docs/SP01_OM_OFFLINE.md).
 ALLOWED_OUTBOUND_STATUS = {
@@ -26,10 +34,28 @@ ALLOWED_OUTBOUND_STATUS = {
     "SUCCESS": "Success",
 }
 LOCAL_ONLY_STATUS = {"WARN", "SKIP", "SHADOW", "MISSING", "UNKNOWN"}
+PRIORITY_RANK = {"P1": 1, "P2": 2, "P3": 3, "P4": 4}
+
+
+@dataclass(frozen=True)
+class IncidentPolicy:
+    """Chính sách vòng đời sự cố cấu hình được (không tự chốt Q-59)."""
+
+    allow_priority_downgrade: bool = False
+    auto_close_on_success: bool = False  # Q-59 còn mở: mặc định KHÔNG tự đóng
+    require_remeasure_success_to_close: bool = True
+    require_downstream_verification_to_close: bool = True
+    allow_non_fix_close_reasons: tuple = ("báo động giả", "thay đổi có chủ đích", "không xử lý")
+    reopen_creates_new_occurrence: bool = True
+    policy_status: str = "CONFIGURABLE_PENDING_Q59"
 
 
 def _now_iso():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _now_ms():
+    return int(time.time() * 1000)
 
 
 def _stable_uuid(prefix, seed):
@@ -37,8 +63,46 @@ def _stable_uuid(prefix, seed):
     return f"{prefix}-{digest}"
 
 
+def _content_hash(tc_fqn, timestamp_ms, om_status, event_version, aggregates):
+    canonical = json.dumps(
+        {
+            "test_case_fqn": tc_fqn,
+            "timestamp_ms": int(timestamp_ms),
+            "om_status": om_status,
+            "event_version": int(event_version),
+            "aggregates": aggregates,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _merge_downstream_impacts(existing_list, incoming_list):
+    """Hợp nhất danh sách ảnh hưởng downstream theo id/fqn, không làm mất ảnh hưởng đã ghi nhận."""
+    merged = {}
+    order = []
+    for item in list(existing_list or []) + list(incoming_list or []):
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("id") or item.get("fqn") or "")
+        if not key:
+            continue
+        if key not in merged:
+            order.append(key)
+        merged[key] = deepcopy(item)
+    return [merged[k] for k in order]
+
+
+def _table_columns(con, table_name):
+    return {
+        row[1]
+        for row in con.execute(f"PRAGMA table_info({table_name})").fetchall()
+    }
+
+
 def migrate_up(con):
-    """Tạo các bảng ánh xạ ID, outbox, chống trùng thông báo và log đối soát (idempotent)."""
+    """Tạo schema v1 và nâng cấp lên v2 (SP-05B) bảo toàn dữ liệu hiện có (idempotent)."""
     con.execute("PRAGMA foreign_keys = ON")
     con.executescript(
         """
@@ -110,39 +174,144 @@ def migrate_up(con):
         """,
         (MIGRATION_ID, _now_iso(), "SP-03 OM ID map, durable outbox, notification dedupe & reconcile log"),
     )
+
+    # Nâng cấp tại chỗ lên v2 (SP-05B) bảo toàn toàn bộ bản ghi hiện hữu
+    cols = _table_columns(con, "om_outbox")
+    alter_specs = (
+        ("processing_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("write_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("content_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("next_retry_at_ms", "INTEGER NOT NULL DEFAULT 0"),
+        ("claimed_by", "TEXT NOT NULL DEFAULT ''"),
+        ("lease_expires_at_ms", "INTEGER NOT NULL DEFAULT 0"),
+    )
+    for col_name, col_ddl in alter_specs:
+        if col_name not in cols:
+            con.execute(f"ALTER TABLE om_outbox ADD COLUMN {col_name} {col_ddl}")
+
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS om_dead_letter_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            outbox_id INTEGER NOT NULL UNIQUE,
+            idempotency_key TEXT NOT NULL,
+            monitor_id TEXT NOT NULL,
+            root_incident_key TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            processing_attempts INTEGER NOT NULL,
+            write_attempts INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            dead_lettered_at TEXT NOT NULL
+        )
+        """
+    )
+    con.execute(
+        """
+        INSERT OR IGNORE INTO om_schema_migrations(migration_id, applied_at, description)
+        VALUES(?, ?, ?)
+        """,
+        (MIGRATION_V2_ID, _now_iso(), "SP-05B Outbox reliability: split attempts, backoff, lease, DLQ"),
+    )
     con.commit()
-    return MIGRATION_ID
+    return MIGRATION_V2_ID
+
+
+def rollback_hardening_v2(con):
+    """Quay lui v2 -> v1 BẢO TOÀN TOÀN BỘ DỮ LIỆU hiện hữu trong om_outbox và om_id_map."""
+    con.execute("PRAGMA foreign_keys = OFF")
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS om_outbox_v1_backup (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            monitor_id TEXT NOT NULL,
+            asset_id TEXT NOT NULL,
+            asset_fqn TEXT NOT NULL,
+            test_case_fqn TEXT NOT NULL,
+            root_incident_key TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            period TEXT NOT NULL,
+            event_version INTEGER NOT NULL DEFAULT 1,
+            timestamp_ms INTEGER NOT NULL,
+            om_status TEXT NOT NULL CHECK (om_status IN ('Failed', 'Success')),
+            aggregates_json TEXT NOT NULL,
+            downstream_impacts_json TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            remote_result_id TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO om_outbox_v1_backup(
+            id, idempotency_key, monitor_id, asset_id, asset_fqn, test_case_fqn,
+            root_incident_key, priority, period, event_version, timestamp_ms,
+            om_status, aggregates_json, downstream_impacts_json, state,
+            attempts, last_error, remote_result_id, created_at, updated_at
+        )
+        SELECT
+            id, idempotency_key, monitor_id, asset_id, asset_fqn, test_case_fqn,
+            root_incident_key, priority, period, event_version, timestamp_ms,
+            om_status, aggregates_json, downstream_impacts_json, state,
+            attempts, last_error, remote_result_id, created_at, updated_at
+          FROM om_outbox;
+
+        DROP TABLE om_outbox;
+        ALTER TABLE om_outbox_v1_backup RENAME TO om_outbox;
+        DROP TABLE IF EXISTS om_dead_letter_queue;
+        """
+    )
+    con.execute("DELETE FROM om_schema_migrations WHERE migration_id = ?", (MIGRATION_V2_ID,))
+    con.commit()
+    con.execute("PRAGMA foreign_keys = ON")
+    return True
 
 
 def migrate_down(con):
-    """Quay lui hoàn toàn schema SP-03."""
-    for tbl in ("om_reconcile_log", "om_notifications_sent", "om_outbox", "om_id_map"):
+    """Quay lui hoàn toàn toàn bộ bảng SP-03/SP-05B (tương thích kiểm thử SP-03)."""
+    for tbl in (
+        "om_dead_letter_queue",
+        "om_reconcile_log",
+        "om_notifications_sent",
+        "om_outbox",
+        "om_id_map",
+    ):
         con.execute(f"DROP TABLE IF EXISTS {tbl}")
     row = con.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='om_schema_migrations'"
     ).fetchone()
     if row:
-        con.execute("DELETE FROM om_schema_migrations WHERE migration_id = ?", (MIGRATION_ID,))
+        con.execute(
+            "DELETE FROM om_schema_migrations WHERE migration_id IN (?, ?)",
+            (MIGRATION_ID, MIGRATION_V2_ID),
+        )
     con.commit()
     return True
 
 
 class FakeOMTransport:
-    """Transport giả lập OpenMetadata trong bộ nhớ (không socket, hỗ trợ tiêm lỗi).
+    """Transport giả lập OpenMetadata trong bộ nhớ (không socket, thread-safe, hỗ trợ tiêm lỗi).
 
     Mô phỏng:
     - PUT /dataQuality/testCases (tách riêng test_case_id và test_case_fqn, cấm autoCloseIncident).
-    - POST /dataQuality/testCases/testCaseResults/{fqn} (ghi kết quả, mở đúng 1 incident + 1 task cho lỗi gốc).
-    - GET kết quả và incident để đọc lại đối soát (read-back reconciliation).
-    - Tiêm lỗi: offline (mất kết nối) và fail_after_write_once (lỗi/timeout SAU KHI máy chủ đã ghi).
+    - POST /dataQuality/testCases/testCaseResults/{fqn} (hỗ trợ event_version, content_hash,
+      chuyển cấp priority, bảo vệ trạng thái mới khỏi dữ liệu cũ, mở occurrence mới khi tái phát sau Resolved,
+      hợp nhất downstream impacts).
+    - Tiêm lỗi: offline, fail_before_write_once (timeout trước ghi), fail_after_write_once (timeout sau ghi).
     """
 
-    def __init__(self):
+    def __init__(self, policy=None):
+        self._lock = threading.RLock()
+        self.policy = policy or IncidentPolicy()
         self.offline = False
+        self.fail_before_write_once = False
         self.fail_after_write_once = False
         self.test_cases = {}  # test_case_fqn -> dict
         self.results_by_fqn = {}  # test_case_fqn -> list[dict]
-        self.incidents_by_root = {}  # root_key -> dict (giữ 1 việc gốc + 3 ảnh hưởng)
+        self.incidents_by_root = {}  # correlation_key -> latest occurrence dict
+        self.occurrences_by_root = {}  # correlation_key -> list[dict]
         self.tasks = {}  # task_id -> dict
         self.call_log = []
 
@@ -152,145 +321,322 @@ class FakeOMTransport:
             raise ConnectionError(f"FakeOMTransport offline during {op}")
 
     def put_test_case(self, payload, asset_fqn):
-        self._check_online("PUT testCases")
-        # Q-59: cấm tự thêm autoCloseIncident vào payload tạo TestCase
-        if "autoCloseIncident" in payload:
-            raise ValueError("Không được tự đặt autoCloseIncident khi Q-59 còn mở")
-        name = payload["name"]
-        tc_fqn = f"{asset_fqn}.{name}"
-        existing = self.test_cases.get(tc_fqn)
-        tc_id = existing["id"] if existing else _stable_uuid("tc", tc_fqn)
-        record = {
-            "id": tc_id,
-            "name": name,
-            "fullyQualifiedName": tc_fqn,
-            "entityLink": payload["entityLink"],
-            "testDefinition": payload["testDefinition"],
-            "description": payload.get("description", ""),
-        }
-        self.test_cases[tc_fqn] = record
-        return deepcopy(record)
-
-    def post_test_case_result(self, method, path, body, root_incident_key, priority, downstream_impacts):
-        self._check_online(f"{method} {path}")
-        if method != "POST" or not path.startswith("/dataQuality/testCases/testCaseResults/"):
-            raise ValueError(f"Đường dẫn TestCaseResult không hợp lệ: {method} {path}")
-        if "autoCloseIncident" in body:
-            raise ValueError("Không được tự gửi autoCloseIncident khi Q-59 còn mở")
-
-        tc_fqn = path.split("/dataQuality/testCases/testCaseResults/", 1)[1]
-        ts = body["timestamp"]
-        status = body["testCaseStatus"]
-        results = self.results_by_fqn.setdefault(tc_fqn, [])
-
-        # Máy chủ OM giả lưu kết quả (tránh trùng theo cùng cặp fqn + timestamp + status)
-        existing_res = next(
-            (r for r in results if r["timestamp"] == ts and r["testCaseStatus"] == status),
-            None,
-        )
-        if existing_res is None:
-            res_id = _stable_uuid("tcr", f"{tc_fqn}:{ts}:{status}")
-            existing_res = {
-                "id": res_id,
-                "testCaseFQN": tc_fqn,
-                "timestamp": ts,
-                "testCaseStatus": status,
-                "testResultValue": deepcopy(body["testResultValue"]),
+        with self._lock:
+            self._check_online("PUT testCases")
+            if "autoCloseIncident" in payload:
+                raise ValueError("Không được tự đặt autoCloseIncident khi Q-59 còn mở")
+            name = payload["name"]
+            tc_fqn = f"{asset_fqn}.{name}"
+            existing = self.test_cases.get(tc_fqn)
+            tc_id = existing["id"] if existing else _stable_uuid("tc", tc_fqn)
+            record = {
+                "id": tc_id,
+                "name": name,
+                "fullyQualifiedName": tc_fqn,
+                "entityLink": payload["entityLink"],
+                "testDefinition": payload["testDefinition"],
+                "description": payload.get("description", ""),
             }
-            results.append(existing_res)
+            self.test_cases[tc_fqn] = record
+            return deepcopy(record)
 
-        inc = self.incidents_by_root.get(root_incident_key)
-        task = None
-        if status == "Failed":
-            if inc is None:
-                inc_id = _stable_uuid("inc", root_incident_key)
-                task_id = _stable_uuid("task", root_incident_key)
-                inc = {
-                    "id": inc_id,
-                    "root_incident_key": root_incident_key,
-                    "testCaseFQN": tc_fqn,
-                    "priority": priority,
-                    "status": "New",
-                    "opened_at_ms": ts,
-                    "closed_at_ms": None,
-                    "task_id": task_id,
-                    "downstream_impacts": deepcopy(downstream_impacts),
-                    "latest_result_status": "Failed",
-                    "manual_close_required": True,
-                }
-                self.incidents_by_root[root_incident_key] = inc
-                self.tasks[task_id] = {
-                    "id": task_id,
-                    "incident_id": inc_id,
-                    "root_incident_key": root_incident_key,
-                    "priority": priority,
-                    "status": "Open",
-                    "assignee": None,
-                    "downstream_impacts": deepcopy(downstream_impacts),
-                }
-            elif inc["status"] != "Resolved":
-                # Cùng lỗi gốc đang mở -> cập nhật bằng chứng, KHÔNG tạo việc mới
-                inc["latest_result_status"] = "Failed"
-                inc["downstream_impacts"] = deepcopy(downstream_impacts)
-            task = self.tasks.get(inc["task_id"])
-        elif status == "Success":
-            if inc is not None and inc["status"] != "Resolved":
-                # Q-59: Ghi nhận đo lại đạt nhưng TUYỆT ĐỐI KHÔNG tự đóng sự cố!
-                inc["latest_result_status"] = "Success"
-                inc["remeasured_ok_at_ms"] = ts
-                inc["manual_close_required"] = True
-                task = self.tasks.get(inc["task_id"])
-
-        # Mô phỏng lỗi mạng / timeout XẢY RA SAU KHI máy chủ đã ghi thành công!
-        if self.fail_after_write_once:
-            self.fail_after_write_once = False
-            raise TimeoutError("Simulated timeout after server write")
-
-        return {
-            "result": deepcopy(existing_res),
-            "incident": deepcopy(inc) if inc else None,
-            "task": deepcopy(task) if task else None,
+    def _open_new_occurrence(self, correlation_key, tc_fqn, priority, ts, event_version, downstream_impacts):
+        occ_list = self.occurrences_by_root.setdefault(correlation_key, [])
+        seq = len(occ_list) + 1
+        seed = correlation_key if seq == 1 else f"{correlation_key}#occ{seq}"
+        inc_id = _stable_uuid("inc", seed)
+        task_id = _stable_uuid("task", seed)
+        impacts = _merge_downstream_impacts([], downstream_impacts)
+        inc = {
+            "id": inc_id,
+            "correlation_key": correlation_key,
+            "root_incident_key": correlation_key,
+            "occurrence_seq": seq,
+            "testCaseFQN": tc_fqn,
+            "priority": priority,
+            "status": "New",
+            "opened_at_ms": ts,
+            "closed_at_ms": None,
+            "task_id": task_id,
+            "downstream_impacts": impacts,
+            "latest_result_status": "Failed",
+            "latest_result_ts_ms": ts,
+            "latest_event_version": int(event_version),
+            "manual_close_required": True,
+            "escalation_history": [{"at_ms": ts, "from": None, "to": priority}],
         }
+        self.incidents_by_root[correlation_key] = inc
+        occ_list.append(inc)
+        self.tasks[task_id] = {
+            "id": task_id,
+            "incident_id": inc_id,
+            "correlation_key": correlation_key,
+            "root_incident_key": correlation_key,
+            "occurrence_seq": seq,
+            "priority": priority,
+            "status": "Open",
+            "assignee": None,
+            "assignee_id": None,
+            "assignee_type": None,
+            "downstream_impacts": deepcopy(impacts),
+        }
+        return inc, self.tasks[task_id]
+
+    def post_test_case_result(
+        self,
+        method,
+        path,
+        body,
+        root_incident_key,
+        priority,
+        downstream_impacts,
+        event_version=1,
+        content_hash="",
+    ):
+        with self._lock:
+            self._check_online(f"{method} {path}")
+            if method != "POST" or not path.startswith("/dataQuality/testCases/testCaseResults/"):
+                raise ValueError(f"Đường dẫn TestCaseResult không hợp lệ: {method} {path}")
+            if "autoCloseIncident" in body:
+                raise ValueError("Không được tự gửi autoCloseIncident khi Q-59 còn mở")
+
+            # Mô phỏng lỗi/timeout TRƯỚC KHI máy chủ ghi dữ liệu
+            if self.fail_before_write_once:
+                self.fail_before_write_once = False
+                raise TimeoutError("Simulated timeout before server write")
+
+            tc_fqn = path.split("/dataQuality/testCases/testCaseResults/", 1)[1]
+            ts = int(body["timestamp"])
+            status = body["testCaseStatus"]
+            ev_ver = int(event_version)
+            agg_dict = {v["name"]: float(v["value"]) for v in body.get("testResultValue") or []}
+            c_hash = content_hash or _content_hash(tc_fqn, ts, status, ev_ver, agg_dict)
+
+            results = self.results_by_fqn.setdefault(tc_fqn, [])
+            existing_res = next(
+                (
+                    r
+                    for r in results
+                    if r["timestamp"] == ts
+                    and r["testCaseStatus"] == status
+                    and r.get("event_version", 1) == ev_ver
+                    and r.get("content_hash", "") == c_hash
+                ),
+                None,
+            )
+            if existing_res is None:
+                res_id = _stable_uuid("tcr", f"{tc_fqn}:{ts}:{status}:v{ev_ver}:{c_hash}")
+                existing_res = {
+                    "id": res_id,
+                    "testCaseFQN": tc_fqn,
+                    "timestamp": ts,
+                    "testCaseStatus": status,
+                    "event_version": ev_ver,
+                    "content_hash": c_hash,
+                    "testResultValue": deepcopy(body["testResultValue"]),
+                }
+                results.append(existing_res)
+
+            inc = self.incidents_by_root.get(root_incident_key)
+            task = None
+            state_event = "none"
+
+            if status == "Failed":
+                if inc is None:
+                    inc, task = self._open_new_occurrence(
+                        root_incident_key, tc_fqn, priority, ts, ev_ver, downstream_impacts
+                    )
+                    state_event = "opened"
+                elif inc["status"] == "Resolved":
+                    closed_at = inc.get("closed_at_ms") or 0
+                    if ts > closed_at and self.policy.reopen_creates_new_occurrence:
+                        inc, task = self._open_new_occurrence(
+                            root_incident_key, tc_fqn, priority, ts, ev_ver, downstream_impacts
+                        )
+                        state_event = "reopened_new_occurrence"
+                    else:
+                        task = self.tasks.get(inc["task_id"])
+                        state_event = "stale_after_close"
+                else:
+                    # Sự cố đang mở: chỉ cập nhật trạng thái nếu sự kiện không cũ hơn mốc mới nhất
+                    latest_key = (inc.get("latest_result_ts_ms", 0), inc.get("latest_event_version", 0))
+                    incoming_key = (ts, ev_ver)
+                    if incoming_key >= latest_key:
+                        inc["latest_result_status"] = "Failed"
+                        inc["latest_result_ts_ms"] = ts
+                        inc["latest_event_version"] = ev_ver
+
+                    # Hợp nhất ảnh hưởng downstream mới phát sinh (không mất ảnh hưởng cũ)
+                    merged_impacts = _merge_downstream_impacts(inc.get("downstream_impacts"), downstream_impacts)
+                    inc["downstream_impacts"] = merged_impacts
+
+                    # Chuyển cấp priority (không hạ cấp ngoài chính sách)
+                    cur_rank = PRIORITY_RANK.get(inc["priority"], 99)
+                    new_rank = PRIORITY_RANK.get(priority, 99)
+                    if new_rank < cur_rank:
+                        old_p = inc["priority"]
+                        inc["priority"] = priority
+                        inc.setdefault("escalation_history", []).append(
+                            {"at_ms": ts, "from": old_p, "to": priority}
+                        )
+                        state_event = "escalated"
+                    elif new_rank > cur_rank and self.policy.allow_priority_downgrade:
+                        old_p = inc["priority"]
+                        inc["priority"] = priority
+                        inc.setdefault("escalation_history", []).append(
+                            {"at_ms": ts, "from": old_p, "to": priority}
+                        )
+                        state_event = "downgraded_by_policy"
+                    else:
+                        state_event = "updated"
+
+                    task = self.tasks.get(inc["task_id"])
+                    if task:
+                        task["priority"] = inc["priority"]
+                        task["downstream_impacts"] = deepcopy(merged_impacts)
+
+            elif status == "Success":
+                if inc is not None and inc["status"] != "Resolved":
+                    latest_key = (inc.get("latest_result_ts_ms", 0), inc.get("latest_event_version", 0))
+                    incoming_key = (ts, ev_ver)
+                    if incoming_key >= latest_key:
+                        # Q-59: Ghi nhận đo lại đạt nhưng KHÔNG tự đóng nếu auto_close_on_success=False
+                        inc["latest_result_status"] = "Success"
+                        inc["latest_result_ts_ms"] = ts
+                        inc["latest_event_version"] = ev_ver
+                        inc["remeasured_ok_at_ms"] = ts
+                        inc["manual_close_required"] = not self.policy.auto_close_on_success
+                        state_event = "remeasured_success"
+                    else:
+                        # Sự kiện Success cũ hơn mốc Failed mới hơn -> giữ nguyên Failed!
+                        state_event = "ignored_older_success"
+                    task = self.tasks.get(inc["task_id"])
+
+            # Mô phỏng lỗi/timeout XẢY RA SAU KHI máy chủ đã ghi thành công!
+            if self.fail_after_write_once:
+                self.fail_after_write_once = False
+                raise TimeoutError("Simulated timeout after server write")
+
+            return {
+                "result": deepcopy(existing_res),
+                "incident": deepcopy(inc) if inc else None,
+                "task": deepcopy(task) if task else None,
+                "state_event": state_event,
+            }
 
     def list_test_case_results(self, tc_fqn):
-        self._check_online(f"GET testCaseResults/{tc_fqn}")
-        return deepcopy(self.results_by_fqn.get(tc_fqn, []))
+        with self._lock:
+            self._check_online(f"GET testCaseResults/{tc_fqn}")
+            return deepcopy(self.results_by_fqn.get(tc_fqn, []))
 
     def get_incident(self, root_incident_key):
-        self._check_online(f"GET incident/{root_incident_key}")
-        inc = self.incidents_by_root.get(root_incident_key)
-        return deepcopy(inc) if inc else None
+        with self._lock:
+            self._check_online(f"GET incident/{root_incident_key}")
+            inc = self.incidents_by_root.get(root_incident_key)
+            return deepcopy(inc) if inc else None
 
-    def manual_close_incident(self, root_incident_key, closed_at_ms, actor, verification_note):
-        self._check_online(f"POST manual_close/{root_incident_key}")
-        inc = self.incidents_by_root.get(root_incident_key)
-        if not inc:
-            raise KeyError(f"Không tìm thấy incident {root_incident_key}")
-        inc["status"] = "Resolved"
-        inc["closed_at_ms"] = closed_at_ms
-        inc["closed_by"] = actor
-        inc["verification_note"] = verification_note
-        task = self.tasks.get(inc["task_id"])
-        if task:
-            task["status"] = "Closed"
-        return deepcopy(inc)
+    def list_occurrences(self, root_incident_key):
+        with self._lock:
+            return deepcopy(self.occurrences_by_root.get(root_incident_key, []))
+
+    def assign_task(self, task_id, assignee_id, assignee_type, assignee_name):
+        with self._lock:
+            self._check_online(f"PATCH task/{task_id}")
+            task = self.tasks.get(task_id)
+            if not task:
+                raise KeyError(f"Không tìm thấy task {task_id}")
+            task["assignee_id"] = assignee_id
+            task["assignee_type"] = assignee_type
+            task["assignee"] = assignee_name
+            inc = self.incidents_by_root.get(task["correlation_key"])
+            if inc and inc["status"] == "New":
+                inc["status"] = "InProgress"
+            return deepcopy(task)
+
+    def manual_close_incident(
+        self,
+        root_incident_key,
+        closed_at_ms,
+        actor,
+        verification_note,
+        close_reason="đã sửa",
+        verified_downstream_ids=None,
+        enforce_policy=False,
+    ):
+        """Đóng sự cố thủ công. Khi enforce_policy=True (hoặc qua Worker), kiểm tra chặt điều kiện đo lại & downstream."""
+        with self._lock:
+            self._check_online(f"POST manual_close/{root_incident_key}")
+            inc = self.incidents_by_root.get(root_incident_key)
+            if not inc:
+                raise KeyError(f"Không tìm thấy incident {root_incident_key}")
+            if inc["status"] == "Resolved":
+                raise ValueError(f"Sự cố {root_incident_key} đã ở trạng thái Resolved")
+
+            if enforce_policy:
+                is_non_fix = close_reason in self.policy.allow_non_fix_close_reasons
+                if not is_non_fix:
+                    if self.policy.require_remeasure_success_to_close and inc.get("latest_result_status") != "Success":
+                        raise ValueError(
+                            "Không được đóng sự cố khi chưa có kết quả đo lại thành công (latest_result_status != Success)"
+                        )
+                    if self.policy.require_downstream_verification_to_close:
+                        required_ids = {
+                            str(d.get("id") or d.get("fqn"))
+                            for d in (inc.get("downstream_impacts") or [])
+                            if d.get("id") or d.get("fqn")
+                        }
+                        provided = {str(x) for x in (verified_downstream_ids or [])}
+                        missing = sorted(required_ids - provided)
+                        if missing:
+                            raise ValueError(
+                                f"Chưa xác minh chạy lại đủ báo cáo/bảng downstream trước khi đóng: {missing}"
+                            )
+                if not str(verification_note or "").strip():
+                    raise ValueError("Phải có ghi chú xác minh khi đóng sự cố thủ công")
+
+            inc["status"] = "Resolved"
+            inc["closed_at_ms"] = int(closed_at_ms)
+            inc["closed_by"] = actor
+            inc["close_reason"] = close_reason
+            inc["verification_note"] = verification_note
+            inc["verified_downstream_ids"] = list(verified_downstream_ids or [])
+            task = self.tasks.get(inc["task_id"])
+            if task:
+                task["status"] = "Closed"
+            return deepcopy(inc)
 
 
 class OfflineIntegrationWorker:
-    """Worker đồng bộ SP-03: quản lý ID map, outbox bền vững, đối soát và chống thông báo kép."""
+    """Worker đồng bộ SP-03 & SP-05B: ánh xạ ID, outbox nguyên tử, backoff, DLQ và đối soát."""
 
-    def __init__(self, con, transport, primary_channel="om_inbox", publisher_enabled=True):
+    def __init__(
+        self,
+        con,
+        transport,
+        primary_channel="om_inbox",
+        publisher_enabled=True,
+        worker_id="worker-default",
+        base_backoff_ms=0,
+        max_retries=5,
+        lease_ms=30000,
+        policy=None,
+    ):
         self.con = con
         self.con.row_factory = sqlite3.Row
         self.transport = transport
         self.primary_channel = primary_channel
         self.publisher_enabled = publisher_enabled
+        self.worker_id = worker_id
+        self.base_backoff_ms = int(base_backoff_ms)
+        self.max_retries = int(max_retries)
+        self.lease_ms = int(lease_ms)
+        self.policy = policy or getattr(transport, "policy", None) or IncidentPolicy()
+        self.transport.policy = self.policy
         self.delivered_notifications = []
         migrate_up(self.con)
 
     def ensure_test_case(self, monitor_id, asset_id, asset_fqn, test_definition_fqn, met_id="MET-01", method="SLA"):
         """Tạo/cập nhật TestCase qua transport giả và lưu tách biệt các ID trong om_id_map."""
-        # Kiểm tra hình thức bằng đúng hàm hợp đồng SP-01
         openmetadata_adapter._identifier(asset_fqn, "asset_fqn", qualified=True)
         openmetadata_adapter._identifier(test_definition_fqn, "test_definition_fqn")
         openmetadata_adapter._identifier(monitor_id, "monitor_id")
@@ -350,12 +696,7 @@ class OfflineIntegrationWorker:
         event_version=1,
         is_root_cause=True,
     ):
-        """Ghi sự kiện EW vào outbox bền vững trước khi đẩy ra OM.
-
-        - WARN/SKIP/SHADOW/MISSING -> giữ cục bộ (KHÔNG đẩy ra OM, KHÔNG ép thành Success).
-        - Sự cố con (is_root_cause=False) -> gắn kèm vào danh sách ảnh hưởng, KHÔNG tạo việc riêng.
-        - Trùng idempotency_key -> bỏ qua an toàn (chống gửi lặp).
-        """
+        """Ghi sự kiện EW vào outbox bền vững trước khi đẩy ra OM."""
         st_upper = str(ew_status or "").strip().upper()
         if st_upper in LOCAL_ONLY_STATUS:
             return {"queued": False, "reason": "local_only_status", "ew_status": st_upper}
@@ -369,12 +710,13 @@ class OfflineIntegrationWorker:
             raise KeyError(f"Chưa có ánh xạ om_id_map cho monitor_id={monitor_id}")
 
         om_status = ALLOWED_OUTBOUND_STATUS[st_upper]
-        # Kiểm tra hợp đồng SP-01 ngay lúc enqueue để không bao giờ đưa dữ liệu rác/dòng thô vào outbox!
         openmetadata_adapter.preview_test_result(
             id_map["test_case_fqn"], timestamp_ms, om_status, aggregates
         )
 
-        idem_key = f"{monitor_id}:{period}:v{int(event_version)}:{om_status}:{timestamp_ms}"
+        ev_ver = int(event_version)
+        c_hash = _content_hash(id_map["test_case_fqn"], timestamp_ms, om_status, ev_ver, aggregates)
+        idem_key = f"{monitor_id}:{period}:v{ev_ver}:{om_status}:{timestamp_ms}:{c_hash}"
         now = _now_iso()
         cur = self.con.execute(
             """
@@ -382,8 +724,10 @@ class OfflineIntegrationWorker:
                 idempotency_key, monitor_id, asset_id, asset_fqn, test_case_fqn,
                 root_incident_key, priority, period, event_version, timestamp_ms,
                 om_status, aggregates_json, downstream_impacts_json, state,
-                attempts, last_error, remote_result_id, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, '', '', ?, ?)
+                attempts, processing_attempts, write_attempts, content_hash,
+                next_retry_at_ms, claimed_by, lease_expires_at_ms,
+                last_error, remote_result_id, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, 0, 0, ?, 0, '', 0, '', '', ?, ?)
             """,
             (
                 idem_key,
@@ -394,11 +738,12 @@ class OfflineIntegrationWorker:
                 root_incident_key,
                 priority,
                 period,
-                int(event_version),
-                timestamp_ms,
+                ev_ver,
+                int(timestamp_ms),
                 om_status,
                 json.dumps(aggregates, ensure_ascii=False, sort_keys=True),
                 json.dumps(downstream_impacts, ensure_ascii=False),
+                c_hash,
                 now,
                 now,
             ),
@@ -406,7 +751,33 @@ class OfflineIntegrationWorker:
         self.con.commit()
         if cur.rowcount == 0:
             return {"queued": False, "duplicate": True, "idempotency_key": idem_key}
-        return {"queued": True, "duplicate": False, "outbox_id": cur.lastrowid, "idempotency_key": idem_key}
+        return {
+            "queued": True,
+            "duplicate": False,
+            "outbox_id": cur.lastrowid,
+            "idempotency_key": idem_key,
+            "content_hash": c_hash,
+        }
+
+    def manual_close_incident(
+        self,
+        root_incident_key,
+        closed_at_ms,
+        actor,
+        verification_note,
+        close_reason="đã sửa",
+        verified_downstream_ids=None,
+    ):
+        """Đóng sự cố qua cổng chính sách bắt buộc của Worker (không cho đóng sai điều kiện)."""
+        return self.transport.manual_close_incident(
+            root_incident_key,
+            closed_at_ms=closed_at_ms,
+            actor=actor,
+            verification_note=verification_note,
+            close_reason=close_reason,
+            verified_downstream_ids=verified_downstream_ids,
+            enforce_policy=True,
+        )
 
     def _log_reconcile(self, outbox_id, monitor_id, action, detail):
         self.con.execute(
@@ -417,12 +788,14 @@ class OfflineIntegrationWorker:
             (outbox_id, monitor_id, action, detail, _now_iso()),
         )
 
-    def _emit_primary_notification_once(self, root_incident_key, priority, om_task_id, downstream_impacts):
-        """Phát tối đa 1 thông báo trên 1 kênh chính cho 1 lỗi gốc (chống thông báo kép)."""
-        dedupe_key = f"{root_incident_key}:incident_opened:{self.primary_channel}"
+    def _emit_notification_once(self, occurrence_id, root_incident_key, priority, om_task_id, downstream_impacts, event_kind):
+        """Phát tối đa 1 thông báo cho mỗi (occurrence_id, mức ưu tiên, kênh chính)."""
+        dedupe_key = f"{occurrence_id}:{event_kind}:{priority}:{self.primary_channel}"
         payload = {
+            "occurrence_id": occurrence_id,
             "root_incident_key": root_incident_key,
             "priority": priority,
+            "event_kind": event_kind,
             "om_task_id": om_task_id,
             "downstream_count": len(downstream_impacts),
             "channel": self.primary_channel,
@@ -462,8 +835,90 @@ class OfflineIntegrationWorker:
             (inc_id, task_id, _now_iso(), monitor_id),
         )
 
-    def flush_outbox(self):
-        """Đẩy hàng đợi theo đúng thứ tự thời gian (timestamp_ms ASC, id ASC) có đọc lại đối soát."""
+    def _claim_batch(self, batch_size, now_ms):
+        """Nhận lô bản ghi nguyên tử bằng BEGIN IMMEDIATE + lease để an toàn khi 2 worker chạy song song."""
+        self.con.execute("BEGIN IMMEDIATE")
+        try:
+            rows = self.con.execute(
+                """
+                SELECT * FROM om_outbox
+                 WHERE (
+                     (state IN ('pending', 'failed_retryable') AND next_retry_at_ms <= ?)
+                     OR (state = 'in_progress' AND lease_expires_at_ms <= ?)
+                 )
+                 ORDER BY timestamp_ms ASC, event_version ASC, id ASC
+                 LIMIT ?
+                """,
+                (now_ms, now_ms, int(batch_size)),
+            ).fetchall()
+
+            claimed = []
+            lease_until = now_ms + self.lease_ms
+            now_iso = _now_iso()
+            for r in rows:
+                new_proc = int(r["processing_attempts"]) + 1
+                self.con.execute(
+                    """
+                    UPDATE om_outbox
+                       SET state = 'in_progress',
+                           claimed_by = ?,
+                           lease_expires_at_ms = ?,
+                           processing_attempts = ?,
+                           attempts = ?,
+                           updated_at = ?
+                     WHERE id = ?
+                    """,
+                    (self.worker_id, lease_until, new_proc, new_proc, now_iso, r["id"]),
+                )
+                d = dict(r)
+                d["processing_attempts"] = new_proc
+                d["attempts"] = new_proc
+                claimed.append(d)
+            self.con.commit()
+            return claimed
+        except Exception:
+            self.con.rollback()
+            raise
+
+    def _move_to_dlq(self, row, reason):
+        now_iso = _now_iso()
+        self.con.execute(
+            """
+            UPDATE om_outbox
+               SET state = 'dead_letter', last_error = ?, claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
+             WHERE id = ?
+            """,
+            (reason, now_iso, row["id"]),
+        )
+        self.con.execute(
+            """
+            INSERT OR REPLACE INTO om_dead_letter_queue(
+                outbox_id, idempotency_key, monitor_id, root_incident_key, priority,
+                processing_attempts, write_attempts, reason, payload_json, dead_lettered_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["id"],
+                row["idempotency_key"],
+                row["monitor_id"],
+                row["root_incident_key"],
+                row["priority"],
+                row["processing_attempts"],
+                row["write_attempts"],
+                reason,
+                row["aggregates_json"],
+                now_iso,
+            ),
+        )
+        self._log_reconcile(
+            row["id"],
+            row["monitor_id"],
+            "moved_to_dlq",
+            f"Vượt ngưỡng max_retries={self.max_retries} (priority={row['priority']}): {reason}",
+        )
+
+    def flush_outbox(self, batch_size=50, now_ms=None):
+        """Xả outbox theo thứ tự thời gian (timestamp_ms, event_version, id) có đối soát nội dung + version."""
         if not self.publisher_enabled:
             return {
                 "publisher_enabled": False,
@@ -471,15 +926,11 @@ class OfflineIntegrationWorker:
                 "reconciled": 0,
                 "ignored_stale": 0,
                 "retryable": 0,
+                "dead_lettered": 0,
             }
 
-        rows = self.con.execute(
-            """
-            SELECT * FROM om_outbox
-             WHERE state IN ('pending', 'failed_retryable')
-             ORDER BY timestamp_ms ASC, id ASC
-            """
-        ).fetchall()
+        cur_ms = _now_ms() if now_ms is None else int(now_ms)
+        claimed_rows = self._claim_batch(batch_size=batch_size, now_ms=cur_ms)
 
         stats = {
             "publisher_enabled": True,
@@ -487,28 +938,35 @@ class OfflineIntegrationWorker:
             "reconciled": 0,
             "ignored_stale": 0,
             "retryable": 0,
+            "dead_lettered": 0,
         }
 
-        for row in rows:
+        for idx, row in enumerate(claimed_rows):
             ob_id = row["id"]
             tc_fqn = row["test_case_fqn"]
-            ts = row["timestamp_ms"]
+            ts = int(row["timestamp_ms"])
+            ev_ver = int(row["event_version"])
             status = row["om_status"]
             root_key = row["root_incident_key"]
             impacts = json.loads(row["downstream_impacts_json"])
             aggregates = json.loads(row["aggregates_json"])
+            c_hash = row["content_hash"] or _content_hash(tc_fqn, ts, status, ev_ver, aggregates)
 
             try:
-                # 1. Kiểm tra sự kiện đến muộn (stale) so với incident đã đóng thủ công
+                # 1. Kiểm tra sự kiện đến muộn so với incident đã đóng (chỉ bỏ qua khi ts < closed_at_ms!)
                 remote_inc = self.transport.get_incident(root_key)
                 if (
                     remote_inc
                     and remote_inc.get("status") == "Resolved"
                     and remote_inc.get("closed_at_ms") is not None
-                    and ts < remote_inc["closed_at_ms"]
+                    and ts < int(remote_inc["closed_at_ms"])
                 ):
                     self.con.execute(
-                        "UPDATE om_outbox SET state = 'ignored_stale', updated_at = ? WHERE id = ?",
+                        """
+                        UPDATE om_outbox
+                           SET state = 'ignored_stale', claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
+                         WHERE id = ?
+                        """,
                         (_now_iso(), ob_id),
                     )
                     self._log_reconcile(
@@ -521,14 +979,17 @@ class OfflineIntegrationWorker:
                     stats["ignored_stale"] += 1
                     continue
 
-                # 2. Nếu là lần thử lại -> đọc lại kết quả từ OM để đối soát (chống ghi lặp sau timeout)
-                if row["attempts"] > 0:
+                # 2. Nếu trước đó đã từng thử ghi (write_attempts > 0) -> đọc lại đối soát CẢ NỘI DUNG + PHIÊN BẢN
+                if int(row["write_attempts"]) > 0:
                     existing_results = self.transport.list_test_case_results(tc_fqn)
                     matched = next(
                         (
                             r
                             for r in existing_results
-                            if r["timestamp"] == ts and r["testCaseStatus"] == status
+                            if r["timestamp"] == ts
+                            and r["testCaseStatus"] == status
+                            and int(r.get("event_version", 1)) == ev_ver
+                            and r.get("content_hash", "") == c_hash
                         ),
                         None,
                     )
@@ -536,13 +997,19 @@ class OfflineIntegrationWorker:
                         inc_now = self.transport.get_incident(root_key)
                         self._update_id_map_incident(row["monitor_id"], inc_now, None)
                         if status == "Failed" and inc_now:
-                            self._emit_primary_notification_once(
-                                root_key, row["priority"], inc_now["task_id"], impacts
+                            self._emit_notification_once(
+                                inc_now["id"],
+                                root_key,
+                                inc_now["priority"],
+                                inc_now["task_id"],
+                                inc_now.get("downstream_impacts") or impacts,
+                                "incident_active",
                             )
                         self.con.execute(
                             """
                             UPDATE om_outbox
-                               SET state = 'reconciled', remote_result_id = ?, last_error = '', updated_at = ?
+                               SET state = 'reconciled', remote_result_id = ?, last_error = '',
+                                   claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
                              WHERE id = ?
                             """,
                             (matched["id"], _now_iso(), ob_id),
@@ -551,54 +1018,108 @@ class OfflineIntegrationWorker:
                             ob_id,
                             row["monitor_id"],
                             "readback_reconciled",
-                            f"Phát hiện kết quả {matched['id']} đã tồn tại trên OM sau lỗi trước đó; bỏ qua ghi trùng.",
+                            f"Khớp kết quả {matched['id']} (v{ev_ver}, hash={c_hash}) trên OM; bỏ qua ghi trùng.",
                         )
                         self.con.commit()
                         stats["reconciled"] += 1
                         continue
 
-                # 3. Dựng yêu cầu chuẩn SP-01 qua preview_test_result rồi gửi qua transport giả
+                # 3. Dựng payload chuẩn SP-01, tăng write_attempts và gọi transport
                 method, path, body = openmetadata_adapter.preview_test_result(
                     tc_fqn, ts, status, aggregates
                 )
+                row["write_attempts"] = int(row["write_attempts"]) + 1
                 self.con.execute(
-                    "UPDATE om_outbox SET attempts = attempts + 1, updated_at = ? WHERE id = ?",
-                    (_now_iso(), ob_id),
+                    "UPDATE om_outbox SET write_attempts = ?, updated_at = ? WHERE id = ?",
+                    (row["write_attempts"], _now_iso(), ob_id),
                 )
                 self.con.commit()
 
                 resp = self.transport.post_test_case_result(
-                    method, path, body, root_key, row["priority"], impacts
+                    method,
+                    path,
+                    body,
+                    root_key,
+                    row["priority"],
+                    impacts,
+                    event_version=ev_ver,
+                    content_hash=c_hash,
                 )
-                self._update_id_map_incident(row["monitor_id"], resp["incident"], resp["task"])
-                if status == "Failed" and resp["incident"]:
-                    self._emit_primary_notification_once(
-                        root_key, row["priority"], resp["incident"]["task_id"], impacts
+                inc_out = resp["incident"]
+                self._update_id_map_incident(row["monitor_id"], inc_out, resp["task"])
+                if status == "Failed" and inc_out and resp.get("state_event") in (
+                    "opened",
+                    "reopened_new_occurrence",
+                    "escalated",
+                    "updated",
+                ):
+                    self._emit_notification_once(
+                        inc_out["id"],
+                        root_key,
+                        inc_out["priority"],
+                        inc_out["task_id"],
+                        inc_out.get("downstream_impacts") or impacts,
+                        "incident_active",
                     )
+                if resp.get("state_event") == "ignored_older_success":
+                    self._log_reconcile(
+                        ob_id,
+                        row["monitor_id"],
+                        "older_success_did_not_override_failed",
+                        f"Success ts={ts} cũ hơn mốc Failed mới nhất trên {root_key}; giữ nguyên Failed.",
+                    )
+
                 self.con.execute(
                     """
                     UPDATE om_outbox
-                       SET state = 'sent', remote_result_id = ?, last_error = '', updated_at = ?
+                       SET state = 'sent', remote_result_id = ?, last_error = '',
+                           claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
                      WHERE id = ?
                     """,
                     (resp["result"]["id"], _now_iso(), ob_id),
                 )
                 self.con.commit()
                 stats["sent"] += 1
+
             except (ConnectionError, TimeoutError) as exc:
-                self.con.execute(
-                    """
-                    UPDATE om_outbox
-                       SET state = 'failed_retryable', last_error = ?, updated_at = ?
-                     WHERE id = ?
-                    """,
-                    (str(exc), _now_iso(), ob_id),
-                )
-                self._log_reconcile(ob_id, row["monitor_id"], "retryable_error", str(exc))
-                self.con.commit()
-                stats["retryable"] += 1
-                # Nếu đang mất kết nối hoàn toàn, dừng vòng lặp để giữ nguyên thứ tự hàng đợi
+                err_msg = str(exc)
+                if int(row["processing_attempts"]) >= self.max_retries:
+                    self._move_to_dlq(row, err_msg)
+                    self.con.commit()
+                    stats["dead_lettered"] += 1
+                else:
+                    delay_ms = self.base_backoff_ms * (2 ** max(0, int(row["processing_attempts"]) - 1))
+                    next_at = cur_ms + delay_ms
+                    self.con.execute(
+                        """
+                        UPDATE om_outbox
+                           SET state = 'failed_retryable', last_error = ?,
+                               next_retry_at_ms = ?, claimed_by = '', lease_expires_at_ms = 0, updated_at = ?
+                         WHERE id = ?
+                        """,
+                        (err_msg, next_at, _now_iso(), ob_id),
+                    )
+                    self._log_reconcile(ob_id, row["monitor_id"], "retryable_error", err_msg)
+                    self.con.commit()
+                    stats["retryable"] += 1
+                # Nếu mất kết nối hoàn toàn, trả lại các bản ghi còn lại trong lô về pending để giữ thứ tự
                 if isinstance(exc, ConnectionError):
+                    rem_ids = [r["id"] for r in claimed_rows[idx + 1:]]
+                    if rem_ids:
+                        placeholders = ",".join("?" for _ in rem_ids)
+                        self.con.execute(
+                            f"""
+                            UPDATE om_outbox
+                               SET state = 'pending',
+                                   processing_attempts = MAX(0, processing_attempts - 1),
+                                   attempts = MAX(0, attempts - 1),
+                                   claimed_by = '',
+                                   lease_expires_at_ms = 0
+                             WHERE id IN ({placeholders}) AND state = 'in_progress'
+                            """,
+                            rem_ids,
+                        )
+                        self.con.commit()
                     break
 
         return stats
