@@ -116,7 +116,8 @@ class SP05BRealEngineE2ETests(unittest.TestCase):
         )
         self.assertEqual(c_early, 400)
 
-        # 5. Đo lại trên EW Engine thật -> PASS -> OM Success nhưng KHÔNG tự đóng (Q-59)
+        # 5. SP-05C (F-20): Khắc phục nguồn giả lập rồi đo lại trên EW Engine thật -> PASS -> OM Success (chưa tự đóng theo Q-59)
+        self.svc.set_source_scenario(target["asset_id"], target["metric"], target["period"], "fully_fixed_pass")
         c_rem, r_rem = self._req("POST", f"/api/v1/incidents/{key}/remeasure", session_id=op_sess, body={})
         self.assertEqual(c_rem, 200)
         self.assertEqual(r_rem["engine_result"]["status"], "PASS")

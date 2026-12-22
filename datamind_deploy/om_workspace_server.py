@@ -1,9 +1,9 @@
-"""SP-05B (Offline): HTTP API & Máy chủ giao diện Operator Workspace động (không kết nối OM thật).
+"""SP-05B & SP-05C (Offline): HTTP API & Máy chủ giao diện Operator Workspace động (không kết nối OM thật).
 
 Tuân thủ AGENTS.md:
 - R-14: Không dùng header X-DQ-Actor; xác thực qua session_id ánh xạ phía server (Authorization: Bearer <session_id>).
 - R-15: Dùng bảng route khai báo (ROUTES), không nối dài if/elif.
-- R-16: Lỗi đầu vào/chính sách trả 400, thiếu phiên 401, thiếu quyền 403, không thấy 404, lỗi hệ thống 500 có log.
+- R-16: Lỗi đầu vào/chính sách trả 400, thiếu phiên 401, thiếu quyền 403, không thấy 404, 422 thiếu kết quả, 503 mất nguồn, 500 có log.
 """
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -76,10 +76,35 @@ def _h_incident_close(svc, m, body, headers, query):
     return res.get("status_code", 200), res
 
 
+def _h_source_scenario(svc, m, body, headers, query):
+    """Endpoint cấu hình trạng thái nguồn giả lập (chỉ phục vụ demo offline tách biệt khỏi đo lại - F-20)."""
+    sid = _extract_session_id(headers, query)
+    pid = svc.resolve_session(sid)
+    if not pid:
+        return 401, {"error": "Chưa xác thực phiên đăng nhập"}
+    meta = svc.incident_meta.get(m.group("key"))
+    if not meta:
+        return 404, {"error": f"Không tìm thấy sự cố {m.group('key')}"}
+    asset = svc.catalog.get_by_id(meta["asset_id"])
+    auth = svc.authorizer.authorize(pid, "trigger_remeasure", asset)
+    if not auth["allowed"]:
+        return 403, {"error": "Từ chối thay đổi trạng thái nguồn giả lập", "authz": auth}
+    scenario = str(body.get("scenario") or "").strip()
+    custom_val = body.get("custom_value")
+    updated = svc.set_source_scenario(meta["asset_id"], meta["metric"], meta["period"], scenario, custom_value=custom_val)
+    return 200, {"source_state": updated}
+
+
 def _h_audit(svc, _m, _body, headers, query):
     sid = _extract_session_id(headers, query)
     limit = int((query.get("limit") or ["50"])[0])
     res = svc.get_audit_timeline(sid, limit=limit)
+    return res.get("status_code", 200), res
+
+
+def _h_monitoring(svc, _m, _body, headers, query):
+    sid = _extract_session_id(headers, query)
+    res = svc.get_integration_monitoring(sid)
     return res.get("status_code", 200), res
 
 
@@ -92,7 +117,9 @@ ROUTES = (
     ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/ai-diagnose$"), _h_incident_diagnose),
     ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/remeasure$"), _h_incident_remeasure),
     ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/close$"), _h_incident_close),
+    ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/source-scenario$"), _h_source_scenario),
     ("GET", re.compile(r"^/api/v1/audit$"), _h_audit),
+    ("GET", re.compile(r"^/api/v1/monitoring$"), _h_monitoring),
 )
 
 
@@ -168,7 +195,7 @@ def create_server(host="127.0.0.1", port=0, service=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SP-05B Offline OM-First Operator Workspace Server")
+    parser = argparse.ArgumentParser(description="SP-05C Offline OM-First Operator Workspace Server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8796)
     parser.add_argument("--db-dir", default=None)
@@ -177,7 +204,7 @@ def main():
     svc = om_e2e_service.OfflineWorkspaceService(db_dir=args.db_dir)
     httpd = create_server(host=args.host, port=args.port, service=svc)
     actual_port = httpd.server_address[1]
-    print(f"SP-05B Offline Workspace running at http://{args.host}:{actual_port}/", flush=True)
+    print(f"SP-05C Offline Workspace running at http://{args.host}:{actual_port}/", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
