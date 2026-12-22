@@ -41,6 +41,25 @@
     "recovery_aware_eta": false,
     "historical_profile_eta": false
   },
+  "spm03": {
+    "strict_batch_completion": false,
+    "expected_total_estimator": false,
+    "uncertainty_aware_eta": false,
+    "adaptive_total_estimation": false,
+    "delivery_confirmation": false
+  },
+  "spm03_eta": {
+    "default_estimator_method": "adaptive_weighted",
+    "conflict_rel_threshold": 0.04,
+    "conflict_z_threshold": 2.0,
+    "max_metadata_stale_min": 180.0,
+    "min_history_for_interval": 3,
+    "interval_z_factor": 1.64,
+    "min_valid_dq_ratio": 0.20,
+    "min_checkpoints_near_sla": 2,
+    "near_sla_window_min": 45.0,
+    "uncertainty_policy_mode": "shadow"
+  },
   "spm02_1_eta": {
     "default_batch_start_hm": "01:00",
     "expected_step_min": 30.0,

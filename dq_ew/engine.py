@@ -15,6 +15,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import batch_lifecycle
 import detect
 import dashboard
 import eta_strategy
@@ -184,8 +185,11 @@ class Engine:
         self.d.update(json.loads(pol_path.read_text("utf-8")))
         if isinstance(feature_flags, dict):
             spm02_1_keys = set((self.d.get("spm02_1") or {}).keys())
+            spm03_keys = set((self.d.get("spm03") or {}).keys())
             for k, v in feature_flags.items():
-                if k in spm02_1_keys:
+                if k in spm03_keys:
+                    self.d.setdefault("spm03", {})[k] = bool(v)
+                elif k in spm02_1_keys:
                     self.d.setdefault("spm02_1", {})[k] = bool(v)
                 else:
                     self.d.setdefault("spm02", {})[k] = bool(v)
@@ -323,7 +327,9 @@ class Engine:
         return seen
 
     def flag(self, name):
-        """Đọc trạng thái feature flag SP-M02 / SP-M02.1 (mặc định False để rollback tức thì)."""
+        """Đọc trạng thái feature flag SP-M02 / SP-M02.1 / SP-M03 (mặc định False để rollback tức thì)."""
+        if name in (self.d.get("spm03") or {}):
+            return bool(self.d["spm03"][name])
         if name in (self.d.get("spm02_1") or {}):
             return bool(self.d["spm02_1"][name])
         return bool((self.d.get("spm02") or {}).get(name, False))
@@ -348,13 +354,35 @@ class Engine:
           - Không bao giờ lọc theo archetype hay thông tin tương lai.
         """
         rows = self.con.execute(
-            "SELECT observed_for, collected_at, value, payload FROM metric_point "
+            "SELECT observed_for, collected_at, value, payload, segment_key, excluded FROM metric_point "
             "WHERE table_name=? AND metric=? AND excluded=0 AND observed_for<? AND collected_at<? "
             "ORDER BY observed_for, collected_at",
             (table_name, metric, before_observed_for, before_collected_at),
         ).fetchall()
         if not rows:
             return []
+        if self.flag("strict_batch_completion"):
+            raw_list = [
+                {
+                    "observed_for": x["observed_for"],
+                    "collected_at": x["collected_at"],
+                    "value": x["value"],
+                    "segment_key": x["segment_key"],
+                    "excluded": x["excluded"],
+                    "payload_dict": json.loads(x["payload"] or "{}"),
+                }
+                for x in rows
+            ]
+            eligible, _ = batch_lifecycle.extract_eligible_historical_batches(
+                raw_list,
+                table_name=table_name,
+                before_collected_at=before_collected_at,
+                deadline_hm=deadline_hm,
+                deadline_day_offset=deadline_day_offset,
+                default_batch_start_hm=default_batch_start_hm,
+                max_batches=max_batches,
+            )
+            return eligible
         by_day = defaultdict(list)
         for x in rows:
             by_day[x["observed_for"]].append({
