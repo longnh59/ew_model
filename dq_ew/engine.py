@@ -170,7 +170,7 @@ def score_downstream_count(count, rubric=None):
 
 
 class Engine:
-    def __init__(self, db=":memory:", cfg_dir=HERE, feature_flags=None):
+    def __init__(self, db=":memory:", cfg_dir=HERE, feature_flags=None, eta_cfg_overrides=None):
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
@@ -183,7 +183,14 @@ class Engine:
             pol_path = HERE / "policy.json"
         self.d.update(json.loads(pol_path.read_text("utf-8")))
         if isinstance(feature_flags, dict):
-            self.d.setdefault("spm02", {}).update({k: bool(v) for k, v in feature_flags.items()})
+            spm02_1_keys = set((self.d.get("spm02_1") or {}).keys())
+            for k, v in feature_flags.items():
+                if k in spm02_1_keys:
+                    self.d.setdefault("spm02_1", {})[k] = bool(v)
+                else:
+                    self.d.setdefault("spm02", {})[k] = bool(v)
+        if isinstance(eta_cfg_overrides, dict):
+            self.d.setdefault("spm02_1_eta", {}).update(eta_cfg_overrides)
         extra_def_path = self.cfg_dir / "extra_defaults.json"
         if extra_def_path.exists():
             extra_def = json.loads(extra_def_path.read_text("utf-8"))
@@ -316,8 +323,91 @@ class Engine:
         return seen
 
     def flag(self, name):
-        """Đọc trạng thái feature flag SP-M02 (mặc định False để rollback tức thì)."""
+        """Đọc trạng thái feature flag SP-M02 / SP-M02.1 (mặc định False để rollback tức thì)."""
+        if name in (self.d.get("spm02_1") or {}):
+            return bool(self.d["spm02_1"][name])
         return bool((self.d.get("spm02") or {}).get(name, False))
+
+    def _historical_completed_batches(
+        self,
+        table_name,
+        metric,
+        before_observed_for,
+        before_collected_at,
+        *,
+        deadline_hm,
+        deadline_day_offset=1,
+        default_batch_start_hm="01:00",
+        max_batches=40,
+    ):
+        """SP-M02.1 (Agent 1 & 4): Truy vấn lịch sử các batch ĐÃ HOÀN TẤT hoàn toàn trước thời điểm dự báo.
+
+        Bảo đảm nhân quả tuyệt đối:
+          - Chỉ lấy điểm có observed_for < before_observed_for VÀ collected_at < before_collected_at.
+          - Chỉ coi batch đã hoàn tất khi thời điểm checkpoint cuối < before_collected_at.
+          - Không bao giờ lọc theo archetype hay thông tin tương lai.
+        """
+        rows = self.con.execute(
+            "SELECT observed_for, collected_at, value, payload FROM metric_point "
+            "WHERE table_name=? AND metric=? AND excluded=0 AND observed_for<? AND collected_at<? "
+            "ORDER BY observed_for, collected_at",
+            (table_name, metric, before_observed_for, before_collected_at),
+        ).fetchall()
+        if not rows:
+            return []
+        by_day = defaultdict(list)
+        for x in rows:
+            by_day[x["observed_for"]].append({
+                "observed_for": x["observed_for"],
+                "collected_at": x["collected_at"],
+                "value": x["value"],
+                "payload_dict": json.loads(x["payload"] or "{}"),
+            })
+        out = []
+        for obs_day in sorted(by_day.keys())[-max_batches:]:
+            day_rows = by_day[obs_day]
+            if len(day_rows) < 2:
+                continue
+            # Chỉ giữ batch đã hoàn tất (có cờ completed hoặc đạt >=98% expected_total hoặc đã có mốc kết thúc riêng)
+            last_pl = day_rows[-1]["payload_dict"]
+            exp_tot = last_pl.get("expected_total")
+            if exp_tot is None:
+                # Ước lượng tổng số dòng thực tế của batch lịch sử từ mốc cuối đã hoàn tất
+                exp_tot = float(day_rows[-1]["value"] or 0.0)
+            else:
+                exp_tot = float(exp_tot)
+            if exp_tot <= 0:
+                continue
+            last_val = float(day_rows[-1]["value"] or 0.0)
+            is_done = bool(last_pl.get("completed")) or (last_val >= 0.98 * exp_tot)
+            if not is_done:
+                continue
+            clk = eta_strategy.resolve_batch_clock_and_checkpoints(
+                day_rows,
+                observed_for=obs_day,
+                deadline_hm=deadline_hm,
+                deadline_day_offset=deadline_day_offset,
+                default_batch_start_hm=default_batch_start_hm,
+                expected_total=exp_tot,
+            )
+            if not clk.get("valid"):
+                continue
+            fin_min = float(clk["checkpoints"][-1]["elapsed_min"])
+            cps_hist = []
+            for cp in clk["checkpoints"]:
+                cps_hist.append({
+                    **cp,
+                    "actual_remaining_min": max(0.0, fin_min - float(cp["elapsed_min"])),
+                })
+            out.append({
+                "batch_id": f"{table_name}:{obs_day}",
+                "observed_for": obs_day,
+                "completed_at": day_rows[-1]["collected_at"],
+                "actual_finish_min": fin_min,
+                "expected_total": exp_tot,
+                "checkpoints": cps_hist,
+            })
+        return out
 
     def classify_calendar_regime(self, table_name, day_str):
         """SP-M02 Agent 2: Phân loại chế độ lịch độc lập với exclude_from_training/detection."""
@@ -903,13 +993,67 @@ class Engine:
                 "SELECT collected_at, value, payload FROM metric_point WHERE table_name=? AND metric=? AND observed_for=? AND collected_at<? "
                 "ORDER BY collected_at", (p["table_name"], p["metric"], p["observed_for"], p["collected_at"])
             ).fetchall()
-            rates = [json.loads(x["payload"])["rate"] for x in prev_rows] + [pl["rate"]]
             expected = pl.get("expected_total")
             if expected is None:
                 vol = {"monitor_id": mon["monitor_id"], "seasonality": "dow", "params": {}}
                 hist, _ = self.history(vol, {**p, "column_name": "", "segment_key": ""}, metric=c["expected_metric"])
                 expected = st.median(hist) if hist else None
             deadline_hm = self.tables[p["table_name"]]["deadline"]
+            if self.flag("engine_parity_contract"):
+                if not deadline_hm:
+                    return {**r, "status": "UNAVAILABLE", "detail": "[PARITY:UNAVAILABLE] thiếu hạn SLA của bảng"}
+                pcfg = {**(d.get("spm02_1_eta") or {}), **prm}
+                all_rows = [
+                    {
+                        "collected_at": x["collected_at"],
+                        "value": x["value"],
+                        "payload_dict": json.loads(x["payload"] or "{}"),
+                    }
+                    for x in prev_rows
+                ] + [{
+                    "collected_at": p["collected_at"],
+                    "value": p["value"],
+                    "payload_dict": pl,
+                }]
+                hist_batches = None
+                if self.flag("historical_profile_eta"):
+                    hist_batches = self._historical_completed_batches(
+                        p["table_name"],
+                        p["metric"],
+                        p["observed_for"],
+                        p["collected_at"],
+                        deadline_hm=deadline_hm,
+                        deadline_day_offset=c["deadline_day_offset"],
+                        default_batch_start_hm=str(pcfg.get("default_batch_start_hm", "01:00")),
+                    )
+                if expected is None and hist_batches:
+                    expected = st.median([hb["expected_total"] for hb in hist_batches if hb.get("expected_total")])
+                consec_n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"]["WARN"]
+                dec = eta_strategy.evaluate_eta_decision(
+                    all_rows,
+                    observed_for=p["observed_for"],
+                    deadline_hm=deadline_hm,
+                    deadline_day_offset=c["deadline_day_offset"],
+                    expected_total=float(expected) if expected is not None else None,
+                    strategy=prm.get("strategy", "hybrid_eta"),
+                    historical_batches=hist_batches,
+                    ml_model=self._ml_eta.get(p["table_name"]),
+                    hybrid_cfg=d.get("hybrid_eta"),
+                    parity_cfg=pcfg,
+                    consecutive_n=consec_n,
+                    recovery_aware=self.flag("recovery_aware_eta"),
+                )
+                return {
+                    **r,
+                    "status": dec["status"],
+                    "score": dec["score"],
+                    "value": (float(p["value"]) / float(expected)) if (p["value"] is not None and expected) else None,
+                    "detail": dec["detail"],
+                    "bump": dec["bump"],
+                    "immediate_trigger": dec["immediate_trigger"],
+                    "eta_decision": dec,
+                }
+            rates = [json.loads(x["payload"])["rate"] for x in prev_rows] + [pl["rate"]]
             if expected is None or not deadline_hm:
                 return {**r, "status": "SKIP", "detail": "thiếu khối lượng dự kiến hoặc hạn"}
             now = dt(p["collected_at"])
@@ -1056,6 +1200,8 @@ class Engine:
             return None
         d = self.d
         n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"][res["status"]]
+        if self.flag("engine_parity_contract") and res.get("immediate_trigger"):
+            n = 1
         recent = self.con.execute(
             "SELECT rowid, status, mode, collected_at FROM result WHERE monitor_id=? AND segment_key=? "
             "ORDER BY collected_at DESC, rowid DESC LIMIT ?", (mon["monitor_id"], p["segment_key"], n)).fetchall()

@@ -35,6 +35,25 @@
     "cusum_recovery_and_regime": false,
     "schema_contract_classification": false
   },
+  "spm02_1": {
+    "eta_classification_fix": false,
+    "engine_parity_contract": false,
+    "recovery_aware_eta": false,
+    "historical_profile_eta": false
+  },
+  "spm02_1_eta": {
+    "default_batch_start_hm": "01:00",
+    "expected_step_min": 30.0,
+    "immediate_trigger_on_stall": true,
+    "immediate_trigger_on_deceleration": true,
+    "immediate_trigger_final_window_min": 35.0,
+    "recovery_policy_mode": "shadow",
+    "warmup_max_elapsed_ratio": 0.55,
+    "warmup_min_time_left_min": 100.0,
+    "warmup_max_progress_pct": 0.42,
+    "recovery_peak_rate_factor": 2.6,
+    "upstream_delay_threshold_min": 40.0
+  },
   "holiday_safety": {
     "critical_drop_ratio": 0.50,
     "critical_spike_factor": 3.0,

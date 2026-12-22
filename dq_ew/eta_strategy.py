@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import statistics as st
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import detect
@@ -621,4 +621,229 @@ def calibration_metrics(probs: list[float], y_true: list[int], n_bins: int = 10)
         "brier_score": round(brier, 4),
         "ece": round(ece, 4),
         "reliability_curve": bins,
+    }
+
+
+def _parse_iso_dt(ts_str: str) -> datetime:
+    return datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+
+
+def resolve_batch_clock_and_checkpoints(
+    rows: list[dict[str, Any]],
+    *,
+    observed_for: str,
+    deadline_hm: str,
+    deadline_day_offset: int = 1,
+    default_batch_start_hm: str = "01:00",
+    expected_total: float | None = None,
+) -> dict[str, Any]:
+    """SP-M02.1 (F-47/F-50): Shared clock, timezone & checkpoint contract for Engine and Benchmark.
+
+    Unifies:
+      - batch_started_at (explicit payload > scheduled default_batch_start_hm > first_observed_at)
+      - first_observed_at (earliest checkpoint timestamp)
+      - deadline (observed_for + deadline_day_offset at deadline_hm, preserving tzinfo)
+      - elapsed_min (strictly measured from batch_started_at, NOT first_observed_at!)
+      - fixed_sla_min (deadline - batch_started_at)
+      - timezone consistency across all timestamps
+    """
+    if not rows:
+        return {"valid": False, "reason": "empty_checkpoints"}
+
+    first_row = rows[0]
+    last_row = rows[-1]
+    now_dt = _parse_iso_dt(last_row["collected_at"])
+    first_obs_dt = _parse_iso_dt(first_row["collected_at"])
+    tz = now_dt.tzinfo
+
+    hh_d, mm_d = map(int, str(deadline_hm).split(":"))
+    base_date = datetime.fromisoformat(str(observed_for)[:10])
+    deadline_dt = (base_date + timedelta(days=int(deadline_day_offset))).replace(
+        hour=hh_d, minute=mm_d, second=0, microsecond=0, tzinfo=tz
+    )
+
+    explicit_start = None
+    for r in rows:
+        pl = r.get("payload_dict") or {}
+        if pl.get("batch_started_at"):
+            explicit_start = _parse_iso_dt(str(pl["batch_started_at"]))
+            if explicit_start.tzinfo is None and tz is not None:
+                explicit_start = explicit_start.replace(tzinfo=tz)
+            break
+
+    if explicit_start is not None:
+        batch_start_dt = explicit_start
+        start_source = "explicit_payload"
+    elif default_batch_start_hm:
+        hh_s, mm_s = map(int, str(default_batch_start_hm).split(":"))
+        cand = deadline_dt.replace(hour=hh_s, minute=mm_s, second=0, microsecond=0)
+        if cand > deadline_dt:
+            cand = cand - timedelta(days=1)
+        # Only adopt scheduled start when it is <= first_observed_at (never after!)
+        if cand <= first_obs_dt:
+            batch_start_dt = cand
+            start_source = "scheduled_default"
+        else:
+            batch_start_dt = first_obs_dt
+            start_source = "first_observed_fallback"
+    else:
+        batch_start_dt = first_obs_dt
+        start_source = "first_observed"
+
+    fixed_sla_min = max(1.0, (deadline_dt - batch_start_dt).total_seconds() / 60.0)
+    startup_delay_min = max(0.0, (first_obs_dt - batch_start_dt).total_seconds() / 60.0)
+    is_wknd = base_date.weekday() >= 5
+
+    cps = []
+    for r in rows:
+        r_dt = _parse_iso_dt(r["collected_at"])
+        if r_dt.tzinfo is None and tz is not None:
+            r_dt = r_dt.replace(tzinfo=tz)
+        pl = r.get("payload_dict") or {}
+        cps.append({
+            "collected_at": r["collected_at"],
+            "elapsed_min": max(0.0, (r_dt - batch_start_dt).total_seconds() / 60.0),
+            "loaded": r.get("value"),
+            "total": expected_total,
+            "rate_per_s": pl.get("rate"),
+            "is_weekend": is_wknd,
+        })
+
+    return {
+        "valid": True,
+        "batch_started_at": batch_start_dt.isoformat(),
+        "batch_start_source": start_source,
+        "first_observed_at": first_obs_dt.isoformat(),
+        "deadline_at": deadline_dt.isoformat(),
+        "timezone": str(tz) if tz is not None else "naive",
+        "fixed_sla_min": round(fixed_sla_min, 2),
+        "elapsed_min": round(cps[-1]["elapsed_min"], 2),
+        "startup_delay_min": round(startup_delay_min, 2),
+        "expected_total": expected_total,
+        "checkpoints": cps,
+    }
+
+
+def evaluate_eta_decision(
+    rows: list[dict[str, Any]],
+    *,
+    observed_for: str,
+    deadline_hm: str,
+    deadline_day_offset: int = 1,
+    expected_total: float | None = None,
+    strategy: str = "hybrid_eta",
+    historical_batches: list[dict[str, Any]] | None = None,
+    ml_model: ml_layer.MLEtaPredictor | None = None,
+    hybrid_cfg: dict[str, Any] | None = None,
+    parity_cfg: dict[str, Any] | None = None,
+    consecutive_n: int = 2,
+    recovery_aware: bool = False,
+) -> dict[str, Any]:
+    """Shared ETA decision contract executed identically by Engine and Benchmark (F-47/F-50).
+
+    Produces clean separation between:
+      - Layer 1 (model_prediction): raw ETA strategy output
+      - Layer 2 (detection_result): status emitted into result table (PASS / RISK_MONITOR / WARN / FAIL / UNAVAILABLE)
+      - Layer 3 (policy_inputs): consecutive_n & immediate_trigger flags for Engine._handle()
+    """
+    pcfg = {
+        "default_batch_start_hm": "01:00",
+        "expected_step_min": 30.0,
+        "immediate_trigger_on_stall": True,
+        "immediate_trigger_on_deceleration": True,
+        "immediate_trigger_final_window_min": 35.0,
+        "recovery_policy_mode": "shadow",
+        "warmup_max_elapsed_ratio": 0.55,
+        "warmup_min_time_left_min": 100.0,
+        "warmup_max_progress_pct": 0.42,
+        "recovery_peak_rate_factor": 2.6,
+        "upstream_delay_threshold_min": 40.0,
+        **(parity_cfg or {}),
+    }
+    clock = resolve_batch_clock_and_checkpoints(
+        rows,
+        observed_for=observed_for,
+        deadline_hm=deadline_hm,
+        deadline_day_offset=deadline_day_offset,
+        default_batch_start_hm=str(pcfg["default_batch_start_hm"]),
+        expected_total=expected_total,
+    )
+    if not clock.get("valid"):
+        return {
+            "clock": clock,
+            "model_prediction": {"status": "UNAVAILABLE", "available": False, "breach_predicted": None},
+            "status": "UNAVAILABLE",
+            "bump": False,
+            "immediate_trigger": False,
+            "consecutive_n": int(consecutive_n),
+            "batch_condition": "insufficient_data",
+            "detail": "[PARITY:UNAVAILABLE] thiếu checkpoint hợp lệ",
+        }
+
+    pred = predict_eta_strategy(
+        clock["checkpoints"],
+        expected_total=expected_total,
+        fixed_sla_min=float(clock["fixed_sla_min"]),
+        strategy=strategy,
+        historical_batches=historical_batches,
+        ml_model=ml_model,
+        cfg=hybrid_cfg,
+    )
+
+    feat = pred.get("features") or {}
+    time_left = float(feat.get("time_left_to_sla_min") or 0.0)
+    status = pred["status"]
+    immediate_trigger = False
+    trigger_reason = "consecutive_policy"
+
+    if status in ("WARN", "FAIL"):
+        if pred.get("stall_detected") and bool(pcfg.get("immediate_trigger_on_stall", True)):
+            immediate_trigger = True
+            trigger_reason = "immediate_stall"
+        elif pred.get("selected_method") == "deceleration_current_rate" and bool(pcfg.get("immediate_trigger_on_deceleration", True)):
+            immediate_trigger = True
+            trigger_reason = "immediate_deceleration"
+        elif 0.0 < time_left <= float(pcfg.get("immediate_trigger_final_window_min", 35.0)):
+            immediate_trigger = True
+            trigger_reason = "immediate_final_window"
+
+    # Determine observational batch_condition (extended by Agent 3 recovery-aware classifier below)
+    if pred["status"] == "UNAVAILABLE":
+        batch_condition = "insufficient_data"
+    elif pred.get("stall_detected"):
+        batch_condition = "stalled"
+    elif pred.get("selected_method") == "deceleration_current_rate":
+        batch_condition = "fast_start_slow_tail"
+    elif feat.get("missing_checkpoint_detected"):
+        batch_condition = "missing_checkpoint"
+    elif clock["startup_delay_min"] >= float(pcfg.get("upstream_delay_threshold_min", 40.0)) and float(feat.get("progress_pct") or 0.0) < 0.25:
+        batch_condition = "upstream_delayed_start"
+    elif pred.get("breach_predicted"):
+        batch_condition = "sustained_slow"
+    else:
+        batch_condition = "on_track"
+
+    shadow_note = ""
+    if pred["status"] == "UNAVAILABLE":
+        det_msg = f"[PARITY:{pred['selected_method']}] UNAVAILABLE ({pred.get('unavailable_reason')})"
+    elif pred.get("stall_detected"):
+        det_msg = f"[PARITY:{pred['selected_method']}] STALL detected (conf={pred['eta_confidence']}, cond={batch_condition})"
+    else:
+        det_msg = (
+            f"[PARITY:{pred['selected_method']}] rem={pred['eta_remaining_min']}p, "
+            f"fin={pred['predicted_finish_min']}p/{clock['fixed_sla_min']}p, "
+            f"margin={pred['late_margin_min']:+.1f}p, risk_score={pred['breach_risk_score']}, cond={batch_condition}{shadow_note}"
+        )
+
+    return {
+        "clock": clock,
+        "model_prediction": pred,
+        "status": status,
+        "bump": status == "FAIL",
+        "immediate_trigger": immediate_trigger,
+        "trigger_reason": trigger_reason,
+        "consecutive_n": int(consecutive_n),
+        "batch_condition": batch_condition,
+        "score": pred["late_margin_min"] if pred.get("late_margin_min") is not None else (999.0 if pred.get("stall_detected") else None),
+        "detail": det_msg,
     }
