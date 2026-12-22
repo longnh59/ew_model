@@ -1,0 +1,1042 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenMetadata · Operator Workspace Tích Hợp EW (SP-05B Offline)</title>
+  <style>
+    :root {
+      --bg: #f3f6fb;
+      --surface: #ffffff;
+      --surface-2: #f8fafc;
+      --border: #d5dfec;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #1d4ed8;
+      --primary-soft: #e6effe;
+      --danger: #b91c1c;
+      --danger-soft: #fee2e2;
+      --warn: #b45309;
+      --warn-soft: #fef3c7;
+      --ok: #047857;
+      --ok-soft: #d1fae5;
+      --slate: #334155;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      overflow-x: hidden;
+    }
+    .sim-bar {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 7px 18px;
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .sim-tag {
+      background: #f59e0b;
+      color: #0f172a;
+      font-weight: 700;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 11px;
+      margin-right: 6px;
+    }
+    header.app-header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+    }
+    .brand h1 { margin: 0; font-size: 15.5px; }
+    .brand p { margin: 0; font-size: 12px; color: var(--muted); }
+
+    .session-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .session-bar label { font-size: 12px; font-weight: 600; color: var(--muted); }
+    select, input[type="text"], textarea {
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 13px;
+      color: var(--text);
+      background: #fff;
+      font-family: inherit;
+    }
+
+    .app-shell {
+      display: grid;
+      grid-template-columns: 230px 1fr;
+      gap: 14px;
+      max-width: 1840px;
+      margin: 14px auto 28px;
+      padding: 0 16px;
+      align-items: start;
+    }
+    nav.sidebar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px;
+      box-shadow: var(--shadow);
+      position: sticky;
+      top: 12px;
+    }
+    .nav-group-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      padding: 8px 8px 4px;
+    }
+    button.nav-btn {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 3px;
+    }
+    button.nav-btn:hover { background: var(--surface-2); }
+    button.nav-btn.active {
+      background: var(--primary-soft);
+      border-color: #bfdbfe;
+      color: var(--primary);
+    }
+    .nav-count {
+      font-size: 11px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: var(--slate);
+    }
+
+    main.workspace-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      box-shadow: var(--shadow);
+    }
+    .kpi-label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
+    .kpi-val { font-size: 20px; font-weight: 700; margin-top: 3px; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .card h2 { margin: 0 0 8px; font-size: 16px; }
+    .card h3 { margin: 12px 0 8px; font-size: 14px; }
+    .subtext { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-p1 { background: var(--danger-soft); color: var(--danger); }
+    .badge-p2 { background: var(--warn-soft); color: var(--warn); }
+    .badge-p3 { background: var(--primary-soft); color: var(--primary); }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); }
+    .badge-muted { background: #e2e8f0; color: var(--slate); }
+
+    .table-wrap { overflow-x: auto; }
+    table.grid-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    table.grid-table th, table.grid-table td {
+      border-bottom: 1px solid var(--border);
+      padding: 9px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    table.grid-table th {
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    tr.selectable-row { cursor: pointer; }
+    tr.selectable-row:hover { background: #f8fbff; }
+    tr.selected-row { background: #eff6ff; }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin: 10px 0;
+    }
+    button.btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.btn:hover:not(:disabled) { background: var(--surface-2); }
+    button.btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    button.btn-primary:hover:not(:disabled) { background: #1e40af; }
+    button.btn-ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+    button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .alert-box {
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+    .alert-danger { background: var(--danger-soft); color: #7f1d1d; border: 1px solid #fca5a5; }
+    .alert-warn { background: var(--warn-soft); color: #78350f; border: 1px solid #fcd34d; }
+    .alert-ok { background: var(--ok-soft); color: #065f46; border: 1px solid #6ee7b7; }
+    .alert-info { background: var(--primary-soft); color: #1e3a8a; border: 1px solid #93c5fd; }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .box-panel {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      background: var(--surface-2);
+    }
+    .box-panel h4 { margin: 0 0 8px; font-size: 13.5px; }
+    .check-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px dashed var(--border);
+      font-size: 13px;
+    }
+    .mono { font-family: Consolas, monospace; font-size: 12px; word-break: break-word; }
+    .hidden { display: none !important; }
+
+    dialog.confirm-modal {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      max-width: 460px;
+      width: 92%;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.2);
+    }
+    dialog.confirm-modal::backdrop { background: rgba(15, 23, 42, 0.45); }
+    .confirm-modal h3 { margin: 0 0 8px; font-size: 15px; }
+    .confirm-modal p { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+
+    @media (max-width: 1120px) {
+      .app-shell { grid-template-columns: 1fr; }
+      nav.sidebar { position: static; display: flex; flex-wrap: wrap; gap: 4px; }
+      button.nav-btn { width: auto; }
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .two-col { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sim-bar">
+    <div>
+      <span class="sim-tag">SP-05B OFFLINE · REAL EW ENGINE E2E</span>
+      Mọi sự cố, chỉ số, lineage, phân quyền và audit đều đọc động từ backend cục bộ (không kết nối OM thật).
+    </div>
+    <div id="policyStatusBar">Đang tải chính sách...</div>
+  </div>
+
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-icon">OM</div>
+      <div>
+        <h1>OpenMetadata · Không gian vận hành Sự cố Chất lượng Dữ liệu</h1>
+        <p>Tích hợp EW Engine thật → Outbox → Fake OM → Trợ lý AI chỉ đọc → Đo lại &amp; Đóng thủ công</p>
+      </div>
+    </div>
+    <div class="session-bar">
+      <label for="sessionSelect">Phiên đăng nhập:</label>
+      <select id="sessionSelect"></select>
+      <button type="button" class="btn" id="btnRefresh">Làm mới dữ liệu</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <nav class="sidebar" aria-label="Điều hướng 9 màn hình vận hành">
+      <div class="nav-group-label">Hàng đợi công việc</div>
+      <button type="button" class="nav-btn active" data-view="my_tasks">My Tasks <span class="nav-count" id="cntMyTasks">0</span></button>
+      <button type="button" class="nav-btn" data-view="team_queue">Team Queue <span class="nav-count" id="cntTeamQueue">0</span></button>
+
+      <div class="nav-group-label">Xử lý sự cố đang chọn</div>
+      <button type="button" class="nav-btn" data-view="incident_detail">Incident Detail</button>
+      <button type="button" class="nav-btn" data-view="evidence_history">Evidence &amp; History</button>
+      <button type="button" class="nav-btn" data-view="lineage_impact">Lineage Impact</button>
+      <button type="button" class="nav-btn" data-view="ai_diagnostic">AI Diagnostic</button>
+      <button type="button" class="nav-btn" data-view="assignment">Assignment</button>
+      <button type="button" class="nav-btn" data-view="verification_closure">Verification &amp; Closure</button>
+
+      <div class="nav-group-label">Giám sát &amp; Quản trị</div>
+      <button type="button" class="nav-btn" data-view="audit_timeline">Audit Timeline</button>
+    </nav>
+
+    <main class="workspace-main">
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Sự cố trong phạm vi quyền</div>
+          <div class="kpi-val" id="kpiTotal">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Ưu tiên cao nhất (P1 đang mở)</div>
+          <div class="kpi-val" id="kpiP1">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Việc được giao cho tôi</div>
+          <div class="kpi-val" id="kpiMine">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Sự cố đang chọn</div>
+          <div class="kpi-val mono" id="kpiSelected">—</div>
+        </div>
+      </section>
+
+      <div id="feedbackBanner" class="hidden"></div>
+      <section id="viewContainer" class="card"></section>
+    </main>
+  </div>
+
+  <dialog id="confirmModal" class="confirm-modal">
+    <h3 id="confirmTitle">Xác nhận thao tác</h3>
+    <p id="confirmMessage"></p>
+    <div class="btn-row">
+      <button type="button" class="btn btn-primary" id="confirmOkBtn">Xác nhận thực hiện</button>
+      <button type="button" class="btn" id="confirmCancelBtn">Hủy</button>
+    </div>
+  </dialog>
+
+  <script>
+    (function () {
+      "use strict";
+
+      function esc(val) {
+        return String(val == null ? "" : val)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      var state = {
+        sessions: [],
+        sessionId: "",
+        workspace: null,
+        activeView: "team_queue",
+        selectedKey: "",
+        detail: null,
+        detailError: null,
+        aiAdvice: null,
+        audit: null,
+        verifiedDownstream: {},
+        pendingConfirmFn: null
+      };
+
+      var el = {
+        sessionSelect: document.getElementById("sessionSelect"),
+        btnRefresh: document.getElementById("btnRefresh"),
+        policyStatusBar: document.getElementById("policyStatusBar"),
+        cntMyTasks: document.getElementById("cntMyTasks"),
+        cntTeamQueue: document.getElementById("cntTeamQueue"),
+        kpiTotal: document.getElementById("kpiTotal"),
+        kpiP1: document.getElementById("kpiP1"),
+        kpiMine: document.getElementById("kpiMine"),
+        kpiSelected: document.getElementById("kpiSelected"),
+        feedbackBanner: document.getElementById("feedbackBanner"),
+        viewContainer: document.getElementById("viewContainer"),
+        confirmModal: document.getElementById("confirmModal"),
+        confirmTitle: document.getElementById("confirmTitle"),
+        confirmMessage: document.getElementById("confirmMessage"),
+        confirmOkBtn: document.getElementById("confirmOkBtn"),
+        confirmCancelBtn: document.getElementById("confirmCancelBtn")
+      };
+
+      function showFeedback(kind, msg) {
+        if (!msg) {
+          el.feedbackBanner.className = "hidden";
+          el.feedbackBanner.textContent = "";
+          return;
+        }
+        el.feedbackBanner.className = "alert-box alert-" + kind;
+        el.feedbackBanner.textContent = msg;
+      }
+
+      function askConfirm(title, message, onOk) {
+        el.confirmTitle.textContent = title;
+        el.confirmMessage.textContent = message;
+        state.pendingConfirmFn = onOk;
+        if (typeof el.confirmModal.showModal === "function") {
+          el.confirmModal.showModal();
+        } else {
+          onOk();
+        }
+      }
+
+      async function apiFetch(path, options) {
+        var opts = Object.assign({ method: "GET", headers: {} }, options || {});
+        if (state.sessionId) {
+          opts.headers["Authorization"] = "Bearer " + state.sessionId;
+        }
+        if (opts.body && typeof opts.body !== "string") {
+          opts.headers["Content-Type"] = "application/json";
+          opts.body = JSON.stringify(opts.body);
+        }
+        var resp = await fetch(path, opts);
+        var data = await resp.json();
+        return { ok: resp.ok, status: resp.status, data: data };
+      }
+
+      function priorityBadge(p) {
+        var cls = p === "P1" ? "badge-p1" : (p === "P2" ? "badge-p2" : "badge-p3");
+        var icon = p === "P1" ? "▲ " : (p === "P2" ? "◆ " : "● ");
+        return '<span class="badge ' + cls + '">' + icon + esc(p) + "</span>";
+      }
+
+      function statusBadge(st) {
+        var s = String(st || "");
+        if (s === "Resolved" || s === "Success" || s === "PASS" || s === "Closed") {
+          return '<span class="badge badge-ok">✓ ' + esc(s) + "</span>";
+        }
+        if (s === "Failed" || s === "FAIL") {
+          return '<span class="badge badge-p1">✕ ' + esc(s) + "</span>";
+        }
+        return '<span class="badge badge-warn">◔ ' + esc(s) + "</span>";
+      }
+
+      async function loadSessions() {
+        var res = await apiFetch("/api/v1/sessions");
+        if (!res.ok) {
+          showFeedback("danger", "Không tải được danh sách phiên đăng nhập.");
+          return;
+        }
+        state.sessions = res.data.sessions || [];
+        el.sessionSelect.innerHTML = state.sessions.map(function (s) {
+          var statusTag = s.active ? "" : " [ĐÃ THU HỒI]";
+          var roleTag = (s.roles && s.roles.length) ? s.roles.join(",") : "không có role";
+          return '<option value="' + esc(s.session_id) + '">' + esc(s.display_name + " (" + roleTag + ")" + statusTag) + "</option>";
+        }).join("");
+        if (!state.sessionId && state.sessions.length) {
+          state.sessionId = state.sessions[0].session_id;
+          el.sessionSelect.value = state.sessionId;
+        }
+      }
+
+      async function loadWorkspace() {
+        showFeedback("", "");
+        var res = await apiFetch("/api/v1/workspace");
+        if (!res.ok) {
+          showFeedback("danger", res.data.error || ("Lỗi HTTP " + res.status));
+          state.workspace = null;
+          render();
+          return;
+        }
+        state.workspace = res.data;
+        var incs = state.workspace.incidents || [];
+        if (state.selectedKey) {
+          var stillExists = incs.some(function (i) { return i.correlation_key === state.selectedKey; });
+          if (!stillExists) {
+            state.selectedKey = incs.length ? incs[0].correlation_key : "";
+          }
+        } else if (incs.length) {
+          state.selectedKey = incs[0].correlation_key;
+        }
+
+        if (state.selectedKey) {
+          await loadIncidentDetail(state.selectedKey, false);
+        } else {
+          state.detail = null;
+          state.detailError = null;
+          state.aiAdvice = null;
+        }
+        await loadAudit();
+        render();
+      }
+
+      async function loadIncidentDetail(key, directFlag) {
+        if (!key) {
+          state.detail = null;
+          state.detailError = null;
+          return;
+        }
+        var res = await apiFetch("/api/v1/incidents/" + encodeURIComponent(key) + (directFlag ? "?direct=1" : ""));
+        if (!res.ok) {
+          state.detail = null;
+          state.detailError = { status: res.status, message: res.data.error || "Bị từ chối", authz: res.data.authz };
+        } else {
+          state.detail = res.data;
+          state.detailError = null;
+          state.selectedKey = key;
+        }
+      }
+
+      async function loadAudit() {
+        var res = await apiFetch("/api/v1/audit?limit=40");
+        if (res.ok) {
+          state.audit = res.data;
+        }
+      }
+
+      function renderTaskTable(items, emptyText) {
+        if (!items || !items.length) {
+          return '<div class="alert-box alert-info">' + esc(emptyText) + "</div>";
+        }
+        var rows = items.map(function (it) {
+          var selCls = it.correlation_key === state.selectedKey ? "selectable-row selected-row" : "selectable-row";
+          return (
+            '<tr class="' + selCls + '" data-select-key="' + esc(it.correlation_key) + '">' +
+            '<td class="mono"><strong>' + esc(it.correlation_key) + "</strong><br>Occ #" + esc(it.occurrence_seq) + "</td>" +
+            "<td>" + priorityBadge(it.priority) + "</td>" +
+            '<td class="mono">' + esc(it.asset_fqn) + "<br>" + esc(it.metric) + " (" + esc(it.period) + ")</td>" +
+            "<td>" + statusBadge(it.incident_status) + "<br>" + statusBadge(it.latest_result_status) + "</td>" +
+            "<td>" + esc(it.assignee) + "</td>" +
+            "<td>" + esc(it.downstream_count) + " ảnh hưởng</td>" +
+            '<td><button type="button" class="btn" data-open-key="' + esc(it.correlation_key) + '">Mở chi tiết</button></td>' +
+            "</tr>"
+          );
+        }).join("");
+        return (
+          '<div class="table-wrap"><table class="grid-table"><thead><tr>' +
+          '<th scope="col">Mã sự cố</th><th scope="col">Ưu tiên</th><th scope="col">Tài sản &amp; Chỉ số</th>' +
+          '<th scope="col">Trạng thái</th><th scope="col">Người phụ trách</th><th scope="col">Lineage</th><th scope="col">Thao tác</th>' +
+          "</tr></thead><tbody>" + rows + "</tbody></table></div>"
+        );
+      }
+
+      function renderNoDetailOrDenied() {
+        if (state.detailError) {
+          return (
+            '<div class="alert-box alert-danger"><strong>HTTP ' + esc(state.detailError.status) + ":</strong> " +
+            esc(state.detailError.message) +
+            (state.detailError.authz ? " (Lý do: " + esc(state.detailError.authz.reason) + ")" : "") +
+            "</div>"
+          );
+        }
+        return (
+          '<div class="alert-box alert-warn">Phiên hiện tại không có sự cố nào trong phạm vi quyền (hoặc tài khoản đã bị thu hồi / ngoài domain). ' +
+          "Hệ thống áp dụng từ chối mặc định (default-deny) và không suy quyền từ owner.</div>" +
+          '<div class="btn-row"><button type="button" class="btn" id="btnProbeDirectUrl">Thử truy cập trực tiếp URL sự cố EW-INC-001 (kiểm tra 403)</button></div>'
+        );
+      }
+
+      function renderActiveView() {
+        var ws = state.workspace;
+        if (!ws) {
+          el.viewContainer.innerHTML = '<div class="alert-box alert-danger">Không có dữ liệu workspace.</div>';
+          return;
+        }
+        var view = state.activeView;
+
+        if (view === "my_tasks") {
+          el.viewContainer.innerHTML =
+            "<h2>My Tasks · Việc được giao cho " + esc(ws.principal.display_name) + "</h2>" +
+            '<p class="subtext">Danh sách việc cá nhân đã nhận xử lý trên hàng đợi OpenMetadata.</p>' +
+            renderTaskTable(ws.my_tasks, "Chưa có việc nào được giao trực tiếp cho phiên hiện tại. Mở Team Queue để nhận việc.");
+          return;
+        }
+
+        if (view === "team_queue") {
+          var noAccessHint = (ws.incidents && ws.incidents.length === 0) ? renderNoDetailOrDenied() : "";
+          el.viewContainer.innerHTML =
+            "<h2>Team Queue · Hàng đợi sự cố trong phạm vi quyền</h2>" +
+            '<p class="subtext">Dữ liệu phát hiện trực tiếp từ EW Engine thật (null_rate, trễ batch, trùng khóa, lan truyền lineage).</p>' +
+            noAccessHint +
+            renderTaskTable(ws.incidents, "Không có sự cố nào thuộc phạm vi quyền của phiên này.");
+          return;
+        }
+
+        if (view === "audit_timeline") {
+          var gov = (state.audit && state.audit.governance_audit) || [];
+          var rec = (state.audit && state.audit.reconcile_log) || [];
+          var govRows = gov.length
+            ? gov.map(function (g) {
+                return (
+                  "<tr>" +
+                  '<td class="mono">' + esc(g.at) + "</td>" +
+                  '<td class="mono">' + esc(g.actor_id) + " (" + esc(g.actor_type) + ")</td>" +
+                  "<td><strong>" + esc(g.action) + "</strong><br>" + esc(g.reason) + "</td>" +
+                  '<td class="mono">' + esc(g.asset_fqn || g.target_id || "—") + "</td>" +
+                  "<td>" + statusBadge(g.outcome) + "</td>" +
+                  '<td class="mono">' + esc(JSON.stringify(g.before_state)) + " → " + esc(JSON.stringify(g.after_state)) + "</td>" +
+                  "</tr>"
+                );
+              }).join("")
+            : '<tr><td colspan="6">Chưa có bản ghi kiểm toán nào.</td></tr>';
+          var recRows = rec.length
+            ? rec.map(function (r) {
+                return (
+                  "<tr>" +
+                  '<td class="mono">' + esc(r.created_at) + "</td>" +
+                  '<td class="mono">' + esc(r.monitor_id) + "</td>" +
+                  "<td>" + esc(r.action) + "</td>" +
+                  "<td>" + esc(r.detail) + "</td>" +
+                  "</tr>"
+                );
+              }).join("")
+            : '<tr><td colspan="4">Chưa có nhật ký đối soát outbox.</td></tr>';
+          el.viewContainer.innerHTML =
+            "<h2>Audit Timeline · Nhật ký Quản trị &amp; Đối soát Outbox</h2>" +
+            '<p class="subtext">Lưu đầy đủ actor, action, asset, timestamp, trạng thái trước và sau.</p>' +
+            "<h3>1. Nhật ký phân quyền &amp; thao tác vận hành (om_governance_audit)</h3>" +
+            '<div class="table-wrap"><table class="grid-table"><thead><tr>' +
+            '<th scope="col">Thời điểm</th><th scope="col">Chủ thể</th><th scope="col">Hành động &amp; Lý do</th>' +
+            '<th scope="col">Tài sản / Mục tiêu</th><th scope="col">Kết quả</th><th scope="col">Trước → Sau</th>' +
+            "</tr></thead><tbody>" + govRows + "</tbody></table></div>" +
+            "<h3>2. Nhật ký đối soát Outbox (om_reconcile_log)</h3>" +
+            '<div class="table-wrap"><table class="grid-table"><thead><tr>' +
+            '<th scope="col">Thời điểm</th><th scope="col">Monitor</th><th scope="col">Hành động</th><th scope="col">Chi tiết</th>' +
+            "</tr></thead><tbody>" + recRows + "</tbody></table></div>";
+          return;
+        }
+
+        if (!state.detail) {
+          el.viewContainer.innerHTML = "<h2>Chi tiết sự cố</h2>" + renderNoDetailOrDenied();
+          return;
+        }
+
+        var d = state.detail;
+        var inc = d.incident;
+        var task = d.task;
+        var asset = d.asset;
+        var ev = d.evidence;
+
+        if (view === "incident_detail") {
+          var ownersHtml = (asset.owner_refs || []).map(function (o) {
+            return '<span class="badge badge-muted">' + esc(o.type) + ": " + esc(o.name) + "</span>";
+          }).join(" ") || '<span class="badge badge-warn">Thiếu owner</span>';
+          el.viewContainer.innerHTML =
+            '<div class="btn-row">' +
+            priorityBadge(inc.priority) + statusBadge(inc.status) + statusBadge("OM Result: " + inc.latest_result_status) +
+            '<span class="badge badge-muted">Occurrence #' + esc(inc.occurrence_seq) + "</span>" +
+            "</div>" +
+            "<h2>Incident Detail · " + esc(inc.correlation_key) + " (" + esc(asset.fqn) + ")</h2>" +
+            '<p class="subtext">ID bảng ổn định: <span class="mono">' + esc(asset.asset_id) +
+            '</span> · OM Incident: <span class="mono">' + esc(inc.id) +
+            '</span> · OM Task: <span class="mono">' + esc(task.id) +
+            '</span> · EW Incident gốc: <span class="mono">#' + esc(d.ew_incident.id) + "</span></p>" +
+            '<div class="two-col">' +
+            '<div class="box-panel"><h4>Thông tin tài sản &amp; phân công</h4>' +
+            "<p><strong>Domain:</strong> " + esc(asset.domain_fqn) + "</p>" +
+            "<p><strong>Chỉ số / Kỳ:</strong> " + esc(ev.metric) + " · " + esc(ev.period) + "</p>" +
+            "<p><strong>Số liệu tổng hợp:</strong> <span class=\"mono\">" + esc(JSON.stringify(ev.aggregates)) + "</span></p>" +
+            "<p><strong>Owner (chỉ mang tính sở hữu, KHÔNG cấp quyền):</strong> " + ownersHtml + "</p>" +
+            "<p><strong>Người phụ trách hiện tại:</strong> " + esc(task.assignee || "Chưa giao") + "</p>" +
+            "</div>" +
+            '<div class="box-panel"><h4>Chính sách vòng đời (chưa chốt Q-26 / Q-59)</h4>' +
+            "<p><strong>Tự đóng khi đo lại Success:</strong> " + (ws.policy.auto_close_on_success ? "Bật" : "Tắt (bắt buộc đóng thủ công theo Q-59)") + "</p>" +
+            "<p><strong>Yêu cầu đo lại PASS trước khi đóng:</strong> " + (ws.policy.require_remeasure_success_to_close ? "Bắt buộc" : "Tùy chọn") + "</p>" +
+            "<p><strong>Yêu cầu xác minh downstream:</strong> " + (ws.policy.require_downstream_verification_to_close ? "Bắt buộc" : "Tùy chọn") + "</p>" +
+            "<p><strong>Trạng thái Q-26 / Q-59:</strong> " + esc(ws.policy.q26_status + " · " + ws.policy.q59_status) + "</p>" +
+            "</div></div>";
+          return;
+        }
+
+        if (view === "evidence_history") {
+          var histRows = (d.history || []).map(function (h) {
+            return (
+              "<tr>" +
+              '<td class="mono">' + esc(h.observed_for) + "</td>" +
+              '<td class="mono">' + esc(h.collected_at) + "</td>" +
+              '<td class="mono">' + esc(h.monitor_id) + "</td>" +
+              "<td>" + statusBadge(h.status) + "</td>" +
+              '<td class="mono">' + esc(h.value) + "</td>" +
+              "<td>" + esc(h.detail || "—") + "</td>" +
+              "</tr>"
+            );
+          }).join("");
+          var omResRows = (d.om_results || []).map(function (r) {
+            return (
+              "<tr>" +
+              '<td class="mono">' + esc(r.id) + "</td>" +
+              '<td class="mono">' + esc(r.timestamp) + "</td>" +
+              "<td>v" + esc(r.event_version || 1) + "</td>" +
+              "<td>" + statusBadge(r.testCaseStatus) + "</td>" +
+              '<td class="mono">' + esc(JSON.stringify(r.testResultValue)) + "</td>" +
+              "</tr>"
+            );
+          }).join("");
+          el.viewContainer.innerHTML =
+            "<h2>Evidence &amp; History · Bằng chứng tổng hợp gắn asset_id đã xác thực</h2>" +
+            '<p class="subtext">Chỉ đọc chỉ số tổng hợp từ EW Engine thật và TestCaseResult trên Fake OM (không hiển thị dòng dữ liệu thô).</p>' +
+            "<h3>Lịch sử đánh giá từ EW Engine thật</h3>" +
+            '<div class="table-wrap"><table class="grid-table"><thead><tr>' +
+            '<th scope="col">Kỳ dữ liệu</th><th scope="col">Thời điểm thu</th><th scope="col">Monitor</th>' +
+            '<th scope="col">Kết quả</th><th scope="col">Giá trị</th><th scope="col">Chi tiết thống kê</th>' +
+            "</tr></thead><tbody>" + histRows + "</tbody></table></div>" +
+            "<h3>Kết quả đã đồng bộ sang OpenMetadata (TestCaseResult)</h3>" +
+            '<div class="table-wrap"><table class="grid-table"><thead><tr>' +
+            '<th scope="col">Result ID</th><th scope="col">Timestamp (ms)</th><th scope="col">Phiên bản</th>' +
+            '<th scope="col">OM Status</th><th scope="col">TestResultValue</th>' +
+            "</tr></thead><tbody>" + omResRows + "</tbody></table></div>";
+          return;
+        }
+
+        if (view === "lineage_impact") {
+          var imps = d.lineage_impacts || [];
+          var impRows = imps.length
+            ? imps.map(function (imp) {
+                var corr = imp.correlated_child_incident_id
+                  ? ("EW Child #" + imp.correlated_child_incident_id + " (" + imp.correlated_status + ")")
+                  : "Theo dõi qua đồ thị lineage";
+                return (
+                  "<tr>" +
+                  "<td><strong>" + esc(imp.name) + "</strong></td>" +
+                  '<td class="mono">' + esc(imp.fqn) + "</td>" +
+                  "<td>" + esc(imp.type || "table") + "</td>" +
+                  "<td>" + esc(corr) + "</td>" +
+                  "</tr>"
+                );
+              }).join("")
+            : '<tr><td colspan="4">Không có tài sản downstream phụ thuộc.</td></tr>';
+          el.viewContainer.innerHTML =
+            "<h2>Lineage Impact · Ảnh hưởng dây chuyền từ " + esc(asset.fqn) + "</h2>" +
+            '<p class="subtext">Một lỗi gốc gom toàn bộ ảnh hưởng downstream dưới cùng 1 việc OM, không tạo bão cảnh báo.</p>' +
+            '<div class="table-wrap"><table class="grid-table"><thead><tr>' +
+            '<th scope="col">Tài sản phụ thuộc</th><th scope="col">FQN</th><th scope="col">Loại</th><th scope="col">Tương quan EW Engine</th>' +
+            "</tr></thead><tbody>" + impRows + "</tbody></table></div>";
+          return;
+        }
+
+        if (view === "ai_diagnostic") {
+          var aiHtml = '<div class="alert-box alert-info">Bấm nút bên dưới để gọi Trợ lý AI chỉ đọc trên bằng chứng tổng hợp thật của sự cố này.</div>';
+          if (state.aiAdvice) {
+            var a = state.aiAdvice;
+            var factsLis = (a.facts || []).map(function (f) {
+              return '<li><span class="mono">[' + esc(f.id) + "]</span> " + esc(f.statement) + "</li>";
+            }).join("");
+            var hypLis = (a.hypotheses || []).length
+              ? a.hypotheses.map(function (h) {
+                  var refStr = (h.evidence_refs && h.evidence_refs.length) ? h.evidence_refs.join(", ") : "không có dẫn chiếu hợp lệ";
+                  return "<li><strong>" + esc(h.title) + '</strong> <span class="badge badge-muted">' + esc(refStr) + "</span><br>" + esc(h.rationale) + "</li>";
+                }).join("")
+              : "<li>Không sinh giả thuyết (chế độ fallback mất LLM — vẫn giữ nguyên bằng chứng sự thật).</li>";
+            var missLis = (a.missing_evidence || []).map(function (m) { return "<li>" + esc(m) + "</li>"; }).join("");
+            var stepLis = (a.verification_steps || []).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("");
+            aiHtml =
+              (!a.llm_available ? '<div class="alert-box alert-warn">' + esc(a.fallback_reason) + "</div>" : "") +
+              '<div class="alert-box alert-ok">Ràng buộc SP-04/SP-05B: SQL thực thi = 0 · Tự đổi trạng thái = BỊ CHẶN · AI tự khẳng định nguyên nhân gốc = KHÔNG · Threshold breached = ' + esc(a.threshold_breached) + "</div>" +
+              '<div class="two-col">' +
+              '<div class="box-panel"><h4>Sự thật đã kiểm chứng (Facts)</h4><ul>' + factsLis + "</ul><h4>Bằng chứng còn thiếu (Missing Evidence)</h4><ul>" + missLis + "</ul></div>" +
+              '<div class="box-panel"><h4>Giả thuyết cần xác minh (Hypotheses)</h4><ul>' + hypLis + "</ul><h4>Các bước xác minh thủ công</h4><ol>" + stepLis + "</ol></div>" +
+              "</div>";
+          }
+          el.viewContainer.innerHTML =
+            "<h2>AI Diagnostic · Trợ lý chỉ đọc cho " + esc(inc.correlation_key) + "</h2>" +
+            '<div class="btn-row">' +
+            '<button type="button" class="btn btn-primary" id="btnRunAiNormal">Chạy AI đề xuất (Mock LLM)</button>' +
+            '<button type="button" class="btn" id="btnRunAiOutage">Kiểm thử chế độ Mất LLM (Fallback)</button>' +
+            "</div>" +
+            aiHtml;
+          return;
+        }
+
+        if (view === "assignment") {
+          var userOpts = (ws.assignable_users || []).map(function (u) {
+            return '<option value="user|' + esc(u.id) + '">User: ' + esc(u.name) + (u.active ? "" : " [Đã thu hồi]") + "</option>";
+          }).join("");
+          var teamOpts = (ws.assignable_teams || []).map(function (t) {
+            return '<option value="team|' + esc(t.id) + '">Team: ' + esc(t.name) + "</option>";
+          }).join("");
+          el.viewContainer.innerHTML =
+            "<h2>Assignment · Giao việc theo ID hợp lệ có xác minh quyền người nhận</h2>" +
+            '<p class="subtext">Người phụ trách hiện tại: <strong>' + esc(task.assignee || "Chưa giao") +
+            '</strong> (<span class="mono">' + esc(task.assignee_id || "none") + "</span>). Backend từ chối giao cho người ngoài phạm vi, đã thu hồi, hoặc chỉ ghi owner.</p>" +
+            '<div class="btn-row">' +
+            '<button type="button" class="btn btn-primary" id="btnClaimSelf">Nhận việc về tôi</button>' +
+            '<select id="assignTargetSelect">' + userOpts + teamOpts + "</select>" +
+            '<button type="button" class="btn" id="btnAssignTarget">Giao việc cho mục đã chọn</button>' +
+            "</div>";
+          return;
+        }
+
+        if (view === "verification_closure") {
+          var imps2 = d.lineage_impacts || [];
+          var chkState = state.verifiedDownstream[inc.correlation_key] || {};
+          var checksHtml = imps2.length
+            ? imps2.map(function (imp) {
+                var cid = String(imp.id || imp.fqn);
+                var checked = chkState[cid] ? " checked" : "";
+                var dis = inc.status === "Resolved" ? " disabled" : "";
+                return (
+                  '<div class="check-item">' +
+                  '<input type="checkbox" data-verify-id="' + esc(cid) + '"' + checked + dis + "> " +
+                  "<strong>" + esc(imp.name) + '</strong> (<span class="mono">' + esc(imp.fqn) + "</span>)" +
+                  "</div>"
+                );
+              }).join("")
+            : '<p class="subtext">Không có tài sản downstream bắt buộc.</p>';
+
+          el.viewContainer.innerHTML =
+            "<h2>Verification &amp; Closure · Đo lại qua EW Engine thật &amp; Đóng thủ công (Q-59)</h2>" +
+            '<p class="subtext">Trạng thái kết quả mới nhất: ' + statusBadge(inc.latest_result_status) +
+            " · Trạng thái sự cố: " + statusBadge(inc.status) + "</p>" +
+            '<div class="box-panel"><h4>Bước 1: Khắc phục thủ công &amp; Đo lại bằng EW Engine thật</h4>' +
+            '<p class="subtext">Nạp số liệu đo lại sạch vào EW Engine thật → đánh giá PASS → đẩy OM TestCaseResult=Success (KHÔNG tự đóng theo Q-59).</p>' +
+            '<button type="button" class="btn btn-primary" id="btnTriggerRemeasure"' + (inc.status === "Resolved" ? " disabled" : "") + ">Chạy đo lại trên EW Engine thật</button>" +
+            "</div>" +
+            '<div class="box-panel"><h4>Bước 2: Xác minh chạy lại các tài sản downstream &amp; Đóng thủ công</h4>' +
+            checksHtml +
+            '<div class="btn-row">' +
+            '<input type="text" id="closeNoteField" value="Đã khắc phục nguồn, EW Engine đo lại PASS và xác minh đủ downstream." aria-label="Ghi chú xác minh đóng">' +
+            '<button type="button" class="btn btn-ok" id="btnCloseIncident"' + (inc.status === "Resolved" ? " disabled" : "") + ">Xác nhận đóng sự cố thủ công</button>" +
+            "</div></div>";
+        }
+      }
+
+      function render() {
+        var ws = state.workspace;
+        document.querySelectorAll("button.nav-btn").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-view") === state.activeView);
+        });
+        if (ws) {
+          el.cntMyTasks.textContent = String((ws.my_tasks || []).length);
+          el.cntTeamQueue.textContent = String((ws.incidents || []).length);
+          el.kpiTotal.textContent = String((ws.incidents || []).length);
+          el.kpiP1.textContent = String((ws.incidents || []).filter(function (i) {
+            return i.priority === "P1" && i.incident_status !== "Resolved";
+          }).length);
+          el.kpiMine.textContent = String((ws.my_tasks || []).length);
+          el.kpiSelected.textContent = state.selectedKey || "—";
+          el.policyStatusBar.textContent = "Q-26: " + ws.policy.q26_status + " · Q-59: " + ws.policy.q59_status;
+        }
+        renderActiveView();
+      }
+
+      document.querySelectorAll("button.nav-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.activeView = btn.getAttribute("data-view");
+          render();
+        });
+      });
+
+      el.sessionSelect.addEventListener("change", function () {
+        state.sessionId = el.sessionSelect.value;
+        state.aiAdvice = null;
+        loadWorkspace();
+      });
+
+      el.btnRefresh.addEventListener("click", function () {
+        loadWorkspace();
+      });
+
+      el.confirmOkBtn.addEventListener("click", function () {
+        el.confirmModal.close();
+        if (state.pendingConfirmFn) {
+          var fn = state.pendingConfirmFn;
+          state.pendingConfirmFn = null;
+          fn();
+        }
+      });
+
+      el.confirmCancelBtn.addEventListener("click", function () {
+        state.pendingConfirmFn = null;
+        el.confirmModal.close();
+      });
+
+      el.viewContainer.addEventListener("click", async function (ev) {
+        var target = ev.target;
+        var openKey = target.getAttribute && target.getAttribute("data-open-key");
+        if (openKey) {
+          await loadIncidentDetail(openKey, false);
+          state.aiAdvice = null;
+          state.activeView = "incident_detail";
+          render();
+          return;
+        }
+        var row = target.closest && target.closest("tr[data-select-key]");
+        if (row && !openKey) {
+          var sk = row.getAttribute("data-select-key");
+          await loadIncidentDetail(sk, false);
+          state.aiAdvice = null;
+          render();
+          return;
+        }
+
+        if (target.id === "btnProbeDirectUrl") {
+          await loadIncidentDetail("EW-INC-001", true);
+          await loadAudit();
+          render();
+          return;
+        }
+        if (target.id === "btnRunAiNormal" || target.id === "btnRunAiOutage") {
+          var outage = target.id === "btnRunAiOutage";
+          var res = await apiFetch("/api/v1/incidents/" + encodeURIComponent(state.selectedKey) + "/ai-diagnose", {
+            method: "POST",
+            body: { simulate_llm_outage: outage }
+          });
+          if (!res.ok) {
+            showFeedback("danger", res.data.error || "Bị từ chối yêu cầu AI");
+          } else {
+            state.aiAdvice = res.data.advice;
+            showFeedback("ok", outage ? "Đã mô phỏng mất LLM — bằng chứng sự thật vẫn giữ nguyên." : "Đã nhận đề xuất AI chỉ đọc.");
+          }
+          await loadAudit();
+          render();
+          return;
+        }
+        if (target.id === "btnClaimSelf") {
+          var pid = state.workspace.principal.id;
+          var rClaim = await apiFetch("/api/v1/incidents/" + encodeURIComponent(state.selectedKey) + "/assign", {
+            method: "POST",
+            body: { assignee_id: pid, assignee_type: "user" }
+          });
+          if (!rClaim.ok) {
+            showFeedback("danger", rClaim.data.error || "Không thể nhận việc");
+          } else {
+            showFeedback("ok", "Đã nhận việc về phiên cá nhân.");
+            await loadWorkspace();
+          }
+          return;
+        }
+        if (target.id === "btnAssignTarget") {
+          var sel = document.getElementById("assignTargetSelect");
+          if (!sel) return;
+          var parts = sel.value.split("|");
+          var rAsgn = await apiFetch("/api/v1/incidents/" + encodeURIComponent(state.selectedKey) + "/assign", {
+            method: "POST",
+            body: { assignee_type: parts[0], assignee_id: parts[1] }
+          });
+          if (!rAsgn.ok) {
+            showFeedback("danger", rAsgn.data.error || "Từ chối giao việc");
+            await loadAudit();
+            render();
+          } else {
+            showFeedback("ok", "Đã giao việc thành công: " + rAsgn.data.task.assignee);
+            await loadWorkspace();
+          }
+          return;
+        }
+        if (target.id === "btnTriggerRemeasure") {
+          askConfirm(
+            "Xác nhận chạy đo lại trên EW Engine thật",
+            "Thao tác sẽ nạp số liệu đo lại sạch vào EW Engine thật và đẩy kết quả Success sang Fake OpenMetadata (không tự đóng theo Q-59).",
+            async function () {
+              var rRem = await apiFetch("/api/v1/incidents/" + encodeURIComponent(state.selectedKey) + "/remeasure", {
+                method: "POST",
+                body: {}
+              });
+              if (!rRem.ok) {
+                showFeedback("danger", rRem.data.error || "Đo lại thất bại");
+              } else {
+                showFeedback("ok", "EW Engine đo lại PASS → OM TestCaseResult=Success (sự cố VẪN MỞ chờ xác minh downstream).");
+                await loadWorkspace();
+              }
+            }
+          );
+          return;
+        }
+        if (target.id === "btnCloseIncident") {
+          var noteEl = document.getElementById("closeNoteField");
+          var noteText = noteEl ? noteEl.value.trim() : "";
+          var chkMap = state.verifiedDownstream[state.selectedKey] || {};
+          var verifiedIds = Object.keys(chkMap).filter(function (k) { return chkMap[k]; });
+          askConfirm(
+            "Xác nhận đóng sự cố thủ công",
+            "Backend sẽ kiểm tra bắt buộc kết quả đo lại Success và đủ xác nhận downstream trước khi đóng trên cả Fake OM và EW Engine.",
+            async function () {
+              var rClose = await apiFetch("/api/v1/incidents/" + encodeURIComponent(state.selectedKey) + "/close", {
+                method: "POST",
+                body: { verification_note: noteText, verified_downstream_ids: verifiedIds, close_reason: "đã sửa" }
+              });
+              if (!rClose.ok) {
+                showFeedback("danger", "Backend từ chối đóng (HTTP " + rClose.status + "): " + (rClose.data.error || ""));
+                await loadAudit();
+                render();
+              } else {
+                showFeedback("ok", "Đã xác nhận đóng thủ công thành công trên cả Fake OM và EW Engine thật.");
+                await loadWorkspace();
+              }
+            }
+          );
+        }
+      });
+
+      el.viewContainer.addEventListener("change", function (ev) {
+        var vid = ev.target && ev.target.getAttribute("data-verify-id");
+        if (!vid || !state.selectedKey) return;
+        if (!state.verifiedDownstream[state.selectedKey]) {
+          state.verifiedDownstream[state.selectedKey] = {};
+        }
+        state.verifiedDownstream[state.selectedKey][vid] = Boolean(ev.target.checked);
+      });
+
+      loadSessions().then(loadWorkspace);
+    })();
+  </script>
+</body>
+</html>
