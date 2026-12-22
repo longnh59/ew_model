@@ -1,0 +1,3160 @@
+{
+  "_doc": "Danh mục template cảnh báo Enterprise DQ dùng chung (SP-M04). Không cạnh tranh với defaults.json, policy.json hay monitors.csv. Mọi template mặc định enabled=false.",
+  "catalog_version": "1.0.0-spm04",
+  "status": "PROPOSED_TEMPLATE_CATALOG",
+  "dimensions_covered": [
+    "DQ-01",
+    "DQ-02",
+    "DQ-03",
+    "DQ-04",
+    "DQ-05",
+    "DQ-06",
+    "DQ-07",
+    "DQ-08",
+    "DQ-09",
+    "DQ-10",
+    "DQ-11",
+    "DQ-12",
+    "DQ-13",
+    "DQ-14",
+    "DQ-15",
+    "DQ-16"
+  ],
+  "templates": [
+    {
+      "alert_code": "DQ01-T01",
+      "dq_dimension": "DQ-01",
+      "name_vi": "Dữ liệu đến muộn hoặc không có dữ liệu mới",
+      "description_vi": "Phát hiện bảng không có bản ghi mới vượt ngưỡng SLA hoặc lịch cập nhật kỳ vọng.",
+      "business_definition": "Độ tươi mới (Freshness) của bảng dữ liệu tính từ lần cập nhật hợp lệ gần nhất.",
+      "business_impact": [
+        "Báo cáo điều hành dùng dữ liệu cũ",
+        "Quyết định vận hành dựa trên số liệu trễ"
+      ],
+      "required_metrics": [
+        "hours_since_last_load",
+        "load_interval"
+      ],
+      "optional_metrics": [
+        "watermark_age",
+        "window_record_count"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_FRESHNESS",
+      "applicability": {
+        "tiers": "Tier 1-4",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "hourly_or_batch",
+      "baseline_requirement": "Không cần (RULE) hoặc >=5 kỳ (MAD)",
+      "threshold_source": "policy.json / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-4",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Độ trễ trở lại dưới ngưỡng SLA và có bản ghi mới hợp lệ",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableRowCountToBeBetween / tableFreshness",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ01-T02",
+      "dq_dimension": "DQ-01",
+      "name_vi": "Watermark đứng yên dù job ETL thành công",
+      "description_vi": "Phát hiện job báo thành công nhưng watermark dữ liệu không tiến lên hoặc thiếu bản ghi trong cửa sổ.",
+      "business_definition": "Phân tách job execution success với data freshness thực tế.",
+      "business_impact": [
+        "Dữ liệu đứng yên âm thầm trên báo cáo",
+        "Không có lỗi từ scheduler"
+      ],
+      "required_metrics": [
+        "watermark_advanced",
+        "job_status"
+      ],
+      "optional_metrics": [
+        "window_record_count"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_FRESHNESS",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "So sánh watermark kỳ trước",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Watermark tăng hợp lệ và có bản ghi mới trong cửa sổ",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ02-T01",
+      "dq_dimension": "DQ-02",
+      "name_vi": "Sản lượng dòng tăng giảm đột ngột hoặc bằng 0",
+      "description_vi": "Phát hiện sản lượng bất thường so với chu kỳ ngày trong tuần, cuối tháng hoặc ngày lễ.",
+      "business_definition": "Kiểm soát khối lượng dữ liệu nạp theo lịch nghiệp vụ (Volume).",
+      "business_impact": [
+        "Thiếu dữ liệu báo cáo doanh thu",
+        "Báo cáo nhân đôi do tải lặp"
+      ],
+      "required_metrics": [
+        "rows_inserted"
+      ],
+      "optional_metrics": [
+        "row_count",
+        "rows_changed",
+        "reload_count"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_VOLUME",
+      "applicability": {
+        "tiers": "Tier 1-3",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 điểm cùng thứ (MAD/HW/STL)",
+      "threshold_source": "defaults.json (k_fail theo Tier)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-3",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Sản lượng kỳ sau quay về dải dự báo hợp lệ",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableRowCountToBeBetween",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ02-T02",
+      "dq_dimension": "DQ-02",
+      "name_vi": "Tải lặp nhiều lần hoặc suy giảm kéo dài sản lượng",
+      "description_vi": "Phát hiện nhiều lần nạp trùng trong một kỳ hoặc xu hướng giảm dần bằng CUSUM.",
+      "business_definition": "Phát hiện sớm suy giảm âm thầm và lỗi nạp lặp.",
+      "business_impact": [
+        "Dữ liệu bị nhân bản",
+        "Suy giảm nguồn thu kéo dài không được chú ý"
+      ],
+      "required_metrics": [
+        "reload_count",
+        "rows_inserted"
+      ],
+      "optional_metrics": [
+        "cusum_score"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_VOLUME",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=7 kỳ (CUSUM) hoặc quy tắc reload_count>1",
+      "threshold_source": "defaults.json (cusum) / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Chỉ nạp 1 lần hợp lệ và chuỗi CUSUM phục hồi sau 3 kỳ sạch",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableRowCountToBeBetween",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ03-T01",
+      "dq_dimension": "DQ-03",
+      "name_vi": "Tăng tỷ lệ NULL, chuỗi rỗng hoặc giá trị mặc định",
+      "description_vi": "Phát hiện tăng đột biến NULL, empty string hoặc sentinel default value trên cột bắt buộc.",
+      "business_definition": "Độ đầy đủ (Completeness) ở mức cột và bản ghi.",
+      "business_impact": [
+        "Thiếu thông tin khách hàng/giao dịch",
+        "Sai lệch tổng hợp nhóm"
+      ],
+      "required_metrics": [
+        "null_rate"
+      ],
+      "optional_metrics": [
+        "empty_string_rate",
+        "default_value_rate",
+        "denominator"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_COMPLETENESS",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "column",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 điểm (MAD) hoặc ngưỡng hợp đồng",
+      "threshold_source": "defaults.json / contract",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Tỷ lệ NULL/rỗng/mặc định giảm về ngưỡng hợp lệ",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "columnValuesToBeNotNull",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ03-T02",
+      "dq_dimension": "DQ-03",
+      "name_vi": "Thiếu partition, thiếu ngày hoặc tải thiếu một phần batch",
+      "description_vi": "Phát hiện thiếu phân vùng, thiếu ngày dữ liệu, thiếu nhóm nghiệp vụ hoặc batch chưa nạp đủ.",
+      "business_definition": "Độ đầy đủ ở mức phân vùng và lô dữ liệu.",
+      "business_impact": [
+        "Báo cáo tổng hợp bị hụt vùng/ngày",
+        "Sai đối soát cuối kỳ"
+      ],
+      "required_metrics": [
+        "missing_partitions"
+      ],
+      "optional_metrics": [
+        "missing_dates",
+        "batch_completeness_ratio"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_COMPLETENESS",
+      "applicability": {
+        "tiers": "Tier 1-3",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "partition",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần (đối chiếu tập kỳ vọng)",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-3",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Bổ sung đủ partition/nhóm bị thiếu và đo lại đạt 100%",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ04-T01",
+      "dq_dimension": "DQ-04",
+      "name_vi": "Trùng khóa chính, khóa nghiệp vụ hoặc khóa tổ hợp",
+      "description_vi": "Phát hiện bản ghi trùng khóa chính/nghiệp vụ/tổ hợp hoặc giao dịch ghi nhận 2 lần.",
+      "business_definition": "Tính duy nhất (Uniqueness) trên thực thể dữ liệu.",
+      "business_impact": [
+        "Ghi nhận trùng giao dịch tài chính",
+        "Sai tổng doanh thu và số lượng"
+      ],
+      "required_metrics": [
+        "duplicate_count"
+      ],
+      "optional_metrics": [
+        "duplicate_rate",
+        "total_rows"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_UNIQUENESS",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "column_or_key",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần (RULE ngưỡng tuyệt đối & tương đối)",
+      "threshold_source": "policy.json / Q-51 (Chưa xác định)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Khử trùng xong và đo lại duplicate_count = 0",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "columnValuesToBeUnique",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ04-T02",
+      "dq_dimension": "DQ-04",
+      "name_vi": "Trùng bản ghi do retry hoặc xuyên partition",
+      "description_vi": "Phát hiện dữ liệu bị lặp lại giữa nhiều partition hoặc sau lần chạy retry không idempotent.",
+      "business_definition": "Bảo đảm tính idempotent của pipeline nạp dữ liệu.",
+      "business_impact": [
+        "Số liệu cộng dồn giữa các ngày bị phình to"
+      ],
+      "required_metrics": [
+        "cross_partition_dup_count"
+      ],
+      "optional_metrics": [
+        "retry_dup_count",
+        "total_rows"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_UNIQUENESS",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Xóa bản ghi trùng xuyên partition và xác minh lại",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ05-T01",
+      "dq_dimension": "DQ-05",
+      "name_vi": "Sai định dạng, miền giá trị, ngày hoặc số âm cấm",
+      "description_vi": "Phát hiện bản ghi sai định dạng, vượt miền, ngày không hợp lệ, số âm cấm hoặc sai precision/scale.",
+      "business_definition": "Tính hợp lệ (Validity) theo chuẩn kiểu và miền giá trị.",
+      "business_impact": [
+        "Dữ liệu sai chuẩn không thể xử lý downstream",
+        "Sai lệch chỉ tiêu tài chính"
+      ],
+      "required_metrics": [
+        "rule_fail_rate"
+      ],
+      "optional_metrics": [
+        "format_fail_rate",
+        "range_fail_rate",
+        "negative_count",
+        "denominator"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_VALIDITY",
+      "applicability": {
+        "tiers": "Tier 1-3",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "column",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần (RULE)",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-3",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Tỷ lệ vi phạm giảm về dưới ngưỡng cho phép",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "columnValuesToMatchRegex",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ05-T02",
+      "dq_dimension": "DQ-05",
+      "name_vi": "Vi phạm danh mục chuẩn hoặc điều kiện giữa nhiều cột",
+      "description_vi": "Phát hiện mã danh mục không tồn tại hoặc sai ràng buộc logic giữa nhiều cột (vd: end_date < start_date).",
+      "business_definition": "Tính hợp lệ ngữ nghĩa đa cột (Cross-column validity).",
+      "business_impact": [
+        "Sai logic nghiệp vụ hợp đồng/giao dịch"
+      ],
+      "required_metrics": [
+        "multi_col_fail_rate"
+      ],
+      "optional_metrics": [
+        "domain_fail_rate",
+        "denominator"
+      ],
+      "detection_type": "PREVENTIVE",
+      "detector": "DQ_VALIDITY",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần (RULE)",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Sửa dữ liệu nguồn và xác minh tỷ lệ vi phạm = 0",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ06-T01",
+      "dq_dimension": "DQ-06",
+      "name_vi": "Mâu thuẫn thông tin cùng đối tượng giữa các bảng",
+      "description_vi": "Phát hiện cùng một thực thể có thuộc tính hoặc trạng thái mâu thuẫn giữa hai bảng liên quan.",
+      "business_definition": "Tính nhất quán (Consistency) xuyên bảng dữ liệu.",
+      "business_impact": [
+        "Báo cáo các khối hiển thị số liệu khác nhau cho cùng khách hàng"
+      ],
+      "required_metrics": [
+        "cross_table_conflict_rate"
+      ],
+      "optional_metrics": [
+        "conflict_count",
+        "denominator"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_CONSISTENCY",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "cross_table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": "Không cần (RULE)",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Đồng bộ lại trạng thái giữa các bảng và đo conflict_count = 0",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableDiff",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ06-T02",
+      "dq_dimension": "DQ-06",
+      "name_vi": "Lệch trạng thái nghiệp vụ, tỷ giá hoặc đơn vị đo",
+      "description_vi": "Phát hiện không đồng nhất trạng thái nghiệp vụ hoặc sai lệch đơn vị/tỷ giá quy đổi.",
+      "business_definition": "Nhất quán ngữ nghĩa đơn vị và trạng thái vòng đời.",
+      "business_impact": [
+        "Tổng hợp sai đơn vị tiền tệ/tỷ giá trên báo cáo điều hành"
+      ],
+      "required_metrics": [
+        "unit_currency_mismatch_count"
+      ],
+      "optional_metrics": [
+        "state_conflict_rate",
+        "denominator"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_CONSISTENCY",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": "Không cần (RULE)",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Chuẩn hóa đơn vị/tỷ giá và xác minh conflict = 0",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ07-T01",
+      "dq_dimension": "DQ-07",
+      "name_vi": "Bản ghi mồ côi hoặc thiếu dimension tham chiếu",
+      "description_vi": "Phát hiện khóa ngoại không khớp bảng danh mục/dimension hoặc khóa tham chiếu đã hết hiệu lực.",
+      "business_definition": "Toàn vẹn tham chiếu (Referential Integrity).",
+      "business_impact": [
+        "Mất bản ghi khi INNER JOIN lên Data Mart",
+        "Báo cáo phân loại sai vào nhóm Unmapped"
+      ],
+      "required_metrics": [
+        "orphan_rate"
+      ],
+      "optional_metrics": [
+        "missing_dim_count",
+        "expired_ref_rate",
+        "denominator"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_REFERENTIAL",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "column",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần (RULE + grace period cho late dimension)",
+      "threshold_source": "policy.json / contract",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Nạp bổ sung dimension và đo lại orphan_rate đạt ngưỡng",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ07-T02",
+      "dq_dimension": "DQ-07",
+      "name_vi": "Vi phạm quan hệ cha-con hoặc bội số quan hệ ngoài dự kiến",
+      "description_vi": "Phát hiện quan hệ 1-1/1-N bị phình bản ghi bất thường hoặc sai liên kết cha-con.",
+      "business_definition": "Bảo toàn quan hệ thực thể khi tích hợp dữ liệu.",
+      "business_impact": [
+        "Nhân bản doanh thu do join 1-N ngoài dự kiến"
+      ],
+      "required_metrics": [
+        "cardinality_violation_rate"
+      ],
+      "optional_metrics": [
+        "parent_child_invalid_count",
+        "join_ratio"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_REFERENTIAL",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "cross_table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Không cần (RULE)",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Khắc phục khóa join và xác minh tỷ lệ vi phạm về ngưỡng",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ08-T01",
+      "dq_dimension": "DQ-08",
+      "name_vi": "Trượt phân phối danh mục hoặc biến động phân vị đuôi (p95/p99)",
+      "description_vi": "Phát hiện cơ cấu sản phẩm/giao dịch đổi mạnh (PSI) hoặc tail p95/p99 biến động khi mean ổn định.",
+      "business_definition": "Theo dõi độ ổn định phân phối thống kê (Distribution Drift).",
+      "business_impact": [
+        "Mô hình dự báo/phân khúc suy giảm độ chính xác",
+        "Thay đổi cơ cấu doanh thu bất thường"
+      ],
+      "required_metrics": [
+        "category_distribution"
+      ],
+      "optional_metrics": [
+        "numeric_p95",
+        "numeric_p99",
+        "numeric_mean"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_DRIFT",
+      "applicability": {
+        "tiers": "Tier 1",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "column",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=4 kỳ tham chiếu (PSI) / >=5 kỳ (MAD)",
+      "threshold_source": "defaults.json (psi, k_fail)",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Phân phối ổn định lại hoặc ghi nhận thay đổi chính sách đã duyệt",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "columnValuesToBeBetween",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ08-T02",
+      "dq_dimension": "DQ-08",
+      "name_vi": "Bùng nổ cardinality, xuất hiện nhóm mới hoặc biến mất nhóm cũ",
+      "description_vi": "Phát hiện số lượng giá trị phân biệt tăng đột biến hoặc tập giá trị danh mục thay đổi do lỗi/migration.",
+      "business_definition": "Giám sát thay đổi không gian giá trị phân loại.",
+      "business_impact": [
+        "Vỡ báo cáo BI do quá nhiều giá trị rác",
+        "Mất phân khúc nghiệp vụ"
+      ],
+      "required_metrics": [
+        "cardinality_count"
+      ],
+      "optional_metrics": [
+        "new_categories",
+        "missing_categories"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_DRIFT",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "column",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 kỳ lịch sử",
+      "threshold_source": "defaults.json / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Xác minh tập giá trị hợp lệ hoặc cập nhật danh mục chuẩn",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "columnValueMaxToBeBetween",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ09-T01",
+      "dq_dimension": "DQ-09",
+      "name_vi": "Thay đổi cấu trúc bảng (thêm/xóa/đổi tên/đổi kiểu/giảm độ dài)",
+      "description_vi": "Phát hiện và phân loại 4 mức tương thích schema (BACKWARD/CONDITIONAL/BREAKING/UNKNOWN).",
+      "business_definition": "Kiểm soát Schema Drift ở tầng bảng và cột.",
+      "business_impact": [
+        "Gãy pipeline downstream",
+        "Cắt cụt dữ liệu do giảm độ dài/precision"
+      ],
+      "required_metrics": [
+        "schema_snapshot"
+      ],
+      "optional_metrics": [
+        "contract_mode"
+      ],
+      "detection_type": "PREVENTIVE",
+      "detector": "DQ_SCHEMA",
+      "applicability": {
+        "tiers": "Tier 1-4",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Snapshot phiên bản trước",
+      "threshold_source": "defaults.json (schema_contract)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-4",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Khôi phục tương thích hoặc phê duyệt phiên bản schema mới",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableColumnCountToEqual",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ09-T02",
+      "dq_dimension": "DQ-09",
+      "name_vi": "Thay đổi khóa chính, ràng buộc nullable hoặc cấu trúc partition",
+      "description_vi": "Phát hiện biến đổi khóa chính, đổi nullable->NOT NULL hoặc đổi cột phân vùng bảng.",
+      "business_definition": "Bảo vệ cấu trúc vật lý và định danh bảng.",
+      "business_impact": [
+        "Hỏng cơ chế merge/upsert và truy vấn phân vùng"
+      ],
+      "required_metrics": [
+        "pk_partition_spec"
+      ],
+      "optional_metrics": [
+        "schema_snapshot"
+      ],
+      "detection_type": "PREVENTIVE",
+      "detector": "DQ_SCHEMA",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Snapshot phiên bản trước",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Xác nhận và đồng bộ cấu trúc PK/partition trên toàn pipeline",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableColumnNameToExist",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ10-T01",
+      "dq_dimension": "DQ-10",
+      "name_vi": "Lỗi vận hành pipeline (không chạy, treo, retry liên tục, lỗi dependency)",
+      "description_vi": "Phát hiện job không khởi chạy, chạy quá lâu, treo, retry lặp lại, bỏ qua batch hoặc chạy trùng.",
+      "business_definition": "Giám sát sức khỏe thực thi pipeline ETL/ELT.",
+      "business_impact": [
+        "Chậm toàn bộ chuỗi dữ liệu ngày",
+        "Nghẽn tài nguyên cụm ETL"
+      ],
+      "required_metrics": [
+        "job_status",
+        "job_runtime"
+      ],
+      "optional_metrics": [
+        "retry_count",
+        "dependency_status",
+        "duplicate_run_count"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_PIPELINE",
+      "applicability": {
+        "tiers": "Tier 1-4",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "pipeline",
+      "evaluation_frequency": "per_run",
+      "baseline_requirement": "Lịch chạy kỳ vọng & >=5 kỳ runtime",
+      "threshold_source": "policy.json / defaults.json",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-4",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Job chạy hoàn tất không retry và dependency đạt trạng thái thành công",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "pipelineStatus (Proposed)",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ10-T02",
+      "dq_dimension": "DQ-10",
+      "name_vi": "Dự báo trễ hạn SLA batch hoặc cạn dung lượng lưu trữ",
+      "description_vi": "Tái sử dụng LW-04 (ETA) và LW-11 (DAYS_LEFT) dự báo trước thời hạn vi phạm thực tế.",
+      "business_definition": "Năng lực dự báo sớm (PREDICTIVE) thực thụ của hệ thống.",
+      "business_impact": [
+        "Trễ báo cáo buổi sáng 05:00",
+        "Đầy đĩa làm dừng nạp dữ liệu"
+      ],
+      "required_metrics": [
+        "load_progress"
+      ],
+      "optional_metrics": [
+        "storage_bytes"
+      ],
+      "detection_type": "PREDICTIVE",
+      "detector": "ETA",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "pipeline",
+      "evaluation_frequency": "every_30m_or_daily",
+      "baseline_requirement": "Checkpoint tiến độ hoặc >=3 điểm dung lượng",
+      "threshold_source": "defaults.json (eta, days_left)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Batch hoàn thành đủ dữ liệu hoặc dung lượng mở rộng về ngưỡng an toàn",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ11-T01",
+      "dq_dimension": "DQ-11",
+      "name_vi": "Đối soát số lượng và tổng giá trị tài chính Nguồn – Đích (Decimal)",
+      "description_vi": "Đối soát Source->Target, Raw->Stg->DWH->Mart->Report dùng số học Decimal chính xác.",
+      "business_definition": "Đảm bảo không thất thoát hoặc sai lệch số liệu tài chính giữa các tầng.",
+      "business_impact": [
+        "Sai số báo cáo tài chính/ban lãnh đạo",
+        "Mất giao dịch do lọc sai hoặc nhân đôi do join"
+      ],
+      "required_metrics": [
+        "source_total",
+        "target_total"
+      ],
+      "optional_metrics": [
+        "source_count",
+        "target_count",
+        "grace_period_active"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_RECONCILIATION",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "cross_table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": "Không cần (so sánh đối soát có tolerance cấu hình)",
+      "threshold_source": "contract / giả định kiểm thử (Chưa xác định)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Đo lại đạt MATCHED hoặc WITHIN_TOLERANCE sau khi chốt số",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableDiff",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ11-T02",
+      "dq_dimension": "DQ-11",
+      "name_vi": "Đối soát cân đối Đầu kỳ + Phát sinh = Cuối kỳ & Tổng chi tiết = Header",
+      "description_vi": "Kiểm tra cân đối kế toán Opening + Movement = Closing, tổng tỉnh = toàn quốc, chi tiết = header.",
+      "business_definition": "Toàn vẹn cân đối tài chính và tổng hợp phân cấp.",
+      "business_impact": [
+        "Lệch sổ cái và báo cáo quản trị",
+        "Phát hiện sửa đổi sau khi công bố báo cáo"
+      ],
+      "required_metrics": [
+        "opening_balance",
+        "movement_total",
+        "closing_balance"
+      ],
+      "optional_metrics": [
+        "detail_sum",
+        "header_sum",
+        "published_snapshot_hash"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_RECONCILIATION",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "cross_table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": "Không cần (Decimal exact/tolerance)",
+      "threshold_source": "contract / giả định kiểm thử (Chưa xác định)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Cân đối khớp tuyệt đối hoặc có bút toán điều chỉnh đã phê duyệt",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ12-T01",
+      "dq_dimension": "DQ-12",
+      "name_vi": "Phân tích nguyên nhân gốc và phạm vi ảnh hưởng downstream theo Lineage",
+      "description_vi": "Xác định ứng viên nguyên nhân gốc, danh sách bảng/báo cáo/dashboard bị ảnh hưởng và gom sự cố con.",
+      "business_definition": "Giảm nhiễu cảnh báo hàng loạt và tập trung xử lý đúng nguồn gốc.",
+      "business_impact": [
+        "Mất thời gian khoanh vùng sự cố lan truyền qua nhiều domain"
+      ],
+      "required_metrics": [
+        "lineage_graph",
+        "active_incidents"
+      ],
+      "optional_metrics": [
+        "asset_tiers",
+        "owner_directory"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_LINEAGE_IMPACT",
+      "applicability": {
+        "tiers": "Tier 1-4",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "domain_graph",
+      "evaluation_frequency": "event_driven",
+      "baseline_requirement": "Đồ thị lineage + danh mục owner",
+      "threshold_source": "policy.json (tier, attach_periods)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-4",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Xác minh phục hồi cả nguồn gốc lẫn mọi asset downstream bị ảnh hưởng",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "lineageEdge + incidentTask",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ12-T02",
+      "dq_dimension": "DQ-12",
+      "name_vi": "Định tuyến chủ sở hữu, phát hiện asset mồ côi owner và tác động chéo Tier",
+      "description_vi": "Xử lý nhiều owner, owner ngừng hoạt động, asset thiếu owner và lỗi Tier 4 lan lên báo cáo Tier 1.",
+      "business_definition": "Đảm bảo không bỏ rơi sự cố và nâng đúng mức cảnh báo theo tác động thực.",
+      "business_impact": [
+        "Sự cố không có người nhận xử lý",
+        "Bỏ lọt lỗi nguồn cấp thấp ảnh hưởng báo cáo cấp cao"
+      ],
+      "required_metrics": [
+        "owner_directory",
+        "lineage_graph"
+      ],
+      "optional_metrics": [
+        "lineage_version"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_LINEAGE_IMPACT",
+      "applicability": {
+        "tiers": "Tier 1-4",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "domain_graph",
+      "evaluation_frequency": "event_driven",
+      "baseline_requirement": "Danh mục IAM/Catalog offline",
+      "threshold_source": "policy.json / Q-26,Q-58 (Chưa xác định)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-4",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Gán đúng đội phụ trách đang hoạt động và xác nhận đóng sau kiểm chứng",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "owner / team entityReference",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ13-T01",
+      "dq_dimension": "DQ-13",
+      "name_vi": "Dữ liệu đến muộn, sai thứ tự hoặc sai ngày nghiệp vụ (Business Date)",
+      "description_vi": "Phát hiện late arriving data, out-of-order, đến sau giờ báo cáo hoặc sai múi giờ/business date.",
+      "business_definition": "Bảo đảm tính đúng thời điểm (Timeliness) của sự kiện nghiệp vụ.",
+      "business_impact": [
+        "Báo cáo chốt số bị thiếu giao dịch đến muộn",
+        "Nhầm kỳ hạch toán do lệch múi giờ"
+      ],
+      "required_metrics": [
+        "late_arriving_rate"
+      ],
+      "optional_metrics": [
+        "out_of_order_rate",
+        "post_report_cutoff_count",
+        "timezone_mismatch_count"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_TIMELINESS",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "hourly_or_daily",
+      "baseline_requirement": "Ngưỡng SLA hoặc >=5 kỳ lịch sử",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Hoàn tất xử lý backfill và tỷ lệ đến muộn quay về dưới ngưỡng",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ13-T02",
+      "dq_dimension": "DQ-13",
+      "name_vi": "Timestamp tương lai hoặc Watermark bị lùi (Regression)",
+      "description_vi": "Phát hiện bản ghi mang thời điểm tương lai bất hợp lý hoặc watermark chạy ngược không phải backfill duyệt.",
+      "business_definition": "Ngăn ô nhiễm cửa sổ thời gian và sai lệch tích lũy.",
+      "business_impact": [
+        "Hỏng logic incremental load",
+        "Sai báo cáo theo thời gian thực"
+      ],
+      "required_metrics": [
+        "future_ts_count"
+      ],
+      "optional_metrics": [
+        "watermark_regression_flag",
+        "is_approved_backfill"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_TIMELINESS",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "So sánh với đồng hồ chuẩn & watermark trước",
+      "threshold_source": "contract / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Lọc/hiệu chỉnh timestamp sai và xác minh watermark tiến đều",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "columnValuesToBeBetween",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ14-T01",
+      "dq_dimension": "DQ-14",
+      "name_vi": "Mất dữ liệu một phân đoạn (tỉnh/kênh bán) dù tổng toàn hệ thống bình thường",
+      "description_vi": "Phát hiện Simpson's paradox khi 1 tỉnh hoặc 1 kênh bán mất/giảm mạnh dù tổng toàn quốc không đổi.",
+      "business_definition": "Độ phủ dữ liệu theo chiều phân đoạn (Data Coverage).",
+      "business_impact": [
+        "Báo cáo khu vực trống dữ liệu nhưng KPI tổng vẫn xanh"
+      ],
+      "required_metrics": [
+        "segment_row_count"
+      ],
+      "optional_metrics": [
+        "expected_segment_set",
+        "segment_count"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_COVERAGE",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "segment",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 kỳ theo phân đoạn (pooled_sigma + kiểm soát mẫu nhỏ)",
+      "threshold_source": "defaults.json (segment_sets, k_fail)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Khôi phục đủ dữ liệu cho mọi phân đoạn kỳ vọng",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ14-T02",
+      "dq_dimension": "DQ-14",
+      "name_vi": "Tăng tỷ lệ NULL cục bộ theo phân đoạn dù tỷ lệ NULL toàn bảng bình thường",
+      "description_vi": "Kiểm soát multiple testing (BH/Bonferroni) khi quét NULL theo phân đoạn, tránh báo động giả ở nhóm nhỏ.",
+      "business_definition": "Phát hiện suy giảm độ đầy đủ ẩn sâu trong từng phân khúc.",
+      "business_impact": [
+        "Lỗi trích xuất riêng một đối tác/kênh không lộ ở mức tổng"
+      ],
+      "required_metrics": [
+        "segment_null_rate"
+      ],
+      "optional_metrics": [
+        "segment_denominator"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_COVERAGE",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "segment",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 kỳ + lọc mẫu số tối thiểu",
+      "threshold_source": "defaults.json (min_denominator)",
+      "severity_policy": {
+        "default_severity": "Trung bình",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Tỷ lệ NULL ở phân đoạn bị ảnh hưởng trở lại mức bình thường",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ15-T01",
+      "dq_dimension": "DQ-15",
+      "name_vi": "Mâu thuẫn liên chỉ số nghiệp vụ (Số GD tăng nhưng Doanh thu giảm)",
+      "description_vi": "Phát hiện bất thường quan hệ giữa nhiều chỉ số (tx vs revenue, khách hàng vs GD thành công) bằng luật tỷ số giải thích được.",
+      "business_definition": "Bắt lỗi nghiệp vụ mà từng chỉ số đơn lẻ vẫn nằm trong dải bình thường.",
+      "business_impact": [
+        "Lỗi ghi nhận giá trị giao dịch bằng 0 hoặc lỗi chuyển đổi kênh"
+      ],
+      "required_metrics": [
+        "cross_metric_values"
+      ],
+      "optional_metrics": [
+        "baseline_ratios"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_CROSS_METRIC",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 kỳ lịch sử quan hệ tỷ số",
+      "threshold_source": "defaults.json / Chưa xác định",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Quan hệ liên chỉ số quay về miền lịch sử hoặc xác nhận chiến dịch nghiệp vụ",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ15-T02",
+      "dq_dimension": "DQ-15",
+      "name_vi": "Gia tăng tỷ lệ giao dịch thất bại hoặc đơn hàng hoàn trả bất thường",
+      "description_vi": "Kết hợp CUSUM/MAD trên tỷ lệ fail và return rate có nhận biết ngày lễ và chính sách đã duyệt.",
+      "business_definition": "Cảnh báo sớm sự cố thanh toán, vận hành hoặc lỗi sản phẩm.",
+      "business_impact": [
+        "Thất thoát doanh thu do cổng thanh toán lỗi âm thầm"
+      ],
+      "required_metrics": [
+        "failure_rate"
+      ],
+      "optional_metrics": [
+        "return_rate",
+        "denominator"
+      ],
+      "detection_type": "EARLY_DETECTION",
+      "detector": "DQ_CROSS_METRIC",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "daily",
+      "baseline_requirement": ">=5 kỳ (MAD) / >=7 kỳ (CUSUM)",
+      "threshold_source": "defaults.json (cusum, k_fail)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Tỷ lệ lỗi/hoàn trả giảm về dải bình thường và duy trì ổn định",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "tableCustomSQLQuery",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ16-T01",
+      "dq_dimension": "DQ-16",
+      "name_vi": "Vi phạm điều khoản bắt buộc của Data Contract (Schema, Freshness, NULL, Dup)",
+      "description_vi": "Kiểm chứng tổng hợp 12 thuộc tính Data Contract offline; không tự động sửa contract khi phát hiện drift.",
+      "business_definition": "Ngăn dữ liệu không đạt hợp đồng phát hành sang hệ thống tiêu thụ.",
+      "business_impact": [
+        "Phá vỡ cam kết chất lượng giữa đội cung cấp và đội sử dụng dữ liệu"
+      ],
+      "required_metrics": [
+        "contract_payload"
+      ],
+      "optional_metrics": [
+        "contract_version",
+        "approved_exception_id"
+      ],
+      "detection_type": "PREVENTIVE",
+      "detector": "DQ_CONTRACT",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Định nghĩa Data Contract phiên bản hiệu lực",
+      "threshold_source": "data_contract (owner phê duyệt)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Toàn bộ điều khoản bắt buộc của contract đạt PASS ở lần đo lại",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "dataContract / testSuite",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    },
+    {
+      "alert_code": "DQ16-T02",
+      "dq_dimension": "DQ-16",
+      "name_vi": "Vi phạm miền giá trị, độ phủ partition hoặc business rule trong Data Contract",
+      "description_vi": "Phân biệt rõ vi phạm hợp đồng với thay đổi đã được contract owner phê duyệt kèm ngày hiệu lực.",
+      "business_definition": "Kiểm soát toàn diện cam kết dữ liệu miền nghiệp vụ.",
+      "business_impact": [
+        "Dữ liệu sai hợp đồng lan sang sản phẩm dữ liệu (Data Product)"
+      ],
+      "required_metrics": [
+        "contract_payload"
+      ],
+      "optional_metrics": [
+        "domain_values",
+        "partition_coverage",
+        "business_rules"
+      ],
+      "detection_type": "DETECTIVE",
+      "detector": "DQ_CONTRACT",
+      "applicability": {
+        "tiers": "Tier 1-2",
+        "domains": [
+          "banking",
+          "ecommerce",
+          "customer",
+          "telecom",
+          "finance"
+        ]
+      },
+      "aggregation_level": "table",
+      "evaluation_frequency": "per_batch",
+      "baseline_requirement": "Định nghĩa Data Contract phiên bản hiệu lực",
+      "threshold_source": "data_contract (owner phê duyệt)",
+      "severity_policy": {
+        "default_severity": "Cao",
+        "source": "policy.json"
+      },
+      "tier_policy": {
+        "applicable_tiers": "Tier 1-2",
+        "source": "policy.json"
+      },
+      "consecutive_policy": {
+        "source": "defaults.json/policy.json",
+        "status": "Chưa xác định theo từng monitor (Q-46)"
+      },
+      "maintenance_policy": {
+        "respect_approved_window": true,
+        "scope": "asset_or_domain"
+      },
+      "holiday_policy": {
+        "calendar_aware": true,
+        "critical_safety_check": true
+      },
+      "grace_period": {
+        "configurable": true,
+        "default_minutes": null,
+        "status": "Chưa xác định"
+      },
+      "owner_resolution": {
+        "source": "om_iam_catalog / asset_owner",
+        "fallback": "team_queue"
+      },
+      "lineage_policy": {
+        "correlate_upstream": true,
+        "label_downstream_on_p1": true
+      },
+      "notification_policy": {
+        "content": "aggregate_only",
+        "no_pii": true,
+        "delivery_confirmation_required": true
+      },
+      "recovery_condition": "Dữ liệu thỏa mãn toàn bộ luật hợp đồng và được xác nhận đo lại",
+      "evidence_template": {
+        "fields": [
+          "observed_value",
+          "expected_range",
+          "metric",
+          "observed_for",
+          "reason_code"
+        ],
+        "no_raw_rows": true
+      },
+      "investigation_steps": [
+        "Kiểm tra bằng chứng tổng hợp và lịch sử kỳ gần nhất",
+        "Đối chiếu trạng thái job ETL upstream và lịch bảo trì/ngày lễ",
+        "Kiểm tra phạm vi ảnh hưởng downstream trước khi đóng sự cố"
+      ],
+      "suggested_remediation": [
+        "Khoanh vùng nguồn lỗi và xác nhận với chủ sở hữu tài sản dữ liệu",
+        "Thực hiện khắc phục và chạy đo lại độc lập trước khi đóng thủ công"
+      ],
+      "openmetadata_mapping": {
+        "test_definition": "dataContract / testSuite",
+        "verification_status": "PROPOSED_MAPPING"
+      },
+      "enabled": false,
+      "version": "1.0.0-spm04"
+    }
+  ]
+}

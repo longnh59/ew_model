@@ -48,6 +48,14 @@
     "adaptive_total_estimation": false,
     "delivery_confirmation": false
   },
+  "spm04": {
+    "dq_core_dimensions": false,
+    "dq_statistical": false,
+    "dq_pipeline_contract": false,
+    "dq_reconciliation": false,
+    "enterprise_lineage_impact": false,
+    "operator_summary": false
+  },
   "spm03_eta": {
     "default_estimator_method": "adaptive_weighted",
     "conflict_rel_threshold": 0.04,

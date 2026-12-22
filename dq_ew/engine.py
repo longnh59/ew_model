@@ -333,7 +333,9 @@ class Engine:
         return seen
 
     def flag(self, name):
-        """Đọc trạng thái feature flag SP-M02 / SP-M02.1 / SP-M03 (mặc định False để rollback tức thì)."""
+        """Đọc trạng thái feature flag SP-M02 / SP-M02.1 / SP-M03 / SP-M04 (mặc định False để rollback tức thì)."""
+        if name in (self.d.get("spm04") or {}):
+            return bool(self.d["spm04"][name])
         if name in (self.d.get("spm03") or {}):
             return bool(self.d["spm03"][name])
         if name in (self.d.get("spm02_1") or {}):
