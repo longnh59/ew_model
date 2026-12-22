@@ -1242,6 +1242,15 @@ class Engine:
                         self.set_state(m["monitor_id"], reset=p["observed_for"])
             return {**r, "status": "FAIL" if changed else "PASS", "detail": json.dumps(diff, ensure_ascii=False)}
 
+        if method in ("DQ_FRESHNESS", "DQ_VOLUME", "DQ_COMPLETENESS", "DQ_UNIQUENESS",
+                      "DQ_VALIDITY", "DQ_CONSISTENCY", "DQ_REFERENTIAL"):
+            if not self.flag("dq_core_dimensions"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_core_dimensions đang tắt"}
+            import dq_core_dimensions
+            hist, _ = self.history(mon, p)
+            res_core = dq_core_dimensions.dispatch_core_dimension(method, p.get("payload") or "{}", history=hist, params=prm)
+            return {**r, **res_core}
+
         raise ValueError(f"method không hỗ trợ: {method}")
 
     def evaluate(self, p):
