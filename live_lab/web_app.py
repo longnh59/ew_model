@@ -14,6 +14,7 @@ import sys
 import time
 import urllib.parse
 from collections import defaultdict
+from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -188,6 +189,7 @@ def _get_summary(window_days=7):
     """UI-02 / UX-02: Endpoint tổng hợp duy nhất cung cấp toàn bộ KPI và badge điều hướng nhất quán."""
     ov = _get_overview()
     open_root = open_root_p1 = open_child = open_suggest_close = open_overdue = failed_deliveries = 0
+    has_deliv = False
     tables_with_fail = 0
     monitored_tables = len([t for t in STORE.list_tables() if t["table_name"] != "_engine"])
     if MET_DB.exists():
@@ -236,7 +238,10 @@ def _get_summary(window_days=7):
         "open_suggest_close": int(open_suggest_close),
         "open_overdue": int(open_overdue),
         "failed_deliveries": int(failed_deliveries),
+        "delivery_available": bool(has_deliv),
         "lab_mode": _is_lab_mode(),
+        "metrics_available": MET_DB.exists(),
+        "as_of": engine.now_vn_iso(),
         "tables_with_fail": int(tables_with_fail),
         "monitored_tables_count": int(monitored_tables),
         "window_days": int(window_days),
@@ -534,30 +539,43 @@ def _get_grid(window_days=21, domain=None):
     days_list = []
     agg = {}
     open_inc_map = defaultdict(int)
+    errors = set()
     if MET_DB.exists():
         with _db(MET_DB, ro=True) as c:
             days_list = [r[0] for r in c.execute(
-                "SELECT DISTINCT substr(observed_for,1,10) AS d FROM result WHERE observed_for IS NOT NULL AND observed_for != '' ORDER BY d DESC LIMIT ?",
+                "SELECT substr(observed_for,1,10) AS d FROM result WHERE observed_for != '' "
+                "UNION SELECT substr(observed_for,1,10) AS d FROM collection_error WHERE observed_for != '' "
+                "ORDER BY d DESC LIMIT ?",
                 (int(window_days),),
             ).fetchall()]
             days_list.reverse()
             if days_list:
                 d0 = days_list[0]
+                errors = set(map(tuple, c.execute(
+                    "SELECT DISTINCT table_name, substr(observed_for,1,10) FROM collection_error WHERE observed_for >= ?",
+                    (d0,),
+                )))
+                # D04: cùng khóa và thứ tự với ngăn chi tiết, kể cả khi thu lại trong ngày.
                 for r in c.execute(
-                    "SELECT table_name, substr(observed_for,1,10) AS d, status FROM result WHERE substr(observed_for,1,10) >= ?",
+                    "SELECT table_name, d, status, mode FROM ("
+                    "SELECT table_name, substr(observed_for,1,10) d, status, mode, "
+                    "ROW_NUMBER() OVER (PARTITION BY table_name, substr(observed_for,1,10), monitor_id, "
+                    "COALESCE(segment_key,'') ORDER BY collected_at DESC, rowid DESC) AS rn "
+                    "FROM result WHERE observed_for >= ?) WHERE rn=1",
                     (d0,),
                 ):
                     key = (r["table_name"], r["d"])
                     bucket = agg.setdefault(key, {"fail": 0, "warn": 0, "pass": 0, "skip": 0, "total": 0})
-                    st = (r["status"] or "PASS").upper()
+                    bucket["shadow"] = bucket.get("shadow", 0) + int(r["mode"] == "SHADOW")
+                    st = (r["status"] or "SKIP").upper()
                     if st == "FAIL":
                         bucket["fail"] += 1
                     elif st == "WARN":
                         bucket["warn"] += 1
-                    elif st == "SKIP":
-                        bucket["skip"] += 1
-                    else:
+                    elif st == "PASS":
                         bucket["pass"] += 1
+                    else:
+                        bucket["skip"] += 1
                     bucket["total"] += 1
             # UX-02: thống nhất đếm sự cố gốc đang mở (parent_id IS NULL)
             for r in c.execute(
@@ -594,6 +612,7 @@ def _get_grid(window_days=21, domain=None):
                 cells[d] = {"status": st, **b}
                 tot_fail += b["fail"]
                 tot_warn += b["warn"]
+            cells[d]["collection_error"] = (name, d) in errors
         rows.append({
             "table_name": name,
             "domain": dom,
@@ -620,6 +639,7 @@ def _get_grid_cell(table_name, day=""):
     conn_id = conns[0]["conn_id"] if conns else "conn_an_sinh_sqlite"
 
     monitors, incidents = [], []
+    error_count = 0
     eff_day = day
     if MET_DB.exists():
         with _db(MET_DB, ro=True) as c:
@@ -630,8 +650,12 @@ def _get_grid_cell(table_name, day=""):
                 ).fetchone()
                 eff_day = (r_max["d"] if r_max and r_max["d"] else "")
             if eff_day:
+                error_count = c.execute(
+                    "SELECT COUNT(*) FROM collection_error WHERE table_name=? AND substr(observed_for,1,10)=?",
+                    (table_name, eff_day),
+                ).fetchone()[0]
                 res_rows = c.execute(
-                    "SELECT monitor_id, segment_key, metric, status, mode, value, lo, hi, score, detail, observed_for, collected_at "
+                    "SELECT monitor_id, segment_key, metric, status, mode, value, lo, hi, score, detail, observed_for, collected_at, incident_id "
                     "FROM result WHERE table_name=? AND substr(observed_for,1,10)=? "
                     "ORDER BY collected_at DESC, rowid DESC",
                     (table_name, eff_day),
@@ -653,8 +677,9 @@ def _get_grid_cell(table_name, day=""):
                 )
             inc_rows = c.execute(
                 "SELECT id, table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for, close_reason, root_cause, suggest_close, overdue "
-                "FROM incident WHERE table_name=? ORDER BY CASE WHEN status!=? THEN 0 ELSE 1 END, id DESC LIMIT 10",
-                (table_name, engine.CLOSED),
+                "FROM incident WHERE table_name=? AND id IN (SELECT incident_id FROM result "
+                "WHERE table_name=? AND substr(observed_for,1,10)=?) ORDER BY id DESC",
+                (table_name, table_name, eff_day),
             ).fetchall()
             incidents = [dict(r) for r in inc_rows]
 
@@ -669,6 +694,7 @@ def _get_grid_cell(table_name, day=""):
     return {
         "table_name": table_name,
         "day": eff_day,
+        "collection_errors": error_count,
         "domain": dom,
         "domain_label": domains.DOMAINS.get(dom, {}).get("label", dom),
         "db_type": db_type,
@@ -836,6 +862,53 @@ def _get_run_report(run_id, compare_id=None):
     }
 
 
+def _shift_deadlines(row, policy):
+    """D01: hai hạn tính từ lúc mở theo đồng hồ 24x7 của POL-06."""
+    due = {"ack_due": None, "resolve_due": None}
+    if row["status"] == engine.CLOSED or not row["opened_at"]:
+        return due
+    start = engine.dt(row["opened_at"])
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=engine.TZ_VN)
+    for kind in ("ack", "resolve"):
+        if kind == "ack" and (row["status"] != "mới" or row["acked_at"]):
+            continue
+        minutes = (policy.get(kind + "_sla_minutes") or {}).get(row["priority"])
+        if minutes is not None:
+            at = start + timedelta(minutes=float(minutes))
+            due[kind + "_due"] = at.astimezone(engine.TZ_VN).isoformat(timespec="seconds")
+    return due
+
+
+def _check_shift_action(con, iid, action, expected, note):
+    """Kiểm tra và chuyển trạng thái trong cùng giao dịch ghi của UI."""
+    con.execute("BEGIN IMMEDIATE")
+    current = con.execute("SELECT status FROM incident WHERE id=?", (iid,)).fetchone()
+    if not current or current[0] != expected:
+        raise _ConflictError("Hồ sơ đã thay đổi. Hãy làm mới và xem lại người xử lý.")
+    if {"mới": "ack", "đã tiếp nhận": "assign", "đã giao": "close"}.get(expected) != action:
+        raise ValueError("Thao tác không đúng bước xử lý.")
+    if action == "close" and not (note or "").strip():
+        raise ValueError("Cần ghi nguyên nhân trước khi đóng.")
+
+
+def _incident_timeline(iid):
+    """Chỉ trả mốc và kết quả giao nhận, không trả đích, thông điệp hay ghi chú thô."""
+    if not MET_DB.exists():
+        return {"events": [], "delivery": []}
+    with _db(MET_DB, ro=True) as con:
+        events = [dict(r) for r in con.execute(
+            "SELECT at,action FROM incident_event WHERE incident_id=? ORDER BY at,rowid", (iid,))]
+        delivery = []
+        columns = {r[1] for r in con.execute("PRAGMA table_info(notification_delivery_channel)")}
+        if "attempts" in columns:
+            delivery = [dict(r) for r in con.execute(
+                "SELECT d.dispatched_at,d.transport,d.status,d.attempts FROM notification n "
+                "JOIN notification_delivery_channel d ON d.notification_rowid=n.rowid "
+                "WHERE n.incident_id=? ORDER BY d.dispatched_at DESC", (iid,))]
+    return {"events": events, "delivery": delivery}
+
+
 def _list_incidents(flag_filter=None):
     global _LAST_INC_REFRESH_SIG
     if not MET_DB.exists():
@@ -843,22 +916,35 @@ def _list_incidents(flag_filter=None):
     eng = engine.Engine(str(MET_DB), cfg_dir=CFG_DIR)
     try:
         st = MET_DB.stat()
-        sig = (str(MET_DB.resolve()), st.st_mtime_ns, st.st_size, time.strftime("%Y-%m-%d"))
+        sig = (str(MET_DB.resolve()), st.st_mtime_ns, st.st_size, time.strftime("%Y-%m-%dT%H:%M"))
         if _LAST_INC_REFRESH_SIG != sig:
             eng.refresh_incident_flags()
             eng.con.commit()
             st2 = MET_DB.stat()
-            _LAST_INC_REFRESH_SIG = (str(MET_DB.resolve()), st2.st_mtime_ns, st2.st_size, time.strftime("%Y-%m-%d"))
+            _LAST_INC_REFRESH_SIG = (str(MET_DB.resolve()), st2.st_mtime_ns, st2.st_size, time.strftime("%Y-%m-%dT%H:%M"))
         where, params = "", ()
         if flag_filter == "suggest_close":
             where, params = "WHERE i.suggest_close = 1 AND i.status != ?", (engine.CLOSED,)
         elif flag_filter == "overdue":
             where, params = "WHERE i.overdue = 1 AND i.status != ?", (engine.CLOSED,)
-        rows = [dict(r) for r in eng.con.execute(
-            f"SELECT i.*, (SELECT COUNT(*) FROM result res WHERE res.incident_id=i.id AND res.status IN ('WARN','FAIL')) AS alert_cnt "
-            f"FROM incident i {where} ORDER BY i.id DESC LIMIT 200",
-            params,
-        )]
+        if flag_filter == "shift":
+            # Giữ đủ hồ sơ mở và gốc liên quan kể cả khi nằm ngoài 200 dòng gần nhất.
+            rows = [dict(r) for r in eng.con.execute(
+                "WITH recent AS (SELECT id FROM incident ORDER BY id DESC LIMIT 200), "
+                "picked AS (SELECT id,parent_id FROM incident WHERE status!=? OR id IN recent), "
+                "counts AS (SELECT incident_id, COUNT(*) AS n FROM result "
+                "WHERE status IN ('WARN','FAIL') AND incident_id IS NOT NULL GROUP BY incident_id) "
+                "SELECT i.*,COALESCE(c.n,0) alert_cnt FROM incident i LEFT JOIN counts c ON c.incident_id=i.id "
+                "WHERE i.id IN (SELECT id FROM picked UNION SELECT parent_id FROM picked) ORDER BY i.id DESC",
+                (engine.CLOSED,))]
+            for row in rows:
+                row.update(_shift_deadlines(row, eng.d))
+        else:
+            rows = [dict(r) for r in eng.con.execute(
+                f"SELECT i.*, (SELECT COUNT(*) FROM result res WHERE res.incident_id=i.id AND res.status IN ('WARN','FAIL')) AS alert_cnt "
+                f"FROM incident i {where} ORDER BY i.id DESC LIMIT 200",
+                params,
+            )]
     finally:
         eng.con.close()
     return rows
@@ -1019,6 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/series": lambda: _get_series(qs.get("monitor_id", [""])[0], qs.get("segment_key", [""])[0]),
             "/api/ai/history": lambda: ai_ops.list_ai_history(MET_DB),
             "/api/ai/llm-config": _llm_cfg,
+            "/api/incidents/timeline": lambda: _incident_timeline(int(qs.get("id", [""])[0])),
             "/api/incidents": lambda: _list_incidents(qs.get("filter", [None])[0]),
             "/api/runs": _list_runs,
             "/api/assets": lambda: STORE.list_assets(include_missing=True),
@@ -1153,6 +1240,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 iid = int(data["id"])
                 act = data["action"]
+                if "expected_status" in data:
+                    _check_shift_action(eng.con, iid, act, data["expected_status"], data.get("note"))
                 if act == "ack":
                     eng.ack(iid, actor=actor, note=data.get("note", ""))
                 elif act == "assign":

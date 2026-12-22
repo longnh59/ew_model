@@ -749,6 +749,65 @@ class FlowFixTests(unittest.TestCase):
                     web_app.STORE.con.close()
                 web_app.MET_DB, web_app.WH_DB, web_app.CFG_DIR, web_app.STORE = orig
 
+    def test_UI_shift_deadlines_and_stale_action(self):
+        """D01, D05: P4 không mượn hạn, hai màn hình không thể nhận cùng phiên bản."""
+        with tempfile.TemporaryDirectory() as tmp:
+            met, _, _, cfg, iid = _make_sample_lab(tmp)
+            eng = engine.Engine(str(met), cfg_dir=cfg)
+            try:
+                row = dict(eng.con.execute("SELECT * FROM incident WHERE id=?", (iid,)).fetchone())
+                limits = {"ack_sla_minutes": {"P1": 30}, "resolve_sla_minutes": {"P1": 90}}
+                row.update(priority="P1", opened_at="2026-12-01T04:35:00+07:00")
+                due = web_app._shift_deadlines(row, limits)
+                self.assertEqual(due["ack_due"], "2026-12-01T05:05:00+07:00")
+                self.assertEqual(due["resolve_due"], "2026-12-01T06:05:00+07:00")
+                self.assertIsNone(web_app._shift_deadlines(dict(row, priority="P4"), limits)["ack_due"])
+                self.assertIsNone(web_app._shift_deadlines(dict(row, acked_at="x"), limits)["ack_due"])
+                web_app._check_shift_action(eng.con, iid, "ack", "mới", "")
+                eng.ack(iid)
+                eng.con.commit()
+                with self.assertRaises(web_app._ConflictError):
+                    web_app._check_shift_action(eng.con, iid, "ack", "mới", "")
+                eng.con.rollback()
+                with self.assertRaises(ValueError):
+                    web_app._check_shift_action(eng.con, iid, "close", "đã tiếp nhận", "")
+            finally:
+                eng.con.close()
+
+    def test_UI_shift_keeps_older_open_case(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            met, _, _, cfg, iid = _make_sample_lab(tmp)
+            eng = engine.Engine(str(met), cfg_dir=cfg)
+            try:
+                eng.ack(iid, note="Không trả ghi chú thô")
+                eng.con.executemany(
+                    "INSERT INTO incident(table_name,status,monitor_ids) VALUES(?,?,?)",
+                    [("x", engine.CLOSED, "[]")] * 201)
+                eng.con.commit()
+            finally:
+                eng.con.close()
+            with patch.object(web_app, "MET_DB", met), patch.object(web_app, "CFG_DIR", cfg):
+                self.assertIn(iid, [r["id"] for r in web_app._list_incidents("shift")])
+                self.assertEqual(len(web_app._list_incidents()), 200)
+                events = web_app._incident_timeline(iid)["events"]
+                self.assertIn("ack", [e["action"] for e in events])
+                self.assertTrue(all(set(e) == {"at", "action"} for e in events))
+
+    def test_UI_shift_navigation_contract(self):
+        """D02, D06, D07: mỗi tuyến có trang riêng, không ghi thẳng chính sách từ bản xem."""
+        import re
+        html = (ROOT / "live_lab/ui_template.html").read_text("utf-8")
+        js = (ROOT / "live_lab/static/app.js").read_text("utf-8")
+        nav = js.split("const WORK = {", 1)[1].split("};", 1)[0]
+        pages = re.findall(r"([a-z]+):'", nav)
+        self.assertCountEqual(pages, re.findall(r'<section id="p-([a-z]+)"', html))
+        self.assertEqual(len(pages), len(set(pages)))
+        self.assertIn("overview:'Ca trực',grid:'Lưới theo ngày',matrix:'Phân đoạn'", nav)
+        self.assertIn("Chờ phân quyền", js)
+        self.assertNotIn("api('/api/policy', 'POST'", js)
+        self.assertNotIn("/api/ai/plan/execute", js)
+
     def test_UI05_design_tokens_nt01_to_nt05(self):
         """UI-05 / NT-01..NT-05 + R-08..R-10: Token Carbon, không hardcode màu/cỡ chữ/uppercase/CDN/inline onclick-style, đạt WCAG AA."""
         import re
@@ -802,6 +861,10 @@ class FlowFixTests(unittest.TestCase):
                 ("--text-on-warning", "--support-warning"),
                 ("--text-on-accent", "--support-info"),
                 ("--text-on-neutral", "--support-neutral"),
+                ("--ink-error", "--bg-error"),
+                ("--text-warning", "--bg-warning"),
+                ("--ink-pass", "--bg-success"),
+                ("--ink-neutral", "--bg-neutral"),
                 ("--text-primary", "--bg-error"),
                 ("--text-primary", "--bg-warning"),
                 ("--text-primary", "--bg-success"),

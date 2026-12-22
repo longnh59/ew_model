@@ -14,28 +14,30 @@
   --border-subtle:#dde3f0; --border-strong:#94a3b8;
   --text-primary:#111827; --text-secondary:#475569; --text-on-color:#ffffff;
   --text-on-accent:#ffffff; --text-on-warning:#1c1917; --text-on-neutral:#111827;
-  --interactive:#4f46e5; --interactive-soft:#eef2ff; --interactive-deep:#3730a3;
+  --interactive:#4338ca; --interactive-soft:#eef2ff; --interactive-deep:#3730a3;
   --shell:#1e1b4b; --shell-text:#f8fafc; --shell-muted:#c7d2fe;
   --support-error:#dc2626; --support-warning:#f59e0b; --support-success:#16a34a; --support-info:#4338ca; --support-neutral:#94a3b8;
-  --bg-error:#fef2f2; --bg-warning:#fffbeb; --bg-success:#f0fdf4; --bg-info:#eef2ff;
-  --text-warning:#92400e; --chart-band:rgba(79,70,229,.15); --overlay:rgba(15,23,42,.48);
+  --bg-error:#fee2e2; --bg-warning:#fef3c7; --bg-success:#dcfce7; --bg-info:#eef2ff;
+  --ink-error:#991b1b; --ink-pass:#166534; --ink-neutral:#334155; --bg-neutral:#e2e8f0;
+  --text-warning:#854d0e; --chart-band:rgba(79,70,229,.15); --overlay:rgba(15,23,42,.48);
   --shadow-sm:0 1px 3px rgba(30,27,75,.07), 0 1px 2px rgba(30,27,75,.04);
   --shadow-md:0 8px 24px rgba(30,27,75,.12);
-  --dom-ansinh:#4f46e5; --dom-yte:#0d9488; --dom-dancu:#7c3aed; --dom-thue:#d97706; --dom-nganhang:#0284c7; --dom-giaoduc:#db2777;
+  --dom-ansinh:#4338ca; --dom-yte:#0d9488; --dom-dancu:#7c3aed; --dom-thue:#d97706; --dom-nganhang:#0284c7; --dom-giaoduc:#db2777;
 }
 [data-theme="dark"] {
   --background:#0d111d; --layer-01:#151c2f; --layer-02:#1e2842; --layer-hover:#253152;
   --border-subtle:#273456; --border-strong:#64748b;
   --text-primary:#f1f5f9; --text-secondary:#cbd5e1; --text-on-color:#ffffff;
-  --text-on-accent:#0d111d; --text-on-warning:#0d111d; --text-on-neutral:#0d111d;
-  --interactive:#818cf8; --interactive-soft:#1e2647; --interactive-deep:#c7d2fe;
+  --text-on-accent:#111827; --text-on-warning:#0d111d; --text-on-neutral:#0d111d;
+  --interactive:#a5b4fc; --interactive-soft:#1e2647; --interactive-deep:#c7d2fe;
   --shell:#090d18; --shell-text:#f8fafc; --shell-muted:#a5b4fc;
-  --support-error:#fb7185; --support-warning:#fbbf24; --support-success:#4ade80; --support-info:#818cf8; --support-neutral:#94a3b8;
-  --bg-error:#3b1522; --bg-warning:#382a10; --bg-success:#113224; --bg-info:#1b254b;
-  --text-warning:#fbbf24; --chart-band:rgba(129,140,248,.22); --overlay:rgba(5,8,18,.68);
+  --support-error:#fb7185; --support-warning:#fbbf24; --support-success:#4ade80; --support-info:#a5b4fc; --support-neutral:#94a3b8;
+  --bg-error:#3f1d2b; --bg-warning:#422e0f; --bg-success:#113524; --bg-info:#1b254b;
+  --ink-error:#fda4af; --ink-pass:#86efac; --ink-neutral:#cbd5e1; --bg-neutral:#25334b;
+  --text-warning:#fcd34d; --chart-band:rgba(129,140,248,.22); --overlay:rgba(5,8,18,.68);
   --shadow-sm:0 1px 4px rgba(0,0,0,.35);
   --shadow-md:0 10px 28px rgba(0,0,0,.5);
-  --dom-ansinh:#818cf8; --dom-yte:#2dd4bf; --dom-dancu:#a78bfa; --dom-thue:#fbbf24; --dom-nganhang:#38bdf8; --dom-giaoduc:#f472b6;
+  --dom-ansinh:#a5b4fc; --dom-yte:#2dd4bf; --dom-dancu:#a78bfa; --dom-thue:#fbbf24; --dom-nganhang:#38bdf8; --dom-giaoduc:#f472b6;
 }
 :root {
   --font-sans:"IBM Plex Sans", system-ui, sans-serif;
@@ -48,12 +50,13 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+<a class="skip-link" href="#mainContent" data-action="skip-main">Đến nội dung chính</a>
 
 <header class="shell">
   <button type="button" class="nav-toggle" data-action="toggle-sidebar" aria-label="Thu gọn hoặc mở rộng menu" title="Thu gọn / mở rộng menu">
     <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v1.5H2zm0 4.25h12v1.5H2zm0 4.25h12V13H2z"/></svg>
   </button>
-  <div class="app"><span class="brand-mark">EW</span><span class="app-name">dq_ew</span> <span class="subtitle">Cảnh báo sớm chất lượng dữ liệu</span></div>
+  <div class="app"><span class="brand-mark">EW</span><span class="app-name">Chất lượng dữ liệu</span><span id="environment">…</span></div>
   <div class="qsearch">
     <input id="quickSearch" type="search" placeholder="Tìm nhanh bảng, sự cố, thiết lập... (Ctrl+K)" autocomplete="off" aria-label="Tìm nhanh bảng, sự cố hoặc thiết lập">
     <div id="quickSearchDrop" class="qsearch-drop hidden"></div>
@@ -67,32 +70,31 @@
 <div class="nav-backdrop" id="navBackdrop" data-action="close-mobile-nav"></div>
 <nav class="side" aria-label="Điều hướng công việc">
   <div class="nav-sec-lbl">Vận hành</div>
-  <a href="#overview" class="nav-item active" data-ws="today" data-page="overview" title="Hôm nay">
+  <a href="#overview" class="nav-item active" data-ws="today" data-page="overview" title="Giám sát" aria-label="Giám sát">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zm7 0h5v5H9zM2 9h5v5H2zm7 0h5v5H9z"/></svg>
-    <span class="nav-txt"><span class="nav-title">Hôm nay</span><span class="nav-sub">P1 ưu tiên · Sức khỏe theo ngày</span></span>
+    <span class="nav-txt"><span class="nav-title">Giám sát</span></span>
   </a>
-  <a href="#incidents" class="nav-item" data-ws="incidents" data-page="incidents" title="Sự cố">
+  <a href="#incidents" class="nav-item" data-ws="incidents" data-page="incidents" title="Sự cố" aria-label="Sự cố">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 1 14h14L8 1zm-.7 4.5h1.4v4.5H7.3zm.7 6.8a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8z"/></svg>
-    <span class="nav-txt"><span class="nav-title">Sự cố</span><span class="nav-sub">Xử lý · Chẩn đoán &amp; Kế hoạch AI</span></span>
-    <span class="count" id="navCount" aria-label="Số sự cố gốc đang mở">0</span>
+    <span class="nav-txt"><span class="nav-title">Sự cố</span></span>
+    <span class="count" id="navCount" aria-label="Số sự cố gốc đang mở">–</span>
   </a>
-  <a href="#tables" class="nav-item" data-ws="assets" data-page="tables" title="Tài sản dữ liệu">
+  <a href="#tables" class="nav-item" data-ws="assets" data-page="tables" title="Tài sản" aria-label="Tài sản">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h12v3H2zm0 4.5h12V10H2zm0 5h12V14H2z"/></svg>
-    <span class="nav-txt"><span class="nav-title">Tài sản dữ liệu</span><span class="nav-sub">Bảng · Kiểm tra · Lineage · 34 Tỉnh</span></span>
+    <span class="nav-txt"><span class="nav-title">Tài sản</span></span>
   </a>
 
-  <div class="nav-sec-lbl">Quản trị</div>
-  <a href="#sources" class="nav-item" data-ws="settings" data-page="sources" title="Thiết lập">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.8 1h2.4l.4 1.8c.4.1.8.3 1.2.5l1.6-1 1.7 1.7-1 1.6c.2.4.4.8.5 1.2L15.4 7v2.4l-1.8.4c-.1.4-.3.8-.5 1.2l1 1.6-1.7 1.7-1.6-1c-.4.2-.8.4-1.2.5L9.2 15H6.8l-.4-1.8c-.4-.1-.8-.3-1.2-.5l-1.6 1-1.7-1.7 1-1.6c-.2-.4-.4-.8-.5-1.2L.6 9.4V7l1.8-.4c.1-.4.3-.8.5-1.2l-1-1.6 1.7-1.7 1.6 1c.4-.2.8-.4 1.2-.5zM8 10.5A2.5 2.5 0 1 0 8 5.5a2.5 2.5 0 0 0 0 5z"/></svg>
-    <span class="nav-txt"><span class="nav-title">Thiết lập</span><span class="nav-sub">Kết nối · Ngưỡng · Lịch · ML/LLM</span></span>
-  </a>
-  <a href="#reports" class="nav-item" data-ws="audit" data-page="reports" title="Kiểm toán">
+  <a href="#reports" class="nav-item" data-ws="audit" data-page="reports" title="Báo cáo" aria-label="Báo cáo">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1h7l3 3v11H3zm6.5 1.5V5h2.5zM5 7h6v1H5zm0 2.5h6v1H5zm0 2.5h4v1H5z"/></svg>
-    <span class="nav-txt"><span class="nav-title">Kiểm toán</span><span class="nav-sub">Báo cáo lần chạy · Lịch sử thay đổi</span></span>
+    <span class="nav-txt"><span class="nav-title">Báo cáo</span></span>
   </a>
-  <a href="#lab" class="nav-item nav-lab hidden" id="navLabItem" data-ws="lab" data-page="lab" title="Phòng thử (Lab)">
+  <a href="#sources" class="nav-item" data-ws="settings" data-page="sources" title="Thiết lập" aria-label="Thiết lập">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.8 1h2.4l.4 1.8c.4.1.8.3 1.2.5l1.6-1 1.7 1.7-1 1.6c.2.4.4.8.5 1.2L15.4 7v2.4l-1.8.4c-.1.4-.3.8-.5 1.2l1 1.6-1.7 1.7-1.6-1c-.4.2-.8.4-1.2.5L9.2 15H6.8l-.4-1.8c-.4-.1-.8-.3-1.2-.5l-1.6 1-1.7-1.7 1-1.6c-.2-.4-.4-.8-.5-1.2L.6 9.4V7l1.8-.4c.1-.4.3-.8.5-1.2l-1-1.6 1.7-1.7 1.6 1c.4-.2.8-.4 1.2-.5zM8 10.5A2.5 2.5 0 1 0 8 5.5a2.5 2.5 0 0 0 0 5z"/></svg>
+    <span class="nav-txt"><span class="nav-title">Thiết lập</span></span>
+  </a>
+  <a href="#lab" class="nav-item nav-lab hidden" id="navLabItem" data-ws="lab" data-page="lab" title="Phòng thử" aria-label="Phòng thử">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 1h4v1.5H9V6l4.2 6.8A1.5 1.5 0 0 1 11.9 15H4.1a1.5 1.5 0 0 1-1.3-2.2L7 6V2.5H6z"/></svg>
-    <span class="nav-txt"><span class="nav-title">Phòng thử (Lab)</span><span class="nav-sub">Nạp dữ liệu mẫu · Tiêm lỗi · Chạy thử</span></span>
+    <span class="nav-txt"><span class="nav-title">Phòng thử</span></span>
   </a>
 
   <div class="nav-foot">
@@ -103,23 +105,38 @@
   </div>
 </nav>
 
-<main>
+<main id="mainContent" tabindex="-1">
+  <div id="loadError" role="alert" class="banner err hidden"></div>
   <div id="wsSubbar" class="ws-subbar hidden"></div>
 
-  <!-- 1. HÔM NAY (UX-01, UX-02, UX-09, A.3, A.5) -->
+  <!-- D01: Ca trực và điều tra theo kỳ -->
   <section id="p-overview">
     <div class="page-hd">
       <div>
-        <h1>Hôm nay — Tình trạng chất lượng dữ liệu</h1>
-        <p id="ovSub">Đang tải dữ liệu giám sát...</p>
+        <h1>Ca trực</h1>
+        <p id="ovSub">Đang tải dữ liệu giám sát…</p>
       </div>
-      <div class="toolbar">
-        <button type="button" class="btn primary sm" data-action="jump-p1">Xem sự cố P1 đang mở</button>
-      </div>
+      <button type="button" class="btn primary" data-action="nav-page" data-page="grid">Mở lưới theo ngày →</button>
     </div>
-
     <div class="priority-strip" id="priorityStrip"></div>
+    <div class="tile">
+      <div class="tile-hd">
+        <div><h2>Ưu tiên trong ca</h2><p id="shiftStatus" role="status">Đang lấy hồ sơ…</p></div>
+        <div class="toolbar">
+          <label class="f">Lĩnh vực<select id="shiftDomain" data-change-action="shift-domain"><option value="">Tất cả</option></select></label>
+          <button type="button" class="btn secondary sm" data-action="shift-reset">Xóa lọc</button>
+        </div>
+      </div>
+      <div id="shiftQueue" class="tbl-wrap"></div>
+    </div>
+    <div id="shiftNote" class="shift-note"></div>
+  </section>
 
+  <section id="p-grid" class="hidden">
+    <div class="page-hd">
+      <div><h1>Lưới theo ngày</h1><p>Dùng phím mũi tên để di chuyển, Enter để xem chi tiết.</p></div>
+      <label class="row-inline"><input type="checkbox" id="gridHome" data-change-action="grid-home"> Mở lưới khi vào ứng dụng</label>
+    </div>
     <div class="explore-shell" id="expShell">
       <aside class="explore-tree" id="expTreePanel" aria-label="Danh mục tài sản dữ liệu">
         <div class="exp-hd">
@@ -128,7 +145,7 @@
             <span class="tag role" id="expTotalCount">0</span>
           </div>
           <input id="expSearch" class="exp-search" type="search" placeholder="Lọc nhanh tên bảng, lĩnh vực..." data-input-action="exp-search" aria-label="Lọc nhanh cây tài sản">
-          <div class="exp-modes" id="expModeTabs" role="tablist" aria-label="Nhóm theo">
+          <div class="exp-modes" id="expModeTabs" role="group" aria-label="Nhóm theo">
             <button type="button" class="exp-mode active" data-action="exp-group" data-group="domain">Lĩnh vực</button>
             <button type="button" class="exp-mode" data-action="exp-group" data-group="dialect">CSDL</button>
             <button type="button" class="exp-mode" data-action="exp-group" data-group="tier">Tier</button>
@@ -137,7 +154,7 @@
             <button type="button" class="exp-facet active" data-action="exp-facet" data-facet="all">Tất cả</button>
             <button type="button" class="exp-facet" data-action="exp-facet" data-facet="fail">Lỗi</button>
             <button type="button" class="exp-facet" data-action="exp-facet" data-facet="warn">Cảnh báo</button>
-            <button type="button" class="exp-facet" data-action="exp-facet" data-facet="ok">Đạt</button>
+            <button type="button" class="exp-facet" data-action="exp-facet" data-facet="ok">Có điểm đạt</button>
           </div>
         </div>
         <div class="exp-body" id="expTreeBody"><div class="muted p-3">Đang tải danh mục...</div></div>
@@ -163,18 +180,19 @@
           <div class="tile">
             <div class="tile-hd">
               <div>
-                <h2>Sức khỏe theo ngày (Bảng × Ngày)</h2>
-                <p>Mỗi ô hiển thị ký hiệu trạng thái (✓ Đạt · ! Cảnh báo · ✕ Lỗi · – Đang học). Bấm ô để xem chi tiết.</p>
+                <h2>Bảng và kỳ đo</h2>
+
               </div>
             </div>
             <div class="tile-bd">
               <div id="afFilterBanner" class="banner hidden"></div>
               <div class="chart-legend">
-                <span class="leg-item"><span class="af-sq af-sq-legend PASS" aria-hidden="true">✓</span>Đạt</span>
+                <span class="leg-item"><span class="af-sq af-sq-legend PASS" aria-hidden="true">✓</span>Có kết quả đạt</span>
                 <span class="leg-item"><span class="af-sq af-sq-legend WARN" aria-hidden="true">!</span>Cảnh báo</span>
                 <span class="leg-item"><span class="af-sq af-sq-legend FAIL" aria-hidden="true">✕</span>Lỗi</span>
-                <span class="leg-item"><span class="af-sq af-sq-legend SKIP" aria-hidden="true">–</span>Đang học / Bỏ qua</span>
+                <span class="leg-item"><span class="af-sq af-sq-legend SKIP" aria-hidden="true">–</span>Bỏ qua</span>
                 <span class="leg-item"><span class="af-sq af-sq-legend NONE" aria-hidden="true">·</span>Chưa có dữ liệu</span>
+                <span class="leg-item">? Có lỗi thu</span><span class="leg-item">○ Đang học</span>
               </div>
               <div class="af-grid-wrap" id="afGridBox"><div class="muted">Đang tải lưới sức khỏe...</div></div>
             </div>
@@ -183,11 +201,11 @@
           <div class="tile af-insp" id="afInspector">
             <div class="tile-hd">
               <div>
-                <h2 id="afInspTitle">Chi tiết ô</h2>
+                <h2 id="afInspTitle" tabindex="-1">Chi tiết ô</h2>
                 <p id="afInspSub">Bấm một ô trên lưới hoặc chọn bảng ở danh mục bên trái.</p>
               </div>
             </div>
-            <div class="insp-tabs" role="tablist">
+            <div class="insp-tabs" role="group">
               <button type="button" class="insp-tab active" data-action="insp-tab" data-tab="detail">Chi tiết</button>
               <button type="button" class="insp-tab" data-action="insp-tab" data-tab="monitors">Biểu đồ</button>
               <button type="button" class="insp-tab" data-action="insp-tab" data-tab="sql">SQL</button>
@@ -204,7 +222,7 @@
   <section id="p-incidents" class="hidden">
     <div class="page-hd">
       <div>
-        <h1>Sự cố đang theo dõi</h1>
+        <h1>Hồ sơ sự cố</h1>
         <p>Danh sách sự cố gốc (sự cố con hạ nguồn gom bên dưới từng sự cố gốc). Bấm vào dòng để mở chi tiết &amp; chẩn đoán AI.</p>
       </div>
     </div>
@@ -219,6 +237,8 @@
           <input type="search" id="incSearch" placeholder="Tìm bảng, kiểm tra, người xử lý" aria-label="Tìm sự cố" data-input-action="render-incidents">
           <select id="incStatusFilter" data-change-action="render-incidents" aria-label="Lọc trạng thái sự cố">
             <option value="open">Đang mở</option>
+            <option value="pending">Chờ duyệt kế hoạch AI</option>
+            <option disabled>Của tôi · Chờ định danh</option>
             <option value="overdue">Quá hạn SLA</option>
             <option value="suggest_close">Đề xuất đóng</option>
             <option value="all">Tất cả</option>
@@ -339,6 +359,7 @@
       <div class="tile-bd">
         <div id="lineageWrap" class="lineage-wrap">
           <div id="lineageSvgBox"></div>
+          <details><summary>Danh sách phụ thuộc theo chiều nguồn → đích</summary><ul id="edgeList"></ul></details>
         </div>
       </div>
     </div>
@@ -348,7 +369,7 @@
   <section id="p-matrix" class="hidden">
     <div class="page-hd">
       <div>
-        <h1>Phân tích sâu — Ma trận nhóm kiểm tra &amp; 34 Tỉnh/Thành</h1>
+        <h1>Phân đoạn và nhóm kiểm tra</h1>
         <p>Theo dõi chi tiết theo 7 nhóm kiểm tra, phân đoạn 34 đơn vị địa bàn và biểu đồ chuỗi thời gian kèm dải dự báo.</p>
       </div>
     </div>
@@ -378,15 +399,12 @@
     <div class="tile">
       <div class="tile-hd">
         <div>
-          <h2>Phân đoạn 34 Tỉnh/Thành phố</h2>
-          <p>Đơn vị bất thường xếp lên đầu. Bấm vào từng tỉnh để mở biểu đồ chuỗi thời gian bên dưới.</p>
+          <h2>Đơn vị có số đo theo kỳ</h2>
+          <p>Chỉ gồm phân đoạn có kết quả ở chế độ hoạt động. Chọn một dòng để xem chuỗi thời gian.</p>
         </div>
         <div class="toolbar">
           <label class="f">Bảng dữ liệu
             <select id="unitTable" data-change-action="load-unit-heatmap" aria-label="Chọn bảng phân đoạn tỉnh">
-              <option value="src_hoso_trogiup">src_hoso_trogiup</option>
-              <option value="raw_giaodich_trogiup">raw_giaodich_trogiup</option>
-              <option value="rpt_tonghop_tinh_ngay">rpt_tonghop_tinh_ngay</option>
             </select>
           </label>
           <label class="f">Kỳ dữ liệu
@@ -544,22 +562,19 @@
   <section id="p-policy" class="hidden">
     <div class="page-hd">
       <div>
-        <h1>Chính sách vận hành (policy.json)</h1>
-        <p>Tách riêng khỏi ngưỡng phát hiện: phân hạng Tier, ma trận ưu tiên, SLA quá hạn/chuyển cấp, giới hạn nguồn và quy tắc thông báo.</p>
+        <h1>Chính sách vận hành</h1>
+        <p>Chỉ xem trước trên trình duyệt. Thay đổi chưa được lưu và chưa có hiệu lực.</p>
       </div>
     </div>
     <div class="tile">
-      <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (Mức độ × Tier 1..4)</h2><p>Quyết định P1..P4 theo mức độ nghiêm trọng và phân hạng Tier của bảng.</p></div><button type="button" class="btn secondary sm" data-action="save-priority-matrix">Lưu ma trận</button></div>
+      <div class="tile-hd"><div><h2>Ma trận mức ưu tiên (Mức độ × Tier 1..4)</h2><p>Quyết định P1..P4 theo mức độ nghiêm trọng và phân hạng Tier của bảng.</p></div><button type="button" class="btn secondary sm" data-action="save-priority-matrix">Xem trước ma trận</button></div>
       <div class="tile-bd tbl-wrap" id="priorityEditor"></div>
     </div>
     <div class="tile">
-      <div class="tile-hd"><div><h2>Bảng khóa chính sách vận hành</h2><p>Mọi khóa đều được kiểm tra theo policy_meta.json và ghi nhật ký kiểm toán khi lưu.</p></div></div>
-      <div class="tbl-wrap">
-        <table class="compact">
-          <thead><tr><th scope="col">Mô tả &amp; Mã tham chiếu</th><th scope="col" class="nowrap">Khóa</th><th scope="col" class="nowrap">Nguồn</th><th scope="col" class="nowrap">Trạng thái áp dụng</th><th scope="col" class="min-w-260">Giá trị</th><th scope="col" class="nowrap">Lưu</th></tr></thead>
-          <tbody id="polBody"></tbody>
-        </table>
+      <div class="tile-hd"><div><h2>Quy tắc vận hành</h2><p>Chọn tham số để xem nguồn, giá trị và phạm vi thay đổi.</p></div>
+        <button type="button" class="btn ghost" data-action="nav-page" data-page="audit">Xem nhật ký</button>
       </div>
+      <div id="polBody" class="tile-bd"></div>
     </div>
   </section>
 
@@ -672,8 +687,17 @@
       </div>
     </div>
 
+  </section>
+  <section id="p-handover" class="hidden">
+    <div class="page-hd"><div><h1>Bàn giao ca</h1><p id="handoverAt"></p></div>
+      <button type="button" class="btn secondary" data-action="nav-page" data-page="overview">Về ca trực</button>
+    </div>
+    <div id="handover" class="tile"></div>
+  </section>
+  <section id="p-history" class="hidden">
+    <div class="page-hd"><div><h1>Lịch sử AI</h1><p>Xem từng kế hoạch trong hồ sơ sự cố liên quan.</p></div></div>
     <div class="tile">
-      <div class="tile-hd"><div><h2>Hàng đợi kế hoạch xử lý (HITL)</h2><p>Bấm một dòng để mở ngăn chi tiết sự cố và duyệt/chỉnh sửa kế hoạch.</p></div></div>
+      <div class="tile-hd"><div><h2>Kế hoạch đã lập</h2><p>Bấm một dòng để mở ngăn chi tiết sự cố và đối chiếu phiên bản.</p></div></div>
       <div class="tbl-wrap">
         <table class="compact"><thead><tr><th scope="col" class="nowrap">Kế hoạch</th><th scope="col" class="nowrap">Sự cố</th><th scope="col" class="nowrap">Trạng thái</th><th scope="col">Phân loại</th><th scope="col">Hướng xử lý</th><th scope="col" class="nowrap">Người duyệt</th><th scope="col" class="nowrap">Mở</th></tr></thead><tbody id="planQueueBody"></tbody></table>
       </div>
@@ -725,7 +749,7 @@
     <div class="page-hd">
       <div>
         <h1>Lịch sử thay đổi cấu hình</h1>
-        <p>Mọi thao tác thay đổi đều được ghi nhận kèm người thực hiện và hỗ trợ khôi phục về giá trị trước đó.</p>
+        <p>Xem người thực hiện và thời điểm thay đổi. Khôi phục đang chờ phân quyền và kiểm tra phiên bản.</p>
       </div>
     </div>
     <div class="tile">
@@ -796,9 +820,9 @@
   </section>
 </main>
 
-<!-- NGĂN CHI TIẾT DÙNG CHUNG (580px — tích hợp xử lý Sự cố + AI Ops) -->
+<!-- NGĂN CHI TIẾT DÙNG CHUNG (640px — tích hợp xử lý Sự cố + AI Ops) -->
 <div class="overlay" id="overlay" data-action="close-drawer"></div>
-<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dwTitle">
+<aside class="drawer" id="drawer" inert role="dialog" aria-modal="true" aria-labelledby="dwTitle">
   <div class="drawer-hd">
     <div><div class="muted fs-label" id="dwKicker"></div><h2 id="dwTitle"></h2></div>
     <button type="button" class="btn ghost" id="dwClose" data-action="close-drawer" aria-label="Đóng ngăn chi tiết">Đóng</button>
