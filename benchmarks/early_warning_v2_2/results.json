@@ -1,0 +1,4650 @@
+{
+  "benchmark_version": "SP-M02.1-v2.2",
+  "observed_seeds_count": 60,
+  "holdout_manifest": {
+    "manifest_version": "SP-M02.1-sealed-holdout-v1",
+    "observed_frozen_seeds_count": 63,
+    "observed_frozen_seeds_ranges": [
+      "7",
+      "19",
+      "42",
+      "101..130",
+      "201..230"
+    ],
+    "sealed_holdout_seeds": [
+      501,
+      502,
+      503,
+      504,
+      505,
+      506,
+      507,
+      508,
+      509,
+      510,
+      511,
+      512,
+      513,
+      514,
+      515,
+      516,
+      517,
+      518,
+      519,
+      520,
+      521,
+      522,
+      523,
+      524,
+      525,
+      526,
+      527,
+      528,
+      529,
+      530
+    ],
+    "unseen_holdout_regimes": [
+      "upstream_delayed_ontime",
+      "upstream_delayed_late",
+      "partial_recovery_still_late",
+      "missing_checkpoint_late",
+      "size_surge_2x_late",
+      "expected_total_noisy_ontime",
+      "expected_total_noisy_late",
+      "slow_start_full_recovery_unseen",
+      "fast_start_abrupt_slow_tail_unseen",
+      "intermittent_short_dip_ontime"
+    ],
+    "total_holdout_batches": 300,
+    "sha256_lock": "0b94598ee04eb510c5e5a6de0b3c8202e990c6d6c0caf0c07f30b1af6c0e2a6e"
+  },
+  "ablation_real_engine_observed": {
+    "A0": {
+      "config_id": "A0",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 283,
+      "warn_checkpoints": 1251,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 244,
+      "p1_notification_count": 244,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 174,
+          "fp": 70,
+          "tn": 150,
+          "fn": 26,
+          "precision": 0.7131,
+          "recall": 0.87,
+          "f1_score": 0.7838,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.13
+        },
+        "layer_4_incident_creation": {
+          "tp": 174,
+          "fp": 70,
+          "tn": 150,
+          "fn": 26,
+          "precision": 0.7131,
+          "recall": 0.87,
+          "f1_score": 0.7838,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.13
+        },
+        "layer_5_notification_creation": {
+          "tp": 174,
+          "fp": 70,
+          "tn": 150,
+          "fn": 26,
+          "precision": 0.7131,
+          "recall": 0.87,
+          "f1_score": 0.7838,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.13
+        },
+        "layer_6_notification_delivery": {
+          "tp": 174,
+          "fp": 70,
+          "tn": 150,
+          "fn": 26,
+          "precision": 0.7131,
+          "recall": 0.87,
+          "f1_score": 0.7838,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.13
+        }
+      },
+      "p1_missed_rate_operational": 0.13,
+      "precision_operational": 0.7131,
+      "recall_operational": 0.87,
+      "f1_operational": 0.7838,
+      "false_alarm_rate_operational": 0.3182,
+      "lead_time_min": {
+        "n": 174,
+        "p10": 30.0,
+        "p50": 120.0,
+        "p90": 180.0,
+        "mean": 120.69
+      },
+      "intervention_remaining_min": {
+        "n": 174,
+        "p10": 30.0,
+        "p50": 120.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 3.033,
+      "peak_memory_kb": 158.6,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 90.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 28,
+          "p1_notifications": 28,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 25,
+            "fp": 3,
+            "tn": 30,
+            "fn": 2,
+            "precision": 0.8929,
+            "recall": 0.9259,
+            "f1_score": 0.9091,
+            "false_alarm_rate": 0.0909,
+            "missed_rate": 0.0741
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 60,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 36,
+          "p1_notifications": 36,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 36,
+            "fp": 0,
+            "tn": 0,
+            "fn": 24,
+            "precision": 1.0,
+            "recall": 0.6,
+            "f1_score": 0.75,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.4
+          },
+          "lead_time_p50_min": 30.0
+        }
+      }
+    },
+    "A6": {
+      "config_id": "A6",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 283,
+      "warn_checkpoints": 1264,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 268,
+      "p1_notification_count": 268,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        },
+        "layer_4_incident_creation": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        },
+        "layer_5_notification_creation": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        },
+        "layer_6_notification_delivery": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        }
+      },
+      "p1_missed_rate_operational": 0.01,
+      "precision_operational": 0.7388,
+      "recall_operational": 0.99,
+      "f1_operational": 0.8462,
+      "false_alarm_rate_operational": 0.3182,
+      "lead_time_min": {
+        "n": 198,
+        "p10": 60.0,
+        "p50": 120.0,
+        "p90": 180.0,
+        "mean": 130.76
+      },
+      "intervention_remaining_min": {
+        "n": 198,
+        "p10": 60.0,
+        "p50": 120.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 3.245,
+      "peak_memory_kb": 135.1,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 28,
+          "p1_notifications": 28,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 25,
+            "fp": 3,
+            "tn": 30,
+            "fn": 2,
+            "precision": 0.8929,
+            "recall": 0.9259,
+            "f1_score": 0.9091,
+            "false_alarm_rate": 0.0909,
+            "missed_rate": 0.0741
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 60,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 90.0
+        }
+      }
+    },
+    "B1": {
+      "config_id": "B1",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 283,
+      "warn_checkpoints": 1264,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 268,
+      "p1_notification_count": 268,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        },
+        "layer_4_incident_creation": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        },
+        "layer_5_notification_creation": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        },
+        "layer_6_notification_delivery": {
+          "tp": 198,
+          "fp": 70,
+          "tn": 150,
+          "fn": 2,
+          "precision": 0.7388,
+          "recall": 0.99,
+          "f1_score": 0.8462,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.01
+        }
+      },
+      "p1_missed_rate_operational": 0.01,
+      "precision_operational": 0.7388,
+      "recall_operational": 0.99,
+      "f1_operational": 0.8462,
+      "false_alarm_rate_operational": 0.3182,
+      "lead_time_min": {
+        "n": 198,
+        "p10": 60.0,
+        "p50": 120.0,
+        "p90": 180.0,
+        "mean": 130.76
+      },
+      "intervention_remaining_min": {
+        "n": 198,
+        "p10": 60.0,
+        "p50": 120.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 3.288,
+      "peak_memory_kb": 135.9,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 28,
+          "p1_notifications": 28,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 25,
+            "fp": 3,
+            "tn": 30,
+            "fn": 2,
+            "precision": 0.8929,
+            "recall": 0.9259,
+            "f1_score": 0.9091,
+            "false_alarm_rate": 0.0909,
+            "missed_rate": 0.0741
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 60,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 90.0
+        }
+      }
+    },
+    "B2": {
+      "config_id": "B2",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 283,
+      "warn_checkpoints": 1264,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 270,
+      "p1_notification_count": 270,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.7407,
+      "recall_operational": 1.0,
+      "f1_operational": 0.8511,
+      "false_alarm_rate_operational": 0.3182,
+      "lead_time_min": {
+        "n": 200,
+        "p10": 90.0,
+        "p50": 150.0,
+        "p90": 180.0,
+        "mean": 146.7
+      },
+      "intervention_remaining_min": {
+        "n": 200,
+        "p10": 90.0,
+        "p50": 150.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 3.699,
+      "peak_memory_kb": 138.6,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 150.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 27,
+            "fp": 3,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.9,
+            "recall": 1.0,
+            "f1_score": 0.9474,
+            "false_alarm_rate": 0.0909,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 60,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        }
+      }
+    },
+    "B3_shadow": {
+      "config_id": "B3_shadow",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 283,
+      "warn_checkpoints": 1264,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 270,
+      "p1_notification_count": 270,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.7407,
+      "recall_operational": 1.0,
+      "f1_operational": 0.8511,
+      "false_alarm_rate_operational": 0.3182,
+      "lead_time_min": {
+        "n": 200,
+        "p10": 90.0,
+        "p50": 150.0,
+        "p90": 180.0,
+        "mean": 146.7
+      },
+      "intervention_remaining_min": {
+        "n": 200,
+        "p10": 90.0,
+        "p50": 150.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 3.768,
+      "peak_memory_kb": 139.1,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 150.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 27,
+            "fp": 3,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.9,
+            "recall": 1.0,
+            "f1_score": 0.9474,
+            "false_alarm_rate": 0.0909,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 60,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        }
+      }
+    },
+    "B3": {
+      "config_id": "B3",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 283,
+      "warn_checkpoints": 708,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 556,
+      "unavailable_checkpoints": 0,
+      "incident_count": 207,
+      "p1_notification_count": 207,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 83,
+          "tn": 137,
+          "fn": 0,
+          "precision": 0.7067,
+          "recall": 1.0,
+          "f1_score": 0.8282,
+          "false_alarm_rate": 0.3773,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 45,
+          "tn": 175,
+          "fn": 0,
+          "precision": 0.8163,
+          "recall": 1.0,
+          "f1_score": 0.8989,
+          "false_alarm_rate": 0.2045,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.9662,
+      "recall_operational": 1.0,
+      "f1_operational": 0.9828,
+      "false_alarm_rate_operational": 0.0318,
+      "lead_time_min": {
+        "n": 200,
+        "p10": 60.0,
+        "p50": 90.0,
+        "p90": 150.0,
+        "mean": 101.25
+      },
+      "intervention_remaining_min": {
+        "n": 200,
+        "p10": 60.0,
+        "p50": 90.0,
+        "p90": 150.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 3.592,
+      "peak_memory_kb": 138.7,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 233,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 150.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 27,
+          "p1_notifications": 27,
+          "risk_monitor_checkpoints": 83,
+          "operational_confusion": {
+            "tp": 27,
+            "fp": 0,
+            "tn": 33,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 90.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 240,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        }
+      }
+    },
+    "B4": {
+      "config_id": "B4",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 278,
+      "warn_checkpoints": 1248,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 270,
+      "p1_notification_count": 270,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 78,
+          "tn": 142,
+          "fn": 0,
+          "precision": 0.7194,
+          "recall": 1.0,
+          "f1_score": 0.8368,
+          "false_alarm_rate": 0.3545,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 78,
+          "tn": 142,
+          "fn": 0,
+          "precision": 0.7194,
+          "recall": 1.0,
+          "f1_score": 0.8368,
+          "false_alarm_rate": 0.3545,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 200,
+          "fp": 70,
+          "tn": 150,
+          "fn": 0,
+          "precision": 0.7407,
+          "recall": 1.0,
+          "f1_score": 0.8511,
+          "false_alarm_rate": 0.3182,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.7407,
+      "recall_operational": 1.0,
+      "f1_operational": 0.8511,
+      "false_alarm_rate_operational": 0.3182,
+      "lead_time_min": {
+        "n": 200,
+        "p10": 90.0,
+        "p50": 150.0,
+        "p90": 180.0,
+        "mean": 145.2
+      },
+      "intervention_remaining_min": {
+        "n": 200,
+        "p10": 90.0,
+        "p50": 150.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 9.135,
+      "peak_memory_kb": 329.5,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 150.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 27,
+            "fp": 3,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.9,
+            "recall": 1.0,
+            "f1_score": 0.9474,
+            "false_alarm_rate": 0.0909,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 150.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 60,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        }
+      }
+    },
+    "B5": {
+      "config_id": "B5",
+      "n_batches": 420,
+      "actual_late_batches": 200,
+      "predicted_late_batches_model_layer": 278,
+      "warn_checkpoints": 708,
+      "fail_checkpoints": 120,
+      "risk_monitor_checkpoints": 540,
+      "unavailable_checkpoints": 0,
+      "incident_count": 207,
+      "p1_notification_count": 207,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 200,
+          "fp": 78,
+          "tn": 142,
+          "fn": 0,
+          "precision": 0.7194,
+          "recall": 1.0,
+          "f1_score": 0.8368,
+          "false_alarm_rate": 0.3545,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 200,
+          "fp": 45,
+          "tn": 175,
+          "fn": 0,
+          "precision": 0.8163,
+          "recall": 1.0,
+          "f1_score": 0.8989,
+          "false_alarm_rate": 0.2045,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 200,
+          "fp": 7,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9662,
+          "recall": 1.0,
+          "f1_score": 0.9828,
+          "false_alarm_rate": 0.0318,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.9662,
+      "recall_operational": 1.0,
+      "f1_operational": 0.9828,
+      "false_alarm_rate_operational": 0.0318,
+      "lead_time_min": {
+        "n": 200,
+        "p10": 60.0,
+        "p50": 90.0,
+        "p90": 150.0,
+        "mean": 101.25
+      },
+      "intervention_remaining_min": {
+        "n": 200,
+        "p10": 60.0,
+        "p50": 90.0,
+        "p90": 150.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 9.08,
+      "peak_memory_kb": 320.9,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "early_completion": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "linear_late": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 233,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "linear_ontime": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "mid_stall": {
+          "n_batches": 60,
+          "actual_late": 53,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 53,
+            "fp": 7,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.8833,
+            "recall": 1.0,
+            "f1_score": 0.9381,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 150.0
+        },
+        "near_deadline": {
+          "n_batches": 60,
+          "actual_late": 27,
+          "incidents": 27,
+          "p1_notifications": 27,
+          "risk_monitor_checkpoints": 67,
+          "operational_confusion": {
+            "tp": 27,
+            "fp": 0,
+            "tn": 33,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 90.0
+        },
+        "nonlinear_slow_start_recover": {
+          "n_batches": 60,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 240,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 60,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "nonlinear_slow_tail": {
+          "n_batches": 60,
+          "actual_late": 60,
+          "incidents": 60,
+          "p1_notifications": 60,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 60,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        }
+      }
+    }
+  },
+  "f48_fair_five_horizon_eta": {
+    "120m_before_sla": {
+      "linear_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 763.913,
+          "rmse": 2068.3923,
+          "medae": 4.435
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 69,
+          "tn": 155,
+          "fn": 3,
+          "precision": 0.7366,
+          "recall": 0.9847,
+          "f1_score": 0.8428,
+          "false_alarm_rate": 0.308,
+          "missed_rate": 0.0153
+        }
+      },
+      "smoothed_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 604.4649,
+          "rmse": 1806.5453,
+          "medae": 5.755
+        },
+        "classification": {
+          "tp": 133,
+          "fp": 69,
+          "tn": 155,
+          "fn": 63,
+          "precision": 0.6584,
+          "recall": 0.6786,
+          "f1_score": 0.6683,
+          "false_alarm_rate": 0.308,
+          "missed_rate": 0.3214
+        }
+      },
+      "robust_rolling_median_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 797.394,
+          "rmse": 2081.0519,
+          "medae": 4.89
+        },
+        "classification": {
+          "tp": 158,
+          "fp": 69,
+          "tn": 155,
+          "fn": 38,
+          "precision": 0.696,
+          "recall": 0.8061,
+          "f1_score": 0.747,
+          "false_alarm_rate": 0.308,
+          "missed_rate": 0.1939
+        }
+      },
+      "stall_detector": {
+        "n_batches": 420,
+        "availability_rate": 0.8571,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 360,
+          "mae": 42.4051,
+          "rmse": 79.0575,
+          "medae": 2.58
+        },
+        "classification": {
+          "tp": 158,
+          "fp": 69,
+          "tn": 155,
+          "fn": 38,
+          "precision": 0.696,
+          "recall": 0.8061,
+          "f1_score": 0.747,
+          "false_alarm_rate": 0.308,
+          "missed_rate": 0.1939
+        }
+      },
+      "ml_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 51.2535,
+          "rmse": 57.862,
+          "medae": 54.945
+        },
+        "classification": {
+          "tp": 159,
+          "fp": 91,
+          "tn": 133,
+          "fn": 37,
+          "precision": 0.636,
+          "recall": 0.8112,
+          "f1_score": 0.713,
+          "false_alarm_rate": 0.4062,
+          "missed_rate": 0.1888
+        }
+      },
+      "hybrid_eta": {
+        "n_batches": 420,
+        "availability_rate": 0.8571,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 360,
+          "mae": 27.0377,
+          "rmse": 60.1796,
+          "medae": 3.46
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 69,
+          "tn": 155,
+          "fn": 3,
+          "precision": 0.7366,
+          "recall": 0.9847,
+          "f1_score": 0.8428,
+          "false_alarm_rate": 0.308,
+          "missed_rate": 0.0153
+        }
+      }
+    },
+    "90m_before_sla": {
+      "linear_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 725.4061,
+          "rmse": 1996.5594,
+          "medae": 2.03
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 6,
+          "tn": 218,
+          "fn": 3,
+          "precision": 0.9698,
+          "recall": 0.9847,
+          "f1_score": 0.9772,
+          "false_alarm_rate": 0.0268,
+          "missed_rate": 0.0153
+        }
+      },
+      "smoothed_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 577.1331,
+          "rmse": 1677.4585,
+          "medae": 3.795
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 40,
+          "tn": 184,
+          "fn": 3,
+          "precision": 0.8283,
+          "recall": 0.9847,
+          "f1_score": 0.8998,
+          "false_alarm_rate": 0.1786,
+          "missed_rate": 0.0153
+        }
+      },
+      "robust_rolling_median_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 718.4364,
+          "rmse": 1911.7746,
+          "medae": 2.0
+        },
+        "classification": {
+          "tp": 196,
+          "fp": 41,
+          "tn": 183,
+          "fn": 0,
+          "precision": 0.827,
+          "recall": 1.0,
+          "f1_score": 0.9053,
+          "false_alarm_rate": 0.183,
+          "missed_rate": 0.0
+        }
+      },
+      "stall_detector": {
+        "n_batches": 420,
+        "availability_rate": 0.8571,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 360,
+          "mae": 12.6228,
+          "rmse": 35.7813,
+          "medae": 1.07
+        },
+        "classification": {
+          "tp": 196,
+          "fp": 41,
+          "tn": 183,
+          "fn": 0,
+          "precision": 0.827,
+          "recall": 1.0,
+          "f1_score": 0.9053,
+          "false_alarm_rate": 0.183,
+          "missed_rate": 0.0
+        }
+      },
+      "ml_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 45.7747,
+          "rmse": 51.6072,
+          "medae": 50.265
+        },
+        "classification": {
+          "tp": 177,
+          "fp": 87,
+          "tn": 137,
+          "fn": 19,
+          "precision": 0.6705,
+          "recall": 0.9031,
+          "f1_score": 0.7696,
+          "false_alarm_rate": 0.3884,
+          "missed_rate": 0.0969
+        }
+      },
+      "hybrid_eta": {
+        "n_batches": 420,
+        "availability_rate": 0.8571,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 360,
+          "mae": 2.3812,
+          "rmse": 3.5982,
+          "medae": 1.055
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 6,
+          "tn": 218,
+          "fn": 3,
+          "precision": 0.9698,
+          "recall": 0.9847,
+          "f1_score": 0.9772,
+          "false_alarm_rate": 0.0268,
+          "missed_rate": 0.0153
+        }
+      }
+    },
+    "60m_before_sla": {
+      "linear_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.8467,
+          "rmse": 2.8629,
+          "medae": 0.84
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 6,
+          "tn": 218,
+          "fn": 3,
+          "precision": 0.9698,
+          "recall": 0.9847,
+          "f1_score": 0.9772,
+          "false_alarm_rate": 0.0268,
+          "missed_rate": 0.0153
+        }
+      },
+      "smoothed_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 8.7365,
+          "rmse": 19.2996,
+          "medae": 1.08
+        },
+        "classification": {
+          "tp": 196,
+          "fp": 11,
+          "tn": 213,
+          "fn": 0,
+          "precision": 0.9469,
+          "recall": 1.0,
+          "f1_score": 0.9727,
+          "false_alarm_rate": 0.0491,
+          "missed_rate": 0.0
+        }
+      },
+      "robust_rolling_median_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.5442,
+          "rmse": 2.3219,
+          "medae": 0.785
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 4,
+          "tn": 220,
+          "fn": 1,
+          "precision": 0.9799,
+          "recall": 0.9949,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0179,
+          "missed_rate": 0.0051
+        }
+      },
+      "stall_detector": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.5442,
+          "rmse": 2.3219,
+          "medae": 0.785
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 4,
+          "tn": 220,
+          "fn": 1,
+          "precision": 0.9799,
+          "recall": 0.9949,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0179,
+          "missed_rate": 0.0051
+        }
+      },
+      "ml_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 35.3814,
+          "rmse": 39.8158,
+          "medae": 37.355
+        },
+        "classification": {
+          "tp": 193,
+          "fp": 63,
+          "tn": 161,
+          "fn": 3,
+          "precision": 0.7539,
+          "recall": 0.9847,
+          "f1_score": 0.854,
+          "false_alarm_rate": 0.2812,
+          "missed_rate": 0.0153
+        }
+      },
+      "hybrid_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.8657,
+          "rmse": 2.874,
+          "medae": 0.92
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 7,
+          "tn": 217,
+          "fn": 1,
+          "precision": 0.9653,
+          "recall": 0.9949,
+          "f1_score": 0.9799,
+          "false_alarm_rate": 0.0312,
+          "missed_rate": 0.0051
+        }
+      }
+    },
+    "30m_before_sla": {
+      "linear_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.3104,
+          "rmse": 2.1716,
+          "medae": 0.565
+        },
+        "classification": {
+          "tp": 194,
+          "fp": 3,
+          "tn": 221,
+          "fn": 2,
+          "precision": 0.9848,
+          "recall": 0.9898,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0134,
+          "missed_rate": 0.0102
+        }
+      },
+      "smoothed_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.3104,
+          "rmse": 2.1716,
+          "medae": 0.565
+        },
+        "classification": {
+          "tp": 194,
+          "fp": 3,
+          "tn": 221,
+          "fn": 2,
+          "precision": 0.9848,
+          "recall": 0.9898,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0134,
+          "missed_rate": 0.0102
+        }
+      },
+      "robust_rolling_median_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.0969,
+          "rmse": 1.7988,
+          "medae": 0.49
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 4,
+          "tn": 220,
+          "fn": 1,
+          "precision": 0.9799,
+          "recall": 0.9949,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0179,
+          "missed_rate": 0.0051
+        }
+      },
+      "stall_detector": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.0969,
+          "rmse": 1.7988,
+          "medae": 0.49
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 4,
+          "tn": 220,
+          "fn": 1,
+          "precision": 0.9799,
+          "recall": 0.9949,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0179,
+          "missed_rate": 0.0051
+        }
+      },
+      "ml_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 31.115,
+          "rmse": 35.828,
+          "medae": 28.93
+        },
+        "classification": {
+          "tp": 188,
+          "fp": 42,
+          "tn": 182,
+          "fn": 8,
+          "precision": 0.8174,
+          "recall": 0.9592,
+          "f1_score": 0.8826,
+          "false_alarm_rate": 0.1875,
+          "missed_rate": 0.0408
+        }
+      },
+      "hybrid_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.2964,
+          "rmse": 2.1629,
+          "medae": 0.525
+        },
+        "classification": {
+          "tp": 194,
+          "fp": 3,
+          "tn": 221,
+          "fn": 2,
+          "precision": 0.9848,
+          "recall": 0.9898,
+          "f1_score": 0.9873,
+          "false_alarm_rate": 0.0134,
+          "missed_rate": 0.0102
+        }
+      }
+    },
+    "15m_before_sla": {
+      "linear_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.0781,
+          "rmse": 1.837,
+          "medae": 0.41
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 0,
+          "tn": 224,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.9949,
+          "f1_score": 0.9974,
+          "false_alarm_rate": 0.0,
+          "missed_rate": 0.0051
+        }
+      },
+      "smoothed_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.0781,
+          "rmse": 1.837,
+          "medae": 0.41
+        },
+        "classification": {
+          "tp": 195,
+          "fp": 0,
+          "tn": 224,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.9949,
+          "f1_score": 0.9974,
+          "false_alarm_rate": 0.0,
+          "missed_rate": 0.0051
+        }
+      },
+      "robust_rolling_median_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 0.9031,
+          "rmse": 1.5863,
+          "medae": 0.345
+        },
+        "classification": {
+          "tp": 194,
+          "fp": 1,
+          "tn": 223,
+          "fn": 2,
+          "precision": 0.9949,
+          "recall": 0.9898,
+          "f1_score": 0.9923,
+          "false_alarm_rate": 0.0045,
+          "missed_rate": 0.0102
+        }
+      },
+      "stall_detector": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 0.9031,
+          "rmse": 1.5863,
+          "medae": 0.345
+        },
+        "classification": {
+          "tp": 194,
+          "fp": 1,
+          "tn": 223,
+          "fn": 2,
+          "precision": 0.9949,
+          "recall": 0.9898,
+          "f1_score": 0.9923,
+          "false_alarm_rate": 0.0045,
+          "missed_rate": 0.0102
+        }
+      },
+      "ml_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 29.7745,
+          "rmse": 34.7584,
+          "medae": 26.695
+        },
+        "classification": {
+          "tp": 185,
+          "fp": 42,
+          "tn": 182,
+          "fn": 11,
+          "precision": 0.815,
+          "recall": 0.9439,
+          "f1_score": 0.8747,
+          "false_alarm_rate": 0.1875,
+          "missed_rate": 0.0561
+        }
+      },
+      "hybrid_eta": {
+        "n_batches": 420,
+        "availability_rate": 1.0,
+        "unavailable_breach_decisions": 0,
+        "regression": {
+          "n": 420,
+          "mae": 1.0724,
+          "rmse": 1.8319,
+          "medae": 0.41
+        },
+        "classification": {
+          "tp": 194,
+          "fp": 0,
+          "tn": 224,
+          "fn": 2,
+          "precision": 1.0,
+          "recall": 0.9898,
+          "f1_score": 0.9949,
+          "false_alarm_rate": 0.0,
+          "missed_rate": 0.0102
+        }
+      }
+    }
+  },
+  "f51_operator_day_false_notifications": {
+    "A0": {
+      "denominator_method": "distinct_active_operator_date_pairs_from_shift_roster",
+      "distinct_operator_days": 80,
+      "distinct_operators_count": 3,
+      "distinct_dates_count": 60,
+      "total_notifications": 244,
+      "false_notifications_total": 70,
+      "false_notifications_per_operator_day": 0.875,
+      "false_notifications_by_category": {
+        "pre_anomaly": 60,
+        "post_recovery": 7,
+        "normal_day": 3,
+        "multi_notification_incident": 0,
+        "post_escalation": 0,
+        "post_retry": 0
+      },
+      "false_notifications_by_operator": {
+        "op_an": 23,
+        "op_binh": 23,
+        "op_chi": 24
+      }
+    },
+    "A6": {
+      "denominator_method": "distinct_active_operator_date_pairs_from_shift_roster",
+      "distinct_operator_days": 80,
+      "distinct_operators_count": 3,
+      "distinct_dates_count": 60,
+      "total_notifications": 268,
+      "false_notifications_total": 70,
+      "false_notifications_per_operator_day": 0.875,
+      "false_notifications_by_category": {
+        "pre_anomaly": 60,
+        "post_recovery": 7,
+        "normal_day": 3,
+        "multi_notification_incident": 0,
+        "post_escalation": 0,
+        "post_retry": 0
+      },
+      "false_notifications_by_operator": {
+        "op_an": 23,
+        "op_binh": 23,
+        "op_chi": 24
+      }
+    },
+    "B2": {
+      "denominator_method": "distinct_active_operator_date_pairs_from_shift_roster",
+      "distinct_operator_days": 80,
+      "distinct_operators_count": 3,
+      "distinct_dates_count": 60,
+      "total_notifications": 270,
+      "false_notifications_total": 70,
+      "false_notifications_per_operator_day": 0.875,
+      "false_notifications_by_category": {
+        "pre_anomaly": 60,
+        "post_recovery": 7,
+        "normal_day": 3,
+        "multi_notification_incident": 0,
+        "post_escalation": 0,
+        "post_retry": 0
+      },
+      "false_notifications_by_operator": {
+        "op_an": 23,
+        "op_binh": 23,
+        "op_chi": 24
+      }
+    },
+    "B3": {
+      "denominator_method": "distinct_active_operator_date_pairs_from_shift_roster",
+      "distinct_operator_days": 80,
+      "distinct_operators_count": 3,
+      "distinct_dates_count": 60,
+      "total_notifications": 207,
+      "false_notifications_total": 7,
+      "false_notifications_per_operator_day": 0.0875,
+      "false_notifications_by_category": {
+        "pre_anomaly": 0,
+        "post_recovery": 7,
+        "normal_day": 0,
+        "multi_notification_incident": 0,
+        "post_escalation": 0,
+        "post_retry": 0
+      },
+      "false_notifications_by_operator": {
+        "op_an": 2,
+        "op_binh": 2,
+        "op_chi": 3
+      }
+    },
+    "B5": {
+      "denominator_method": "distinct_active_operator_date_pairs_from_shift_roster",
+      "distinct_operator_days": 80,
+      "distinct_operators_count": 3,
+      "distinct_dates_count": 60,
+      "total_notifications": 207,
+      "false_notifications_total": 7,
+      "false_notifications_per_operator_day": 0.0875,
+      "false_notifications_by_category": {
+        "pre_anomaly": 0,
+        "post_recovery": 7,
+        "normal_day": 0,
+        "multi_notification_incident": 0,
+        "post_escalation": 0,
+        "post_retry": 0
+      },
+      "false_notifications_by_operator": {
+        "op_an": 2,
+        "op_binh": 2,
+        "op_chi": 3
+      }
+    }
+  },
+  "agent4_expected_total_perturbation_B5": {
+    "-20%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 22,
+        "fp": 5,
+        "tn": 52,
+        "fn": 26,
+        "precision": 0.8148,
+        "recall": 0.4583,
+        "f1_score": 0.5867,
+        "false_alarm_rate": 0.0877,
+        "missed_rate": 0.5417
+      },
+      "p1_missed_rate": 0.5417,
+      "false_alarm_rate": 0.0877
+    },
+    "-10%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 33,
+        "fp": 2,
+        "tn": 55,
+        "fn": 15,
+        "precision": 0.9429,
+        "recall": 0.6875,
+        "f1_score": 0.7952,
+        "false_alarm_rate": 0.0351,
+        "missed_rate": 0.3125
+      },
+      "p1_missed_rate": 0.3125,
+      "false_alarm_rate": 0.0351
+    },
+    "-5%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 39,
+        "fp": 2,
+        "tn": 55,
+        "fn": 9,
+        "precision": 0.9512,
+        "recall": 0.8125,
+        "f1_score": 0.8764,
+        "false_alarm_rate": 0.0351,
+        "missed_rate": 0.1875
+      },
+      "p1_missed_rate": 0.1875,
+      "false_alarm_rate": 0.0351
+    },
+    "+0%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 48,
+        "fp": 2,
+        "tn": 55,
+        "fn": 0,
+        "precision": 0.96,
+        "recall": 1.0,
+        "f1_score": 0.9796,
+        "false_alarm_rate": 0.0351,
+        "missed_rate": 0.0
+      },
+      "p1_missed_rate": 0.0,
+      "false_alarm_rate": 0.0351
+    },
+    "+5%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 48,
+        "fp": 9,
+        "tn": 48,
+        "fn": 0,
+        "precision": 0.8421,
+        "recall": 1.0,
+        "f1_score": 0.9143,
+        "false_alarm_rate": 0.1579,
+        "missed_rate": 0.0
+      },
+      "p1_missed_rate": 0.0,
+      "false_alarm_rate": 0.1579
+    },
+    "+10%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 48,
+        "fp": 11,
+        "tn": 46,
+        "fn": 0,
+        "precision": 0.8136,
+        "recall": 1.0,
+        "f1_score": 0.8972,
+        "false_alarm_rate": 0.193,
+        "missed_rate": 0.0
+      },
+      "p1_missed_rate": 0.0,
+      "false_alarm_rate": 0.193
+    },
+    "+20%": {
+      "n_batches": 105,
+      "operational_confusion": {
+        "tp": 48,
+        "fp": 16,
+        "tn": 41,
+        "fn": 0,
+        "precision": 0.75,
+        "recall": 1.0,
+        "f1_score": 0.8571,
+        "false_alarm_rate": 0.2807,
+        "missed_rate": 0.0
+      },
+      "p1_missed_rate": 0.0,
+      "false_alarm_rate": 0.2807
+    }
+  },
+  "sealed_holdout_real_engine": {
+    "A0": {
+      "config_id": "A0",
+      "n_batches": 300,
+      "actual_late_batches": 180,
+      "predicted_late_batches_model_layer": 210,
+      "warn_checkpoints": 1135,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 210,
+      "p1_notification_count": 210,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.8571,
+      "recall_operational": 1.0,
+      "f1_operational": 0.9231,
+      "false_alarm_rate_operational": 0.25,
+      "lead_time_min": {
+        "n": 180,
+        "p10": 30.0,
+        "p50": 180.0,
+        "p90": 180.0,
+        "mean": 144.58
+      },
+      "intervention_remaining_min": {
+        "n": 180,
+        "p10": 30.0,
+        "p50": 180.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 2.211,
+      "peak_memory_kb": 0.0,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "expected_total_noisy_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "expected_total_noisy_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "fast_start_abrupt_slow_tail_unseen": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 30.0
+        },
+        "intermittent_short_dip_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "missing_checkpoint_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "partial_recovery_still_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "size_surge_2x_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "slow_start_full_recovery_unseen": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 30,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "upstream_delayed_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 117.06
+        },
+        "upstream_delayed_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        }
+      }
+    },
+    "A6": {
+      "config_id": "A6",
+      "n_batches": 300,
+      "actual_late_batches": 180,
+      "predicted_late_batches_model_layer": 240,
+      "warn_checkpoints": 1238,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 236,
+      "p1_notification_count": 236,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 180,
+          "fp": 56,
+          "tn": 64,
+          "fn": 0,
+          "precision": 0.7627,
+          "recall": 1.0,
+          "f1_score": 0.8654,
+          "false_alarm_rate": 0.4667,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 180,
+          "fp": 56,
+          "tn": 64,
+          "fn": 0,
+          "precision": 0.7627,
+          "recall": 1.0,
+          "f1_score": 0.8654,
+          "false_alarm_rate": 0.4667,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 180,
+          "fp": 56,
+          "tn": 64,
+          "fn": 0,
+          "precision": 0.7627,
+          "recall": 1.0,
+          "f1_score": 0.8654,
+          "false_alarm_rate": 0.4667,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 180,
+          "fp": 56,
+          "tn": 64,
+          "fn": 0,
+          "precision": 0.7627,
+          "recall": 1.0,
+          "f1_score": 0.8654,
+          "false_alarm_rate": 0.4667,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.7627,
+      "recall_operational": 1.0,
+      "f1_operational": 0.8654,
+      "false_alarm_rate_operational": 0.4667,
+      "lead_time_min": {
+        "n": 180,
+        "p10": 90.0,
+        "p50": 180.0,
+        "p90": 180.0,
+        "mean": 154.58
+      },
+      "intervention_remaining_min": {
+        "n": 180,
+        "p10": 90.0,
+        "p50": 180.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 2.322,
+      "peak_memory_kb": 0.0,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "expected_total_noisy_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "expected_total_noisy_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "fast_start_abrupt_slow_tail_unseen": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 90.0
+        },
+        "intermittent_short_dip_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 26,
+          "p1_notifications": 26,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 26,
+            "tn": 4,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.8667,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "missing_checkpoint_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "partial_recovery_still_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "size_surge_2x_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "slow_start_full_recovery_unseen": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 30,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "upstream_delayed_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 117.06
+        },
+        "upstream_delayed_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        }
+      }
+    },
+    "B2": {
+      "config_id": "B2",
+      "n_batches": 300,
+      "actual_late_batches": 180,
+      "predicted_late_batches_model_layer": 240,
+      "warn_checkpoints": 1238,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 237,
+      "p1_notification_count": 237,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.7595,
+      "recall_operational": 1.0,
+      "f1_operational": 0.8633,
+      "false_alarm_rate_operational": 0.475,
+      "lead_time_min": {
+        "n": 180,
+        "p10": 118.07,
+        "p50": 180.0,
+        "p90": 180.0,
+        "mean": 159.58
+      },
+      "intervention_remaining_min": {
+        "n": 180,
+        "p10": 118.07,
+        "p50": 180.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 2.653,
+      "peak_memory_kb": 0.0,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "expected_total_noisy_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "expected_total_noisy_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "fast_start_abrupt_slow_tail_unseen": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        },
+        "intermittent_short_dip_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 27,
+          "p1_notifications": 27,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 27,
+            "tn": 3,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.9,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "missing_checkpoint_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "partial_recovery_still_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "size_surge_2x_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "slow_start_full_recovery_unseen": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 30,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "upstream_delayed_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 117.06
+        },
+        "upstream_delayed_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        }
+      }
+    },
+    "B3_shadow": {
+      "config_id": "B3_shadow",
+      "n_batches": 300,
+      "actual_late_batches": 180,
+      "predicted_late_batches_model_layer": 240,
+      "warn_checkpoints": 1238,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 0,
+      "unavailable_checkpoints": 0,
+      "incident_count": 237,
+      "p1_notification_count": 237,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 180,
+          "fp": 57,
+          "tn": 63,
+          "fn": 0,
+          "precision": 0.7595,
+          "recall": 1.0,
+          "f1_score": 0.8633,
+          "false_alarm_rate": 0.475,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.7595,
+      "recall_operational": 1.0,
+      "f1_operational": 0.8633,
+      "false_alarm_rate_operational": 0.475,
+      "lead_time_min": {
+        "n": 180,
+        "p10": 118.07,
+        "p50": 180.0,
+        "p90": 180.0,
+        "mean": 159.58
+      },
+      "intervention_remaining_min": {
+        "n": 180,
+        "p10": 118.07,
+        "p50": 180.0,
+        "p90": 180.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 2.642,
+      "peak_memory_kb": 0.0,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "expected_total_noisy_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "expected_total_noisy_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "fast_start_abrupt_slow_tail_unseen": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        },
+        "intermittent_short_dip_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 27,
+          "p1_notifications": 27,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 27,
+            "tn": 3,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.9,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "missing_checkpoint_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "partial_recovery_still_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "size_surge_2x_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 180.0
+        },
+        "slow_start_full_recovery_unseen": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 30,
+            "tn": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 1.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "upstream_delayed_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 117.06
+        },
+        "upstream_delayed_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        }
+      }
+    },
+    "B3": {
+      "config_id": "B3",
+      "n_batches": 300,
+      "actual_late_batches": 180,
+      "predicted_late_batches_model_layer": 240,
+      "warn_checkpoints": 703,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 535,
+      "unavailable_checkpoints": 0,
+      "incident_count": 194,
+      "p1_notification_count": 194,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.9278,
+      "recall_operational": 1.0,
+      "f1_operational": 0.9626,
+      "false_alarm_rate_operational": 0.1167,
+      "lead_time_min": {
+        "n": 180,
+        "p10": 60.0,
+        "p50": 60.0,
+        "p90": 120.0,
+        "mean": 82.75
+      },
+      "intervention_remaining_min": {
+        "n": 180,
+        "p10": 60.0,
+        "p50": 60.0,
+        "p90": 120.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 2.616,
+      "peak_memory_kb": 0.0,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "expected_total_noisy_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 118,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "expected_total_noisy_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "fast_start_abrupt_slow_tail_unseen": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        },
+        "intermittent_short_dip_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 14,
+          "p1_notifications": 14,
+          "risk_monitor_checkpoints": 14,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 14,
+            "tn": 16,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.4667,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "missing_checkpoint_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 77,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "partial_recovery_still_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 120,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "size_surge_2x_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 116,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "slow_start_full_recovery_unseen": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 90,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "upstream_delayed_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 117.06
+        },
+        "upstream_delayed_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        }
+      }
+    },
+    "B5": {
+      "config_id": "B5",
+      "n_batches": 300,
+      "actual_late_batches": 180,
+      "predicted_late_batches_model_layer": 240,
+      "warn_checkpoints": 703,
+      "fail_checkpoints": 0,
+      "risk_monitor_checkpoints": 534,
+      "unavailable_checkpoints": 0,
+      "incident_count": 194,
+      "p1_notification_count": 194,
+      "layers": {
+        "layer_1_model_prediction": {
+          "tp": 180,
+          "fp": 60,
+          "tn": 60,
+          "fn": 0,
+          "precision": 0.75,
+          "recall": 1.0,
+          "f1_score": 0.8571,
+          "false_alarm_rate": 0.5,
+          "missed_rate": 0.0
+        },
+        "layer_2_detection_result": {
+          "tp": 180,
+          "fp": 30,
+          "tn": 90,
+          "fn": 0,
+          "precision": 0.8571,
+          "recall": 1.0,
+          "f1_score": 0.9231,
+          "false_alarm_rate": 0.25,
+          "missed_rate": 0.0
+        },
+        "layer_3_policy_decision": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        },
+        "layer_4_incident_creation": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        },
+        "layer_5_notification_creation": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        },
+        "layer_6_notification_delivery": {
+          "tp": 180,
+          "fp": 14,
+          "tn": 106,
+          "fn": 0,
+          "precision": 0.9278,
+          "recall": 1.0,
+          "f1_score": 0.9626,
+          "false_alarm_rate": 0.1167,
+          "missed_rate": 0.0
+        }
+      },
+      "p1_missed_rate_operational": 0.0,
+      "precision_operational": 0.9278,
+      "recall_operational": 1.0,
+      "f1_operational": 0.9626,
+      "false_alarm_rate_operational": 0.1167,
+      "lead_time_min": {
+        "n": 180,
+        "p10": 60.0,
+        "p50": 60.0,
+        "p90": 120.0,
+        "mean": 82.75
+      },
+      "intervention_remaining_min": {
+        "n": 180,
+        "p10": 60.0,
+        "p50": 60.0,
+        "p90": 120.0
+      },
+      "insufficient_data_rate": 0.0,
+      "cpu_time_sec": 6.476,
+      "peak_memory_kb": 0.0,
+      "benchmark_vs_engine_divergences": 0,
+      "by_archetype": {
+        "expected_total_noisy_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 118,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "expected_total_noisy_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "fast_start_abrupt_slow_tail_unseen": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 120.0
+        },
+        "intermittent_short_dip_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 14,
+          "p1_notifications": 14,
+          "risk_monitor_checkpoints": 14,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 14,
+            "tn": 16,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.4667,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "missing_checkpoint_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 76,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "partial_recovery_still_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 120,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "size_surge_2x_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 116,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 60.0
+        },
+        "slow_start_full_recovery_unseen": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 90,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        },
+        "upstream_delayed_late": {
+          "n_batches": 30,
+          "actual_late": 30,
+          "incidents": 30,
+          "p1_notifications": 30,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 30,
+            "fp": 0,
+            "tn": 0,
+            "fn": 0,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1_score": 1.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": 117.06
+        },
+        "upstream_delayed_ontime": {
+          "n_batches": 30,
+          "actual_late": 0,
+          "incidents": 0,
+          "p1_notifications": 0,
+          "risk_monitor_checkpoints": 0,
+          "operational_confusion": {
+            "tp": 0,
+            "fp": 0,
+            "tn": 30,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1_score": 0.0,
+            "false_alarm_rate": 0.0,
+            "missed_rate": 0.0
+          },
+          "lead_time_p50_min": null
+        }
+      }
+    }
+  },
+  "rd_targets_check": {
+    "zero_benchmark_engine_divergence_B2_to_B5": {
+      "target": 0,
+      "actual": 0,
+      "met": true
+    },
+    "p1_missed_rate_le_02_observed_B5": {
+      "target": 0.02,
+      "actual": 0.0,
+      "met": true
+    },
+    "p1_missed_rate_le_02_sealed_holdout_B5": {
+      "target": 0.02,
+      "actual": 0.0,
+      "met": true
+    },
+    "slow_start_recovery_p1_fp_reduction_ge_50pct": {
+      "target": 0.5,
+      "actual": 1.0,
+      "met": true
+    },
+    "slow_tail_recall_no_regression": {
+      "target": 1.0,
+      "actual": 1.0,
+      "met": true
+    }
+  }
+}
