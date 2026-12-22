@@ -804,7 +804,10 @@ class Engine:
             cfg = {**d.get("holt_winters" if method == "HOLT_WINTERS" else "stl", {}), **prm}
             mlen = int(cfg.get("season_len", 7))
             rows, cur = self.learn_rows(mon, p)
-            series = [v for _, v in rows][-(d["max_points"] * mlen):]
+            tail_rows = rows[-(d["max_points"] * mlen):]
+            series = [v for _, v in tail_rows]
+            dates_hist = [o for o, _ in tail_rows] if self.flag("calendar_aware_seasonality") else None
+            target_d = p["observed_for"] if self.flag("calendar_aware_seasonality") else None
             min_req = mlen if method == "HOLT_WINTERS" else 2 * mlen
             if cur is None or len(series) < min_req:
                 return {**r, "status": "SKIP", "detail": f"{method} chưa đủ {min_req} điểm ({len(series)})"}
@@ -814,9 +817,13 @@ class Engine:
                     series, cur, kf, kf - d["k_warn_offset"],
                     season_len=mlen, alpha=cfg.get("alpha", 0.3), beta=cfg.get("beta", 0.1),
                     gamma=cfg.get("gamma", 0.2), seasonal=cfg.get("seasonal", "add"),
+                    dates=dates_hist, target_date=target_d,
                 )
             else:
-                status, m, s, lo, hi, z = detect.stl_band(series, cur, kf, kf - d["k_warn_offset"], season_len=mlen)
+                status, m, s, lo, hi, z = detect.stl_band(
+                    series, cur, kf, kf - d["k_warn_offset"], season_len=mlen,
+                    dates=dates_hist, target_date=target_d, oos_sigma=self.flag("calendar_aware_seasonality"),
+                )
             return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
                     "detail": f"{method} m={m:.6g} σ={s:.4g} z={z:.2f}",
                     "bump": abs(z) >= d["big_deviation_factor"] * kf}
@@ -856,8 +863,15 @@ class Engine:
                     sigma = sigma_fb
                 elif sigma_fb > 0:
                     sigma = max(sigma, 0.5 * sigma_fb)
-            score, breached = detect.cusum(res, sigma, c["k"], c["h"], c["clip"])
+            rec_cfg = d.get("cusum_recovery") or {}
+            rec_n = int(rec_cfg.get("recovery_reset_n", 3)) if self.flag("cusum_recovery_and_regime") else 0
+            rec_dec = float(rec_cfg.get("decay_factor", 0.5)) if self.flag("cusum_recovery_and_regime") else 1.0
+            score, breached = detect.cusum(res, sigma, c["k"], c["h"], c["clip"], recovery_reset_n=rec_n, decay_factor=rec_dec)
             tag = " [cold-start-pooled]" if used_fallback else ""
+            if self.flag("cusum_recovery_and_regime") and breached:
+                persist_n = int(rec_cfg.get("regime_shift_persist_days", 10))
+                if len(res) >= persist_n and (all(x > 0 for x in res[-persist_n:]) or all(x < 0 for x in res[-persist_n:])):
+                    tag += " [regime_shift_candidate: chờ xác nhận nghiệp vụ]"
             return {**r, "status": "WARN" if breached else "PASS", "score": score, "hi": c["h"],
                     "detail": f"CUSUM={score:.2f} h={c['h']} n={len(res)}{tag}"}
 
@@ -984,7 +998,27 @@ class Engine:
                 (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["collected_at"])).fetchone()
             if prev is None:
                 return {**r, "detail": "snapshot đầu tiên"}
-            changed, diff = detect.state_diff(json.loads(prev["payload"]), json.loads(p["payload"]))
+            prev_pl = json.loads(prev["payload"])
+            cur_pl = json.loads(p["payload"])
+            if self.flag("schema_contract_classification"):
+                sc_cfg = {**(d.get("schema_contract") or {}), **prm}
+                strict_tables = set(sc_cfg.get("strict_tables") or [])
+                has_strict = (p["table_name"] in strict_tables) or bool(sc_cfg.get("strict_contract", False))
+                status, diff = detect.classify_schema_diff(
+                    prev_pl,
+                    cur_pl,
+                    metric=p["metric"],
+                    contract_mode=str(sc_cfg.get("contract_mode", "backward_compatible")),
+                    allow_additive_nullable=bool(sc_cfg.get("allow_additive_nullable", True)),
+                    has_strict_contract=has_strict,
+                )
+                if diff.get("breaking") and prm.get("reset_columns"):
+                    cols = set(diff.get("removed") or []) | set(diff.get("changed") or [])
+                    for m in self.monitors:
+                        if m["table_name"] == p["table_name"] and m["column_name"] in cols:
+                            self.set_state(m["monitor_id"], reset=p["observed_for"])
+                return {**r, "status": status, "detail": json.dumps(diff, ensure_ascii=False)}
+            changed, diff = detect.state_diff(prev_pl, cur_pl)
             if changed and prm.get("reset_columns"):  # schema đổi → học lại từ đầu cho cột bị đổi/xóa
                 cols = set(diff["removed"]) | set(diff["changed"])
                 for m in self.monitors:
