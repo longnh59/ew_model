@@ -1,0 +1,38 @@
+[
+  {
+    "assets": 100,
+    "total_catalog_entities": 115,
+    "lineage_edges": 112,
+    "monitors_evaluated": 200,
+    "simultaneous_incidents_analyzed": 5,
+    "root_incidents_found": 5,
+    "runtime_sec": 0.1015,
+    "peak_memory_mb": 0.427,
+    "throughput_evals_per_sec": 1969.72,
+    "note": "Offline synthetic SQLite in-memory measurement; NOT extrapolated to Production cluster."
+  },
+  {
+    "assets": 1000,
+    "total_catalog_entities": 1015,
+    "lineage_edges": 1012,
+    "monitors_evaluated": 2000,
+    "simultaneous_incidents_analyzed": 5,
+    "root_incidents_found": 4,
+    "runtime_sec": 0.9474,
+    "peak_memory_mb": 2.935,
+    "throughput_evals_per_sec": 2111.01,
+    "note": "Offline synthetic SQLite in-memory measurement; NOT extrapolated to Production cluster."
+  },
+  {
+    "assets": 5000,
+    "total_catalog_entities": 5015,
+    "lineage_edges": 5012,
+    "monitors_evaluated": 10000,
+    "simultaneous_incidents_analyzed": 5,
+    "root_incidents_found": 4,
+    "runtime_sec": 4.9098,
+    "peak_memory_mb": 14.14,
+    "throughput_evals_per_sec": 2036.72,
+    "note": "Offline synthetic SQLite in-memory measurement; NOT extrapolated to Production cluster."
+  }
+]
