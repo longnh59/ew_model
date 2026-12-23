@@ -31,6 +31,8 @@ OM_API_PATHS = {
     "teams_list": "/teams",
     "roles_list": "/roles",
     "domains_list": "/domains",
+    "pipelines_list": "/pipelines",
+    "dashboards_list": "/dashboards",
     "test_result": "/dataQuality/testCases/testCaseResults/{fqn}",
     "test_cases_list": "/dataQuality/testCases",
     "test_cases_upsert": "/dataQuality/testCases",
@@ -104,16 +106,19 @@ def preview_test_result(test_case_fqn, timestamp_ms, status, aggregates):
 
 
 class OpenMetadataAdapter(catalog.CatalogAdapter):
-    def __init__(self, base_url=None, jwt_token=None, timeout=15):
+    def __init__(self, base_url=None, jwt_token=None, timeout=15, max_retries=2, retry_backoff_s=0.15):
         raw_url = base_url if base_url is not None else os.environ.get("OM_BASE_URL", "")
         self.base_url = raw_url.rstrip("/")
         self.jwt_token = jwt_token if jwt_token is not None else os.environ.get("OM_JWT_TOKEN", "")
         self.timeout = timeout
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_s = max(0.0, float(retry_backoff_s))
         self.recompute_queue = {}
 
     def _req(self, method, path, body=None):
         if not self.base_url:
             raise ValueError("Chưa cấu hình OM_BASE_URL cho OpenMetadataAdapter")
+        import time
         url = f"{self.base_url}/api/v1{path}"
         headers = {"Accept": "application/json"}
         if self.jwt_token:
@@ -122,10 +127,27 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
         if body is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
+        last_exc = None
+        for attempt in range(self.max_retries + 1):
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    raw = resp.read().decode("utf-8")
+                    return json.loads(raw) if raw else {}
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                # Chỉ retry với lỗi tạm thời 429/5xx; không bao giờ retry 400/401/403/404
+                if exc.code not in (429, 500, 502, 503, 504) or attempt >= self.max_retries:
+                    exc.close()
+                    raise
+                exc.close()
+                time.sleep(self.retry_backoff_s * (2 ** attempt))
+            except urllib.error.URLError as exc:
+                last_exc = exc
+                if attempt >= self.max_retries:
+                    raise
+                time.sleep(self.retry_backoff_s * (2 ** attempt))
+        raise last_exc
 
     def _paginate(self, path_base, query_params=None, page_size=100):
         """CON-08: Đọc toàn bộ các trang kết quả qua paging.after thay vì giới hạn cứng 200."""
@@ -199,6 +221,20 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
         """SP-06: Lấy danh sách domain từ OpenMetadata có phân trang đầy đủ."""
         return self._paginate(api_path("domains_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
 
+    def fetch_pipelines(self, page_size=100, fields="owners,domains,tags", updated_after=None):
+        """SP-07: Lấy danh sách pipeline từ OpenMetadata có phân trang và hỗ trợ lọc tăng dần."""
+        qs = {"fields": fields, "limit": str(page_size)}
+        if updated_after:
+            qs["updatedAfter"] = str(int(updated_after))
+        return self._paginate(api_path("pipelines_list"), qs, page_size=page_size)
+
+    def fetch_dashboards(self, page_size=100, fields="owners,domains,tags", updated_after=None):
+        """SP-07: Lấy danh sách dashboard từ OpenMetadata có phân trang và hỗ trợ lọc tăng dần."""
+        qs = {"fields": fields, "limit": str(page_size)}
+        if updated_after:
+            qs["updatedAfter"] = str(int(updated_after))
+        return self._paginate(api_path("dashboards_list"), qs, page_size=page_size)
+
     def fetch_lineage(self, table_fqn, upstream_depth=3, downstream_depth=3):
         """SP-06: Lấy đầy đủ lineage hai chiều (upstream + downstream + nodes/edges) từ OpenMetadata."""
         res = self._req(
@@ -240,10 +276,12 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             "nodes": list(nodes_by_id.values()),
         }
 
-    def fetch_tables_raw(self, database_schema=None, page_size=100, fields="owners,tags,columns,extension,tableConstraints,database,service"):
+    def fetch_tables_raw(self, database_schema=None, page_size=100, fields="owners,tags,columns,extension,tableConstraints,database,service", updated_after=None):
         qs = {"fields": fields, "limit": str(page_size)}
         if database_schema:
             qs["databaseSchema"] = database_schema
+        if updated_after:
+            qs["updatedAfter"] = str(int(updated_after))
         return self._paginate(api_path("tables_list"), qs, page_size=page_size)
 
     def fetch_table_raw(self, table_fqn, fields="owners,tags,columns,extension,tableConstraints,database,service"):

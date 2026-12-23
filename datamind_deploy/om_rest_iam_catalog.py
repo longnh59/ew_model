@@ -221,10 +221,12 @@ class OpenMetadataRestIamCatalog:
         oidc_verifier: StdlibOIDCVerifier | None = None,
         production_mode: bool = True,
         role_map: dict[str, str] | None = None,
+        cache_ttl_s: float = 60.0,
     ) -> None:
         self.adapter = adapter
         self.oidc_verifier = oidc_verifier
         self.production_mode = bool(production_mode)
+        self.cache_ttl_s = max(0.0, float(cache_ttl_s))
         self.role_map = dict(OM_TO_EW_ROLE_MAP)
         if role_map:
             self.role_map.update(role_map)
@@ -236,9 +238,14 @@ class OpenMetadataRestIamCatalog:
         self.roles_by_name: dict[str, dict[str, Any]] = {}
         self.domains_by_id: dict[str, dict[str, Any]] = {}
         self.tables_by_fqn: dict[str, dict[str, Any]] = {}
+        self.pipelines_by_fqn: dict[str, dict[str, Any]] = {}
+        self.dashboards_by_fqn: dict[str, dict[str, Any]] = {}
         self.lineage_by_fqn: dict[str, dict[str, Any]] = {}
         self.revoked_user_ids: set[str] = set()
         self.last_synced_at: float | None = None
+        self.last_sync_cursor_ms: int | None = None
+        self.last_sync_mode: str = "never"
+        self.sync_count: int = 0
 
     def _map_ew_role(self, om_user: dict[str, Any]) -> str:
         if om_user.get("isAdmin") is True:
@@ -408,24 +415,196 @@ class OpenMetadataRestIamCatalog:
                 except Exception:
                     new_lineage[fqn] = {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
 
+        # SP-07: Đồng bộ pipelines và dashboards từ OpenMetadata (chịu lỗi 404 nếu OM cũ/mock tối giản chưa bật endpoint)
+        new_pipelines: dict[str, dict[str, Any]] = {}
+        try:
+            raw_pipes = self.adapter.fetch_pipelines(page_size=page_size)
+        except Exception:
+            raw_pipes = []
+        for p in raw_pipes or []:
+            pfqn = str(p.get("fullyQualifiedName") or p.get("name") or "").strip()
+            if not pfqn:
+                continue
+            pdom = str(((p.get("domain") or {}).get("name")) or "").strip().lower()
+            new_pipelines[pfqn] = {
+                "asset_id": str(p.get("id") or pfqn),
+                "fqn": pfqn,
+                "name": str(p.get("name") or pfqn.split(".")[-1]),
+                "type": "pipeline",
+                "domain": pdom,
+                "owners": _normalize_owners(p),
+                "source": "OPENMETADATA_REST",
+            }
+
+        new_dashboards: dict[str, dict[str, Any]] = {}
+        try:
+            raw_dashes = self.adapter.fetch_dashboards(page_size=page_size)
+        except Exception:
+            raw_dashes = []
+        for db in raw_dashes or []:
+            dfqn = str(db.get("fullyQualifiedName") or db.get("name") or "").strip()
+            if not dfqn:
+                continue
+            ddom = str(((db.get("domain") or {}).get("name")) or "").strip().lower()
+            new_dashboards[dfqn] = {
+                "asset_id": str(db.get("id") or dfqn),
+                "fqn": dfqn,
+                "name": str(db.get("name") or dfqn.split(".")[-1]),
+                "type": "dashboard",
+                "domain": ddom,
+                "owners": _normalize_owners(db),
+                "source": "OPENMETADATA_REST",
+            }
+
         self.domains_by_id = new_domains
         self.roles_by_name = new_roles
         self.teams_by_id = new_teams
         self.users_by_id = new_users
         self.users_by_lookup = new_lookup
         self.tables_by_fqn = new_tables
+        self.pipelines_by_fqn = new_pipelines
+        self.dashboards_by_fqn = new_dashboards
         self.lineage_by_fqn = new_lineage
         self.last_synced_at = time.time()
+        self.last_sync_cursor_ms = int(self.last_synced_at * 1000)
+        self.last_sync_mode = "full"
+        self.sync_count += 1
 
         return {
             "om_version": self.om_version,
+            "sync_mode": "full",
             "domains": len(self.domains_by_id),
             "roles": len(self.roles_by_name),
             "teams": len(self.teams_by_id),
             "users": len(self.users_by_id),
             "tables": len(self.tables_by_fqn),
+            "pipelines": len(self.pipelines_by_fqn),
+            "dashboards": len(self.dashboards_by_fqn),
+            "lineage_entries": len(self.lineage_by_fqn),
+            "owner_health": {
+                "multi_owner": sum(1 for t in new_tables.values() if t["owner_status"] == "MULTI_OWNER_ACTIVE"),
+                "inactive_owner_only": sum(1 for t in new_tables.values() if t["owner_status"] == "INACTIVE_OWNER_ONLY"),
+                "missing_owner": sum(1 for t in new_tables.values() if t["owner_status"] == "MISSING_OWNER"),
+            },
+        }
+
+    def sync_incremental(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
+        """SP-07: Đồng bộ tăng dần theo cursor updatedAfter, giữ nguyên thực thể chưa đổi và cập nhật thay đổi mới."""
+        if self.last_sync_cursor_ms is None or not self.tables_by_fqn:
+            return self.sync_all(database_schema=database_schema, page_size=page_size, include_lineage=include_lineage)
+        if self.adapter is None:
+            raise RuntimeError("Thiếu OpenMetadataAdapter — không thể đồng bộ tăng dần")
+        cursor = self.last_sync_cursor_ms
+        delta_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size, updated_after=cursor)
+        updated_fqns = []
+        for tbl in delta_tables or []:
+            fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
+            if not fqn:
+                continue
+            owners = _normalize_owners(tbl)
+            dom_ref = tbl.get("domain") or {}
+            dom_name = str(dom_ref.get("name") or "").strip().lower()
+            if not dom_name and tbl.get("domains"):
+                dom_name = str((tbl["domains"][0] or {}).get("name") or "").strip().lower()
+            tier = self.adapter._extract_tier(tbl.get("tags"))
+            active_owners, inactive_owners = [], []
+            for o in owners:
+                if o["type"].lower() == "team":
+                    if o["name"] in self.teams_by_id:
+                        active_owners.append(o["name"])
+                else:
+                    matched_uid = self.users_by_lookup.get(o["name"].lower()) or self.users_by_lookup.get(o["id"].lower())
+                    if matched_uid and self.users_by_id[matched_uid]["active"]:
+                        active_owners.append(matched_uid)
+                    else:
+                        inactive_owners.append(o["name"])
+            owner_status = (
+                "MISSING_OWNER" if not owners
+                else ("INACTIVE_OWNER_ONLY" if not active_owners
+                      else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
+            )
+            self.tables_by_fqn[fqn] = {
+                "asset_id": str(tbl.get("id") or fqn),
+                "fqn": fqn,
+                "name": str(tbl.get("name") or fqn.split(".")[-1]),
+                "domain": dom_name,
+                "tier": tier if tier is not None else 3,
+                "owners": owners,
+                "active_owners": active_owners,
+                "inactive_owners": inactive_owners,
+                "owner_status": owner_status,
+                "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
+                "source": "OPENMETADATA_REST",
+            }
+            updated_fqns.append(fqn)
+            if include_lineage:
+                try:
+                    self.lineage_by_fqn[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
+                except Exception:
+                    self.lineage_by_fqn.setdefault(fqn, {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []})
+
+        self.last_synced_at = time.time()
+        self.last_sync_cursor_ms = int(self.last_synced_at * 1000)
+        self.last_sync_mode = "incremental"
+        self.sync_count += 1
+        return {
+            "om_version": self.om_version,
+            "sync_mode": "incremental",
+            "updated_tables": len(updated_fqns),
+            "tables": len(self.tables_by_fqn),
+            "pipelines": len(self.pipelines_by_fqn),
+            "dashboards": len(self.dashboards_by_fqn),
+            "users": len(self.users_by_id),
+            "teams": len(self.teams_by_id),
+            "domains": len(self.domains_by_id),
             "lineage_entries": len(self.lineage_by_fqn),
         }
+
+    def sync_if_stale(self, *, force: bool = False, incremental: bool = False, include_lineage: bool = True) -> dict[str, Any]:
+        """SP-07: Dùng cache TTL khi dữ liệu còn mới; đồng bộ lại khi hết hạn hoặc force=True."""
+        now = time.time()
+        if not force and self.last_synced_at is not None and (now - self.last_synced_at) < self.cache_ttl_s:
+            return {
+                "cached": True,
+                "sync_mode": "cache_hit",
+                "age_s": round(now - self.last_synced_at, 2),
+                "cache_ttl_s": self.cache_ttl_s,
+                "tables": len(self.tables_by_fqn),
+                "pipelines": len(self.pipelines_by_fqn),
+                "dashboards": len(self.dashboards_by_fqn),
+                "users": len(self.users_by_id),
+                "teams": len(self.teams_by_id),
+                "domains": len(self.domains_by_id),
+            }
+        res = self.sync_incremental(include_lineage=include_lineage) if incremental else self.sync_all(include_lineage=include_lineage)
+        return {"cached": False, **res}
+
+    def resolve_session(self, bearer_token: str) -> dict[str, Any] | None:
+        """SP-07: Tương thích hợp đồng resolve_session của SPM05IamDirectory cho /api/v2/bootstrap & runtime."""
+        user, code, _msg = self.resolve_user_from_token(bearer_token)
+        return user if code == 200 else None
+
+    def validate_assignee(self, assignee_id: str, assignee_type: str, domain: str) -> tuple[bool, str]:
+        """SP-07: Kiểm tra người nhận việc/đội nhận việc từ danh mục OpenMetadata thật."""
+        if assignee_type == "user":
+            u = self.users_by_id.get(assignee_id)
+            if not u:
+                return False, f"Người dùng '{assignee_id}' không tồn tại trong OpenMetadata"
+            if not u.get("active") or assignee_id in self.revoked_user_ids:
+                return False, f"Người dùng '{assignee_id}' đã ngừng hoạt động hoặc bị thu hồi quyền"
+            if "claim_incident" not in set(u.get("permissions") or []) and "approve_plan" not in set(u.get("permissions") or []):
+                return False, f"Người dùng '{assignee_id}' ({u.get('role')}) không có quyền xử lý sự cố"
+            if not self.domain_in_scope(u, domain):
+                return False, f"Người dùng '{assignee_id}' không thuộc phạm vi domain '{domain}'"
+            return True, "OK"
+        if assignee_type == "team":
+            t = self.teams_by_id.get(assignee_id)
+            if not t:
+                return False, f"Đội nhóm '{assignee_id}' không tồn tại trong OpenMetadata"
+            if t.get("domain") and domain and t["domain"] != domain:
+                return False, f"Đội nhóm '{assignee_id}' không phụ trách domain '{domain}'"
+            return True, "OK"
+        return False, "Loại người nhận phải là 'user' hoặc 'team'"
 
     def list_demo_identities(self) -> dict[str, Any]:
         """Ngoài chế độ demo luôn tắt chuyển danh tính và trả danh sách rỗng."""

@@ -84,7 +84,7 @@ NAV_GROUPS = (
     {"id": "incident_center", "label": "Trung tâm sự cố", "icon": "incident", "required_perm": "view_incidents"},
     {"id": "ai_advisor", "label": "Trợ lý AI", "icon": "ai", "required_perm": "use_ai_advisor"},
     {"id": "monitor_config", "label": "Cấu hình giám sát", "icon": "config", "required_perm": "view_monitors"},
-    {"id": "governance", "label": "Quản trị vận hành", "icon": "gov", "required_perm": "view_governance"},
+    {"id": "governance", "label": "Quản trị hệ thống", "icon": "gov", "required_perm": "view_governance"},
 )
 
 
