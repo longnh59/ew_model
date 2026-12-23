@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS notification_delivery (
     lease_expires_at TEXT,
     created_at TEXT NOT NULL,
     queued_at TEXT,
+    attempt_reserved_at TEXT,
     last_attempted_at TEXT,
     transport_accepted_at TEXT,
     delivery_confirmed_at TEXT,
@@ -171,6 +172,10 @@ class NotificationDeliveryOutbox:
         self.con = sqlite3.connect(self.db_path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(DELIVERY_SCHEMA)
+        # F-59: Idempotent migration cho SQLite DB cũ chưa có cột attempt_reserved_at
+        cols = {r[1] for r in self.con.execute("PRAGMA table_info(notification_delivery)")}
+        if "attempt_reserved_at" not in cols:
+            self.con.execute("ALTER TABLE notification_delivery ADD COLUMN attempt_reserved_at TEXT")
         self.con.commit()
         pol = retry_policy or {}
         self.max_attempts = max(1, int(pol.get("max_attempts", 3)))
@@ -312,6 +317,17 @@ class NotificationDeliveryOutbox:
         chan = item["active_channel"]
         now_dt = self._now_fn()
         now_iso = now_dt.isoformat()
+
+        # F-59: Write-ahead attempt reservation TRƯỚC khi gọi transport.send để tránh vượt max_attempts khi crash giữa chừng
+        res_cur = self.con.execute(
+            "UPDATE notification_delivery SET attempt_count=?, attempt_reserved_at=?, last_attempted_at=? "
+            "WHERE delivery_id=? AND claimed_by=? AND lease_version=? AND state=?",
+            (attempt_no, now_iso, now_iso, did, worker_id, lease_v, DeliveryState.SENDING),
+        )
+        if res_cur.rowcount != 1:
+            return self.get(did)
+        self._audit(did, worker_id, "reserve_attempt", DeliveryState.SENDING, DeliveryState.SENDING, chan, attempt_no, f"write_ahead_attempt={attempt_no}")
+        self.con.commit()
 
         resp = transport.send(
             channel=chan,

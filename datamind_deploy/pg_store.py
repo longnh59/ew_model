@@ -210,6 +210,38 @@ def init_pg_schema(dsn=None):
     return con
 
 
+def apply_sp06_migration(dsn=None, *, con=None):
+    """SP-06 (DEV-06): Áp dụng migration 001_sp06_up.sql lên PostgreSQL (hoặc kết nối truyền vào)."""
+    mig_path = Path(__file__).resolve().parent / "pg_migrations" / "001_sp06_up.sql"
+    sql = mig_path.read_text(encoding="utf-8")
+    owned = con is None
+    conn = con if con is not None else connect_pg(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+        conn.commit()
+        return {"applied": "001_sp06", "sql_bytes": len(sql.encode("utf-8"))}
+    finally:
+        if owned:
+            conn.close()
+
+
+def rollback_sp06_migration(dsn=None, *, con=None):
+    """SP-06 (DEV-06): Rollback migration 001_sp06_down.sql an toàn (giữ nguyên schema config & metrics)."""
+    mig_path = Path(__file__).resolve().parent / "pg_migrations" / "001_sp06_down.sql"
+    sql = mig_path.read_text(encoding="utf-8")
+    owned = con is None
+    conn = con if con is not None else connect_pg(dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+        conn.commit()
+        return {"rolled_back": "001_sp06", "sql_bytes": len(sql.encode("utf-8"))}
+    finally:
+        if owned:
+            conn.close()
+
+
 def migrate_config_sqlite_to_pg(sqlite_path, dsn=None):
     """Chuyển toàn bộ dữ liệu cấu hình từ config.db (SQLite) lên PostgreSQL schema `config`."""
     src = sqlite3.connect(str(sqlite_path))
