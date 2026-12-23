@@ -1,0 +1,1645 @@
+"""SP-M05 Backend Service: OpenMetadata-First Operator Experience & AI-Assisted Incident Management (Offline).
+
+Tái sử dụng trực tiếp:
+- dq_ew.Engine (lõi phát hiện duy nhất — KHÔNG tạo engine thứ hai)
+- dq_ew.operator_summary & dq_ew/config/dq_scenario_catalog.json (32 mẫu cảnh báo, 16 DQ dimensions)
+- datamind_deploy.enterprise_lineage (5 domain, 50 bảng, 10 pipeline, 10 báo cáo, 5 dashboard)
+- datamind_deploy.om_spm05_iam (12 user, 5 team, 6 vai trò, RBAC backend)
+- datamind_deploy.delivery_reliability (NotificationDeliveryOutbox + FakeDeliveryTransport)
+- datamind_deploy.om_ai_advisor (guardrails chỉ đọc, chặn PII/raw row/SQL ghi)
+
+Bảo đảm:
+- Lưu bền vững SQLite trên đĩa (persistent qua restart) + hỗ trợ reset có xác nhận.
+- Khóa luồng threading.RLock() cho mọi truy cập SQLite (AGENTS.md R-18, R-19).
+- Phân biệt nguồn gốc sự kiện: ENGINE_GENERATED | WORKFLOW_FIXTURE | SIMULATED_EXTERNAL_EVENT | MOCK_DELIVERY | LOCAL_AI_FALLBACK.
+- Khóa xung đột phiên bản (HTTP 409 Conflict) & khóa idempotency chống double-click.
+"""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import pathlib
+import random
+import sqlite3
+import sys
+import threading
+import uuid
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+for p in (str(ROOT / "dq_ew"), str(ROOT / "datamind_deploy"), str(ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from engine import Engine
+import operator_summary as op_sum
+import enterprise_lineage as el
+import delivery_reliability as dr
+import om_ai_advisor as ai_adv
+import om_spm05_iam as iam
+
+TZ_VN = timezone(timedelta(hours=7))
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS spm05_meta (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spm05_incident (
+    incident_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description_vi TEXT NOT NULL,
+    asset_fqn TEXT NOT NULL,
+    asset_name TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    dq_code TEXT NOT NULL,
+    dq_dimension TEXT NOT NULL,
+    monitor_id TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    priority TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    incident_status TEXT NOT NULL,
+    assignment_status TEXT NOT NULL,
+    approval_status TEXT NOT NULL,
+    notification_status TEXT NOT NULL,
+    recovery_status TEXT NOT NULL,
+    om_sync_status TEXT NOT NULL,
+    is_root INTEGER NOT NULL DEFAULT 1,
+    parent_incident_id TEXT,
+    owner_id TEXT,
+    team_id TEXT,
+    assignee_id TEXT,
+    assignee_type TEXT,
+    observed_value REAL,
+    expected_range_json TEXT,
+    deviation_pct REAL,
+    threshold_text TEXT,
+    denominator INTEGER,
+    detection_method TEXT NOT NULL,
+    detection_type TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    provenance TEXT NOT NULL,
+    detected_at TEXT NOT NULL,
+    sla_deadline_at TEXT NOT NULL,
+    sla_minutes_left INTEGER NOT NULL,
+    overdue INTEGER NOT NULL DEFAULT 0,
+    source_scenario TEXT NOT NULL DEFAULT 'still_failing',
+    original_evidence_json TEXT NOT NULL,
+    remeasure_evidence_json TEXT,
+    downstream_json TEXT NOT NULL,
+    verified_downstreams_json TEXT NOT NULL DEFAULT '[]',
+    root_causes_json TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    close_reason TEXT,
+    close_note TEXT,
+    closed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS spm05_plan (
+    plan_id TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    asset_fqn TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    risk_level TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    evidence_refs_json TEXT NOT NULL,
+    success_criteria TEXT NOT NULL,
+    rollback_plan TEXT NOT NULL,
+    proposer_id TEXT NOT NULL,
+    approver_id TEXT,
+    state TEXT NOT NULL,
+    decision_reason TEXT,
+    simulation_result_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spm05_ai_session (
+    session_key TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    prompt_text TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    feedback_rating TEXT,
+    feedback_note TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spm05_monitor (
+    monitor_id TEXT PRIMARY KEY,
+    alert_code TEXT NOT NULL,
+    dq_code TEXT NOT NULL,
+    name_vi TEXT NOT NULL,
+    asset_fqn TEXT NOT NULL,
+    column_name TEXT,
+    domain TEXT NOT NULL,
+    detector TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    owner_id TEXT,
+    team_id TEXT,
+    config_json TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    history_json TEXT NOT NULL DEFAULT '[]',
+    created_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spm05_governance_item (
+    item_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    owner_source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spm05_audit (
+    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    before_state TEXT,
+    after_state TEXT,
+    detail TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spm05_idempotency (
+    idem_key TEXT PRIMARY KEY,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def _now_dt():
+    return datetime.now(TZ_VN)
+
+
+def _now_iso():
+    return _now_dt().isoformat(timespec="seconds")
+
+
+def _build_demo_scenarios_through_real_engine():
+    """Chạy dq_ew.Engine thật cho các kịch bản có detector để sinh bằng chứng ENGINE_GENERATED."""
+    eng = Engine()
+    for flag in eng.d.get("spm04", {}):
+        eng.d["spm04"][flag] = True
+    eng.d["spm02"]["holiday_calendar_safety"] = True
+    eng.d["spm02"]["hybrid_eta_stall"] = True
+    eng.d["spm02"]["schema_contract_classification"] = True
+    eng.d["spm02_1"]["eta_classification_fix"] = True
+    eng.d["spm02_1"]["engine_parity_contract"] = True
+
+    def _run_eval(method, table, metric, payload, *, history=None, params=None):
+        eng.tables[table] = {"table_name": table, "tier": 1, "owner": "usr_de_bank", "upstream": ""}
+        mid = f"DEMO.{method}.{metric}"
+        mon = {"monitor_id": mid, "met_id": method, "alert_codes": method, "table_name": table,
+               "column_name": "", "metric": metric, "segment_key": "", "method": method,
+               "seasonality": "none", "severity": "Cao", "tiers": "1|2", "consecutive_n": "1",
+               "params": params or {}}
+        eng.monitors.append(mon)
+        eng.by_key[(table, "", metric)].append(mon)
+        eng.set_state(mid, mode="ACTIVE")
+        if history:
+            for i, hv in enumerate(history):
+                d = f"2026-12-{i+1:02d}"
+                eng.ingest({"table_name": table, "metric": metric, "observed_for": d,
+                            "collected_at": f"{d}T06:00:00", "value": float(hv), "payload": {"rows_inserted": hv}})
+            eng.finalize()
+        pid = eng.ingest({"table_name": table, "metric": metric, "observed_for": "2026-12-20",
+                          "collected_at": "2026-12-20T06:00:00", "value": 0.0,
+                          "denominator": payload.get("denominator") if isinstance(payload, dict) else None,
+                          "payload": payload})
+        eng.finalize()
+        pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())
+        return eng.evaluate(pt)[0]
+
+    # Chạy 10 kịch bản cốt lõi qua Engine thật (ENGINE_GENERATED)
+    engine_results = {
+        "batch_126m": _run_eval("DQ_PIPELINE", "dwh.banking.raw_banking_t01", "batch_126m_eta",
+                                {"job_status": "RUNNING", "job_runtime_min": 215, "retry_count": 2}),
+        "lao_cai": _run_eval("DQ_COVERAGE", "dwh.customer.raw_customer_t01", "segment_tinh",
+                             {"expected_segments": ["HN", "HCM", "LAO_CAI", "DA_NANG"],
+                              "segment_counts": {"HN": 48000, "HCM": 62000, "LAO_CAI": 0, "DA_NANG": 19000}}),
+        "null_73": _run_eval("DQ_COMPLETENESS", "dwh.banking.raw_banking_t02", "null_rate_cccd",
+                             {"null_rate": 0.073, "denominator": 24500}),
+        "dup_retry": _run_eval("DQ_UNIQUENESS", "dwh.ecommerce.raw_ecommerce_t01", "dup_tx_retry",
+                               {"retry_dup_count": 148, "total_rows": 85000, "key_type": "retry_duplicate"}),
+        "recon_rev": _run_eval("DQ_RECONCILIATION", "mart.finance.rpt_finance_m1", "recon_revenue",
+                               {"recon_type": "mart_to_report", "source_count": 42000, "target_count": 42000,
+                                "source_amount": "185400000000.00", "target_amount": "183150000000.00"}),
+        "schema_break": _run_eval("DQ_SCHEMA", "dwh.banking.stg_banking_t04", "schema_compat",
+                                  {"prev_schema": {"columns": {"tx_id": {"type": "BIGINT", "nullable": False}, "amount": {"type": "DECIMAL", "precision": 18, "scale": 2}}, "primary_key": ["tx_id"]},
+                                   "curr_schema": {"columns": {"tx_id": {"type": "BIGINT", "nullable": False}, "amount": {"type": "DECIMAL", "precision": 12, "scale": 2}}, "primary_key": ["tx_id"]}}),
+        "pipe_hung": _run_eval("DQ_PIPELINE", "dwh.telecom.raw_telecom_t01", "pipe_cdr_hung",
+                               {"job_status": "HUNG", "job_runtime_min": 260}),
+        "fail_rise": _run_eval("DQ_CROSS_METRIC", "dwh.ecommerce.stg_ecommerce_t04", "payment_fail_cusum",
+                               {"failure_rate_series": [0.010, 0.011, 0.010, 0.012, 0.011, 0.021, 0.026, 0.032, 0.039, 0.046], "denominator": 18000}),
+        "channel_lost": _run_eval("DQ_COVERAGE", "dwh.ecommerce.raw_ecommerce_t02", "sales_channel_cov",
+                                  {"expected_segments": ["WEB", "MOBILE_APP", "POS"], "segment_counts": {"WEB": 34000, "POS": 12500}}),
+        "contract_missing": _run_eval("DQ_CONTRACT", "dwh.finance.raw_finance_t01", "contract_evidence",
+                                      {"missing_observation": True}),
+    }
+    eng.con.close()
+    return engine_results
+
+
+class SPM05OperatorService:
+    """Dịch vụ nền tảng SP-M05 hợp nhất (SQLite bền vững, RBAC chặt, AI chỉ đọc, Outbox thật)."""
+
+    def __init__(self, db_path=":memory:", *, production_mode=False):
+        self.db_path = str(db_path)
+        self.production_mode = bool(production_mode)
+        self._lock = threading.RLock()
+        self.iam = iam.SPM05IamDirectory(production_mode=production_mode)
+        self.catalog_doc = op_sum.load_scenario_catalog()
+        self.fixture = el.build_enterprise_fixture(num_tables=50)
+        # Ánh xạ owner sang 12 user của SP-M05 IAM để đồng bộ quyền
+        self._align_fixture_owners()
+        self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
+        self.con = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(SCHEMA_SQL)
+        self.con.commit()
+        outbox_path = ":memory:" if self.db_path == ":memory:" else str(pathlib.Path(self.db_path).with_name("spm05_outbox.db"))
+        self.outbox = dr.NotificationDeliveryOutbox(outbox_path)
+        self.transport = dr.FakeDeliveryTransport()
+        self._ensure_seeded()
+
+    def _align_fixture_owners(self):
+        dom_owner = {
+            "banking": ["usr_own_bank", "usr_de_bank"],
+            "ecommerce": ["usr_own_ecom", "usr_de_ecom"],
+            "customer": ["usr_own_ecom", "usr_st_cust"],
+            "telecom": ["usr_de_tel"],
+            "finance": ["usr_own_bank", "usr_st_fin"],
+        }
+        # Đồng bộ user list trong fixture cho EnterpriseLineageAnalyzer
+        self.fixture["users"] = {
+            uid: {"user_id": uid, "display_name": u["display_name"], "team_id": (u["teams"][0] if u["teams"] else None), "active": u["active"]}
+            for uid, u in self.iam.users_by_id.items()
+        }
+        self.fixture["teams"] = {tid: dict(t) for tid, t in self.iam.teams_by_id.items()}
+        for fqn, a in self.fixture["assets"].items():
+            if fqn == "dwh.telecom.aux_telecom_t10":
+                a["owners"] = []
+                a["team_id"] = None
+            elif fqn == "dwh.finance.raw_finance_t02":
+                a["owners"] = ["usr_inactive_fin"]
+                a["team_id"] = "team_finance"
+            elif fqn == "dwh.banking.dwh_banking_t07":
+                a["owners"] = ["usr_own_bank", "usr_de_bank", "usr_st_fin"]
+                a["team_id"] = "team_banking"
+            else:
+                a["owners"] = list(dom_owner.get(a["domain"], ["usr_ops_core"]))
+                a["team_id"] = f"team_{a['domain']}"
+
+    def close(self):
+        with self._lock:
+            try:
+                self.outbox.close()
+            except Exception:
+                pass
+            try:
+                self.con.close()
+            except Exception:
+                pass
+
+    def _audit(self, actor_id, actor_role, action, target_type, target_id, domain, before_state, after_state, detail):
+        self.con.execute(
+            "INSERT INTO spm05_audit(actor_id,actor_role,action,target_type,target_id,domain,before_state,after_state,detail,recorded_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (actor_id, actor_role, action, target_type, target_id, domain, before_state, after_state, detail, _now_iso()),
+        )
+
+    def _ensure_seeded(self):
+        with self._lock:
+            row = self.con.execute("SELECT v FROM spm05_meta WHERE k='seeded_version'").fetchone()
+            if row and row["v"] == "spm05-v1":
+                return
+            self._seed_demo_dataset()
+
+    def _seed_demo_dataset(self):
+        """Khởi tạo bộ dữ liệu demo tái lập được: 30 sự cố, 16 kịch bản chuẩn, outbox, kế hoạch, monitor & governance."""
+        self.con.executescript(
+            "DELETE FROM spm05_incident; DELETE FROM spm05_plan; DELETE FROM spm05_ai_session; "
+            "DELETE FROM spm05_monitor; DELETE FROM spm05_governance_item; DELETE FROM spm05_audit; DELETE FROM spm05_idempotency;"
+        )
+        eng_res = _build_demo_scenarios_through_real_engine()
+        now = _now_dt()
+
+        def _ds(fqn):
+            dns, _ = self.lineage.traverse_downstream(fqn)
+            return [
+                {"fqn": d, "name": self.fixture["assets"].get(d, {}).get("name", d),
+                 "type": self.fixture["assets"].get(d, {}).get("asset_type", "table"),
+                 "domain": self.fixture["assets"].get(d, {}).get("domain", "unknown"),
+                 "status": "FAIL" if idx == 0 else "IMPACTED"}
+                for idx, d in enumerate(dns[:6])
+            ]
+
+        # 30 sự cố đa trạng thái phủ đủ 16 tình huống bắt buộc (Mục 7) & 5 domain
+        seed_specs = [
+            # 1..16: 16 tình huống cốt lõi
+            ("INC-001", "Batch giao dịch 126 triệu dòng nguy cơ trễ SLA 05:00",
+             "Tiến độ nạp đạt 74 triệu / 126 triệu dòng lúc 03:30; tốc độ giảm 28%, dự báo xong lúc 05:42 (trễ 42 phút so với hạn 05:00).",
+             "dwh.banking.raw_banking_t01", "banking", "DQ-10", "PIPELINE_HEALTH", "LW04.raw.eta", "load_progress",
+             "P1", "Rất cao", 1, "NEW", "UNASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_bank", "team_banking", None, None, 74000000, [118000000, 126000000], -41.2,
+             "SLA 05:00 (240 phút)", 126000000, "ETA", "PREDICTIVE", "HIGH", "ENGINE_GENERATED", -18, 22, 0,
+             [{"cause": "Tốc độ đọc nguồn core giảm từ 14.2k xuống 9.8k dòng/giây sau 02:00", "confidence": "HIGH", "evidence": ["EV-001-A: checkpoint 02:30 tốc độ giảm 28%", f"EV-001-B: Engine status={eng_res['batch_126m']['status']}"]}]),
+            ("INC-002", "Mất toàn bộ dữ liệu tỉnh Lào Cai dù tổng toàn quốc bình thường",
+             "Phân đoạn ma_tinh = Lào Cai ghi nhận 0 bản ghi trong kỳ 2026-12-20 trong khi tổng toàn quốc vẫn nằm trong dải bình thường (Simpson's paradox).",
+             "dwh.customer.raw_customer_t01", "customer", "DQ-14", "DATA_COVERAGE", "LW02.raw.segment_tinh", "segment_row_count",
+             "P1", "Cao", 1, "ACKNOWLEDGED", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_ecom", "team_customer", "usr_ops_core", "user", 0, [1850, 2350], -100.0,
+             "z-score > 4.8 (pooled MAD)", 129000, "DQ_COVERAGE", "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED", -42, 12, 0,
+             [{"cause": "File trích xuất phân vùng tỉnh Lào Cai không về máy chủ staging", "confidence": "HIGH", "evidence": [f"EV-002-A: {eng_res['lao_cai']['detail']}"]}]),
+            ("INC-003", "Tỷ lệ NULL cột số định danh tăng đột biến lên 7,3%",
+             "Cột so_dinh_danh trên bảng giao dịch nguồn có tỷ lệ NULL 7,3% (ngưỡng lịch sử 1,8% – 2,3%; mẫu số 24.500 bản ghi).",
+             "dwh.banking.raw_banking_t02", "banking", "DQ-03", "COMPLETENESS", "LW06.raw.so_dinh_danh.null", "null_rate",
+             "P1", "Cao", 1, "NEW", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_bank", "team_banking", "usr_de_bank", "user", 0.073, [0.018, 0.023], 259.6,
+             "MAD k_fail=3.5 / max 5%", 24500, "DQ_COMPLETENESS", "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED", -35, -5, 1,
+             [{"cause": "Nguồn đối tác gửi bản ghi thiếu trường so_dinh_danh sau bản vá 01:15", "confidence": "HIGH", "evidence": [f"EV-003-A: {eng_res['null_73']['detail']}"]}]),
+            ("INC-004", "Trùng 148 giao dịch TMĐT do job retry không idempotent",
+             "Phát hiện 148 khóa giao dịch bị lặp trong kỳ nạp lại sau sự cố ngắt kết nối ngắn.",
+             "dwh.ecommerce.raw_ecommerce_t01", "ecommerce", "DQ-04", "UNIQUENESS", "DQ03.raw.duplicate", "duplicate_count",
+             "P1", "Cao", 1, "ASSIGNED", "ASSIGNED", "PENDING_APPROVAL", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_ecom", "team_ecommerce", "usr_de_ecom", "user", 148, [0, 0], 100.0,
+             "duplicate_count = 0", 85000, "DQ_UNIQUENESS", "DETECTIVE", "HIGH", "ENGINE_GENERATED", -60, 45, 0,
+             [{"cause": "Job retry chạy lại partition 2026-12-20 mà không xóa dữ liệu tạm lần chạy 1", "confidence": "HIGH", "evidence": [f"EV-004-A: {eng_res['dup_retry']['detail']}"]}]),
+            ("INC-005", "Lệch đối soát doanh thu nguồn – báo cáo tài chính 2,25 tỷ VND",
+             "Số lượng giao dịch khớp (42.000) nhưng tổng tiền báo cáo hụt 2,25 tỷ VND so với sổ nguồn (Decimal exact check).",
+             "mart.finance.rpt_finance_m1", "finance", "DQ-11", "BUSINESS_RECONCILIATION", "DQ06.mart.recon_so_tien", "recon_diff",
+             "P1", "Rất cao", 1, "IN_PROGRESS", "ASSIGNED", "PENDING_APPROVAL", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_bank", "team_finance", "usr_de_bank", "user", 2250000000, [0, 0], -1.21,
+             "Tolerance 0 VND (Decimal)", 42000, "DQ_RECONCILIATION", "DETECTIVE", "HIGH", "ENGINE_GENERATED", -50, 15, 0,
+             [{"cause": "Bộ lọc loại giao dịch hoàn tiền bị sai điều kiện ở tầng staging -> mart", "confidence": "MEDIUM", "evidence": [f"EV-005-A: {eng_res['recon_rev']['detail']}"]}]),
+            ("INC-006", "Thay đổi cấu trúc gây gãy tương thích: giảm precision cột amount (18 -> 12)",
+             "Cột amount trên bảng stg_banking_t04 giảm độ chính xác từ DECIMAL(18,2) xuống DECIMAL(12,2), phân loại BREAKING.",
+             "dwh.banking.stg_banking_t04", "banking", "DQ-09", "SCHEMA_DRIFT", "SC.stg.schema", "schema_snapshot",
+             "P1", "Cao", 1, "NEW", "UNASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_bank", "team_banking", "usr_de_bank", "user", 1, [0, 0], 100.0,
+             "BACKWARD_COMPATIBLE required", None, "DQ_SCHEMA", "PREVENTIVE", "HIGH", "ENGINE_GENERATED", -25, 35, 0,
+             [{"cause": "Script DDL nhánh phát triển chạy nhầm lên môi trường staging", "confidence": "MEDIUM", "evidence": [f"EV-006-A: {eng_res['schema_break']['detail']}"]}]),
+            ("INC-007", "Pipeline thu thập cước viễn thông bị treo (HUNG) quá 260 phút",
+             "Job pipe_telecom_ingest ở trạng thái HUNG không ghi nhận bản ghi mới suốt 4 giờ.",
+             "dwh.telecom.raw_telecom_t01", "telecom", "DQ-10", "PIPELINE_HEALTH", "LP01.raw.job_status", "job_status",
+             "P1", "Cao", 1, "NEW", "UNASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_de_tel", "team_telecom", "usr_de_tel", "user", 260, [30, 120], 116.7,
+             "max_runtime = 180 phút", None, "DQ_PIPELINE", "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED", -80, -20, 1,
+             [{"cause": "Khóa bảng (lock contention) trên máy chủ nguồn cước", "confidence": "MEDIUM", "evidence": [f"EV-007-A: {eng_res['pipe_hung']['detail']}"]}]),
+            ("INC-008", "Tỷ lệ giao dịch thanh toán thất bại tăng dần 5 kỳ liên tiếp (CUSUM)",
+             "Tỷ lệ fail tăng đều từ 1,0% lên 4,6% trong 5 ngày qua, kích hoạt cảnh báo sớm CUSUM.",
+             "dwh.ecommerce.stg_ecommerce_t04", "ecommerce", "DQ-15", "CROSS_METRIC_ANOMALY", "M.DQ15.FAIL", "failure_rate",
+             "P2", "Cao", 2, "ACKNOWLEDGED", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_ecom", "team_ecommerce", "usr_de_ecom", "user", 0.046, [0.009, 0.013], 318.0,
+             "CUSUM h=4.5", 18000, "DQ_CROSS_METRIC", "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED", -95, 145, 0,
+             [{"cause": "Cổng thanh toán ví điện tử tăng tỷ lệ timeout từ ngày 16/12", "confidence": "MEDIUM", "evidence": [f"EV-008-A: {eng_res['fail_rise']['detail']}"]}]),
+            ("INC-009", "Nguồn banking raw_banking_t01 ảnh hưởng đồng thời nhiều báo cáo & 2 dashboard",
+             "Lỗi nguồn dữ liệu gốc lan truyền sang stg_banking_t04, dwh_banking_t07, rpt_banking_m1, rpt_finance_m1 và 2 dashboard điều hành.",
+             "dwh.banking.raw_banking_t01", "banking", "DQ-12", "LINEAGE_IMPACT", "M.DQ12.CROSS", "lineage_impact",
+             "P1", "Rất cao", 1, "IN_PROGRESS", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "PARTIAL_ROOT_ONLY", "SYNCED",
+             1, None, "usr_own_bank", "team_banking", "usr_de_bank", "user", 7, [0, 0], 100.0,
+             "0 downstream impacted", None, "DQ_LINEAGE_IMPACT", "EARLY_DETECTION", "HIGH", "WORKFLOW_FIXTURE", -70, 50, 0,
+             [{"cause": "Nguồn raw_banking_t01 nạp thiếu kỳ sáng gây lan truyền chéo sang domain Finance", "confidence": "HIGH", "evidence": ["EV-009-A: Đồ thị lineage xác nhận 7 tài sản downstream chịu ảnh hưởng"]}]),
+            ("INC-010", "Kênh giao dịch MOBILE_APP mất hoàn toàn dữ liệu kỳ sáng",
+             "Kênh WEB và POS đạt sản lượng bình thường nhưng MOBILE_APP = 0 đơn hàng.",
+             "dwh.ecommerce.raw_ecommerce_t02", "ecommerce", "DQ-14", "DATA_COVERAGE", "M.DQ14.CHAN", "segment_row_count",
+             "P1", "Cao", 1, "NEW", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_ecom", "team_ecommerce", "usr_de_ecom", "user", 0, [14000, 18000], -100.0,
+             "expected_segments={WEB,MOBILE_APP,POS}", 46500, "DQ_COVERAGE", "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED", -30, 30, 0,
+             [{"cause": "Kafka consumer nhánh mobile_app dừng offset lúc 02:10", "confidence": "MEDIUM", "evidence": [f"EV-010-A: {eng_res['channel_lost']['detail']}"]}]),
+            ("INC-011", "Cảnh báo độ đầy đủ trên tài sản thiếu chủ sở hữu (aux_telecom_t10)",
+             "Tài sản dwh.telecom.aux_telecom_t10 chưa có owner trong OpenMetadata; sự cố được chuyển về hàng đợi quản trị thiếu owner.",
+             "dwh.telecom.aux_telecom_t10", "telecom", "DQ-03", "COMPLETENESS", "M.DQ03.NULL", "null_rate",
+             "P2", "Trung bình", 4, "NEW", "OWNERLESS_QUEUE", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, None, None, None, None, 0.14, [0.0, 0.03], 366.0,
+             "max_null_rate=5%", 3200, "DQ_COMPLETENESS", "EARLY_DETECTION", "MEDIUM", "WORKFLOW_FIXTURE", -110, 130, 0,
+             [{"cause": "Tài sản chưa gán owner trong OpenMetadata và thiếu xác thực đầu vào", "confidence": "LOW", "evidence": ["EV-011-A: Catalog xác nhận owners=[]"]}]),
+            ("INC-012", "Data Contract bảng raw_finance_t01 thiếu bằng chứng kiểm chứng",
+             "Hệ thống thu thập không nhận được payload kiểm chứng hợp đồng (trả INSUFFICIENT_DATA, không suy diễn PASS).",
+             "dwh.finance.raw_finance_t01", "finance", "DQ-16", "DATA_CONTRACT", "M.DQ16.MISS", "data_contract",
+             "P2", "Trung bình", 2, "NEW", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_bank", "team_finance", "usr_st_fin", "user", None, None, None,
+             "Contract v1.0", None, "DQ_CONTRACT", "PREVENTIVE", "INSUFFICIENT", "ENGINE_GENERATED", -40, 200, 0,
+             [{"cause": "Chưa đủ bằng chứng đo từ nguồn dữ liệu hợp đồng", "confidence": "LOW", "evidence": [f"EV-012-A: {eng_res['contract_missing']['detail']}"]}]),
+            ("INC-013", "Điều tra lỗi tỷ giá ngoại tệ (Mô phỏng AI provider không khả dụng)",
+             "Lệch tỷ giá quy đổi USD/VND trên 18 bút toán; mặc định bật cờ mô phỏng mất kết nối AI để kiểm chứng chế độ fallback bằng chứng.",
+             "dwh.finance.stg_finance_t04", "finance", "DQ-06", "CONSISTENCY", "M.DQ06.FX", "unit_currency_mismatch",
+             "P2", "Cao", 2, "ACKNOWLEDGED", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_bank", "team_finance", "usr_st_fin", "user", 18, [0, 0], 100.0,
+             "conflict_count = 0", 1200, "DQ_CONSISTENCY", "DETECTIVE", "HIGH", "LOCAL_AI_FALLBACK", -85, 155, 0,
+             [{"cause": "Bảng tỷ giá ngày 20/12 chưa đồng bộ trước khi chạy job quy đổi", "confidence": "MEDIUM", "evidence": ["EV-013-A: 18 bút toán dùng tỷ giá ngày 19/12"]}]),
+            ("INC-014", "Thông báo cảnh báo gửi thất bại (Chờ thử lại / DLQ — KHÔNG giả định đã gửi)",
+             "Sự cố thiếu partition đã mở nhưng kênh chat trả HTTP 503 liên tiếp; notification đang ở trạng thái DEAD_LETTER trong Outbox.",
+             "dwh.banking.raw_banking_t03", "banking", "DQ-03", "COMPLETENESS", "FR04.raw.missing_periods", "missing_partitions",
+             "P1", "Cao", 1, "NEW", "UNASSIGNED", "NOT_REQUIRED", "DEAD_LETTER", "UNVERIFIED", "RETRY_PENDING",
+             1, None, "usr_own_bank", "team_banking", None, None, 1, [0, 0], 100.0,
+             "missing_partitions = 0", None, "DQ_COMPLETENESS", "DETECTIVE", "HIGH", "MOCK_DELIVERY", -55, 5, 0,
+             [{"cause": "Thiếu partition ngày 2026-12-20; kênh thông báo chat mất kết nối 3 lần thử", "confidence": "HIGH", "evidence": ["EV-014-A: Outbox state=DEAD_LETTER sau 3 lần retry"]}]),
+            ("INC-015", "Sự cố gốc đã phục hồi nhưng bảng downstream vẫn còn lỗi (Chặn đóng tự động)",
+             "Bảng nguồn raw_banking_t01 đã đo lại PASS nhưng bảng con dwh_banking_t07 chưa chạy lại nên vẫn FAIL; hệ thống chặn đóng sự cố con.",
+             "dwh.banking.dwh_banking_t07", "banking", "DQ-12", "LINEAGE_IMPACT", "M.DQ12.REC", "downstream_recovery",
+             "P1", "Cao", 1, "PENDING_RECOVERY", "ASSIGNED", "APPROVED", "DELIVERED", "ROOT_OK_DOWNSTREAM_FAIL", "SYNCED",
+             0, "INC-009", "usr_own_bank", "team_banking", "usr_de_bank", "user", 0.062, [0.0, 0.02], 210.0,
+             "Tất cả downstream PASS", 15000, "DQ_LINEAGE_IMPACT", "RECOVERY", "HIGH", "WORKFLOW_FIXTURE", -120, 60, 0,
+             [{"cause": "Job tổng hợp dwh_banking_t07 chưa chạy lại sau khi raw_banking_t01 phục hồi", "confidence": "HIGH", "evidence": ["EV-015-A: raw_banking_t01=PASS, dwh_banking_t07=FAIL"]}]),
+            ("INC-016", "Nhiều bảng downstream chịu ảnh hưởng đồng thời từ sự cố phân phối sản phẩm",
+             "PSI phân phối loại giao dịch đạt 0,34 (>0,25), ảnh hưởng trực tiếp 2 báo cáo và 1 dashboard điều hành.",
+             "dwh.ecommerce.dwh_ecommerce_t07", "ecommerce", "DQ-08", "DISTRIBUTION_DRIFT", "LW09.loai_gd.psi", "category_distribution",
+             "P2", "Trung bình", 1, "IN_PROGRESS", "ASSIGNED", "NOT_REQUIRED", "DELIVERED", "UNVERIFIED", "SYNCED",
+             1, None, "usr_own_ecom", "team_ecommerce", "usr_de_ecom", "user", 0.34, [0.0, 0.10], 240.0,
+             "PSI < 0.25", 52000, "DQ_DRIFT", "EARLY_DETECTION", "HIGH", "WORKFLOW_FIXTURE", -90, 150, 0,
+             [{"cause": "Thay đổi mã phân loại sản phẩm ở nguồn mà chưa cập nhật bảng mapping", "confidence": "MEDIUM", "evidence": ["EV-016-A: PSI=0.34, nhóm mới xuất hiện chiếm 19%"]}]),
+        ]
+
+        # Bổ sung 14 sự cố đa trạng thái & đa domain để đạt đúng 30 sự cố (gồm cả RESOLVED, child, overdue, pending recovery)
+        extra_specs = [
+            ("INC-017", "Watermark bảng khách hàng đứng yên dù job báo SUCCESS", "dwh.customer.raw_customer_t02", "customer", "DQ-01", "FRESHNESS", "DQ_FRESHNESS", "EARLY_DETECTION", "P1", "NEW", "UNASSIGNED", "usr_own_ecom", "team_customer", None, 1, None, -20, 10, 0),
+            ("INC-018", "Số dòng nạp bảng cước viễn thông bằng 0 bất thường", "dwh.telecom.raw_telecom_t02", "telecom", "DQ-02", "VOLUME", "DQ_VOLUME", "EARLY_DETECTION", "P1", "ACKNOWLEDGED", "ASSIGNED", "usr_de_tel", "team_telecom", "usr_de_tel", 1, None, -45, -10, 1),
+            ("INC-019", "Tăng tỷ lệ chuỗi rỗng cột địa chỉ khách hàng lên 9,2%", "dwh.customer.stg_customer_t04", "customer", "DQ-03", "COMPLETENESS", "DQ_COMPLETENESS", "EARLY_DETECTION", "P2", "IN_PROGRESS", "ASSIGNED", "usr_st_cust", "team_customer", "usr_st_cust", 1, None, -75, 165, 0),
+            ("INC-020", "Bản ghi đơn hàng mồ côi thiếu mã danh mục chi nhánh", "dwh.ecommerce.stg_ecommerce_t05", "ecommerce", "DQ-07", "REFERENTIAL_INTEGRITY", "DQ_REFERENTIAL", "DETECTIVE", "P2", "NEW", "ASSIGNED", "usr_own_ecom", "team_ecommerce", "usr_de_ecom", 1, None, -60, 180, 0),
+            ("INC-021", "Vi phạm điều kiện đa cột: ngày kết thúc nhỏ hơn ngày bắt đầu", "dwh.finance.stg_finance_t05", "finance", "DQ-05", "VALIDITY", "DQ_VALIDITY", "DETECTIVE", "P2", "PENDING_RECOVERY", "ASSIGNED", "usr_own_bank", "team_finance", "usr_st_fin", 1, None, -130, 110, 0),
+            ("INC-022", "Bản ghi giao dịch chứa timestamp tương lai (+3 giờ)", "dwh.banking.raw_banking_t03", "banking", "DQ-13", "DATA_TIMELINESS", "DQ_TIMELINESS", "DETECTIVE", "P2", "ACKNOWLEDGED", "ASSIGNED", "usr_own_bank", "team_banking", "usr_de_bank", 1, None, -65, 175, 0),
+            ("INC-023", "Watermark bị lùi ngoài cửa sổ backfill được duyệt", "dwh.telecom.stg_telecom_t04", "telecom", "DQ-13", "DATA_TIMELINESS", "DQ_TIMELINESS", "EARLY_DETECTION", "P1", "NEW", "UNASSIGNED", "usr_de_tel", "team_telecom", "usr_de_tel", 1, None, -30, 30, 0),
+            ("INC-024", "Bùng nổ cardinality cột mã chiến dịch gấp 4,8 lần", "dwh.ecommerce.raw_ecommerce_t03", "ecommerce", "DQ-08", "DISTRIBUTION_DRIFT", "DQ_DRIFT", "EARLY_DETECTION", "P3", "NEW", "UNASSIGNED", "usr_own_ecom", "team_ecommerce", None, 1, None, -150, 1290, 0),
+            ("INC-025", "Sự cố con: báo cáo banking rpt_banking_m1 chịu ảnh hưởng từ raw_banking_t01", "mart.banking.rpt_banking_m1", "banking", "DQ-12", "LINEAGE_IMPACT", "DQ_LINEAGE_IMPACT", "EARLY_DETECTION", "P1", "IN_PROGRESS", "ASSIGNED", "usr_own_bank", "team_banking", "usr_de_bank", 0, "INC-009", -68, 52, 0),
+            ("INC-026", "Số giao dịch tăng +22% nhưng tổng doanh thu giảm -29%", "dwh.ecommerce.dwh_ecommerce_t08", "ecommerce", "DQ-15", "CROSS_METRIC_ANOMALY", "DQ_CROSS_METRIC", "EARLY_DETECTION", "P1", "NEW", "ASSIGNED", "usr_own_ecom", "team_ecommerce", "usr_de_ecom", 1, None, -25, 35, 0),
+            ("INC-027", "Tài sản finance có chủ sở hữu cũ đã ngừng hoạt động (Chuyển Team Queue)", "dwh.finance.raw_finance_t02", "finance", "DQ-01", "FRESHNESS", "DQ_FRESHNESS", "EARLY_DETECTION", "P2", "NEW", "INACTIVE_OWNER_FALLBACK", "usr_inactive_fin", "team_finance", None, 1, None, -50, 190, 0),
+            ("INC-028", "Đã xử lý: Sai khác số dư đầu kỳ + phát sinh sổ cái ngày 18/12", "mart.finance.rpt_finance_m2", "finance", "DQ-11", "BUSINESS_RECONCILIATION", "DQ_RECONCILIATION", "DETECTIVE", "P1", "RESOLVED", "ASSIGNED", "usr_own_bank", "team_finance", "usr_de_bank", 1, None, -1500, 0, 0),
+            ("INC-029", "Đã xử lý: Trùng khóa tổ hợp đơn hàng ngày 19/12", "dwh.ecommerce.stg_ecommerce_t06", "ecommerce", "DQ-04", "UNIQUENESS", "DQ_UNIQUENESS", "DETECTIVE", "P2", "RESOLVED", "ASSIGNED", "usr_own_ecom", "team_ecommerce", "usr_de_ecom", 1, None, -900, 0, 0),
+            ("INC-030", "Đã xử lý: Độ trễ nạp dữ liệu khách hàng ngày 19/12", "dwh.customer.dwh_customer_t07", "customer", "DQ-01", "FRESHNESS", "DQ_FRESHNESS", "EARLY_DETECTION", "P2", "RESOLVED", "ASSIGNED", "usr_own_ecom", "team_customer", "usr_st_cust", 1, None, -800, 0, 0),
+        ]
+
+        for row in seed_specs:
+            (iid, title, desc, fqn, dom, dqc, dqdim, mid, met, pri, sev, tier,
+             ist, ast, apst, nst, rst, ost, is_root, par, own, team, asgn, atype,
+             obs, expr, devp, thr, den, dmeth, dtype, conf, prov, det_off, sla_left, ovd, rcs) = row
+            det_at = (now + timedelta(minutes=det_off)).isoformat(timespec="seconds")
+            sla_at = (now + timedelta(minutes=sla_left)).isoformat(timespec="seconds")
+            aname = self.fixture["assets"].get(fqn, {}).get("name", fqn)
+            orig_ev = {
+                "evidence_id": f"EV-{iid}-ORIG",
+                "period": "2026-12-20",
+                "observed_value": obs,
+                "expected_range": expr,
+                "threshold": thr,
+                "denominator": den,
+                "measured_at": det_at,
+                "provenance": prov,
+                "status": "SKIP" if conf == "INSUFFICIENT" else "FAIL",
+            }
+            self.con.execute(
+                "INSERT INTO spm05_incident VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (iid, title, desc, fqn, aname, dom, dqc, dqdim, mid, met, pri, sev, tier,
+                 ist, ast, apst, nst, rst, ost, is_root, par, own, team, asgn, atype,
+                 obs, json.dumps(expr), devp, thr, den, dmeth, dtype, conf, prov,
+                 det_at, sla_at, sla_left, ovd, "still_failing",
+                 json.dumps(orig_ev, ensure_ascii=False), None,
+                 json.dumps(_ds(fqn), ensure_ascii=False), "[]",
+                 json.dumps(rcs, ensure_ascii=False), 1, None, None, None),
+            )
+
+        for e in extra_specs:
+            (iid, title, fqn, dom, dqc, dqdim, dmeth, dtype, pri, ist, ast, own, team, asgn, is_root, par, det_off, sla_left, ovd) = e
+            det_at = (now + timedelta(minutes=det_off)).isoformat(timespec="seconds")
+            sla_at = (now + timedelta(minutes=sla_left)).isoformat(timespec="seconds")
+            aname = self.fixture["assets"].get(fqn, {}).get("name", fqn)
+            is_res = (ist == "RESOLVED")
+            orig_ev = {"evidence_id": f"EV-{iid}-ORIG", "period": "2026-12-20", "observed_value": 0.08 if not is_res else 0.01,
+                       "expected_range": [0.0, 0.02], "threshold": "Ngưỡng hợp đồng", "denominator": 5000, "measured_at": det_at,
+                       "provenance": "WORKFLOW_FIXTURE", "status": "FAIL"}
+            rem_ev = {"evidence_id": f"EV-{iid}-REM", "period": "2026-12-20", "observed_value": 0.005, "status": "PASS", "measured_at": _now_iso()} if is_res else None
+            self.con.execute(
+                "INSERT INTO spm05_incident VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (iid, title, title + " (Dữ liệu mô phỏng tái lập SP-M05).", fqn, aname, dom, dqc, dqdim, f"M.{dqc}.{iid}", dqc.lower(),
+                 pri, "Cao" if pri == "P1" else "Trung bình", 1 if pri == "P1" else 2,
+                 ist, ast, "APPROVED" if is_res else "NOT_REQUIRED", "DELIVERED", "VERIFIED" if is_res else "UNVERIFIED", "SYNCED",
+                 is_root, par, own, team, asgn, "user" if asgn else None,
+                 0.08 if not is_res else 0.005, json.dumps([0.0, 0.02]), 300.0 if not is_res else 0.0,
+                 "Ngưỡng chính sách", 5000, dmeth, dtype, "HIGH", "WORKFLOW_FIXTURE",
+                 det_at, sla_at, sla_left, ovd, "fully_fixed_pass" if is_res else "still_failing",
+                 json.dumps(orig_ev, ensure_ascii=False), json.dumps(rem_ev, ensure_ascii=False) if rem_ev else None,
+                 json.dumps(_ds(fqn), ensure_ascii=False), "[]" if not is_res else json.dumps([d["fqn"] for d in _ds(fqn)]),
+                 json.dumps([{"cause": "Dấu hiệu bất thường cần kiểm tra đối chiếu nguồn", "confidence": "MEDIUM", "evidence": [f"EV-{iid}-ORIG"]}], ensure_ascii=False),
+                 1, "đã sửa" if is_res else None, "Đã đo lại PASS và xác minh đủ downstream" if is_res else None, _now_iso() if is_res else None),
+            )
+
+        # Seed 2 kế hoạch xử lý đang chờ Data Owner phê duyệt (hiển thị ngay ở "Chờ tôi phê duyệt")
+        for pid, iid, title, fqn, dom, prop, st in (
+            ("PLAN-001", "INC-004", "Khử trùng 148 giao dịch lặp và bật idempotent merge", "dwh.ecommerce.raw_ecommerce_t01", "ecommerce", "usr_de_ecom", "PENDING_APPROVAL"),
+            ("PLAN-002", "INC-005", "Điều chỉnh điều kiện lọc giao dịch hoàn tiền và đối soát lại", "mart.finance.rpt_finance_m1", "finance", "usr_de_bank", "PENDING_APPROVAL"),
+        ):
+            self.con.execute(
+                "INSERT INTO spm05_plan VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, iid, title, "Kế hoạch xử lý đề xuất từ điều tra bằng chứng (chỉ mô phỏng dry-run trong SP-M05).",
+                 fqn, dom, "MEDIUM",
+                 json.dumps(["1. Sao lưu snapshot phân vùng 2026-12-20", "2. Chạy kiểm tra đối chiếu chỉ đọc", "3. Nạp lại phân vùng sạch và đo lại độc lập"], ensure_ascii=False),
+                 json.dumps([f"EV-{iid}-ORIG"]), "Đo lại đạt PASS và đối soát chênh lệch = 0",
+                 "Khôi phục snapshot phân vùng trước thay đổi trong vòng 5 phút",
+                 prop, None, st, None, None, _now_iso(), _now_iso()),
+            )
+
+        # Seed 10 monitor mặc định (bao gồm cả ACTIVE và SHADOW)
+        tpls = self.catalog_doc["templates"]
+        demo_mons = [
+            ("MON-001", "DQ10-T02", "DQ-10", "Dự báo trễ SLA batch 126 triệu dòng", "dwh.banking.raw_banking_t01", "", "banking", "ETA", "ACTIVE", 1, "usr_own_bank", "team_banking"),
+            ("MON-002", "DQ03-T01", "DQ-03", "Giám sát tỷ lệ NULL số định danh", "dwh.banking.raw_banking_t02", "so_dinh_danh", "banking", "DQ_COMPLETENESS", "ACTIVE", 1, "usr_own_bank", "team_banking"),
+            ("MON-003", "DQ14-T01", "DQ-14", "Độ phủ phân đoạn 34 tỉnh thành", "dwh.customer.raw_customer_t01", "ma_tinh", "customer", "DQ_COVERAGE", "ACTIVE", 1, "usr_own_ecom", "team_customer"),
+            ("MON-004", "DQ04-T01", "DQ-04", "Kiểm tra trùng khóa giao dịch TMĐT", "dwh.ecommerce.raw_ecommerce_t01", "order_id", "ecommerce", "DQ_UNIQUENESS", "ACTIVE", 1, "usr_own_ecom", "team_ecommerce"),
+            ("MON-005", "DQ11-T01", "DQ-11", "Đối soát doanh thu nguồn – báo cáo ngày (Decimal)", "mart.finance.rpt_finance_m1", "so_tien", "finance", "DQ_RECONCILIATION", "ACTIVE", 1, "usr_own_bank", "team_finance"),
+            ("MON-006", "DQ09-T01", "DQ-09", "Kiểm soát Schema tương thích bảng staging", "dwh.banking.stg_banking_t04", "", "banking", "DQ_SCHEMA", "ACTIVE", 1, "usr_own_bank", "team_banking"),
+            ("MON-007", "DQ15-T02", "DQ-15", "Theo dõi tỷ lệ thất bại thanh toán (CUSUM)", "dwh.ecommerce.stg_ecommerce_t04", "status", "ecommerce", "DQ_CROSS_METRIC", "ACTIVE", 2, "usr_own_ecom", "team_ecommerce"),
+            ("MON-008", "DQ16-T01", "DQ-16", "Hợp đồng dữ liệu tài chính v1.0", "dwh.finance.raw_finance_t01", "", "finance", "DQ_CONTRACT", "ACTIVE", 1, "usr_own_bank", "team_finance"),
+            ("MON-009", "DQ08-T01", "DQ-08", "Chạy thử (SHADOW) trượt phân phối gói cước", "dwh.telecom.raw_telecom_t01", "plan_code", "telecom", "DQ_DRIFT", "SHADOW", 2, "usr_de_tel", "team_telecom"),
+            ("MON-010", "DQ06-T02", "DQ-06", "Chạy thử (SHADOW) nhất quán tỷ giá ngoại tệ", "dwh.finance.stg_finance_t04", "fx_rate", "finance", "DQ_CONSISTENCY", "SHADOW", 2, "usr_own_bank", "team_finance"),
+        ]
+        for m in demo_mons:
+            self.con.execute(
+                "INSERT INTO spm05_monitor VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (*m, json.dumps({"threshold": "policy.json", "consecutive_n": 1, "schedule": "daily", "template_count_ref": len(tpls)}, ensure_ascii=False),
+                 1, "[]", "usr_st_fin", _now_iso()),
+            )
+
+        # Seed governance items (Maintenance, Exceptions, Pending Q Decisions)
+        gov_items = [
+            ("GOV-M01", "maintenance", "telecom", "Bảo trì định kỳ cụm ETL Viễn thông Chủ nhật 01:00–03:00", "APPROVED", "EW_POLICY",
+             {"window": "SUN 01:00-03:00", "scope": "domain:telecom", "approved_by": "usr_ops_core"}),
+            ("GOV-E01", "exception", "ecommerce", "Ngoại lệ chiến dịch Flash Sale 12.12 cho tỷ lệ giao dịch/doanh thu", "APPROVED", "EW_POLICY",
+             {"valid_until": "2026-12-31", "approved_by": "usr_own_ecom", "dimension": "DQ-15"}),
+            ("GOV-Q01", "pending_decision", "finance", "Q-M04-01: Chốt tolerance chính thức cho đối soát tài chính DQ-11", "PENDING_APPROVAL", "BUSINESS_DECISION",
+             {"question_id": "Q-M04-01", "current_assumption": "0 VND / 0.05 VND (giả định kiểm thử)", "authority": "Finance Controller"}),
+            ("GOV-Q02", "pending_decision", "banking", "Q-59: Đóng tự động hay đóng thủ công sự cố trễ batch sau khi nạp xong", "PENDING_APPROVAL", "BUSINESS_DECISION",
+             {"question_id": "Q-59", "current_assumption": "Đóng thủ công sau đo lại PASS + xác minh downstream", "authority": "Ops Lead"}),
+            ("GOV-Q03", "pending_decision", "finance", "Q-26: Mô hình RBAC mục tiêu trên OpenMetadata DEV", "PENDING_APPROVAL", "OPENMETADATA_DEV",
+             {"question_id": "Q-26", "current_assumption": "Fixture offline 6 vai trò / 12 user", "authority": "Security & Data Governance"}),
+        ]
+        for g in gov_items:
+            self.con.execute(
+                "INSERT INTO spm05_governance_item VALUES(?,?,?,?,?,?,?,?)",
+                (g[0], g[1], g[2], g[3], g[4], g[5], json.dumps(g[6], ensure_ascii=False), _now_iso()),
+            )
+
+        # Seed Outbox delivery records (bao gồm 1 bản ghi DELIVERED và 1 bản ghi DEAD_LETTER cho INC-014!)
+        self.outbox.create_and_enqueue(
+            incident_id="INC-001", priority="P1", primary_channel="oncall_chat",
+            recipient="usr_de_bank", message="[P1] Batch 126M dòng nguy cơ trễ SLA 05:00", idempotency_key="seed-inc-001",
+        )
+        self.outbox.process_one("seed-worker", self.transport)
+        # INC-014: mô phỏng lỗi 503 liên tiếp -> DEAD_LETTER (không bao giờ giả định đã gửi!)
+        fail_tr = dr.FakeDeliveryTransport(scripted_outcomes={"oncall_chat": ["HTTP_500", "HTTP_500", "HTTP_500"]})
+        rec14 = self.outbox.create_and_enqueue(
+            incident_id="INC-014", priority="P1", primary_channel="oncall_chat",
+            recipient="team_banking", message="[P1] Thiếu partition raw_banking_t03", idempotency_key="seed-inc-014", max_attempts=3,
+        )
+        for _ in range(3):
+            self.outbox.con.execute("UPDATE notification_delivery SET next_retry_at=NULL WHERE delivery_id=?", (rec14["delivery_id"],))
+            self.outbox.con.commit()
+            self.outbox.process_one("seed-worker", fail_tr)
+
+        self._audit("system", "System", "seed_demo_dataset", "workspace", "spm05-v1", "all",
+                    None, "READY", "Khởi tạo 30 sự cố (10 ENGINE_GENERATED + 20 WORKFLOW_FIXTURE/MOCK), 50 bảng, 12 user, 32 mẫu")
+        self.con.execute("INSERT OR REPLACE INTO spm05_meta(k,v) VALUES('seeded_version','spm05-v1')")
+        self.con.commit()
+
+    def _row_to_incident(self, row):
+        d = dict(row)
+        d["expected_range"] = json.loads(d.pop("expected_range_json") or "null")
+        d["original_evidence"] = json.loads(d.pop("original_evidence_json") or "{}")
+        rem = d.pop("remeasure_evidence_json")
+        d["remeasure_evidence"] = json.loads(rem) if rem else None
+        d["downstreams"] = json.loads(d.pop("downstream_json") or "[]")
+        d["verified_downstreams"] = json.loads(d.pop("verified_downstreams_json") or "[]")
+        d["root_causes"] = json.loads(d.pop("root_causes_json") or "[]")
+        d["is_root"] = bool(d["is_root"])
+        d["overdue"] = bool(d["overdue"])
+        return d
+
+    def _sort_incidents_priority(self, items):
+        pri_ord = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+        st_ord = {"NEW": 0, "ACKNOWLEDGED": 1, "ASSIGNED": 2, "IN_PROGRESS": 3, "PENDING_RECOVERY": 4, "RESOLVED": 9}
+        return sorted(items, key=lambda x: (
+            1 if x["incident_status"] == "RESOLVED" else 0,
+            pri_ord.get(x["priority"], 9),
+            0 if x["overdue"] else 1,
+            x["sla_minutes_left"],
+            st_ord.get(x["incident_status"], 5),
+            x["detected_at"],
+        ))
+
+    def _scoped_incidents(self, user):
+        rows = self.con.execute("SELECT * FROM spm05_incident").fetchall()
+        out = []
+        for r in rows:
+            inc = self._row_to_incident(r)
+            if self.iam.domain_in_scope(user, inc["domain"]):
+                out.append(inc)
+        return self._sort_incidents_priority(out)
+
+    # ==========================================================
+    # API 1: Session & Identity (Agent 3)
+    # ==========================================================
+    def get_bootstrap(self, session_id):
+        ident = self.iam.list_demo_identities()
+        user = self.iam.resolve_session(session_id)
+        if not user:
+            return {"status_code": 401, "error": "Phiên làm việc không hợp lệ", "demo": ident}
+        nav = self.iam.get_navigation_for_user(user)
+        return {
+            "status_code": 200,
+            "user": user,
+            "navigation": nav,
+            "demo": ident,
+            "domains": list(iam.DOMAINS),
+            "teams": list(iam.TEAMS),
+        }
+
+    # ==========================================================
+    # API 2: My Workspace (Agent 4A)
+    # ==========================================================
+    def get_my_workspace(self, session_id, *, scope="all", search="", priority="", status="", page=1, page_size=10):
+        auth = self.iam.authorize(session_id, "view_workspace")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            all_inc = self._scoped_incidents(user)
+            open_inc = [i for i in all_inc if i["incident_status"] != "RESOLVED"]
+            my_inc = [i for i in open_inc if i["assignee_id"] == user["user_id"] or i["owner_id"] == user["user_id"]]
+            team_inc = [i for i in open_inc if i["team_id"] in set(user["teams"]) or "*" in user["domains"]]
+            pending_plans = [
+                dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE state='PENDING_APPROVAL'").fetchall()
+                if self.iam.domain_in_scope(user, r["domain"]) and ("approve_plan" in user["permissions"] or r["proposer_id"] == user["user_id"])
+            ]
+
+            base_list = my_inc if scope == "mine" else (team_inc if scope == "team" else open_inc)
+            filtered = []
+            q = (search or "").strip().lower()
+            for i in base_list:
+                if priority and i["priority"] != priority:
+                    continue
+                if status and i["incident_status"] != status:
+                    continue
+                if q and q not in (i["title"] + " " + i["asset_fqn"] + " " + i["incident_id"] + " " + i["domain"]).lower():
+                    continue
+                filtered.append(i)
+
+            total = len(filtered)
+            p_size = max(1, min(50, int(page_size)))
+            p_num = max(1, int(page))
+            sliced = filtered[(p_num - 1) * p_size : p_num * p_size]
+
+            kpis = {
+                "urgent_p1": sum(1 for i in open_inc if i["priority"] == "P1"),
+                "near_or_overdue_sla": sum(1 for i in open_inc if i["overdue"] or i["sla_minutes_left"] <= 30),
+                "in_progress": sum(1 for i in open_inc if i["incident_status"] in ("ACKNOWLEDGED", "ASSIGNED", "IN_PROGRESS", "PENDING_RECOVERY")),
+                "pending_approvals": len(pending_plans),
+            }
+            recent_audit = [
+                dict(r) for r in self.con.execute("SELECT * FROM spm05_audit ORDER BY audit_id DESC LIMIT 8").fetchall()
+                if r["domain"] == "all" or self.iam.domain_in_scope(user, r["domain"])
+            ]
+            return {
+                "status_code": 200,
+                "kpis": kpis,
+                "items": sliced,
+                "total": total,
+                "page": p_num,
+                "page_size": p_size,
+                "pending_plans": pending_plans,
+                "recent_activity": recent_audit,
+            }
+
+    # ==========================================================
+    # API 3: Data Health, 9-Status Grid & Asset Detail (Agent 4B)
+    # ==========================================================
+    def get_data_health(self, session_id, *, domain_filter=""):
+        auth = self.iam.authorize(session_id, "view_data_health")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            incs = self._scoped_incidents(user)
+            open_by_asset = {}
+            for i in incs:
+                if i["incident_status"] != "RESOLVED":
+                    open_by_asset.setdefault(i["asset_fqn"], []).append(i)
+
+            assets = []
+            for fqn, a in sorted(self.fixture["assets"].items()):
+                if not self.iam.domain_in_scope(user, a["domain"]):
+                    continue
+                if domain_filter and a["domain"] != domain_filter:
+                    continue
+                a_incs = open_by_asset.get(fqn, [])
+                if any(x["confidence"] == "INSUFFICIENT" for x in a_incs):
+                    st = "INSUFFICIENT_DATA"
+                elif any(x["priority"] == "P1" for x in a_incs):
+                    st = "FAIL"
+                elif a_incs:
+                    st = "WARN"
+                elif a["domain"] == "telecom" and a["name"].endswith("t08"):
+                    st = "MAINTENANCE"
+                elif a["name"].endswith("t10") and a["domain"] != "telecom":
+                    st = "NOT_EVALUATED"
+                else:
+                    st = "PASS"
+                assets.append({
+                    **a,
+                    "status": st,
+                    "open_incident_count": len(a_incs),
+                    "p1_count": sum(1 for x in a_incs if x["priority"] == "P1"),
+                    "data_product": self.iam.domains_by_id.get(a["domain"], {}).get("data_product", ""),
+                    "sparkline": self._synthetic_90d_series(fqn, days=14),
+                })
+
+            # Tổng hợp theo Domain (tỷ lệ thành phần rõ tử/mẫu — không tạo điểm số không công thức!)
+            domains_summary = []
+            for d_obj in iam.DOMAINS:
+                did = d_obj["id"]
+                if not self.iam.domain_in_scope(user, did):
+                    continue
+                d_assets = [a for a in assets if a["domain"] == did]
+                d_open = [i for i in incs if i["domain"] == did and i["incident_status"] != "RESOLVED"]
+                evaluated = [a for a in d_assets if a["status"] not in ("NOT_EVALUATED", "UNKNOWN")]
+                passing = [a for a in evaluated if a["status"] == "PASS"]
+                domains_summary.append({
+                    **d_obj,
+                    "asset_count": len(d_assets),
+                    "evaluated_count": len(evaluated),
+                    "pass_count": len(passing),
+                    "fail_count": sum(1 for a in d_assets if a["status"] == "FAIL"),
+                    "warn_count": sum(1 for a in d_assets if a["status"] == "WARN"),
+                    "insufficient_count": sum(1 for a in d_assets if a["status"] == "INSUFFICIENT_DATA"),
+                    "not_evaluated_count": sum(1 for a in d_assets if a["status"] == "NOT_EVALUATED"),
+                    "pass_ratio_pct": round(100.0 * len(passing) / len(evaluated), 1) if evaluated else None,
+                    "formula_note": "Tỷ lệ đạt = pass_count / evaluated_count (không tính NOT_EVALUATED vào mẫu số PASS)",
+                    "open_incidents": len(d_open),
+                    "p1_incidents": sum(1 for i in d_open if i["priority"] == "P1"),
+                })
+
+            # Tổng hợp theo 16 DQ dimensions
+            dim_summary = []
+            for code in op_sum.ALL_16_DQ_DIMENSIONS:
+                d_incs = [i for i in incs if i["dq_code"] == code and i["incident_status"] != "RESOLVED"]
+                dim_summary.append({
+                    "dq_code": code,
+                    "open_count": len(d_incs),
+                    "p1_count": sum(1 for i in d_incs if i["priority"] == "P1"),
+                    "status": "FAIL" if any(i["priority"] == "P1" for i in d_incs) else ("WARN" if d_incs else "PASS"),
+                })
+
+            # Airflow-style Grid (14 ngày gần nhất x 14 bảng trọng yếu, phủ ĐỦ 9 trạng thái tách biệt!)
+            grid_dates = [(datetime(2026, 12, 7) + timedelta(days=i)).strftime("%m-%d") for i in range(14)]
+            grid_rows = []
+            for idx, a in enumerate(assets[:16]):
+                cells = []
+                for c_idx, d_lbl in enumerate(grid_dates):
+                    if c_idx == 13:
+                        cst = a["status"]
+                    elif (idx + c_idx) % 19 == 0:
+                        cst = "SHADOW"
+                    elif (idx + c_idx) % 17 == 0:
+                        cst = "MAINTENANCE"
+                    elif (idx + c_idx) % 13 == 0:
+                        cst = "SKIP"
+                    elif (idx + c_idx) % 11 == 0:
+                        cst = "INSUFFICIENT_DATA"
+                    elif (idx + c_idx) % 23 == 0:
+                        cst = "NOT_EVALUATED"
+                    elif (idx + c_idx) % 29 == 0:
+                        cst = "UNKNOWN"
+                    elif (idx + c_idx) % 9 == 0:
+                        cst = "WARN"
+                    elif a["status"] == "FAIL" and c_idx >= 12:
+                        cst = "FAIL"
+                    else:
+                        cst = "PASS"
+                    cells.append({
+                        "date": f"2026-{d_lbl}",
+                        "status": cst,
+                        "asset_fqn": a["fqn"],
+                        "observed_value": None if cst in ("NOT_EVALUATED", "INSUFFICIENT_DATA", "UNKNOWN", "SKIP") else round(0.015 + (0.06 if cst == "FAIL" else 0.0), 4),
+                        "detail": f"{a['name']} kỳ 2026-{d_lbl}: trạng thái {cst}",
+                    })
+                grid_rows.append({"asset_fqn": a["fqn"], "name": a["name"], "domain": a["domain"], "tier": a["tier"], "cells": cells})
+
+            return {
+                "status_code": 200,
+                "domains": domains_summary,
+                "assets": assets,
+                "dimensions": dim_summary,
+                "pipelines": [p for p in self.fixture["pipelines"] if self.iam.domain_in_scope(user, p["domain"])],
+                "grid": {"dates": grid_dates, "rows": grid_rows},
+            }
+
+    def _synthetic_90d_series(self, fqn, days=90):
+        seed = int(hashlib.md5(fqn.encode("utf-8")).hexdigest()[:8], 16)
+        rng = random.Random(seed)
+        return [round(10000 + rng.uniform(-350, 350), 1) for _ in range(days)]
+
+    def get_asset_detail(self, session_id, fqn):
+        asset = self.fixture["assets"].get(fqn)
+        if not asset:
+            return {"status_code": 404, "error": f"Không tìm thấy tài sản {fqn}"}
+        auth = self.iam.authorize(session_id, "view_asset", domain=asset["domain"])
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            ups, _ = self.lineage.traverse_upstream(fqn)
+            dns, _ = self.lineage.traverse_downstream(fqn)
+            dashboards = [d for d in dns if self.fixture["assets"].get(d, {}).get("asset_type") == "dashboard"]
+            incs = [self._row_to_incident(r) for r in self.con.execute("SELECT * FROM spm05_incident WHERE asset_fqn=? ORDER BY detected_at DESC", (fqn,)).fetchall()]
+            mons = [dict(r) for r in self.con.execute("SELECT * FROM spm05_monitor WHERE asset_fqn=?", (fqn,)).fetchall()]
+            vals90 = self._synthetic_90d_series(fqn, days=90)
+            history_90d = [
+                {"date": (datetime(2026, 9, 22) + timedelta(days=i)).strftime("%Y-%m-%d"),
+                 "value": v, "status": "FAIL" if (i == 89 and any(x["incident_status"] != "RESOLVED" for x in incs)) else "PASS"}
+                for i, v in enumerate(vals90)
+            ]
+            owner_info = self.lineage.resolve_owner(fqn)
+            return {
+                "status_code": 200,
+                "asset": asset,
+                "owner_resolution": owner_info,
+                "upstreams": ups,
+                "downstreams": dns,
+                "impacted_dashboards": dashboards,
+                "monitors": mons,
+                "incidents": incs,
+                "history_90d": history_90d,
+                "openmetadata_ref": {"fqn": fqn, "uuid": asset["asset_id"], "status": "OFFLINE_SIMULATED_LINK"},
+            }
+
+    # ==========================================================
+    # API 4: Incident Center, Detail & Full Workflow (Agent 5)
+    # ==========================================================
+    def list_incidents(self, session_id, *, bucket="all", search="", priority=""):
+        auth = self.iam.authorize(session_id, "view_incidents")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            items = self._scoped_incidents(auth["user"])
+            q = (search or "").strip().lower()
+            out = []
+            for i in items:
+                if bucket == "root" and not i["is_root"]:
+                    continue
+                if bucket == "impacted" and i["is_root"]:
+                    continue
+                if bucket == "overdue" and not (i["overdue"] and i["incident_status"] != "RESOLVED"):
+                    continue
+                if bucket == "pending_recovery" and i["incident_status"] != "PENDING_RECOVERY":
+                    continue
+                if bucket == "closed" and i["incident_status"] != "RESOLVED":
+                    continue
+                if bucket == "open" and i["incident_status"] == "RESOLVED":
+                    continue
+                if priority and i["priority"] != priority:
+                    continue
+                if q and q not in (i["title"] + " " + i["asset_fqn"] + " " + i["incident_id"] + " " + i["dq_dimension"]).lower():
+                    continue
+                out.append(i)
+            return {"status_code": 200, "incidents": out, "total": len(out)}
+
+    def get_incident_detail(self, session_id, incident_id):
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": f"Không tìm thấy sự cố {incident_id}"}
+            inc = self._row_to_incident(row)
+            auth = self.iam.authorize(session_id, "view_incidents", domain=inc["domain"])
+            if not auth["allowed"]:
+                self._audit(auth["user"]["user_id"] if auth["user"] else "anonymous",
+                            auth["user"]["role"] if auth["user"] else "Unknown",
+                            "access_denied_incident", "incident", incident_id, inc["domain"],
+                            None, "DENIED_403", auth["reason"])
+                self.con.commit()
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+            user = auth["user"]
+            plans = [dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE incident_id=? ORDER BY created_at DESC", (incident_id,)).fetchall()]
+            for pl in plans:
+                pl["steps"] = json.loads(pl.pop("steps_json") or "[]")
+                pl["evidence_refs"] = json.loads(pl.pop("evidence_refs_json") or "[]")
+                sim = pl.pop("simulation_result_json")
+                pl["simulation_result"] = json.loads(sim) if sim else None
+            ai_hist = [dict(r) for r in self.con.execute("SELECT * FROM spm05_ai_session WHERE incident_id=? ORDER BY created_at DESC", (incident_id,)).fetchall()]
+            for ah in ai_hist:
+                ah["response"] = json.loads(ah.pop("response_json") or "{}")
+            audit = [dict(r) for r in self.con.execute("SELECT * FROM spm05_audit WHERE target_id=? ORDER BY audit_id DESC LIMIT 30", (incident_id,)).fetchall()]
+            ups, _ = self.lineage.traverse_upstream(inc["asset_fqn"])
+            history_pts = self._build_incident_chart(inc)
+
+            # Xác định hành động hợp lệ theo quyền & trạng thái hiện tại
+            perms = set(user["permissions"])
+            is_open = inc["incident_status"] != "RESOLVED"
+            allowed_actions = {
+                "claim": is_open and ("claim_incident" in perms),
+                "assign": is_open and ("assign_incident" in perms),
+                "ai_diagnose": ("use_ai_advisor" in perms),
+                "propose_plan": is_open and ("propose_plan" in perms),
+                "approve_plan": is_open and ("approve_plan" in perms),
+                "remeasure": is_open and ("remeasure_incident" in perms),
+                "close": is_open and ("close_incident" in perms),
+            }
+            assignable_users = [
+                {"user_id": u["user_id"], "display_name": u["display_name"], "role": u["role"], "teams": u["teams"]}
+                for u in self.iam.users_by_id.values()
+                if u["active"] and self.iam.domain_in_scope(u, inc["domain"]) and u["role"] in ("Data Engineer", "Data Steward", "Data Owner", "Data Platform Ops")
+            ]
+            # Tạo OperatorIncidentSummary chuẩn SP-M04 (đảm bảo không PII/raw row)
+            summary = op_sum.build_operator_incident_summary(
+                incident_id=inc["incident_id"],
+                business_domain=inc["domain"],
+                asset=inc["asset_fqn"],
+                dq_dimension=inc["dq_dimension"],
+                title=inc["title"],
+                priority=inc["priority"],
+                observed_value=inc["observed_value"],
+                expected_range=inc["expected_range"],
+                deviation_pct=inc["deviation_pct"],
+                confidence=inc["confidence"],
+                detection_type=inc["detection_type"],
+                business_impact=[d["name"] for d in inc["downstreams"][:4]],
+                root_cause_candidates=inc["root_causes"],
+                responsible_team=inc["team_id"] or "unassigned_owner_escalation",
+                suggested_actions=["Xác minh nguồn dữ liệu gốc", "Đề xuất & duyệt phương án", "Đo lại và xác nhận downstream"],
+                recovery_conditions=["Đo lại đạt PASS", "100% downstream xác nhận phục hồi"],
+                openmetadata_refs={"asset_fqn": inc["asset_fqn"], "sync_status": inc["om_sync_status"]},
+                evidence=[inc["original_evidence"]],
+            )
+            return {
+                "status_code": 200,
+                "incident": inc,
+                "operator_summary": summary,
+                "chart_points": history_pts,
+                "upstreams": ups,
+                "plans": plans,
+                "ai_history": ai_hist,
+                "audit_timeline": audit,
+                "allowed_actions": allowed_actions,
+                "assignable_users": assignable_users,
+                "assignable_teams": list(iam.TEAMS),
+            }
+
+    def _build_incident_chart(self, inc):
+        obs = inc["observed_value"] if isinstance(inc["observed_value"], (int, float)) else 0.0
+        exp = inc["expected_range"]
+        base = (exp[0] + exp[1]) / 2.0 if (isinstance(exp, list) and len(exp) == 2 and all(isinstance(x, (int, float)) for x in exp)) else max(1.0, obs * 0.5)
+        pts = []
+        for i in range(13):
+            d = (datetime(2026, 12, 7) + timedelta(days=i)).strftime("%Y-%m-%d")
+            val = round(base * (1.0 + ((i % 3) - 1) * 0.03), 4)
+            pts.append({"date": d, "value": val, "status": "PASS"})
+        pts.append({"date": "2026-12-20", "value": round(obs, 4), "status": "FAIL" if inc["incident_status"] != "RESOLVED" else "PASS"})
+        return pts
+
+    def _check_idempotency(self, idem_key):
+        if not idem_key:
+            return None
+        r = self.con.execute("SELECT response_json FROM spm05_idempotency WHERE idem_key=?", (idem_key,)).fetchone()
+        return json.loads(r["response_json"]) if r else None
+
+    def _save_idempotency(self, idem_key, resp):
+        if idem_key:
+            self.con.execute("INSERT OR REPLACE INTO spm05_idempotency VALUES(?,?,?)",
+                             (idem_key, json.dumps(resp, ensure_ascii=False), _now_iso()))
+
+    def claim_or_assign_incident(self, session_id, incident_id, *, assignee_id, assignee_type="user", expected_version=None, idempotency_key=None):
+        with self._lock:
+            cached = self._check_idempotency(idempotency_key)
+            if cached:
+                return cached
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": f"Không tìm thấy sự cố {incident_id}"}
+            inc = self._row_to_incident(row)
+            action = "transfer_team" if assignee_type == "team" else ("claim_incident" if assignee_id == (self.iam.resolve_session(session_id) or {}).get("user_id") else "assign_incident")
+            auth = self.iam.authorize(session_id, action, domain=inc["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+            if expected_version is not None and int(expected_version) != int(inc["version"]):
+                return {"status_code": 409, "error": f"Xung đột phiên bản: sự cố đã được người khác cập nhật (hiện tại v{inc['version']}, bạn gửi v{expected_version}). Vui lòng tải lại.", "current_version": inc["version"]}
+            ok_asgn, msg = self.iam.can_user_receive_assignment(assignee_id, assignee_type, inc["domain"])
+            if not ok_asgn:
+                return {"status_code": 403, "error": f"Không thể giao việc: {msg}"}
+
+            new_status = "ACKNOWLEDGED" if (inc["incident_status"] == "NEW" and assignee_id == auth["user"]["user_id"]) else ("ASSIGNED" if inc["incident_status"] == "NEW" else inc["incident_status"])
+            new_team = assignee_id if assignee_type == "team" else (self.iam.users_by_id[assignee_id]["teams"][0] if self.iam.users_by_id[assignee_id]["teams"] else inc["team_id"])
+            new_ver = inc["version"] + 1
+            self.con.execute(
+                "UPDATE spm05_incident SET incident_status=?, assignment_status='ASSIGNED', assignee_id=?, assignee_type=?, team_id=?, version=? WHERE incident_id=?",
+                (new_status, assignee_id, assignee_type, new_team, new_ver, incident_id),
+            )
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], action, "incident", incident_id, inc["domain"],
+                        f"{inc['incident_status']}/{inc['assignee_id']}", f"{new_status}/{assignee_id}",
+                        f"Giao {assignee_type}:{assignee_id} ({msg})")
+            resp = {"status_code": 200, "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
+            self._save_idempotency(idempotency_key, resp)
+            self.con.commit()
+            return resp
+
+    def set_demo_source_state(self, session_id, incident_id, scenario):
+        """Điều chỉnh trạng thái nguồn giả lập (tách biệt khỏi đo lại — F-20)."""
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": "Không tìm thấy sự cố"}
+            inc = self._row_to_incident(row)
+            auth = self.iam.authorize(session_id, "remeasure_incident", domain=inc["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+            if scenario not in ("still_failing", "partially_fixed", "fully_fixed_pass", "source_disconnected"):
+                return {"status_code": 400, "error": f"Kịch bản nguồn không hợp lệ: {scenario}"}
+            self.con.execute("UPDATE spm05_incident SET source_scenario=? WHERE incident_id=?", (scenario, incident_id))
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "set_demo_source_state", "incident", incident_id, inc["domain"],
+                        inc["source_scenario"], scenario, f"Cấu hình nguồn giả lập sang {scenario}")
+            self.con.commit()
+            return {"status_code": 200, "source_scenario": scenario}
+
+    def remeasure_incident(self, session_id, incident_id, *, idempotency_key=None):
+        """Đo lại độc lập từ trạng thái nguồn hiện tại (không bao giờ tự bịa dữ liệu sạch!)."""
+        with self._lock:
+            cached = self._check_idempotency(idempotency_key)
+            if cached:
+                return cached
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": f"Không tìm thấy sự cố {incident_id}"}
+            inc = self._row_to_incident(row)
+            auth = self.iam.authorize(session_id, "remeasure_incident", domain=inc["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+
+            scen = inc["source_scenario"]
+            if scen == "source_disconnected":
+                rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": "UNAVAILABLE",
+                          "observed_value": None, "measured_at": _now_iso(), "detail": "Mất kết nối nguồn dữ liệu (HTTP 503)"}
+                self.con.execute("UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
+                                 (json.dumps(rem_ev, ensure_ascii=False), incident_id))
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_failed_503", "incident", incident_id, inc["domain"],
+                            inc["recovery_status"], "UNVERIFIED_OFFLINE", "Nguồn mất kết nối khi đo lại")
+                self.con.commit()
+                return {"status_code": 503, "error": "Nguồn dữ liệu mất kết nối — không thể xác minh phục hồi", "remeasure_evidence": rem_ev}
+
+            if scen == "fully_fixed_pass":
+                exp = inc["expected_range"]
+                clean_val = round((exp[0] + exp[1]) / 2.0, 4) if (isinstance(exp, list) and len(exp) == 2 and all(isinstance(x, (int, float)) for x in exp)) else 0.0
+                rem_status = "PASS"
+                rec_status = "REMEASURED_PASS"
+                new_inc_st = "PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
+                detail = f"Đo lại độc lập đạt PASS (giá trị mới={clean_val}, bằng chứng gốc giữ nguyên bất biến)"
+            elif scen == "partially_fixed":
+                clean_val = round(float(inc["observed_value"] or 1.0) * 0.65, 4)
+                rem_status = "WARN"
+                rec_status = "PARTIAL_RECOVERY"
+                new_inc_st = "IN_PROGRESS"
+                detail = f"Mới khắc phục một phần (giá trị={clean_val}, vẫn vượt ngưỡng cảnh báo)"
+            else:
+                clean_val = inc["observed_value"]
+                rem_status = "FAIL"
+                rec_status = "FAILED"
+                new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
+                detail = f"Nguồn chưa khắc phục — đo lại vẫn FAIL (giá trị={clean_val})"
+
+            rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": rem_status,
+                      "observed_value": clean_val, "measured_at": _now_iso(), "detail": detail}
+            # Lưu ý: giữ nguyên original_evidence bất biến (F-19) và KHÔNG tự đóng sự cố (Q-59)!
+            self.con.execute(
+                "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
+                (new_inc_st, rec_status, json.dumps(rem_ev, ensure_ascii=False), incident_id),
+            )
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
+                        inc["recovery_status"], rec_status, detail)
+            resp = {"status_code": 200, "remeasure_evidence": rem_ev,
+                    "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
+            self._save_idempotency(idempotency_key, resp)
+            self.con.commit()
+            return resp
+
+    def close_incident(self, session_id, incident_id, *, close_reason, verification_note, verified_downstreams=None, expected_version=None):
+        """Đóng thủ công sự cố: chặn đóng thiếu bằng chứng PASS, chặn đóng thiếu xác minh downstream (J30) & kiểm tra xung đột."""
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": f"Không tìm thấy sự cố {incident_id}"}
+            inc = self._row_to_incident(row)
+            auth = self.iam.authorize(session_id, "close_incident", domain=inc["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+            if expected_version is not None and int(expected_version) != int(inc["version"]):
+                return {"status_code": 409, "error": f"Xung đột phiên bản (hiện tại v{inc['version']}). Vui lòng tải lại.", "current_version": inc["version"]}
+
+            valid_reasons = {"đã sửa", "báo động giả", "thay đổi có chủ đích", "không xử lý"}
+            if close_reason not in valid_reasons:
+                return {"status_code": 400, "error": f"Lý do đóng không hợp lệ: '{close_reason}'. Phải thuộc {sorted(valid_reasons)}"}
+            if not str(verification_note or "").strip():
+                return {"status_code": 400, "error": "Bắt buộc nhập ghi chú xác minh khi đóng sự cố"}
+
+            # Nếu đóng với lý do 'đã sửa': bắt buộc có bằng chứng đo lại PASS và xác minh đủ downstream!
+            if close_reason == "đã sửa":
+                if inc["recovery_status"] != "REMEASURED_PASS":
+                    return {"status_code": 400, "error": "Không thể đóng sự cố khi chưa đo lại đạt PASS (tránh đóng chỉ dựa trên kết luận AI)"}
+                if inc["recovery_status"] == "ROOT_OK_DOWNSTREAM_FAIL":
+                    return {"status_code": 400, "error": "Downstream vẫn còn lỗi — không được đóng sự cố con khi chưa xác minh downstream"}
+                req_dns = {d["fqn"] for d in inc["downstreams"]}
+                ver_set = set(verified_downstreams or [])
+                missing_dns = sorted(req_dns - ver_set)
+                if missing_dns:
+                    return {"status_code": 400, "error": f"Chưa xác minh phục hồi đủ downstream ({len(missing_dns)} tài sản chưa xác nhận): {missing_dns[:3]}"}
+
+            self.con.execute(
+                "UPDATE spm05_incident SET incident_status='RESOLVED', recovery_status='VERIFIED', om_sync_status='SYNCED', "
+                "verified_downstreams_json=?, close_reason=?, close_note=?, closed_at=?, version=version+1 WHERE incident_id=?",
+                (json.dumps(list(verified_downstreams or [])), close_reason, verification_note, _now_iso(), incident_id),
+            )
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "manual_close_incident", "incident", incident_id, inc["domain"],
+                        inc["incident_status"], "RESOLVED", f"Đóng thủ công ({close_reason}): {verification_note}")
+            self.con.commit()
+            return {"status_code": 200, "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
+
+    # ==========================================================
+    # API 5: AI Advisor (Evidence-Based, Read-Only) & HITL Plans (Agent 6)
+    # ==========================================================
+    def diagnose_with_ai(self, session_id, incident_id, *, prompt_text="", simulate_unavailable=False):
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": "Không tìm thấy sự cố"}
+            inc = self._row_to_incident(row)
+            auth = self.iam.authorize(session_id, "use_ai_advisor", domain=inc["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+
+            # Bảo vệ PII/raw row qua om_ai_advisor.scan_for_sensitive_data
+            ai_adv.scan_for_sensitive_data({"prompt": prompt_text, "title": inc["title"]})
+
+            is_outage = bool(simulate_unavailable or inc["provenance"] == "LOCAL_AI_FALLBACK")
+            ev_id = inc["original_evidence"].get("evidence_id", f"EV-{incident_id}-ORIG")
+            confirmed_facts = [
+                {"evidence_id": ev_id, "status": "Đã xác nhận",
+                 "text": f"Tài sản {inc['asset_fqn']} ({inc['dq_dimension']}) ghi nhận giá trị {inc['observed_value']} (ngưỡng: {inc['threshold_text']}, mẫu số: {inc['denominator']})."},
+                {"evidence_id": f"EV-{incident_id}-SLA", "status": "Đã xác nhận",
+                 "text": f"Mức ưu tiên {inc['priority']}, trạng thái hiện tại {inc['incident_status']}, nguồn gốc dữ liệu: {inc['provenance']}."},
+            ]
+            if inc["remeasure_evidence"]:
+                confirmed_facts.append({
+                    "evidence_id": inc["remeasure_evidence"]["evidence_id"],
+                    "status": "Đã xác nhận",
+                    "text": f"Lần đo lại gần nhất: {inc['remeasure_evidence']['status']} — {inc['remeasure_evidence']['detail']}",
+                })
+
+            hypotheses = []
+            for idx, rc in enumerate(inc["root_causes"]):
+                hypotheses.append({
+                    "rank": idx + 1,
+                    "status": "Giả thuyết",
+                    "cause": rc["cause"],
+                    "evidence_ids": rc.get("evidence") or [ev_id],
+                    "note": "Chưa có hiệu chuẩn xác suất định lượng — không hiển thị phần trăm confidence ảo.",
+                })
+
+            missing_info = [
+                "Nhật ký tài nguyên thực thi chi tiết trên cụm ETL nguồn (không nằm trong phạm vi offline)",
+                "Xác nhận từ chủ sở hữu nguồn về thay đổi lịch trình hoặc vá lỗi gần nhất",
+            ]
+            if inc["confidence"] == "INSUFFICIENT":
+                missing_info.insert(0, "Thiếu hoàn toàn payload đo chất lượng đầu vào cho kỳ hiện tại (Chưa đủ dữ liệu)")
+
+            response = {
+                "mode": "LOCAL_RULE_FALLBACK" if is_outage else "LOCAL_EVIDENCE_ADVISOR",
+                "mode_banner": (
+                    "AI provider cục bộ không khả dụng — đã chuyển sang chế độ phân tích bằng chứng & quy tắc (chỉ đọc)"
+                    if is_outage else "Trợ lý cục bộ — đang sử dụng dữ liệu mô phỏng (chỉ đọc, không gọi LLM bên ngoài)"
+                ),
+                "read_only": True,
+                "sql_executed": False,
+                "prompt_asked": prompt_text or "Giải thích sự cố này và đề xuất phương án xử lý",
+                "sections": {
+                    "1_summary": f"Sự cố {inc['incident_id']} ({inc['priority']}) trên {inc['asset_name']}: {inc['description_vi']}",
+                    "2_confirmed_facts": confirmed_facts,
+                    "3_prioritized_hypotheses": hypotheses,
+                    "4_supporting_evidence": [inc["original_evidence"]] + ([inc["remeasure_evidence"]] if inc["remeasure_evidence"] else []),
+                    "5_missing_information": missing_info,
+                    "6_impact_scope": [f"{d['name']} ({d['type']} · {d['domain']})" for d in inc["downstreams"]] or ["Chưa ghi nhận tài sản downstream trực tiếp"],
+                    "7_investigation_steps": [
+                        f"Đối chiếu bằng chứng gốc [{ev_id}] với biểu đồ lịch sử 14–90 ngày",
+                        "Kiểm tra trạng thái job ETL upstream gần nhất và log thu thập nguồn",
+                        "Xác minh phạm vi ảnh hưởng trên các báo cáo & dashboard liên quan",
+                    ],
+                    "8_proposed_remediation": [
+                        {"label": "Đề xuất", "option": "Phương án A (Khuyến nghị): Khoanh vùng nguồn lỗi, nạp bù phân vùng sạch và chạy đo lại độc lập"},
+                        {"label": "Đề xuất", "option": "Phương án B (Dự phòng): Gắn nhãn 'chưa đủ dữ liệu' cho báo cáo downstream theo Q-57 trong khi chờ nguồn sửa"},
+                    ],
+                    "9_risks": [
+                        "Phương án A: Cần thời gian chạy lại job và xác nhận của Data Owner trước khi cập nhật bảng đích",
+                        "Phương án B: Người dùng báo cáo nhìn thấy cảnh báo thiếu dữ liệu cho tới khi đo lại đạt PASS",
+                    ],
+                    "10_recovery_conditions": [
+                        "Phép đo lại độc lập trên Engine trả trạng thái PASS",
+                        "Toàn bộ tài sản downstream chịu ảnh hưởng được xác minh phục hồi trước khi đóng thủ công",
+                    ],
+                    "11_approval_required": "Mọi phương án xử lý phải lập kế hoạch HITL và được Data Owner phê duyệt (tách người lập và người duyệt). Trong SP-M05 chỉ chạy mô phỏng Dry-Run.",
+                },
+            }
+            skey = f"AI-{uuid.uuid4().hex[:10]}"
+            self.con.execute(
+                "INSERT INTO spm05_ai_session VALUES(?,?,?,?,?,?,?,?,?)",
+                (skey, incident_id, auth["user"]["user_id"], response["prompt_asked"], response["mode"],
+                 json.dumps(response, ensure_ascii=False), None, None, _now_iso()),
+            )
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "ai_diagnose", "incident", incident_id, inc["domain"],
+                        None, response["mode"], f"Chẩn đoán AI chỉ đọc ({response['mode']})")
+            self.con.commit()
+            return {"status_code": 200, "session_key": skey, "advice": response}
+
+    def submit_ai_feedback(self, session_id, ai_session_key, *, rating, note=""):
+        auth = self.iam.authorize(session_id, "use_ai_advisor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        if rating not in ("helpful", "needs_improvement"):
+            return {"status_code": 400, "error": "Đánh giá phải là 'helpful' hoặc 'needs_improvement'"}
+        with self._lock:
+            r = self.con.execute("SELECT * FROM spm05_ai_session WHERE session_key=?", (ai_session_key,)).fetchone()
+            if not r:
+                return {"status_code": 404, "error": "Không tìm thấy phiên AI"}
+            self.con.execute("UPDATE spm05_ai_session SET feedback_rating=?, feedback_note=? WHERE session_key=?",
+                             (rating, note, ai_session_key))
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "ai_feedback", "ai_session", ai_session_key, "all",
+                        None, rating, note or f"Phản hồi chất lượng AI: {rating}")
+            self.con.commit()
+            return {"status_code": 200, "session_key": ai_session_key, "rating": rating}
+
+    def get_ai_hub(self, session_id):
+        auth = self.iam.authorize(session_id, "use_ai_advisor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            sessions = []
+            for r in self.con.execute("SELECT * FROM spm05_ai_session ORDER BY created_at DESC LIMIT 30").fetchall():
+                d = dict(r)
+                d["response"] = json.loads(d.pop("response_json") or "{}")
+                sessions.append(d)
+            plans = []
+            for r in self.con.execute("SELECT * FROM spm05_plan ORDER BY updated_at DESC").fetchall():
+                if self.iam.domain_in_scope(user, r["domain"]):
+                    d = dict(r)
+                    d["steps"] = json.loads(d.pop("steps_json") or "[]")
+                    d["evidence_refs"] = json.loads(d.pop("evidence_refs_json") or "[]")
+                    sim = d.pop("simulation_result_json")
+                    d["simulation_result"] = json.loads(sim) if sim else None
+                    plans.append(d)
+            return {"status_code": 200, "sessions": sessions, "plans": plans}
+
+    def create_action_plan(self, session_id, incident_id, body):
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": "Không tìm thấy sự cố"}
+            inc = self._row_to_incident(row)
+            auth = self.iam.authorize(session_id, "propose_plan", domain=inc["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+            title = str(body.get("title") or "").strip()
+            rollback_plan = str(body.get("rollback_plan") or "").strip()
+            steps = body.get("steps") or []
+            if not title or not rollback_plan or not steps:
+                return {"status_code": 400, "error": "Bắt buộc nhập tiêu đề, các bước thực hiện và phương án rollback"}
+            # Chặn SQL ghi dữ liệu trong kế hoạch
+            joined_steps = " ".join(str(s) for s in steps).upper()
+            for kw in ("DROP TABLE", "DELETE FROM", "TRUNCATE TABLE", "UPDATE ", "ALTER TABLE"):
+                if kw in joined_steps:
+                    return {"status_code": 400, "error": f"Cấm câu lệnh SQL thay đổi dữ liệu nguồn ({kw.strip()}) trong luồng SP-M05"}
+
+            init_state = "PENDING_APPROVAL" if body.get("submit_for_approval") else ("PROPOSED" if body.get("propose_now", True) else "DRAFT")
+            pid = f"PLAN-{uuid.uuid4().hex[:6].upper()}"
+            now = _now_iso()
+            self.con.execute(
+                "INSERT INTO spm05_plan VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (pid, incident_id, title, str(body.get("summary") or title), inc["asset_fqn"], inc["domain"],
+                 str(body.get("risk_level") or "MEDIUM"), json.dumps(steps, ensure_ascii=False),
+                 json.dumps(body.get("evidence_refs") or [inc["original_evidence"].get("evidence_id", "")]),
+                 str(body.get("success_criteria") or "Đo lại độc lập đạt PASS và đủ downstream"),
+                 rollback_plan, auth["user"]["user_id"], None, init_state, None, None, now, now),
+            )
+            self.con.execute("UPDATE spm05_incident SET approval_status=?, version=version+1 WHERE incident_id=?",
+                             (init_state, incident_id))
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "create_action_plan", "plan", pid, inc["domain"],
+                        None, init_state, f"Lập kế hoạch cho {incident_id}: {title}")
+            self.con.commit()
+            return {"status_code": 201, "plan_id": pid, "state": init_state}
+
+    def transition_action_plan(self, session_id, plan_id, action, *, reason=""):
+        """Vòng đời kế hoạch 8 trạng thái: DRAFT -> PROPOSED -> PENDING_APPROVAL -> APPROVED/REJECTED -> SIMULATED -> VERIFIED / CANCELLED."""
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_plan WHERE plan_id=?", (plan_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": f"Không tìm thấy kế hoạch {plan_id}"}
+            pl = dict(row)
+            perm_map = {
+                "submit": "propose_plan",
+                "approve": "approve_plan",
+                "reject": "reject_plan",
+                "simulate": "simulate_plan",
+                "verify": "remeasure_incident",
+                "cancel": "propose_plan",
+            }
+            req_perm = perm_map.get(action)
+            if not req_perm:
+                return {"status_code": 400, "error": f"Thao tác kế hoạch không hợp lệ: {action}"}
+            auth = self.iam.authorize(session_id, req_perm, domain=pl["domain"])
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+            user = auth["user"]
+
+            # Nguyên tắc tách người lập và người duyệt (ngay cả Administrator cũng không tự duyệt kế hoạch của chính mình!)
+            if action in ("approve", "reject") and pl["proposer_id"] == user["user_id"]:
+                return {"status_code": 403, "error": "Chính sách tách người lập và người duyệt: không được tự phê duyệt/từ chối kế hoạch do chính bạn tạo"}
+
+            cur = pl["state"]
+            sim_json = pl["simulation_result_json"]
+            approver = pl["approver_id"]
+
+            if action == "submit":
+                if cur not in ("DRAFT", "PROPOSED"):
+                    return {"status_code": 400, "error": f"Không thể gửi duyệt từ trạng thái {cur}"}
+                nxt = "PENDING_APPROVAL"
+            elif action == "approve":
+                if cur != "PENDING_APPROVAL":
+                    return {"status_code": 400, "error": f"Chỉ phê duyệt kế hoạch đang PENDING_APPROVAL (hiện tại {cur})"}
+                nxt = "APPROVED"
+                approver = user["user_id"]
+            elif action == "reject":
+                if cur != "PENDING_APPROVAL":
+                    return {"status_code": 400, "error": f"Chỉ từ chối kế hoạch đang PENDING_APPROVAL (hiện tại {cur})"}
+                if not str(reason or "").strip():
+                    return {"status_code": 400, "error": "Bắt buộc ghi rõ lý do khi từ chối kế hoạch"}
+                nxt = "REJECTED"
+                approver = user["user_id"]
+            elif action == "simulate":
+                if cur != "APPROVED":
+                    return {"status_code": 400, "error": "Chỉ được chạy mô phỏng Dry-Run sau khi kế hoạch đã được phê duyệt (APPROVED)"}
+                nxt = "SIMULATED"
+                sim_json = json.dumps({
+                    "mode": "DRY_RUN_SIMULATION_ONLY",
+                    "source_mutated": False,
+                    "executed_at": _now_iso(),
+                    "summary": "Mô phỏng dry-run thành công: kiểm tra đầy đủ bước & phương án rollback, không ghi dữ liệu nguồn.",
+                }, ensure_ascii=False)
+            elif action == "verify":
+                if cur != "SIMULATED":
+                    return {"status_code": 400, "error": "Cần hoàn tất mô phỏng SIMULATED trước khi xác minh"}
+                nxt = "VERIFIED"
+            else:
+                nxt = "CANCELLED"
+
+            self.con.execute(
+                "UPDATE spm05_plan SET state=?, approver_id=?, decision_reason=?, simulation_result_json=?, updated_at=? WHERE plan_id=?",
+                (nxt, approver, reason or pl["decision_reason"], sim_json, _now_iso(), plan_id),
+            )
+            self.con.execute("UPDATE spm05_incident SET approval_status=?, version=version+1 WHERE incident_id=?",
+                             (nxt, pl["incident_id"]))
+            self._audit(user["user_id"], user["role"], f"plan_{action}", "plan", plan_id, pl["domain"],
+                        cur, nxt, reason or f"Chuyển kế hoạch {plan_id} sang {nxt}")
+            self.con.commit()
+            return {"status_code": 200, "plan_id": plan_id, "state": nxt, "simulation_result": json.loads(sim_json) if sim_json else None}
+
+    # ==========================================================
+    # API 6: Monitor Wizard (6 Steps, 32 Templates, 16 DQ) & Governance (Agent 7)
+    # ==========================================================
+    def get_monitor_config_data(self, session_id):
+        auth = self.iam.authorize(session_id, "view_monitors")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            mons = []
+            for r in self.con.execute("SELECT * FROM spm05_monitor ORDER BY updated_at DESC").fetchall():
+                if self.iam.domain_in_scope(user, r["domain"]):
+                    d = dict(r)
+                    d["config"] = json.loads(d.pop("config_json") or "{}")
+                    d["history"] = json.loads(d.pop("history_json") or "[]")
+                    mons.append(d)
+            assets = [a for a in self.fixture["assets"].values() if self.iam.domain_in_scope(user, a["domain"])]
+            return {
+                "status_code": 200,
+                "monitors": mons,
+                "templates": self.catalog_doc["templates"],
+                "dimensions": list(op_sum.ALL_16_DQ_DIMENSIONS),
+                "assets": assets,
+                "can_configure": "configure_monitor" in user["permissions"],
+                "can_activate": "activate_monitor" in user["permissions"],
+            }
+
+    def preview_monitor_wizard(self, session_id, body):
+        """Bước 5 Wizard: Kiểm tra dữ liệu đầu vào, báo rõ metric còn thiếu & xem trước sự kiện cảnh báo."""
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        asset_fqn = str(body.get("asset_fqn") or "")
+        alert_code = str(body.get("alert_code") or "")
+        asset = self.fixture["assets"].get(asset_fqn)
+        if not asset:
+            return {"status_code": 400, "error": f"Chưa chọn tài sản hợp lệ: {asset_fqn}"}
+        if not self.iam.domain_in_scope(auth["user"], asset["domain"]):
+            return {"status_code": 403, "error": f"Bạn không có quyền cấu hình cho domain {asset['domain']}"}
+        tpl = next((t for t in self.catalog_doc["templates"] if t["alert_code"] == alert_code), None)
+        if not tpl:
+            return {"status_code": 400, "error": f"Không tìm thấy mẫu cảnh báo {alert_code}"}
+
+        provided_metrics = set(body.get("available_metrics") or [])
+        required_metrics = list(tpl["required_metrics"])
+        missing_metrics = [m for m in required_metrics if m not in provided_metrics]
+        owner_info = self.lineage.resolve_owner(asset_fqn)
+
+        warnings = []
+        if owner_info["owner_status"] != "ACTIVE_OWNER" and owner_info["owner_status"] != "MULTI_OWNER_ACTIVE":
+            warnings.append(f"Cảnh báo ownership: {owner_info['owner_status']} — thông báo sẽ chuyển về {owner_info['responsible_team']}")
+        if "Chưa xác định" in str(tpl.get("threshold_source") or ""):
+            warnings.append("Ngưỡng mặc định thuộc nhóm câu hỏi Q đang chờ phê duyệt chính thức — khuyến nghị lưu chế độ SHADOW trước")
+
+        return {
+            "status_code": 200,
+            "valid": len(missing_metrics) == 0,
+            "missing_metrics": missing_metrics,
+            "required_metrics": required_metrics,
+            "asset": asset,
+            "template": tpl,
+            "expected_recipients": owner_info["responsible_owners"] or [owner_info["responsible_team"]],
+            "dry_run_preview": {
+                "backtest_days": 30,
+                "estimated_alerts_30d": 0 if missing_metrics else 2,
+                "would_emit_notification": False if body.get("mode", "SHADOW") == "SHADOW" else True,
+                "status_if_missing_data": "INSUFFICIENT_DATA (Không suy diễn PASS)",
+            },
+            "warnings": warnings,
+        }
+
+    def save_monitor(self, session_id, body):
+        """Bước 6 Wizard: Lưu nháp / Lưu SHADOW (mặc định an toàn) / Yêu cầu duyệt / Kích hoạt khi đủ quyền."""
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        preview = self.preview_monitor_wizard(session_id, body)
+        if preview.get("status_code") != 200:
+            return preview
+        if not preview["valid"] and body.get("mode") == "ACTIVE":
+            return {"status_code": 400, "error": f"Không thể kích hoạt vì thiếu metric bắt buộc: {preview['missing_metrics']}"}
+
+        desired_mode = str(body.get("mode") or "SHADOW").upper()
+        if desired_mode not in ("DRAFT", "SHADOW", "PENDING_APPROVAL", "ACTIVE", "PAUSED"):
+            return {"status_code": 400, "error": f"Trạng thái monitor không hợp lệ: {desired_mode}"}
+        if desired_mode == "ACTIVE" and "activate_monitor" not in auth["user"]["permissions"]:
+            return {"status_code": 403, "error": "Vai trò hiện tại không có quyền kích hoạt trực tiếp ACTIVE — vui lòng lưu SHADOW hoặc Gửi duyệt"}
+
+        asset = preview["asset"]
+        tpl = preview["template"]
+        mid = str(body.get("monitor_id") or f"MON-{uuid.uuid4().hex[:6].upper()}")
+        cfg = {
+            "threshold": body.get("threshold") or tpl["threshold_source"],
+            "consecutive_n": int(body.get("consecutive_n") or 1),
+            "schedule": body.get("schedule") or tpl["evaluation_frequency"],
+            "grace_period_min": body.get("grace_period_min") or 0,
+            "available_metrics": body.get("available_metrics") or tpl["required_metrics"],
+        }
+        with self._lock:
+            existing = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (mid,)).fetchone()
+            if existing:
+                hist = json.loads(existing["history_json"] or "[]")
+                hist.append({"version": existing["version"], "mode": existing["mode"], "config": json.loads(existing["config_json"]), "saved_at": existing["updated_at"]})
+                new_ver = int(existing["version"]) + 1
+                self.con.execute(
+                    "UPDATE spm05_monitor SET mode=?, config_json=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
+                    (desired_mode, json.dumps(cfg, ensure_ascii=False), new_ver, json.dumps(hist, ensure_ascii=False), _now_iso(), mid),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "update_monitor", "monitor", mid, asset["domain"],
+                            f"v{existing['version']}/{existing['mode']}", f"v{new_ver}/{desired_mode}", f"Cập nhật monitor {mid}")
+            else:
+                new_ver = 1
+                self.con.execute(
+                    "INSERT INTO spm05_monitor VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (mid, tpl["alert_code"], tpl["dq_dimension"], body.get("name_vi") or tpl["name_vi"],
+                     asset["fqn"], str(body.get("column_name") or ""), asset["domain"], tpl["detector"],
+                     desired_mode, asset["tier"], (asset["owners"][0] if asset["owners"] else None), asset["team_id"],
+                     json.dumps(cfg, ensure_ascii=False), 1, "[]", auth["user"]["user_id"], _now_iso()),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "create_monitor", "monitor", mid, asset["domain"],
+                            None, f"v1/{desired_mode}", f"Tạo monitor từ mẫu {tpl['alert_code']} (chế độ {desired_mode})")
+            self.con.commit()
+            return {"status_code": 201 if not existing else 200, "monitor_id": mid, "mode": desired_mode, "version": new_ver}
+
+    def mutate_monitor_state(self, session_id, monitor_id, action):
+        """Hỗ trợ Pause / Resume / Shadow / Clone / Rollback cho monitor."""
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": f"Không tìm thấy monitor {monitor_id}"}
+            if not self.iam.domain_in_scope(auth["user"], row["domain"]):
+                return {"status_code": 403, "error": "Monitor nằm ngoài phạm vi domain"}
+            hist = json.loads(row["history_json"] or "[]")
+            if action == "clone":
+                new_id = f"MON-{uuid.uuid4().hex[:6].upper()}"
+                self.con.execute(
+                    "INSERT INTO spm05_monitor VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (new_id, row["alert_code"], row["dq_code"], row["name_vi"] + " (Bản sao)",
+                     row["asset_fqn"], row["column_name"], row["domain"], row["detector"],
+                     "SHADOW", row["tier"], row["owner_id"], row["team_id"], row["config_json"],
+                     1, "[]", auth["user"]["user_id"], _now_iso()),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "clone_monitor", "monitor", new_id, row["domain"],
+                            monitor_id, "SHADOW", f"Nhân bản từ {monitor_id} sang SHADOW")
+                self.con.commit()
+                return {"status_code": 201, "monitor_id": new_id, "mode": "SHADOW"}
+            if action == "rollback":
+                if not hist:
+                    return {"status_code": 400, "error": "Monitor chưa có phiên bản trước để rollback"}
+                prev = hist.pop()
+                self.con.execute(
+                    "UPDATE spm05_monitor SET mode=?, config_json=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
+                    (prev["mode"], json.dumps(prev["config"], ensure_ascii=False), prev["version"], json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "rollback_monitor", "monitor", monitor_id, row["domain"],
+                            f"v{row['version']}", f"v{prev['version']}", "Rollback phiên bản monitor có xác nhận")
+                self.con.commit()
+                return {"status_code": 200, "monitor_id": monitor_id, "mode": prev["mode"], "version": prev["version"]}
+
+            mode_map = {"pause": "PAUSED", "resume": "SHADOW", "shadow": "SHADOW"}
+            if action not in mode_map:
+                return {"status_code": 400, "error": f"Hành động monitor không hợp lệ: {action}"}
+            nxt = mode_map[action]
+            hist.append({"version": row["version"], "mode": row["mode"], "config": json.loads(row["config_json"]), "saved_at": row["updated_at"]})
+            self.con.execute("UPDATE spm05_monitor SET mode=?, version=version+1, history_json=?, updated_at=? WHERE monitor_id=?",
+                             (nxt, json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id))
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], f"monitor_{action}", "monitor", monitor_id, row["domain"],
+                        row["mode"], nxt, f"Chuyển monitor {monitor_id} sang {nxt}")
+            self.con.commit()
+            return {"status_code": 200, "monitor_id": monitor_id, "mode": nxt}
+
+    def get_governance_overview(self, session_id):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            ownerless = [a for a in self.fixture["assets"].values() if not a["owners"] and self.iam.domain_in_scope(user, a["domain"])]
+            inactive_owned = [
+                a for a in self.fixture["assets"].values()
+                if a["owners"] and all(not self.iam.users_by_id.get(o, {}).get("active") for o in a["owners"])
+                and self.iam.domain_in_scope(user, a["domain"])
+            ]
+            gov_items = [dict(r) for r in self.con.execute("SELECT * FROM spm05_governance_item ORDER BY item_id").fetchall()]
+            for g in gov_items:
+                g["payload"] = json.loads(g.pop("payload_json") or "{}")
+            outbox_rows = [dict(r) for r in self.outbox.con.execute("SELECT * FROM notification_delivery ORDER BY created_at DESC LIMIT 30").fetchall()]
+            audit_rows = [
+                dict(r) for r in self.con.execute("SELECT * FROM spm05_audit ORDER BY audit_id DESC LIMIT 60").fetchall()
+                if r["domain"] == "all" or self.iam.domain_in_scope(user, r["domain"])
+            ]
+            return {
+                "status_code": 200,
+                "users": list(self.iam.users_by_id.values()),
+                "teams": list(self.iam.teams_by_id.values()),
+                "permission_matrix": self.iam.permission_matrix(),
+                "ownerless_assets": ownerless,
+                "inactive_owner_assets": inactive_owned,
+                "governance_items": gov_items,
+                "outbox_deliveries": outbox_rows,
+                "sync_status": {
+                    "mode": "OFFLINE_SIMULATED_OPENMETADATA",
+                    "outbox_total": len(outbox_rows),
+                    "delivered": sum(1 for x in outbox_rows if x["state"] == "DELIVERED"),
+                    "dead_letter": sum(1 for x in outbox_rows if x["state"] == "DEAD_LETTER"),
+                    "source_of_truth_note": "User/Team/Ownership/Lineage mô phỏng từ OpenMetadata (chỉ đọc); Policy/SLA/Monitor quản trị bởi EW.",
+                },
+                "audit_log": audit_rows,
+                "can_manage": "manage_governance" in user["permissions"],
+                "can_reset_demo": "reset_demo" in user["permissions"],
+            }
+
+    def reset_demo(self, session_id, *, confirmed=False):
+        auth = self.iam.authorize(session_id, "reset_demo")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        if not confirmed:
+            return {"status_code": 400, "error": "Bắt buộc xác nhận trước khi đặt lại dữ liệu demo"}
+        with self._lock:
+            self.outbox.con.executescript("DELETE FROM notification_delivery; DELETE FROM notification_delivery_audit;")
+            self.outbox.con.commit()
+            self._seed_demo_dataset()
+            return {"status_code": 200, "message": "Đã đặt lại toàn bộ dữ liệu demo về trạng thái ban đầu"}
