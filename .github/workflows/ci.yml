@@ -36,3 +36,6 @@ jobs:
 
       - name: Run SP-M01..SP-M04 benchmark tests
         run: python -W default -m unittest benchmarks.early_warning.test_benchmark benchmarks.early_warning_v2.test_benchmark benchmarks.early_warning_v2_1.test_benchmark benchmarks.early_warning_v2_2.test_benchmark benchmarks.early_warning_v2_3.test_benchmark benchmarks.enterprise_dq_v1.test_benchmark -v
+
+      - name: Run ORCH-01 event-driven orchestration tests
+        run: python -W default -m unittest orchestration.test_event_dispatcher -v
