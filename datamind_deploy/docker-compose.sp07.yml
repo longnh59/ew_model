@@ -15,6 +15,7 @@ services:
       - dq_ew_pgdata:/var/lib/postgresql/data
       - ./pg_migrations/001_sp06_up.sql:/docker-entrypoint-initdb.d/001_sp06_up.sql:ro
       - ./pg_migrations/002_sp07_up.sql:/docker-entrypoint-initdb.d/002_sp07_up.sql:ro
+      - ./pg_migrations/003_sp08_up.sql:/docker-entrypoint-initdb.d/003_sp08_up.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dq_ew} -d ${POSTGRES_DB:-dq_ew}"]
       interval: 10s
@@ -78,6 +79,7 @@ services:
       - .env
     environment:
       DQ_LAB_MODE: "0"
+      DQ_WORKER_ID: "${DQ_SCHEDULER_WORKER_ID:-ew-scheduler-1}"
       DQ_WORKER_INTERVAL_S: "${DQ_SCHEDULER_INTERVAL_S:-300}"
       TZ: "Asia/Ho_Chi_Minh"
     command:
@@ -110,6 +112,7 @@ services:
       - .env
     environment:
       DQ_LAB_MODE: "0"
+      DQ_WORKER_ID: "${DQ_OUTBOX_WORKER_ID:-ew-outbox-worker-1}"
       DQ_WORKER_INTERVAL_S: "${DQ_OUTBOX_POLL_S:-15}"
       TZ: "Asia/Ho_Chi_Minh"
     command:

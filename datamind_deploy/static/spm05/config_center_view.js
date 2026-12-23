@@ -11,19 +11,21 @@
 
   async function renderConfigCenter(container, state, navigate, opts) {
     container.innerHTML = UI.skeletonBlock(6);
-    const subTab = (opts && opts.tab) || state.govTab || "om";
+    const subTab = (opts && opts.tab) || state.govTab || "ops";
     state.govTab = subTab;
 
     try {
-      const [gov, cc] = await Promise.all([
+      const [gov, cc, ops] = await Promise.all([
         API.get("/api/v2/governance"),
         API.get("/api/v2/config/center"),
+        API.get("/api/v2/operations/status"),
       ]);
       const secs = cc.sections || {};
       const canManage = !!cc.can_manage;
       const canRunSched = !!cc.can_run_scheduler;
 
       const tabs = [
+        ["ops", "0. Vận hành liên tục"],
         ["om", "1. OpenMetadata & OIDC"],
         ["db", "2. Kết nối CSDL (7 Dialect)"],
         ["iam", "3. User, Team & Quyền"],
@@ -36,7 +38,89 @@
 
       let body = "";
 
-      if (subTab === "om") {
+      if (subTab === "ops") {
+        const deps = ops.dependencies || {};
+        const stg = deps.storage || {};
+        const omDep = deps.openmetadata || {};
+        const llmDep = deps.llm_gateway || {};
+        const rdy = deps.readiness || {};
+        const ob = ops.outbox_milestones || {};
+        const retries = ops.pending_retries || [];
+        const hbs = ops.worker_heartbeats || [];
+        const leases = ops.active_leases || [];
+        const skipped = ops.skipped_monitors || [];
+        const errs = ops.scheduler_errors || [];
+        const disc = ops.disconnected_sources || [];
+        body = `
+          <div class="stack-md">
+            <section class="card stack-sm">
+              <div class="card-header">
+                <h2 class="card-title">Trạng thái vận hành liên tục &amp; Phụ thuộc hệ thống (${UI.esc(ops.timezone || "Asia/Ho_Chi_Minh")})</h2>
+                <div class="row-wrap">
+                  ${UI.statusBadge(rdy.ready ? "PASS" : "FAIL", rdy.ready ? "READY (/readyz)" : "NOT READY")}
+                  ${canRunSched ? '<button type="button" class="btn btn-sm btn-primary" id="btnOpsSlaCheck">Kiểm tra SLA &amp; Chuyển cấp</button>' : ""}
+                  <button type="button" class="btn btn-sm" id="btnOpsDigestDaily">Sinh Digest ngày</button>
+                </div>
+              </div>
+              <div class="grid-4">
+                <div class="kv-row"><span>Lần chạy gần nhất</span><strong class="xs">${UI.esc(ops.last_run_at || "Chưa chạy")}</strong></div>
+                <div class="kv-row"><span>Lần chạy tiếp theo</span><strong class="xs">${UI.esc(ops.next_run_at || "—")}</strong></div>
+                <div class="kv-row"><span>Kỳ đã đánh giá</span><strong class="mono">${UI.esc(ops.last_evaluated_period || "—")}</strong></div>
+                <div class="kv-row"><span>Watermark / Độ trễ</span><strong class="xs">${UI.esc(ops.current_watermark || "—")} (${ops.data_lag_minutes != null ? UI.esc(ops.data_lag_minutes + " phút") : "—"})</strong></div>
+              </div>
+              <div class="grid-3">
+                <div class="kv-row"><span>Storage (${UI.esc(stg.backend || "sqlite")})</span>${UI.statusBadge(stg.ok ? "PASS" : "FAIL", stg.production_safe ? "PostgreSQL Production" : "SQLite Local/Demo")}</div>
+                <div class="kv-row"><span>OpenMetadata Catalog</span>${UI.statusBadge(omDep.connected ? "PASS" : "WARN", omDep.connected ? ("REST v" + omDep.version) : "Chế độ Demo cục bộ")}</div>
+                <div class="kv-row"><span>LLM Gateway</span>${UI.statusBadge(llmDep.configured ? "PASS" : "WARN", llmDep.mode || "LOCAL_EVIDENCE_FALLBACK")}</div>
+              </div>
+              <div class="row-wrap">
+                <span class="badge badge-info">Outbox: ${UI.esc(ob.total || 0)}</span>
+                <span class="badge badge-pass">Đã gửi: ${UI.esc(ob.delivered || 0)}</span>
+                <span class="badge badge-fail">DLQ: ${UI.esc(ob.dead_letter || 0)}</span>
+                <span class="badge badge-warn">Retry đang chờ: ${retries.length}</span>
+                <span class="badge badge-fail">Nguồn mất kết nối: ${disc.length}</span>
+                <span class="badge badge-unknown">Monitor bỏ qua: ${skipped.length}</span>
+              </div>
+            </section>
+            <div class="grid-2">
+              <section class="card stack-sm">
+                <h2 class="card-title">Worker Heartbeat &amp; Distributed Leases (${hbs.length} worker · ${leases.length} lease)</h2>
+                ${!hbs.length ? UI.emptyState("Chưa ghi nhận worker heartbeat", "Chạy chu kỳ Scheduler để ghi nhận heartbeat & lease.") : `
+                <div class="table-wrap"><table class="data-table">
+                  <thead><tr><th>Worker</th><th>Vai trò</th><th>Trạng thái</th><th>Đã xử lý</th><th>Heartbeat</th></tr></thead>
+                  <tbody>${hbs.map(function (w) {
+                    return `<tr><td class="mono xs">${UI.esc(w.worker_id)}</td><td>${UI.esc(w.role)}</td><td>${UI.statusBadge(w.status === "ALIVE" || w.status === "IDLE" ? "PASS" : "WARN", w.status)}</td><td class="tabular">${UI.esc(w.processed_count)}</td><td class="xs muted">${UI.esc(w.last_heartbeat_at)}</td></tr>`;
+                  }).join("")}</tbody>
+                </table></div>`}
+              </section>
+              <section class="card stack-sm">
+                <h2 class="card-title">Hàng đợi Retry &amp; Lỗi thu thập (${retries.length} retry · ${errs.length} lỗi)</h2>
+                ${!retries.length && !errs.length ? UI.emptyState("Không có lỗi thu thập hoặc retry đang chờ", "") : `
+                <div class="table-wrap"><table class="data-table">
+                  <thead><tr><th>Monitor</th><th>Kỳ</th><th>Trạng thái</th><th>Lần thử / Kế tiếp</th></tr></thead>
+                  <tbody>
+                    ${retries.map(function (r) {
+                      return `<tr><td class="mono xs">${UI.esc(r.monitor_id)}</td><td class="mono xs">${UI.esc(r.observed_for)}</td><td>${UI.statusBadge("WARN", r.last_status)}</td><td class="xs">${r.attempt_count}/${r.max_retries} · ${UI.esc(r.next_retry_at)}</td></tr>`;
+                    }).join("")}
+                    ${errs.slice(0, 6).map(function (e) {
+                      return `<tr><td class="mono xs">${UI.esc(e.monitor_id)}</td><td class="mono xs">${UI.esc(e.observed_for)}</td><td>${UI.statusBadge("FAIL", e.status)}</td><td class="xs muted">${UI.esc(e.detail)}</td></tr>`;
+                    }).join("")}
+                  </tbody>
+                </table></div>`}
+              </section>
+            </div>
+            <section class="card stack-sm">
+              <h2 class="card-title">Monitor bị bỏ qua &amp; Lý do (${skipped.length})</h2>
+              ${!skipped.length ? UI.emptyState("Không có monitor bị bỏ qua gần đây", "") : `
+              <div class="table-wrap"><table class="data-table">
+                <thead><tr><th>Monitor</th><th>Kỳ</th><th>Trạng thái</th><th>Lý do</th></tr></thead>
+                <tbody>${skipped.slice(0, 8).map(function (s) {
+                  return `<tr><td class="mono xs">${UI.esc(s.monitor_id)}</td><td class="mono xs">${UI.esc(s.observed_for)}</td><td>${UI.statusBadge("UNKNOWN", s.status)}</td><td class="small">${UI.esc(s.reason)}</td></tr>`;
+                }).join("")}</tbody>
+              </table></div>`}
+            </section>
+          </div>`;
+      } else if (subTab === "om") {
         const om = (secs.openmetadata_connection && secs.openmetadata_connection.value) || {};
         const rt = cc.om_runtime || {};
         body = `
@@ -235,7 +319,11 @@
               <div class="grid-3">
                 <div class="form-group"><label for="schInterval">Chu kỳ chạy (giây, 10..86400)</label><input class="input" type="number" id="schInterval" value="${UI.esc(scCfg.interval_seconds || 300)}"></div>
                 <div class="form-group"><label for="schConc">Monitor chạy đồng thời (1..16)</label><input class="input" type="number" id="schConc" value="${UI.esc(scCfg.max_concurrent_monitors || 2)}"></div>
-                <div class="form-group"><label for="schObsFor">Kỳ dữ liệu mặc định</label><input class="input mono" id="schObsFor" value="${UI.esc(scCfg.default_observed_for || "2026-12-20")}"></div>
+                <div class="form-group"><label for="schCadence">Lịch nghiệp vụ mặc định (F-75)</label>
+                  <select class="select" id="schCadence">
+                    ${["D-1", "D0", "hourly", "daily", "weekly", "monthly"].map(function (c) { return `<option value="${c}" ${(scCfg.default_cadence || "D-1") === c ? "selected" : ""}>${c}</option>`; }).join("")}
+                  </select>
+                </div>
               </div>
               <div class="form-group"><label for="schReason">Lý do cập nhật lịch chạy</label><input class="input" id="schReason" placeholder="Ví dụ: Điều chỉnh chu kỳ thu thập định kỳ"></div>
               ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSaveSched">Lưu cấu hình Scheduler</button></div>' : ""}
@@ -349,6 +437,24 @@
           try { await API.post("/api/v2/demo/reset", { confirmed: true }); UI.showToast("Đã đặt lại dữ liệu demo", "success"); renderConfigCenter(container, state, navigate, { tab: subTab }); }
           catch (err) { UI.showToast(err.message, "error"); }
         }, "Đặt lại ngay");
+      });
+
+      // Tab 0: Operations Runtime actions
+      const opsSlaBtn = container.querySelector("#btnOpsSlaCheck");
+      if (opsSlaBtn) opsSlaBtn.addEventListener("click", async function () {
+        try {
+          const r = await API.post("/api/v2/operations/sla-check", {});
+          UI.showToast(`Kiểm tra SLA hoàn tất: chuyển cấp ${r.escalated_count} sự cố quá hạn`, "info");
+          renderConfigCenter(container, state, navigate, { tab: "ops" });
+        } catch (err) { UI.showToast(err.message, "error"); }
+      });
+      const opsDigBtn = container.querySelector("#btnOpsDigestDaily");
+      if (opsDigBtn) opsDigBtn.addEventListener("click", async function () {
+        try {
+          const r = await API.post("/api/v2/operations/digest", { period_type: "daily" });
+          UI.showToast(`Đã tạo Digest ngày (${(r.digests || []).length} Tier, aggregate-only)`, "success");
+          renderConfigCenter(container, state, navigate, { tab: "ops" });
+        } catch (err) { UI.showToast(err.message, "error"); }
       });
 
       // Tab 1: OM actions
@@ -491,7 +597,7 @@
                 ...curSc,
                 interval_seconds: Number(container.querySelector("#schInterval").value || 300),
                 max_concurrent_monitors: Number(container.querySelector("#schConc").value || 2),
-                default_observed_for: container.querySelector("#schObsFor").value || "2026-12-20",
+                default_cadence: container.querySelector("#schCadence").value || "D-1",
               },
             });
             UI.showToast("Đã lưu cấu hình Scheduler", "success");

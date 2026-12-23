@@ -15,7 +15,7 @@
     healthMode: "overview",
     healthDomain: "",
     monitorTab: "list",
-    govTab: "om",
+    govTab: "ops",
     workspaceFilters: { scope: "all", search: "", priority: "", status: "", page: 1 },
     incidentFilters: { bucket: "all", search: "", priority: "" },
     wizard: { step: 1, asset_fqn: "", dq_code: "DQ-03", alert_code: "", name_vi: "", column_name: "", threshold: "", consecutive_n: 1, metrics_csv: null, preview: null },
