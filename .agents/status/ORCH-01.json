@@ -1,72 +1,104 @@
 {
   "schema_version": 1,
   "task_id": "ORCH-01",
-  "title": "Event-Driven Agent Orchestration",
+  "revision_id": "R02",
+  "completed_revisions": [
+    "R01",
+    "R02"
+  ],
+  "title": "Event-Driven Agent Orchestration (R02 — F01..F06 Hardening)",
   "status": "REVIEW",
   "repository": "longnh59/ew_model",
   "control_branch": "control/agent-orchestration",
-  "control_commit_verified": "5e813a4172d2a45b10f7ee84fd89fd7a4693bbd2",
+  "control_commit_verified": "7daf0e84771079964bfefe14ac4eaf5686fe55c8",
   "base_branch": "main",
   "base_commit": "db5d7c971cfd50446756f05455f13776613ea208",
+  "base_review_commit": "58e2d8b9b7fe6e36e2ea9d052996d1965a89c437",
   "target_branch": "feat/orch01-event-driven-orchestration",
-  "target_head_commit": "58e2d8b9b7fe6e36e2ea9d052996d1965a89c437",
+  "target_head_commit": "99a911aba68cbaf3a770cfad75d68a376983586f",
   "branch_url": "https://github.com/longnh59/ew_model/tree/feat/orch01-event-driven-orchestration",
-  "commits_ahead_of_base": 3,
-  "diff_shortstat": "10 files changed, 2899 insertions(+)",
-  "execution_id": "exec-orch01-20261223-112036",
+  "commits_ahead_of_base": 6,
+  "diff_shortstat": "12 files changed, 4176 insertions(+)",
+  "execution_id": "exec-orch-01-r02-20261223-045200",
   "worker_id": "antigravity-ew-model-interactive",
-  "attempt_count": 1,
+  "attempt_count": 2,
   "max_attempts": 3,
-  "started_at": "2026-12-23T11:20:36+07:00",
-  "completed_at": "2026-12-23T11:36:00+07:00",
+  "started_at": "2026-12-23T11:39:22+07:00",
+  "completed_at": "2026-12-23T11:52:00+07:00",
   "auto_merge": false,
   "self_approved": false,
   "production_access": false,
   "stop_at": "REVIEW",
+  "findings_resolved": [
+    "F01: Real cryptographic git verify-commit + trusted signer/key/fingerprint check (no gpgsig-header-only trust)",
+    "F02: Fail-closed agy CLI JSON validation (exit=0, valid JSON object, explicit status=SUCCESS, conversation_id, response)",
+    "F03: Separate append-only AuditLog and real-only EventLedger; dry-run never consumes event_id",
+    "F04: Post-execution remote fetch & verification of status, report, remote target_head_commit, execution_id and REVIEW_READY event",
+    "F05: CHANGES_REQUESTED and TASK_REVISION_READY revision workflow with independent approval and old-revision blocking",
+    "F06: Fail-closed runner isolation and clean verified dispatcher worktree/commit guard"
+  ],
   "cron_fallback_preserved": {
     "sidecar": "ew-model-github-task-watcher",
     "schedule": "CRON_TZ=Asia/Ho_Chi_Minh */15 * * * *",
-    "modified": false
+    "modified": false,
+    "shared_execution_lock": "C:\\Users\\longph\\.gemini\\antigravity\\scratch\\dq_ew_runner\\state\\locks\\orchestration.lock",
+    "cron_lock_cli": "orchestration/cron_lock.cmd"
   },
   "sp06_isolation_verified": {
     "sp06_status_untouched": true,
     "sp06_branch_untouched": true,
     "sp06_retriggered": false
   },
-  "agy_cli_verification": {
-    "version": "1.6.3",
-    "sha512_verified": true,
-    "login_status_exit": 0,
-    "headless_print_exit": 0,
-    "headless_status": "SUCCESS",
-    "headless_duration_seconds": 3.12,
-    "cli_permissions_bypassed": false
+  "runner_local_setup": {
+    "version": "2.339.1",
+    "sha256_verified": true,
+    "sha256": "f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d",
+    "extracted_dir": "C:\\Users\\longph\\.gemini\\antigravity\\scratch\\dq_ew_runner\\runner",
+    "gpg_keyring_dir": "C:\\Users\\longph\\.gemini\\antigravity\\scratch\\dq_ew_runner\\gnupg",
+    "real_gpg_verify_commit_sample": "861921570078b1fcade28ce8c5c9389a84d16286 (GOODSIG/VALIDSIG B5690EEEBB952194, exit=0)",
+    "dispatcher_clean_dir": "C:\\Users\\longph\\.gemini\\antigravity\\scratch\\dq_ew_runner\\dispatcher_clean",
+    "dispatcher_clean_commit": "99a911aba68cbaf3a770cfad75d68a376983586f",
+    "online_registration_status": "PENDING_OWNER_LOCAL_REGISTRATION"
+  },
+  "orch_smoke_01_evidence": {
+    "task_id": "ORCH-SMOKE-01",
+    "dry_run_decision": "VERIFIED_DRY_RUN",
+    "real_run_decision": "DISPATCHED_REVIEW_READY",
+    "duplicate_run_decision": "SKIPPED_DUPLICATE_EVENT",
+    "execution_id": "exec-orch-smoke-01-20261223-044603",
+    "cli_version": "1.6.3",
+    "cli_conversation_id": "51e3f4b9-652e-4321-a413-2eca9e7330c5",
+    "cli_status": "SUCCESS",
+    "cli_duration_seconds": 4.65,
+    "cli_permissions_bypassed": false,
+    "remote_target_head_commit": "2eeb940ad35d3cbc88ac61f00f3c99d7ffa26eed",
+    "review_ready_event": ".agents/events/evt-orch-smoke-01-review-ready-20261223044611.json"
+  },
+  "github_ci_verification": {
+    "run_id": 51250200774,
+    "url": "https://github.com/longnh59/ew_model/actions/runs/51250200774",
+    "head_sha": "99a911aba68cbaf3a770cfad75d68a376983586f",
+    "status": "completed",
+    "conclusion": "success",
+    "python_3_11": "success",
+    "python_3_13": "success"
   },
   "qa_summary": {
     "python_local": "3.12.13",
     "flags": "-W default",
-    "total_tests": 258,
-    "passed": 258,
-    "failed": 0,
-    "errors": 0,
-    "skipped": 0,
-    "warnings": 0,
-    "suites": {
-      "orchestration": "14/14 PASS (33.29s)",
-      "dq_ew": "82/82 PASS (69.11s)",
-      "live_lab": "63/63 PASS (17.66s)",
-      "datamind_deploy": "99/99 PASS (22.16s)",
-      "powershell_syntax": "3/3 PASS (0 parse errors)",
-      "live_control_dry_run": "PASS (0 SP-06 retrigger)"
-    }
+    "orchestration_r02": "13/13 PASS (69.90s, 0 warnings)",
+    "orch_smoke_01_e2e": "PASS (15s, real agy -p + real git verify-commit + F04 remote verify)",
+    "baseline_ci_regression": "244/244 PASS (dq_ew 82 + live_lab 63 + datamind_deploy 99)",
+    "powershell_syntax": "3/3 PASS (0 parse errors)",
+    "isolated_dispatcher_clean_dry_run": "PASS (exit=0, F06 enforced, 0 SP-06 retrigger)"
   },
-  "pending_owner_actions": [
-    "Download official actions-runner-win-x64-2.339.1.zip via setup_isolated_runner.ps1 (GitHub CDN throttled to ~16 KB/s locally during test)",
-    "Register local self-hosted runner online with short-lived owner GH_RUNNER_REG_TOKEN via register_runner.ps1",
-    "After REVIEW approval, promote .github/workflows/agent-event-dispatcher.yml to control/agent-orchestration",
-    "Verify GitHub Actions CI green on Python 3.11 and 3.13"
+  "owner_required_actions": [
+    "Register local self-hosted runner directly on local PowerShell with 1-hour GitHub registration token (never share token in chat): $env:GH_RUNNER_REG_TOKEN='...'; .\\orchestration\\register_runner.ps1",
+    "Start isolated runner locally as standard (non-admin) user: .\\orchestration\\start_isolated_runner.ps1 -ExpectedDispatcherCommit 99a911aba68cbaf3a770cfad75d68a376983586f",
+    "After REVIEW approval, promote .github/workflows/agent-event-dispatcher.yml to control/agent-orchestration via signed owner commit and set GitHub Repository Variables EW_ORCH_DISPATCHER_ROOT and EW_ORCH_DISPATCHER_COMMIT",
+    "Optional: owner-approved update to sidecar.json to invoke orchestration/cron_lock.cmd acquire/release around 15-min cron fallback runs"
   ],
   "report_file": ".agents/reports/ORCH-01_REPORT.md",
-  "review_ready_event_file": ".agents/events/evt-orch-01-review-ready-20261223043600.json",
-  "stop_reason": "Reached stop_at=REVIEW. Awaiting independent review; no auto-merge, no self-approval, SP-06 untouched."
+  "review_ready_event_file": ".agents/events/evt-orch-01-r02-review-ready-20261223045200.json",
+  "stop_reason": "Reached stop_at=REVIEW for ORCH-01 R02. Awaiting independent review; no merge, no self-approval, no production access, SP-06 untouched."
 }
