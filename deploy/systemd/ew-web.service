@@ -1,0 +1,23 @@
+[Unit]
+Description=EW Model OpenMetadata-First Operator Workspace Web Service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ewops
+Group=ewops
+WorkingDirectory=/opt/ew_model
+EnvironmentFile=/etc/ew_model/ew.env
+Environment=TZ=Asia/Ho_Chi_Minh
+Environment=EW_PRODUCTION_MODE=true
+ExecStart=/opt/ew_model/.venv/bin/python /opt/ew_model/datamind_deploy/om_workspace_server.py --mode spm05 --host ${EW_BIND_HOST} --port ${EW_WEB_PORT} --production
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ew_model /var/log/ew_model /var/backups/ew_model
+
+[Install]
+WantedBy=multi-user.target

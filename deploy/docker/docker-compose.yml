@@ -1,0 +1,91 @@
+# SP-11 Docker Compose Stack (Web + Scheduler + Outbox Worker + PostgreSQL 16)
+# Sử dụng: docker compose -f deploy/docker/docker-compose.yml --env-file deploy/config/.env up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ew-postgres16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${EW_PG_DB:-dq_ew}
+      POSTGRES_USER: ${EW_PG_USER:-dq_ew_app}
+      POSTGRES_PASSWORD: ${EW_PG_PASSWORD:?Set EW_PG_PASSWORD in .env}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - ew_pg_data:/var/lib/postgresql/data
+      - ../migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${EW_PG_USER:-dq_ew_app} -d ${EW_PG_DB:-dq_ew}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ew_internal
+
+  ew-web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    container_name: ew-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../config/.env
+    environment:
+      EW_PRODUCTION_MODE: "true"
+      EW_STORAGE_BACKEND: "postgresql"
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "${EW_BIND_HOST:-127.0.0.1}:${EW_WEB_PORT:-8766}:8766"
+    volumes:
+      - ew_logs:/var/log/ew_model
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8766/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - ew_internal
+
+  ew-scheduler:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    container_name: ew-scheduler
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../config/.env
+    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "scheduler", "--interval", "${EW_SCHEDULER_INTERVAL_S:-300}"]
+    volumes:
+      - ew_logs:/var/log/ew_model
+    networks:
+      - ew_internal
+
+  ew-outbox-worker:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    container_name: ew-outbox-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../config/.env
+    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "outbox", "--interval", "${EW_OUTBOX_INTERVAL_S:-15}"]
+    volumes:
+      - ew_logs:/var/log/ew_model
+    networks:
+      - ew_internal
+
+volumes:
+  ew_pg_data:
+  ew_logs:
+
+networks:
+  ew_internal:
+    driver: bridge
