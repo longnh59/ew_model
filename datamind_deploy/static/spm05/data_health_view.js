@@ -218,7 +218,8 @@
             <div class="kv-row"><span>Owner hoạt động</span><strong>${UI.esc((own.responsible_owners || []).join(", ") || "Chưa gán owner")}</strong></div>
             <div class="kv-row"><span>Đội phụ trách</span><strong>${UI.esc(own.responsible_team)}</strong></div>
             <div class="kv-row"><span>Trạng thái ownership</span>${UI.statusBadge(own.owner_status === "MISSING_OWNER" ? "WARN" : "PASS", own.owner_status)}</div>
-            <div class="kv-row"><span>Liên kết OpenMetadata</span><span class="badge badge-info">${UI.esc(data.openmetadata_ref.status)}</span></div>
+            <div class="kv-row"><span>Liên kết OpenMetadata (v${UI.esc(data.openmetadata_ref.om_version || "1.5")})</span><span class="badge badge-info">${UI.esc(data.openmetadata_ref.status)}</span></div>
+            ${data.deep_links && data.deep_links.ew_to_om ? `<div class="kv-row"><span>OM Table / Lineage</span><span class="mono xs">${UI.esc(data.deep_links.ew_to_om.table_url)}</span></div>` : ""}
           </section>
           <section class="card stack-sm">
             <h2 class="card-title">Ảnh hưởng Lineage &amp; Dashboard</h2>

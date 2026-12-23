@@ -98,11 +98,15 @@
   }
 
   function parseInitialHash() {
-    const h = (window.location.hash || "").replace(/^#\/?/, "");
-    if (h.startsWith("incident/")) return { view: "incident_detail", params: { incidentId: decodeURIComponent(h.slice(9)) } };
-    if (h.startsWith("asset/")) return { view: "asset_detail", params: { fqn: decodeURIComponent(h.slice(6)) } };
-    if (h) return { view: h, params: {} };
-    return { view: "my_workspace", params: {} };
+    const rawHash = (window.location.hash || "").replace(/^#\/?/, "");
+    const parts = rawHash.split("?");
+    const h = parts[0] || "";
+    const qs = new URLSearchParams(parts[1] || window.location.search || "");
+    const src = qs.get("source") || "";
+    if (h.startsWith("incident/")) return { view: "incident_detail", params: { incidentId: decodeURIComponent(h.slice(9)), source: src } };
+    if (h.startsWith("asset/")) return { view: "asset_detail", params: { fqn: decodeURIComponent(h.slice(6)), source: src } };
+    if (h) return { view: h, params: { source: src } };
+    return { view: "my_workspace", params: { source: src } };
   }
 
   function navigate(view, params) {
@@ -169,10 +173,16 @@
     document.getElementById("userContextMeta").textContent = `${boot.user.role} · Team: ${(boot.user.teams || []).join(", ") || "Không"} · Domain: ${(boot.user.domains || []).join(", ") || "Không"}`;
 
     const sel = document.getElementById("identitySelect");
-    sel.innerHTML = state.identities.map(function (u) {
-      const tag = u.active ? u.role : (u.role + " · Ngừng HĐ");
-      return `<option value="${UI.esc(u.session_id)}" ${u.session_id === sessionId ? "selected" : ""}>${UI.esc(u.display_name)} (${UI.esc(tag)})</option>`;
-    }).join("");
+    if (boot.demo && boot.demo.allow_demo_switch === false) {
+      sel.disabled = true;
+      sel.innerHTML = `<option value="">Chế độ Production (OIDC)</option>`;
+    } else {
+      sel.disabled = false;
+      sel.innerHTML = state.identities.map(function (u) {
+        const tag = u.active ? u.role : (u.role + " · Ngừng HĐ");
+        return `<option value="${UI.esc(u.session_id)}" ${u.session_id === sessionId ? "selected" : ""}>${UI.esc(u.display_name)} (${UI.esc(tag)})</option>`;
+      }).join("");
+    }
 
     if (keepHash) {
       const init = parseInitialHash();

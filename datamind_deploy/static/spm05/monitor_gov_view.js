@@ -162,7 +162,8 @@
                   <div class="row-wrap"><strong>Kết quả kiểm tra đầu vào</strong> ${UI.statusBadge(pv.valid ? "PASS" : "FAIL", pv.valid ? "Đủ metric bắt buộc" : "Thiếu metric bắt buộc")}</div>
                   ${!pv.valid ? `<div class="inline-error">Thiếu metric bắt buộc: ${UI.esc(pv.missing_metrics.join(", "))} — không thể kích hoạt ACTIVE khi thiếu dữ liệu đầu vào!</div>` : ""}
                   <div class="kv-row"><span>Người / Đội nhận dự kiến</span><strong>${UI.esc((pv.expected_recipients || []).join(", "))}</strong></div>
-                  <div class="kv-row"><span>Dự phóng cảnh báo 30 ngày</span><span>${pv.dry_run_preview.estimated_alerts_30d} sự kiện</span></div>
+                  <div class="kv-row"><span>Backtest 30 ngày thực tế (F-73)</span><strong class="tabular">${UI.esc(pv.dry_run_preview.estimated_alerts_30d)} sự kiện · Độ phủ ${UI.esc(pv.dry_run_preview.days_with_data)}/${UI.esc(pv.dry_run_preview.backtest_days)} ngày (${UI.esc(pv.dry_run_preview.coverage_pct)}%)</strong></div>
+                  <div class="kv-row"><span>Nguồn lịch sử &amp; Detector</span><span class="mono xs">${UI.esc(pv.dry_run_preview.data_source || "—")} · ${UI.esc(pv.dry_run_preview.detector_version || "—")}</span></div>
                   <div class="kv-row"><span>Xử lý khi thiếu dữ liệu</span><span>${UI.esc(pv.dry_run_preview.status_if_missing_data)}</span></div>
                   ${(pv.warnings || []).map(function (w) { return `<div class="badge badge-warn">${UI.esc(w)}</div>`; }).join("")}
                 </div>` : '<p class="small muted">Bấm "Chạy kiểm tra thử" để xác minh metric đầu vào và đối tượng nhận thông báo.</p>'}
@@ -365,22 +366,31 @@
           </section>`;
       } else if (subTab === "sync") {
         const s = data.sync_status || {};
+        const prov = data.provenance_summary || { breakdown: [], total: 0 };
         body = `
           <div class="stack-md">
             <section class="card stack-sm">
-              <h2 class="card-title">Tình trạng đồng bộ &amp; Hàng đợi gửi thông báo (Outbox F-56)</h2>
+              <h2 class="card-title">Tình trạng đồng bộ, Nguồn sự cố (F-74) &amp; Hàng đợi gửi thông báo (Outbox F-56)</h2>
               <p class="small muted">${UI.esc(s.source_of_truth_note)}</p>
               <div class="row-wrap">
                 <span class="badge badge-info">Chế độ: ${UI.esc(s.mode)}</span>
                 <span class="badge badge-pass">Đã xác nhận gửi: ${s.delivered}</span>
                 <span class="badge badge-fail">Hàng đợi lỗi (DLQ): ${s.dead_letter}</span>
               </div>
+              ${prov.breakdown && prov.breakdown.length ? `
+              <div class="row-wrap">
+                <span class="xs muted">Thống kê nguồn sự cố từ DB (${UI.esc(prov.total)}):</span>
+                ${prov.breakdown.map(function (b) {
+                  return `<span class="badge badge-info">${UI.esc(b.provenance)}: ${UI.esc(b.total)}</span>`;
+                }).join("")}
+              </div>` : ""}
             </section>
             <section class="card">
               <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Delivery ID</th><th scope="col">Sự cố</th><th scope="col">Kênh</th><th scope="col">Số lần thử</th><th scope="col">Trạng thái thực tế</th><th scope="col">Lỗi gần nhất</th></tr></thead>
+                <thead><tr><th scope="col">Delivery ID</th><th scope="col">Sự cố</th><th scope="col">Kênh</th><th scope="col">Số lần thử</th><th scope="col">Trạng thái thực tế</th><th scope="col">Lỗi gần nhất</th><th scope="col">Thao tác</th></tr></thead>
                 <tbody>${(data.outbox_deliveries || []).map(function (o) {
-                  return `<tr><td class="mono">${UI.esc(o.delivery_id)}</td><td class="mono">${UI.esc(o.incident_id)}</td><td>${UI.esc(o.active_channel)}</td><td class="tabular">${o.attempt_count}/${o.max_attempts}</td><td>${UI.statusBadge(o.state)}</td><td class="xs muted">${UI.esc(o.last_error || "—")}</td></tr>`;
+                  const canReplay = (o.state === "DEAD_LETTER" || o.state === "FAILED");
+                  return `<tr><td class="mono">${UI.esc(o.delivery_id)}</td><td class="mono">${UI.esc(o.incident_id)}</td><td>${UI.esc(o.active_channel)}</td><td class="tabular">${o.attempt_count}/${o.max_attempts}</td><td>${UI.statusBadge(o.state)}</td><td class="xs muted">${UI.esc(o.last_error || "—")}</td><td>${canReplay ? `<button type="button" class="btn btn-sm" data-replay-dlq="${UI.esc(o.delivery_id)}">Gửi lại DLQ</button>` : "—"}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>
             </section>
@@ -414,6 +424,18 @@
 
       container.querySelectorAll("[data-gov-tab]").forEach(function (b) {
         b.addEventListener("click", function () { renderGovernance(container, state, navigate, { tab: b.dataset.govTab }); });
+      });
+      container.querySelectorAll("[data-replay-dlq]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          const did = b.dataset.replayDlq;
+          UI.confirmDialog("Xác nhận gửi lại bản ghi DLQ", `Đưa bản ghi ${did} từ hàng đợi lỗi quay lại QUEUED để thử gửi lại?`, async function () {
+            try {
+              await API.post(`/api/v2/outbox/${encodeURIComponent(did)}/replay`, { extra_attempts: 2 });
+              UI.showToast(`Đã đưa ${did} trở lại hàng đợi QUEUED`, "success");
+              renderGovernance(container, state, navigate, { tab: "sync" });
+            } catch (err) { UI.showToast(err.message, "error"); }
+          }, "Gửi lại");
+        });
       });
       const resetBtn = container.querySelector("#btnResetDemo");
       if (resetBtn) resetBtn.addEventListener("click", function () {

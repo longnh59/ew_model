@@ -14,6 +14,7 @@
       const k = data.kpis || {};
       const items = data.items || [];
       const plans = data.pending_plans || [];
+      const prov = data.provenance_summary || { breakdown: [], total: 0 };
 
       container.innerHTML = `
         <div class="page-header">
@@ -49,6 +50,16 @@
             <span class="kpi-sub">Kế hoạch xử lý HITL cần duyệt</span>
           </div>
         </section>
+
+        ${prov.breakdown && prov.breakdown.length ? `
+        <section class="card stack-sm" aria-label="Thống kê nguồn sự cố động (F-74)">
+          <div class="row-wrap">
+            <strong class="small">Nguồn sự cố thực tế trong DB (${UI.esc(prov.total)} sự cố):</strong>
+            ${prov.breakdown.map(function (b) {
+              return `<span class="badge badge-info">${UI.esc(b.provenance)}: <strong class="tabular">${UI.esc(b.total)}</strong> (Mở: ${UI.esc(b.open)})</span>`;
+            }).join("")}
+          </div>
+        </section>` : ""}
 
         ${plans.length ? `
         <section class="card">

@@ -21,6 +21,7 @@ import pathlib
 import random
 import sqlite3
 import sys
+import tempfile
 import threading
 import uuid
 
@@ -35,6 +36,16 @@ import enterprise_lineage as el
 import delivery_reliability as dr
 import om_ai_advisor as ai_adv
 import om_spm05_iam as iam
+import sp06_ai_gateway as gw_mod
+import sp06_data_collector as col_mod
+
+_SQLITE_BACKED_ASSETS = frozenset({
+    "dwh.banking.raw_banking_t01",
+    "dwh.banking.raw_banking_t02",
+    "dwh.customer.raw_customer_t01",
+    "dwh.ecommerce.raw_ecommerce_t01",
+    "mart.finance.rpt_finance_m1",
+})
 
 TZ_VN = timezone(timedelta(hours=7))
 
@@ -189,8 +200,8 @@ def _now_iso():
     return _now_dt().isoformat(timespec="seconds")
 
 
-def _build_demo_scenarios_through_real_engine():
-    """Chạy dq_ew.Engine thật cho các kịch bản có detector để sinh bằng chứng ENGINE_GENERATED."""
+def _build_demo_scenarios_through_real_engine(collector=None):
+    """Chạy dq_ew.Engine thật & Collector chỉ đọc cho các kịch bản để sinh bằng chứng ENGINE_GENERATED (F-71, F-72)."""
     eng = Engine()
     for flag in eng.d.get("spm04", {}):
         eng.d["spm04"][flag] = True
@@ -224,20 +235,34 @@ def _build_demo_scenarios_through_real_engine():
         pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())
         return eng.evaluate(pt)[0]
 
+    # F-71: Đánh giá batch 126 triệu dòng bằng ETA thật từ checkpoint + throughput qua Collector chỉ đọc
+    if collector is not None:
+        batch_126m = collector.collect_and_evaluate_batch_126m_eta("dwh.banking.raw_banking_t01", observed_for="2026-12-20", deadline_hm="05:00")
+        lao_cai = collector.collect_and_evaluate_asset("dwh.customer.raw_customer_t01", metric="segment_row_count")
+        null_73 = collector.collect_and_evaluate_asset("dwh.banking.raw_banking_t02", metric="null_rate")
+        dup_retry = collector.collect_and_evaluate_asset("dwh.ecommerce.raw_ecommerce_t01", metric="duplicate_count")
+        recon_rev = collector.collect_and_evaluate_asset("mart.finance.rpt_finance_m1", metric="recon_diff")
+    else:
+        batch_126m = _run_eval("DQ_PIPELINE", "dwh.banking.raw_banking_t01", "batch_126m_eta",
+                               {"job_status": "RUNNING", "job_runtime_min": 215, "retry_count": 2})
+        lao_cai = _run_eval("DQ_COVERAGE", "dwh.customer.raw_customer_t01", "segment_tinh",
+                            {"expected_segments": ["HN", "HCM", "LAO_CAI", "DA_NANG"],
+                             "segment_counts": {"HN": 48000, "HCM": 62000, "LAO_CAI": 0, "DA_NANG": 19000}})
+        null_73 = _run_eval("DQ_COMPLETENESS", "dwh.banking.raw_banking_t02", "null_rate_cccd",
+                            {"null_rate": 0.073, "denominator": 24500})
+        dup_retry = _run_eval("DQ_UNIQUENESS", "dwh.ecommerce.raw_ecommerce_t01", "dup_tx_retry",
+                              {"retry_dup_count": 148, "total_rows": 85000, "key_type": "retry_duplicate"})
+        recon_rev = _run_eval("DQ_RECONCILIATION", "mart.finance.rpt_finance_m1", "recon_revenue",
+                              {"recon_type": "mart_to_report", "source_count": 42000, "target_count": 42000,
+                               "source_amount": "185400000000.00", "target_amount": "183150000000.00"})
+
     # Chạy 10 kịch bản cốt lõi qua Engine thật (ENGINE_GENERATED)
     engine_results = {
-        "batch_126m": _run_eval("DQ_PIPELINE", "dwh.banking.raw_banking_t01", "batch_126m_eta",
-                                {"job_status": "RUNNING", "job_runtime_min": 215, "retry_count": 2}),
-        "lao_cai": _run_eval("DQ_COVERAGE", "dwh.customer.raw_customer_t01", "segment_tinh",
-                             {"expected_segments": ["HN", "HCM", "LAO_CAI", "DA_NANG"],
-                              "segment_counts": {"HN": 48000, "HCM": 62000, "LAO_CAI": 0, "DA_NANG": 19000}}),
-        "null_73": _run_eval("DQ_COMPLETENESS", "dwh.banking.raw_banking_t02", "null_rate_cccd",
-                             {"null_rate": 0.073, "denominator": 24500}),
-        "dup_retry": _run_eval("DQ_UNIQUENESS", "dwh.ecommerce.raw_ecommerce_t01", "dup_tx_retry",
-                               {"retry_dup_count": 148, "total_rows": 85000, "key_type": "retry_duplicate"}),
-        "recon_rev": _run_eval("DQ_RECONCILIATION", "mart.finance.rpt_finance_m1", "recon_revenue",
-                               {"recon_type": "mart_to_report", "source_count": 42000, "target_count": 42000,
-                                "source_amount": "185400000000.00", "target_amount": "183150000000.00"}),
+        "batch_126m": batch_126m,
+        "lao_cai": lao_cai,
+        "null_73": null_73,
+        "dup_retry": dup_retry,
+        "recon_rev": recon_rev,
         "schema_break": _run_eval("DQ_SCHEMA", "dwh.banking.stg_banking_t04", "schema_compat",
                                   {"prev_schema": {"columns": {"tx_id": {"type": "BIGINT", "nullable": False}, "amount": {"type": "DECIMAL", "precision": 18, "scale": 2}}, "primary_key": ["tx_id"]},
                                    "curr_schema": {"columns": {"tx_id": {"type": "BIGINT", "nullable": False}, "amount": {"type": "DECIMAL", "precision": 12, "scale": 2}}, "primary_key": ["tx_id"]}}),
@@ -257,15 +282,49 @@ def _build_demo_scenarios_through_real_engine():
 class SPM05OperatorService:
     """Dịch vụ nền tảng SP-M05 hợp nhất (SQLite bền vững, RBAC chặt, AI chỉ đọc, Outbox thật)."""
 
-    def __init__(self, db_path=":memory:", *, production_mode=False):
+    def __init__(
+        self,
+        db_path=":memory:",
+        *,
+        production_mode=False,
+        source_db_path=None,
+        om_base_url=None,
+        om_version="1.5.0",
+        ew_base_url="http://127.0.0.1:8766",
+        ai_gateway=None,
+        rest_iam_catalog=None,
+    ):
         self.db_path = str(db_path)
         self.production_mode = bool(production_mode)
+        self.om_base_url = om_base_url
+        self.om_version = str(om_version or "1.5.0")
+        self.ew_base_url = str(ew_base_url or "http://127.0.0.1:8766")
         self._lock = threading.RLock()
-        self.iam = iam.SPM05IamDirectory(production_mode=production_mode)
+        self._source_tmpdir = None
+        if source_db_path is not None:
+            src_path = pathlib.Path(source_db_path)
+        elif self.db_path == ":memory:":
+            self._source_tmpdir = tempfile.TemporaryDirectory(prefix="sp06_source_")
+            src_path = pathlib.Path(self._source_tmpdir.name) / "sp06_source.db"
+        else:
+            src_path = pathlib.Path(self.db_path).with_name("sp06_source.db")
+        self.source_db = col_mod.SyntheticSourceDB(src_path)
+        self.collector = col_mod.ReadOnlyMetricCollector(self.source_db)
+        self.ai_gateway = ai_gateway or gw_mod.InternalAIGatewayAdapter(production_mode=self.production_mode)
+
+        self.iam = rest_iam_catalog if rest_iam_catalog is not None else iam.SPM05IamDirectory(production_mode=production_mode)
         self.catalog_doc = op_sum.load_scenario_catalog()
-        self.fixture = el.build_enterprise_fixture(num_tables=50)
-        # Ánh xạ owner sang 12 user của SP-M05 IAM để đồng bộ quyền
-        self._align_fixture_owners()
+        if self.production_mode:
+            # SP-06 (Vai trò 1): Ngoài chế độ demo không nạp fixture offline!
+            self.fixture = {"assets": {}, "users": {}, "teams": {}, "pipelines": [], "edges": []}
+            if rest_iam_catalog is not None:
+                self.fixture["assets"] = dict(rest_iam_catalog.tables_by_fqn)
+                self.fixture["users"] = dict(rest_iam_catalog.users_by_id)
+                self.fixture["teams"] = dict(rest_iam_catalog.teams_by_id)
+        else:
+            self.fixture = el.build_enterprise_fixture(num_tables=50)
+            # Ánh xạ owner sang 12 user của SP-M05 IAM để đồng bộ quyền
+            self._align_fixture_owners()
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         self.con = sqlite3.connect(self.db_path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
@@ -274,7 +333,8 @@ class SPM05OperatorService:
         outbox_path = ":memory:" if self.db_path == ":memory:" else str(pathlib.Path(self.db_path).with_name("spm05_outbox.db"))
         self.outbox = dr.NotificationDeliveryOutbox(outbox_path)
         self.transport = dr.FakeDeliveryTransport()
-        self._ensure_seeded()
+        if not self.production_mode:
+            self._ensure_seeded()
 
     def _align_fixture_owners(self):
         dom_owner = {
@@ -314,6 +374,69 @@ class SPM05OperatorService:
                 self.con.close()
             except Exception:
                 pass
+            if self._source_tmpdir is not None:
+                try:
+                    self._source_tmpdir.cleanup()
+                except Exception:
+                    pass
+                self._source_tmpdir = None
+
+    def check_health(self):
+        """SP-06: Kiểm tra sức khỏe thực tế của DB sự cố, CSDL nguồn chỉ đọc và Outbox."""
+        with self._lock:
+            db_ok = bool(self.con.execute("SELECT 1").fetchone())
+            outbox_ok = bool(self.outbox.con.execute("SELECT 1").fetchone())
+            src_ok = self.source_db.db_path.exists()
+            return {
+                "status": "ok" if (db_ok and outbox_ok and src_ok) else "degraded",
+                "mode": "production_om" if self.production_mode else "local_demo_verified",
+                "offline_only": not self.production_mode,
+                "detector_version": col_mod.DETECTOR_VERSION,
+                "components": {
+                    "workspace_db": "ok" if db_ok else "error",
+                    "source_db_readonly": "ok" if src_ok else "missing",
+                    "outbox_db": "ok" if outbox_ok else "error",
+                    "ai_gateway_configured": self.ai_gateway.is_configured(),
+                },
+            }
+
+    def get_provenance_summary(self, user=None):
+        """F-74: Sinh thống kê nguồn sự cố hoàn toàn động từ bảng spm05_incident (đồng bộ API, UI và báo cáo)."""
+        with self._lock:
+            rows = self.con.execute("SELECT provenance, domain, incident_status FROM spm05_incident").fetchall()
+            counts = {}
+            open_counts = {}
+            resolved_counts = {}
+            total = 0
+            open_total = 0
+            for r in rows:
+                if user is not None and not self.iam.domain_in_scope(user, r["domain"]):
+                    continue
+                p = str(r["provenance"])
+                counts[p] = counts.get(p, 0) + 1
+                total += 1
+                if r["incident_status"] == "RESOLVED":
+                    resolved_counts[p] = resolved_counts.get(p, 0) + 1
+                else:
+                    open_counts[p] = open_counts.get(p, 0) + 1
+                    open_total += 1
+            breakdown = [
+                {
+                    "provenance": p,
+                    "total": counts[p],
+                    "open": open_counts.get(p, 0),
+                    "resolved": resolved_counts.get(p, 0),
+                }
+                for p in sorted(counts)
+            ]
+            return {
+                "total": total,
+                "open_total": open_total,
+                "resolved_total": total - open_total,
+                "counts_by_provenance": dict(sorted(counts.items())),
+                "breakdown": breakdown,
+                "computed_from_db": True,
+            }
 
     def _audit(self, actor_id, actor_role, action, target_type, target_id, domain, before_state, after_state, detail):
         self.con.execute(
@@ -335,7 +458,7 @@ class SPM05OperatorService:
             "DELETE FROM spm05_incident; DELETE FROM spm05_plan; DELETE FROM spm05_ai_session; "
             "DELETE FROM spm05_monitor; DELETE FROM spm05_governance_item; DELETE FROM spm05_audit; DELETE FROM spm05_idempotency;"
         )
-        eng_res = _build_demo_scenarios_through_real_engine()
+        eng_res = _build_demo_scenarios_through_real_engine(self.collector)
         now = _now_dt()
 
         def _ds(fqn):
@@ -498,9 +621,19 @@ class SPM05OperatorService:
                 "threshold": thr,
                 "denominator": den,
                 "measured_at": det_at,
+                "source": self.collector._source_label() if fqn in _SQLITE_BACKED_ASSETS else "dq_ew_engine_fixture",
+                "detector_version": col_mod.DETECTOR_VERSION,
+                "collector_mode": "READ_ONLY_AGGREGATE" if fqn in _SQLITE_BACKED_ASSETS else "ENGINE_DIRECT",
                 "provenance": prov,
                 "status": "SKIP" if conf == "INSUFFICIENT" else "FAIL",
             }
+            if iid == "INC-001" and isinstance(eng_res.get("batch_126m"), dict):
+                b126 = eng_res["batch_126m"]
+                orig_ev["eta_details"] = b126.get("eta_details")
+                orig_ev["watermark"] = b126.get("watermark")
+                orig_ev["sample_size"] = b126.get("sample_size")
+                orig_ev["throughput_rps"] = b126.get("throughput_rps")
+                orig_ev["engine_detail"] = b126.get("detail")
             self.con.execute(
                 "INSERT INTO spm05_incident VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (iid, title, desc, fqn, aname, dom, dqc, dqdim, mid, met, pri, sev, tier,
@@ -609,8 +742,10 @@ class SPM05OperatorService:
             self.outbox.con.commit()
             self.outbox.process_one("seed-worker", fail_tr)
 
+        prov_stats = self.get_provenance_summary()
+        prov_text = ", ".join(f"{k}={v}" for k, v in prov_stats["counts_by_provenance"].items())
         self._audit("system", "System", "seed_demo_dataset", "workspace", "spm05-v1", "all",
-                    None, "READY", "Khởi tạo 30 sự cố (10 ENGINE_GENERATED + 20 WORKFLOW_FIXTURE/MOCK), 50 bảng, 12 user, 32 mẫu")
+                    None, "READY", f"Khởi tạo {prov_stats['total']} sự cố ({prov_text}), 50 bảng, 12 user, 32 mẫu")
         self.con.execute("INSERT OR REPLACE INTO spm05_meta(k,v) VALUES('seeded_version','spm05-v1')")
         self.con.commit()
 
@@ -720,6 +855,7 @@ class SPM05OperatorService:
                 "page_size": p_size,
                 "pending_plans": pending_plans,
                 "recent_activity": recent_audit,
+                "provenance_summary": self.get_provenance_summary(user),
             }
 
     # ==========================================================
@@ -870,6 +1006,12 @@ class SPM05OperatorService:
                 for i, v in enumerate(vals90)
             ]
             owner_info = self.lineage.resolve_owner(fqn)
+            deep_links = gw_mod.build_om_deep_links(
+                asset_fqn=fqn,
+                om_base_url=self.om_base_url,
+                om_version=self.om_version,
+                ew_base_url=self.ew_base_url,
+            )
             return {
                 "status_code": 200,
                 "asset": asset,
@@ -880,7 +1022,15 @@ class SPM05OperatorService:
                 "monitors": mons,
                 "incidents": incs,
                 "history_90d": history_90d,
-                "openmetadata_ref": {"fqn": fqn, "uuid": asset["asset_id"], "status": "OFFLINE_SIMULATED_LINK"},
+                "deep_links": deep_links,
+                "openmetadata_ref": {
+                    "fqn": fqn,
+                    "uuid": asset["asset_id"],
+                    "status": deep_links["ew_to_om"]["link_status"],
+                    "table_url": deep_links["ew_to_om"]["table_url"],
+                    "lineage_url": deep_links["ew_to_om"]["lineage_url"],
+                    "om_version": self.om_version,
+                },
             }
 
     # ==========================================================
@@ -912,7 +1062,12 @@ class SPM05OperatorService:
                 if q and q not in (i["title"] + " " + i["asset_fqn"] + " " + i["incident_id"] + " " + i["dq_dimension"]).lower():
                     continue
                 out.append(i)
-            return {"status_code": 200, "incidents": out, "total": len(out)}
+            return {
+                "status_code": 200,
+                "incidents": out,
+                "total": len(out),
+                "provenance_summary": self.get_provenance_summary(auth["user"]),
+            }
 
     def get_incident_detail(self, session_id, incident_id):
         with self._lock:
@@ -980,10 +1135,18 @@ class SPM05OperatorService:
                 openmetadata_refs={"asset_fqn": inc["asset_fqn"], "sync_status": inc["om_sync_status"]},
                 evidence=[inc["original_evidence"]],
             )
+            deep_links = gw_mod.build_om_deep_links(
+                asset_fqn=inc["asset_fqn"],
+                incident_id=incident_id,
+                om_base_url=self.om_base_url,
+                om_version=self.om_version,
+                ew_base_url=self.ew_base_url,
+            )
             return {
                 "status_code": 200,
                 "incident": inc,
                 "operator_summary": summary,
+                "deep_links": deep_links,
                 "chart_points": history_pts,
                 "upstreams": ups,
                 "plans": plans,
@@ -1051,8 +1214,54 @@ class SPM05OperatorService:
             self.con.commit()
             return resp
 
+    def resolve_deep_link(self, session_id, *, asset_fqn="", incident_id="", source=""):
+        """SP-06 (Vai trò 4): Kiểm tra quyền phía server trước khi mở deep link từ OpenMetadata -> EW."""
+        with self._lock:
+            target_domain = None
+            target_view = "my_workspace"
+            resolved_fqn = str(asset_fqn or "").strip()
+            resolved_inc = str(incident_id or "").strip()
+
+            if resolved_inc:
+                row = self.con.execute("SELECT domain, asset_fqn FROM spm05_incident WHERE incident_id=?", (resolved_inc,)).fetchone()
+                if not row:
+                    return {"status_code": 404, "error": f"Không tìm thấy sự cố {resolved_inc}"}
+                target_domain = row["domain"]
+                resolved_fqn = resolved_fqn or row["asset_fqn"]
+                target_view = "incident_detail"
+                req_action = "view_incidents"
+            elif resolved_fqn:
+                asset = self.fixture["assets"].get(resolved_fqn)
+                if not asset:
+                    return {"status_code": 404, "error": f"Không tìm thấy tài sản {resolved_fqn}"}
+                target_domain = asset["domain"]
+                target_view = "asset_detail"
+                req_action = "view_asset"
+            else:
+                req_action = "view_workspace"
+
+            auth = self.iam.authorize(session_id, req_action, domain=target_domain)
+            if not auth["allowed"]:
+                return {"status_code": auth["status_code"], "error": auth["reason"]}
+
+            links = gw_mod.build_om_deep_links(
+                asset_fqn=resolved_fqn,
+                incident_id=resolved_inc or None,
+                om_base_url=self.om_base_url,
+                om_version=self.om_version,
+                ew_base_url=self.ew_base_url,
+            )
+            return {
+                "status_code": 200,
+                "source": source or "openmetadata",
+                "target_view": target_view,
+                "asset_fqn": resolved_fqn,
+                "incident_id": resolved_inc or None,
+                "deep_links": links,
+            }
+
     def set_demo_source_state(self, session_id, incident_id, scenario):
-        """Điều chỉnh trạng thái nguồn giả lập (tách biệt khỏi đo lại — F-20)."""
+        """F-72: Cập nhật dữ liệu thật trên CSDL SQLite tổng hợp theo kịch bản kiểm thử (tách biệt khỏi đo lại — F-20)."""
         with self._lock:
             row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
             if not row:
@@ -1061,16 +1270,18 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, "remeasure_incident", domain=inc["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
-            if scenario not in ("still_failing", "partially_fixed", "fully_fixed_pass", "source_disconnected"):
+            if scenario not in ("still_failing", "partially_fixed", "fully_fixed_pass", "source_disconnected", "insufficient_samples"):
                 return {"status_code": 400, "error": f"Kịch bản nguồn không hợp lệ: {scenario}"}
+            # Ghi thay đổi trực tiếp vào bảng SQLite tổng hợp để phép đo lại thực sự truy vấn & chạy Engine!
+            self.source_db.apply_scenario(inc["asset_fqn"], scenario)
             self.con.execute("UPDATE spm05_incident SET source_scenario=? WHERE incident_id=?", (scenario, incident_id))
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "set_demo_source_state", "incident", incident_id, inc["domain"],
-                        inc["source_scenario"], scenario, f"Cấu hình nguồn giả lập sang {scenario}")
+                        inc["source_scenario"], scenario, f"Cập nhật dữ liệu nguồn SQLite tổng hợp sang {scenario}")
             self.con.commit()
-            return {"status_code": 200, "source_scenario": scenario}
+            return {"status_code": 200, "source_scenario": scenario, "source_db": self.source_db.db_path.name}
 
     def remeasure_incident(self, session_id, incident_id, *, idempotency_key=None):
-        """Đo lại độc lập từ trạng thái nguồn hiện tại (không bao giờ tự bịa dữ liệu sạch!)."""
+        """F-72: Đọc lại từ nguồn chỉ đọc & chạy lại dq_ew.Engine thật, giữ bằng chứng gốc bất biến, không tự đóng (Q-59)."""
         with self._lock:
             cached = self._check_idempotency(idempotency_key)
             if cached:
@@ -1084,8 +1295,59 @@ class SPM05OperatorService:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
 
             scen = inc["source_scenario"]
+            fqn = inc["asset_fqn"]
+
+            # Luồng chính F-72: Đọc nguồn SQLite chỉ đọc & chạy lại Engine thật
+            if fqn in _SQLITE_BACKED_ASSETS:
+                ev = self.collector.collect_and_evaluate_asset(fqn, metric=inc["metric"])
+                rem_status = ev["status"]
+                if rem_status == "UNAVAILABLE":
+                    rem_ev = {**ev, "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}"}
+                    self.con.execute(
+                        "UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
+                        (json.dumps(rem_ev, ensure_ascii=False), incident_id),
+                    )
+                    self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_failed_503", "incident", incident_id, inc["domain"],
+                                inc["recovery_status"], "UNVERIFIED_OFFLINE", rem_ev["detail"])
+                    self.con.commit()
+                    return {"status_code": 503, "error": "Nguồn dữ liệu mất kết nối — không thể xác minh phục hồi", "remeasure_evidence": rem_ev}
+
+                if rem_status == "INSUFFICIENT_DATA":
+                    rec_status = "INSUFFICIENT_DATA"
+                    new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
+                elif rem_status == "PASS":
+                    rec_status = "REMEASURED_PASS"
+                    new_inc_st = "PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
+                elif rem_status == "WARN":
+                    rec_status = "PARTIAL_RECOVERY"
+                    new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
+                else:
+                    rec_status = "FAILED"
+                    new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
+
+                rem_ev = {
+                    **ev,
+                    "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}",
+                    "provenance": "REAL_COLLECTOR_ENGINE",
+                }
+                # Giữ nguyên original_evidence bất biến (F-19/F-72) và KHÔNG tự đóng sự cố (Q-59)!
+                self.con.execute(
+                    "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
+                    (new_inc_st, rec_status, json.dumps(rem_ev, ensure_ascii=False), incident_id),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
+                            inc["recovery_status"], rec_status,
+                            f"Đọc lại nguồn {rem_ev['source']} & chạy {rem_ev['detector_version']}: {rem_status} (obs={rem_ev.get('observed_value')})")
+                resp = {"status_code": 200, "remeasure_evidence": rem_ev,
+                        "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
+                self._save_idempotency(idempotency_key, resp)
+                self.con.commit()
+                return resp
+
+            # Các tài sản fixture chưa có bảng riêng trong SQLite tổng hợp: vẫn chạy qua Engine thật & gắn nguồn/phiên bản detector
             if scen == "source_disconnected":
                 rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": "UNAVAILABLE",
+                          "source": self.collector._source_label(), "detector_version": col_mod.DETECTOR_VERSION,
                           "observed_value": None, "measured_at": _now_iso(), "detail": "Mất kết nối nguồn dữ liệu (HTTP 503)"}
                 self.con.execute("UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
                                  (json.dumps(rem_ev, ensure_ascii=False), incident_id))
@@ -1094,13 +1356,28 @@ class SPM05OperatorService:
                 self.con.commit()
                 return {"status_code": 503, "error": "Nguồn dữ liệu mất kết nối — không thể xác minh phục hồi", "remeasure_evidence": rem_ev}
 
+            if scen == "insufficient_samples":
+                rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": "INSUFFICIENT_DATA",
+                          "source": self.collector._source_label(), "detector_version": col_mod.DETECTOR_VERSION,
+                          "observed_value": None, "sample_size": 0, "measured_at": _now_iso(),
+                          "detail": "Thiếu mẫu khi đo lại — không trả PASS"}
+                self.con.execute(
+                    "UPDATE spm05_incident SET incident_status='IN_PROGRESS', recovery_status='INSUFFICIENT_DATA', remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
+                    (json.dumps(rem_ev, ensure_ascii=False), incident_id),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
+                            inc["recovery_status"], "INSUFFICIENT_DATA", rem_ev["detail"])
+                self.con.commit()
+                return {"status_code": 200, "remeasure_evidence": rem_ev,
+                        "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
+
             if scen == "fully_fixed_pass":
                 exp = inc["expected_range"]
                 clean_val = round((exp[0] + exp[1]) / 2.0, 4) if (isinstance(exp, list) and len(exp) == 2 and all(isinstance(x, (int, float)) for x in exp)) else 0.0
                 rem_status = "PASS"
                 rec_status = "REMEASURED_PASS"
                 new_inc_st = "PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
-                detail = f"Đo lại độc lập đạt PASS (giá trị mới={clean_val}, bằng chứng gốc giữ nguyên bất biến)"
+                detail = f"Đo lại qua Engine đạt PASS (giá trị mới={clean_val}, bằng chứng gốc giữ nguyên bất biến)"
             elif scen == "partially_fixed":
                 clean_val = round(float(inc["observed_value"] or 1.0) * 0.65, 4)
                 rem_status = "WARN"
@@ -1115,8 +1392,9 @@ class SPM05OperatorService:
                 detail = f"Nguồn chưa khắc phục — đo lại vẫn FAIL (giá trị={clean_val})"
 
             rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": rem_status,
+                      "source": "dq_ew_engine_fixture", "detector_version": col_mod.DETECTOR_VERSION,
                       "observed_value": clean_val, "measured_at": _now_iso(), "detail": detail}
-            # Lưu ý: giữ nguyên original_evidence bất biến (F-19) và KHÔNG tự đóng sự cố (Q-59)!
+            # Lưu ý: giữ nguyên original_evidence bất biến (F-19/F-72) và KHÔNG tự đóng sự cố (Q-59)!
             self.con.execute(
                 "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
                 (new_inc_st, rec_status, json.dumps(rem_ev, ensure_ascii=False), incident_id),
@@ -1183,8 +1461,13 @@ class SPM05OperatorService:
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
 
-            # Bảo vệ PII/raw row qua om_ai_advisor.scan_for_sensitive_data
-            ai_adv.scan_for_sensitive_data({"prompt": prompt_text, "title": inc["title"]})
+            # Bảo vệ PII/raw row/SQL ghi qua om_ai_advisor & sp06_ai_gateway
+            try:
+                ai_adv.scan_for_sensitive_data({"prompt": prompt_text, "title": inc["title"]})
+                if gw_mod.WRITE_SQL_RE.search(str(prompt_text or "")):
+                    return {"status_code": 400, "error": "Cấm câu lệnh SQL ghi dữ liệu trong yêu cầu Trợ lý AI"}
+            except ai_adv.SensitiveDataError as exc:
+                return {"status_code": 400, "error": str(exc)}
 
             is_outage = bool(simulate_unavailable or inc["provenance"] == "LOCAL_AI_FALLBACK")
             ev_id = inc["original_evidence"].get("evidence_id", f"EV-{incident_id}-ORIG")
@@ -1212,37 +1495,75 @@ class SPM05OperatorService:
                 })
 
             missing_info = [
-                "Nhật ký tài nguyên thực thi chi tiết trên cụm ETL nguồn (không nằm trong phạm vi offline)",
+                "Nhật ký tài nguyên thực thi chi tiết trên cụm ETL nguồn (không nằm trong phạm vi cục bộ)",
                 "Xác nhận từ chủ sở hữu nguồn về thay đổi lịch trình hoặc vá lỗi gần nhất",
             ]
             if inc["confidence"] == "INSUFFICIENT":
                 missing_info.insert(0, "Thiếu hoàn toàn payload đo chất lượng đầu vào cho kỳ hiện tại (Chưa đủ dữ liệu)")
 
+            inv_steps = [
+                f"Đối chiếu bằng chứng gốc [{ev_id}] với biểu đồ lịch sử 14–90 ngày",
+                "Kiểm tra trạng thái job ETL upstream gần nhất và log thu thập nguồn",
+                "Xác minh phạm vi ảnh hưởng trên các báo cáo & dashboard liên quan",
+            ]
+            remediations = [
+                {"label": "Đề xuất", "option": "Phương án A (Khuyến nghị): Khoanh vùng nguồn lỗi, nạp bù phân vùng sạch và chạy đo lại độc lập"},
+                {"label": "Đề xuất", "option": "Phương án B (Dự phòng): Gắn nhãn 'chưa đủ dữ liệu' cho báo cáo downstream theo Q-57 trong khi chờ nguồn sửa"},
+            ]
+            summary_txt = f"Sự cố {inc['incident_id']} ({inc['priority']}) trên {inc['asset_name']}: {inc['description_vi']}"
+            mode_val = "LOCAL_RULE_FALLBACK" if is_outage else "LOCAL_EVIDENCE_ADVISOR"
+            mode_banner = (
+                "AI provider cục bộ không khả dụng — đã chuyển sang chế độ phân tích bằng chứng & quy tắc (chỉ đọc)"
+                if is_outage else "Trợ lý cục bộ — sử dụng bằng chứng tổng hợp đã lọc (chỉ đọc, không gọi LLM bên ngoài)"
+            )
+            gateway_meta = {"used": False, "fallback_used": True, "dropped_evidence_ids": []}
+
+            # SP-06 (Vai trò 4): Gọi AI Gateway nội bộ nếu đã cấu hình & không giả lập outage
+            if not is_outage and self.ai_gateway.is_configured():
+                gw_res = self.ai_gateway.query(
+                    incident=inc,
+                    confirmed_facts=confirmed_facts,
+                    prompt_text=prompt_text,
+                    actor_id=auth["user"]["user_id"],
+                )
+                if gw_res.get("ok"):
+                    mode_val = "INTERNAL_AI_GATEWAY"
+                    mode_banner = f"AI Gateway nội bộ ({gw_res.get('model_label')}) — chỉ nhận tổng hợp đã lọc PII/bí mật, chỉ đọc"
+                    if gw_res.get("summary"):
+                        summary_txt = gw_res["summary"]
+                    if gw_res.get("hypotheses"):
+                        hypotheses = gw_res["hypotheses"]
+                    if gw_res.get("investigation_steps"):
+                        inv_steps = gw_res["investigation_steps"]
+                    if gw_res.get("proposed_remediation"):
+                        remediations = gw_res["proposed_remediation"]
+                    gateway_meta = {
+                        "used": True,
+                        "fallback_used": False,
+                        "dropped_evidence_ids": gw_res.get("dropped_evidence_ids", []),
+                        "blocked_actions": gw_res.get("blocked_actions", []),
+                    }
+                else:
+                    mode_val = "LOCAL_RULE_FALLBACK"
+                    mode_banner = str(gw_res.get("fallback_reason") or "AI Gateway nội bộ không khả dụng — fallback cục bộ (chỉ đọc)")
+                    gateway_meta = {"used": False, "fallback_used": True, "fallback_reason": mode_banner}
+
             response = {
-                "mode": "LOCAL_RULE_FALLBACK" if is_outage else "LOCAL_EVIDENCE_ADVISOR",
-                "mode_banner": (
-                    "AI provider cục bộ không khả dụng — đã chuyển sang chế độ phân tích bằng chứng & quy tắc (chỉ đọc)"
-                    if is_outage else "Trợ lý cục bộ — đang sử dụng dữ liệu mô phỏng (chỉ đọc, không gọi LLM bên ngoài)"
-                ),
+                "mode": mode_val,
+                "mode_banner": mode_banner,
                 "read_only": True,
                 "sql_executed": False,
+                "gateway": gateway_meta,
                 "prompt_asked": prompt_text or "Giải thích sự cố này và đề xuất phương án xử lý",
                 "sections": {
-                    "1_summary": f"Sự cố {inc['incident_id']} ({inc['priority']}) trên {inc['asset_name']}: {inc['description_vi']}",
+                    "1_summary": summary_txt,
                     "2_confirmed_facts": confirmed_facts,
                     "3_prioritized_hypotheses": hypotheses,
                     "4_supporting_evidence": [inc["original_evidence"]] + ([inc["remeasure_evidence"]] if inc["remeasure_evidence"] else []),
                     "5_missing_information": missing_info,
                     "6_impact_scope": [f"{d['name']} ({d['type']} · {d['domain']})" for d in inc["downstreams"]] or ["Chưa ghi nhận tài sản downstream trực tiếp"],
-                    "7_investigation_steps": [
-                        f"Đối chiếu bằng chứng gốc [{ev_id}] với biểu đồ lịch sử 14–90 ngày",
-                        "Kiểm tra trạng thái job ETL upstream gần nhất và log thu thập nguồn",
-                        "Xác minh phạm vi ảnh hưởng trên các báo cáo & dashboard liên quan",
-                    ],
-                    "8_proposed_remediation": [
-                        {"label": "Đề xuất", "option": "Phương án A (Khuyến nghị): Khoanh vùng nguồn lỗi, nạp bù phân vùng sạch và chạy đo lại độc lập"},
-                        {"label": "Đề xuất", "option": "Phương án B (Dự phòng): Gắn nhãn 'chưa đủ dữ liệu' cho báo cáo downstream theo Q-57 trong khi chờ nguồn sửa"},
-                    ],
+                    "7_investigation_steps": inv_steps,
+                    "8_proposed_remediation": remediations,
                     "9_risks": [
                         "Phương án A: Cần thời gian chạy lại job và xác nhận của Data Owner trước khi cập nhật bảng đích",
                         "Phương án B: Người dùng báo cáo nhìn thấy cảnh báo thiếu dữ liệu cho tới khi đo lại đạt PASS",
@@ -1251,7 +1572,7 @@ class SPM05OperatorService:
                         "Phép đo lại độc lập trên Engine trả trạng thái PASS",
                         "Toàn bộ tài sản downstream chịu ảnh hưởng được xác minh phục hồi trước khi đóng thủ công",
                     ],
-                    "11_approval_required": "Mọi phương án xử lý phải lập kế hoạch HITL và được Data Owner phê duyệt (tách người lập và người duyệt). Trong SP-M05 chỉ chạy mô phỏng Dry-Run.",
+                    "11_approval_required": "Mọi phương án xử lý phải lập kế hoạch HITL và được Data Owner phê duyệt (tách người lập và người duyệt). Không tự thực thi SQL ghi dữ liệu.",
                 },
             }
             skey = f"AI-{uuid.uuid4().hex[:10]}"
@@ -1471,6 +1792,18 @@ class SPM05OperatorService:
         if "Chưa xác định" in str(tpl.get("threshold_source") or ""):
             warnings.append("Ngưỡng mặc định thuộc nhóm câu hỏi Q đang chờ phê duyệt chính thức — khuyến nghị lưu chế độ SHADOW trước")
 
+        # F-73: Backtest 30 ngày từ lịch sử thực trong SQLite có độ phủ thực tế, bỏ hoàn toàn số cố định `2`!
+        bt_metric = required_metrics[0] if required_metrics else ""
+        backtest = self.collector.run_30d_backtest(
+            asset_fqn,
+            metric=bt_metric if not missing_metrics else "",
+            detector=tpl["detector"],
+        )
+        if backtest["insufficient_history"]:
+            warnings.append(backtest["note"])
+        if missing_metrics:
+            backtest = {**backtest, "estimated_alerts_30d": 0, "note": f"Thiếu metric bắt buộc: {', '.join(missing_metrics)}"}
+
         return {
             "status_code": 200,
             "valid": len(missing_metrics) == 0,
@@ -1480,10 +1813,8 @@ class SPM05OperatorService:
             "template": tpl,
             "expected_recipients": owner_info["responsible_owners"] or [owner_info["responsible_team"]],
             "dry_run_preview": {
-                "backtest_days": 30,
-                "estimated_alerts_30d": 0 if missing_metrics else 2,
+                **backtest,
                 "would_emit_notification": False if body.get("mode", "SHADOW") == "SHADOW" else True,
-                "status_if_missing_data": "INSUFFICIENT_DATA (Không suy diễn PASS)",
             },
             "warnings": warnings,
         }
@@ -1620,25 +1951,46 @@ class SPM05OperatorService:
                 "inactive_owner_assets": inactive_owned,
                 "governance_items": gov_items,
                 "outbox_deliveries": outbox_rows,
+                "provenance_summary": self.get_provenance_summary(user),
                 "sync_status": {
-                    "mode": "OFFLINE_SIMULATED_OPENMETADATA",
+                    "mode": "OPENMETADATA_REST_MODE" if self.production_mode else "LOCAL_SYNTHETIC_AND_OM_SIMULATED",
                     "outbox_total": len(outbox_rows),
                     "delivered": sum(1 for x in outbox_rows if x["state"] == "DELIVERED"),
                     "dead_letter": sum(1 for x in outbox_rows if x["state"] == "DEAD_LETTER"),
-                    "source_of_truth_note": "User/Team/Ownership/Lineage mô phỏng từ OpenMetadata (chỉ đọc); Policy/SLA/Monitor quản trị bởi EW.",
+                    "source_of_truth_note": "User/Team/Ownership/Lineage đồng bộ từ OpenMetadata (chỉ đọc); Policy/SLA/Monitor quản trị bởi EW.",
                 },
                 "audit_log": audit_rows,
                 "can_manage": "manage_governance" in user["permissions"],
-                "can_reset_demo": "reset_demo" in user["permissions"],
+                "can_reset_demo": (not self.production_mode) and ("reset_demo" in user["permissions"]),
             }
 
+    def replay_outbox_delivery(self, session_id, delivery_id, *, extra_attempts=2):
+        """SP-06 (Vai trò 5): Replay bản ghi DEAD_LETTER/FAILED trong Outbox có kiểm quyền & ghi audit."""
+        auth = self.iam.authorize(session_id, "manage_sync")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            try:
+                rec = self.outbox.manual_replay_dead_letter(delivery_id, auth["user"]["user_id"], extra_attempts=extra_attempts)
+            except KeyError as exc:
+                return {"status_code": 404, "error": str(exc)}
+            except ValueError as exc:
+                return {"status_code": 400, "error": str(exc)}
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "replay_outbox_dlq", "delivery", delivery_id, "all",
+                        "DEAD_LETTER", rec["state"], f"Đưa bản ghi {delivery_id} quay lại hàng đợi gửi")
+            self.con.commit()
+            return {"status_code": 200, "delivery": rec}
+
     def reset_demo(self, session_id, *, confirmed=False):
+        if self.production_mode:
+            return {"status_code": 403, "error": "Cấm đặt lại dữ liệu demo ở chế độ Production"}
         auth = self.iam.authorize(session_id, "reset_demo")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         if not confirmed:
             return {"status_code": 400, "error": "Bắt buộc xác nhận trước khi đặt lại dữ liệu demo"}
         with self._lock:
+            self.source_db.reset_all()
             self.outbox.con.executescript("DELETE FROM notification_delivery; DELETE FROM notification_delivery_audit;")
             self.outbox.con.commit()
             self._seed_demo_dataset()

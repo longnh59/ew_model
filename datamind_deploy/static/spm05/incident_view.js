@@ -101,6 +101,9 @@
       const inc = data.incident;
       const act = data.allowed_actions || {};
       const plans = data.plans || [];
+      const dlinks = data.deep_links || {};
+      const omLinks = dlinks.ew_to_om || {};
+      const ewLinks = dlinks.om_to_ew || {};
       const slaText = inc.incident_status === "RESOLVED" ? "Đã hoàn tất" : (inc.overdue ? `Quá hạn ${Math.abs(inc.sla_minutes_left)} phút` : `Còn ${inc.sla_minutes_left} phút`);
 
       const tabs = [
@@ -132,6 +135,9 @@
               <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu owner")}</span></div>
               <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(inc.assignee_id || "Chưa tiếp nhận")}</strong></div>
               <div class="kv-row"><span>Nguyên nhân khả dĩ hàng đầu</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Cần điều tra thêm")}</span></div>
+              ${omLinks.table_url ? `
+              <div class="kv-row"><span>Deep link OpenMetadata (v${UI.esc(omLinks.om_version || "1.5")})</span><span class="mono xs">${UI.esc(omLinks.table_url)}</span></div>
+              <div class="kv-row"><span>Liên kết ngược OM &rarr; EW</span><span class="mono xs">${UI.esc(ewLinks.incident_url || "")}</span></div>` : ""}
               <div class="row-wrap">
                 <button type="button" class="btn btn-sm" data-switch-tab="evidence">Mở bằng chứng</button>
                 <button type="button" class="btn btn-sm" data-switch-tab="lineage">Xem downstream</button>
@@ -150,29 +156,34 @@
             </section>
             <div class="grid-2">
               <section class="card stack-sm">
-                <h2 class="card-title">Bằng chứng gốc (Bất biến — F-19)</h2>
+                <h2 class="card-title">Bằng chứng gốc (Bất biến — F-19 / F-72)</h2>
                 <div class="kv-row"><span>Mã bằng chứng</span><strong class="mono">${UI.esc(inc.original_evidence.evidence_id)}</strong></div>
                 <div class="kv-row"><span>Kỳ dữ liệu</span><span>${UI.esc(inc.original_evidence.period)}</span></div>
                 <div class="kv-row"><span>Giá trị gốc</span><strong class="tabular">${inc.original_evidence.observed_value == null ? "Thiếu dữ liệu" : UI.esc(inc.original_evidence.observed_value)}</strong></div>
                 <div class="kv-row"><span>Mẫu số</span><span class="tabular">${inc.denominator == null ? "Không áp dụng" : UI.esc(inc.denominator)}</span></div>
+                <div class="kv-row"><span>Nguồn &amp; Detector</span><span class="mono xs">${UI.esc(inc.original_evidence.source || "—")} · ${UI.esc(inc.original_evidence.detector_version || "—")}</span></div>
+                ${inc.original_evidence.eta_details ? `<div class="kv-row"><span>Dự báo ETA (F-71)</span><span class="mono xs">Central=${UI.esc(inc.original_evidence.eta_details.central_finish_min)}p · Slack=${UI.esc(inc.original_evidence.eta_details.sla_slack_central_min)}p · ${UI.esc(inc.original_evidence.eta_details.reason_code)}</span></div>` : ""}
                 <div class="kv-row"><span>Thời điểm đo</span><span class="xs">${UI.esc(inc.original_evidence.measured_at)}</span></div>
               </section>
               <section class="card stack-sm">
-                <h2 class="card-title">Bằng chứng đo lại &amp; Xác minh phục hồi</h2>
+                <h2 class="card-title">Bằng chứng đo lại &amp; Xác minh phục hồi (F-72)</h2>
                 ${inc.remeasure_evidence ? `
                   <div class="kv-row"><span>Mã bằng chứng đo lại</span><strong class="mono">${UI.esc(inc.remeasure_evidence.evidence_id)}</strong></div>
                   <div class="kv-row"><span>Trạng thái đo lại</span>${UI.statusBadge(inc.remeasure_evidence.status)}</div>
                   <div class="kv-row"><span>Giá trị mới</span><strong class="tabular">${inc.remeasure_evidence.observed_value == null ? "Không khả dụng" : UI.esc(inc.remeasure_evidence.observed_value)}</strong></div>
+                  <div class="kv-row"><span>Nguồn &amp; Detector</span><span class="mono xs">${UI.esc(inc.remeasure_evidence.source || "—")} · ${UI.esc(inc.remeasure_evidence.detector_version || "—")}</span></div>
+                  <div class="kv-row"><span>Thời điểm đo lại</span><span class="xs">${UI.esc(inc.remeasure_evidence.measured_at)}</span></div>
                   <p class="small muted">${UI.esc(inc.remeasure_evidence.detail)}</p>
                 ` : UI.emptyState("Chưa có phép đo lại nào", "Bấm 'Đo lại dữ liệu' sau khi nguồn đã được khắc phục.")}
                 ${act.remeasure ? `
                   <div class="form-group">
-                    <label for="srcScenarioSel">Trạng thái nguồn giả lập (Tách biệt khỏi nút đo lại — F-20)</label>
+                    <label for="srcScenarioSel">Trạng thái dữ liệu nguồn SQLite tổng hợp (Tách biệt khỏi nút đo lại — F-20/F-72)</label>
                     <div class="row-wrap">
                       <select class="select" id="srcScenarioSel">
                         <option value="still_failing" ${inc.source_scenario === "still_failing" ? "selected" : ""}>Nguồn chưa khắc phục (vẫn FAIL)</option>
                         <option value="partially_fixed" ${inc.source_scenario === "partially_fixed" ? "selected" : ""}>Khắc phục một phần (WARN)</option>
                         <option value="fully_fixed_pass" ${inc.source_scenario === "fully_fixed_pass" ? "selected" : ""}>Đã khắc phục hoàn toàn (PASS)</option>
+                        <option value="insufficient_samples" ${inc.source_scenario === "insufficient_samples" ? "selected" : ""}>Thiếu mẫu (INSUFFICIENT_DATA)</option>
                         <option value="source_disconnected" ${inc.source_scenario === "source_disconnected" ? "selected" : ""}>Mất kết nối nguồn (HTTP 503)</option>
                       </select>
                       <button type="button" class="btn btn-sm" id="btnSetSource">Áp dụng nguồn</button>

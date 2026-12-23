@@ -283,6 +283,32 @@ def _v2_demo_reset(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_deeplink_resolve(svc, _m, _body, headers, query):
+    r = svc.resolve_deep_link(
+        _extract_session_id(headers, query),
+        asset_fqn=(query.get("asset_fqn") or [""])[0],
+        incident_id=(query.get("incident_id") or [""])[0],
+        source=(query.get("source") or ["openmetadata"])[0],
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_outbox_replay(svc, m, body, headers, query):
+    r = svc.replay_outbox_delivery(
+        _extract_session_id(headers, query),
+        m.group("id"),
+        extra_attempts=int(body.get("extra_attempts") or 2),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_provenance_summary(svc, _m, _body, headers, query):
+    auth = svc.iam.authorize(_extract_session_id(headers, query), "view_incidents")
+    if not auth["allowed"]:
+        return auth["status_code"], {"error": auth["reason"]}
+    return 200, {"status_code": 200, "provenance_summary": svc.get_provenance_summary(auth["user"])}
+
+
 ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
@@ -305,6 +331,9 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),
     ("GET", re.compile(r"^/api/v2/governance$"), _v2_governance),
     ("POST", re.compile(r"^/api/v2/demo/reset$"), _v2_demo_reset),
+    ("GET", re.compile(r"^/api/v2/deeplink/resolve$"), _v2_deeplink_resolve),
+    ("POST", re.compile(r"^/api/v2/outbox/(?P<id>[A-Za-z0-9_-]+)/replay$"), _v2_outbox_replay),
+    ("GET", re.compile(r"^/api/v2/provenance-summary$"), _v2_provenance_summary),
 )
 
 
@@ -352,8 +381,12 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
             query = urllib.parse.parse_qs(parsed.query)
 
             if method == "GET":
-                if path == "/health":
-                    self._send_json(200, {"status": "ok", "mode": mode, "offline_only": True})
+                if path in ("/health", "/healthz"):
+                    if v2_svc is not None and hasattr(v2_svc, "check_health"):
+                        h = v2_svc.check_health()
+                        self._send_json(200 if h.get("status") == "ok" else 503, h)
+                    else:
+                        self._send_json(200, {"status": "ok", "mode": mode, "offline_only": True})
                     return
                 if path in ("/", "/index.html"):
                     html_file = SPM05_HTML_PATH if mode == "spm05" else UI_HTML_PATH
@@ -444,6 +477,9 @@ def main():
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db-dir", default=None)
     parser.add_argument("--production-mode", action="store_true")
+    parser.add_argument("--om-base-url", default=None)
+    parser.add_argument("--om-version", default="1.5.0")
+    parser.add_argument("--ew-base-url", default=None)
     args = parser.parse_args()
 
     legacy_svc = None
@@ -455,7 +491,13 @@ def main():
             db_path = str(ddir / "spm05_demo.db")
         else:
             db_path = ":memory:"
-        v2_svc = om_spm05_service.SPM05OperatorService(db_path=db_path, production_mode=args.production_mode)
+        v2_svc = om_spm05_service.SPM05OperatorService(
+            db_path=db_path,
+            production_mode=args.production_mode,
+            om_base_url=args.om_base_url,
+            om_version=args.om_version,
+            ew_base_url=args.ew_base_url or f"http://{args.host}:{args.port}",
+        )
     else:
         legacy_svc = om_e2e_service.OfflineWorkspaceService(db_dir=args.db_dir)
 
