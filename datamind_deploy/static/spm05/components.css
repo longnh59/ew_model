@@ -16,6 +16,31 @@ html, body {
 
 .tabular { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+pre.mono {
+  margin: 0;
+  padding: var(--sp-2);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ai-side-panel .badge,
+#aiSideOutput .badge,
+aside.card .badge {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+  height: auto;
+  line-height: 1.35;
+}
+aside.card {
+  min-width: 0;
+  overflow-x: hidden;
+}
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 .hidden { display: none !important; }
 .muted { color: var(--text-secondary); }

@@ -395,7 +395,8 @@ class SPM05OperatorService:
         edges = []
         for fqn, lin in self.iam.lineage_by_fqn.items():
             for e in lin.get("edges") or []:
-                edges.append({"source": e.get("from"), "target": e.get("to")})
+                if e.get("from") and e.get("to"):
+                    edges.append((e["from"], e["to"], e.get("pipeline") or "om_lineage"))
         self.fixture = {
             "assets": assets,
             "users": {

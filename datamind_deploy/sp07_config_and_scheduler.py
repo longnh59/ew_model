@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -181,7 +182,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
                     "id": "MW-001",
                     "title": "Bảo trì định kỳ cuối tuần kho Viễn thông",
                     "domain": "telecom",
-                    "asset_fqn": "dwh.telecom.raw_telecom_t08",
+                    "asset_fqn": "",
                     "start_at": "2026-12-26T00:00:00+07:00",
                     "end_at": "2026-12-26T04:00:00+07:00",
                     "active": True,
@@ -399,6 +400,20 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
     raise ValueError(f"Phân hệ cấu hình không hỗ trợ: {section}")
 
 
+def _is_driver_installed(db_type: str) -> bool:
+    if db_type == "sqlite":
+        return True
+    adapter = db_adapters.get_adapter(db_type)
+    mods = getattr(adapter, "driver_modules", ()) or ()
+    for m in mods:
+        try:
+            if importlib.util.find_spec(m) is not None:
+                return True
+        except (ModuleNotFoundError, ValueError):
+            continue
+    return False
+
+
 class MultiDBConnector:
     """Agent 2: Kết nối chỉ đọc 7 dialect tái dùng trực tiếp dq_ew/db_adapters.py."""
 
@@ -417,9 +432,8 @@ class MultiDBConnector:
     def list_supported_dialects() -> list[dict[str, Any]]:
         """Liệt kê đủ 7 dialect từ dq_ew/db_adapters.py kèm trạng thái cài đặt driver thực tế."""
         out = []
-        for dtype, cls in db_adapters.ADAPTERS.items():
-            inst = cls()
-            installed = bool(db_adapters.driver_installed(dtype))
+        for dtype, inst in db_adapters.ADAPTERS.items():
+            installed = _is_driver_installed(dtype)
             out.append({
                 "db_type": dtype,
                 "label": inst.label,
@@ -534,7 +548,7 @@ class MultiDBConnector:
                     "latency_ms": round((time.monotonic() - t0) * 1000, 2),
                 }
 
-        installed = bool(db_adapters.driver_installed(db_type))
+        installed = _is_driver_installed(db_type)
         sample_sql = adapter.build_table_stats_sql(conn_cfg.get("schema") or "public", "sample_table")
         if not installed:
             return {
@@ -881,7 +895,7 @@ class SP07ConfigCenterStore:
         cid = str(body.get("conn_id") or f"CONN-{cfg['db_type'].upper()}-{uuid.uuid4().hex[:5].upper()}").strip()
         if not re.match(r"^[A-Za-z0-9_-]{3,64}$", cid):
             raise ValueError("conn_id chỉ được gồm chữ, số, '-' và '_' (3..64 ký tự)")
-        installed = bool(db_adapters.driver_installed(cfg["db_type"]))
+        installed = _is_driver_installed(cfg["db_type"])
         ver_status = "VERIFIED_LOCAL" if (cfg["db_type"] == "sqlite" and installed) else "UNVERIFIED"
         now = _now_iso()
         with self._lock:
@@ -1064,55 +1078,67 @@ class SP07MonitoringScheduler:
         cfg = monitor.get("config") or {}
         metric = str(cfg.get("metric") or "null_rate")
         eng = Engine()
-        tbl_short = monitor["asset_fqn"].split(".")[-1]
-        eng.tables[tbl_short] = {"table_name": tbl_short, "tier": int(monitor.get("tier") or 2), "owner": monitor.get("owner_id") or "", "upstream": ""}
+        try:
+            tbl_short = monitor["asset_fqn"].split(".")[-1]
+            eng.tables[tbl_short] = {"table_name": tbl_short, "tier": int(monitor.get("tier") or 2), "owner": monitor.get("owner_id") or "", "upstream": ""}
 
-        # Dựng chuỗi lịch sử chuẩn cho MAD/RULE bằng dq_ew.Engine
-        if metric == "null_rate":
-            method = "MAD"
-            history = cfg.get("baseline_history") or [0.018, 0.020, 0.019, 0.021, 0.018, 0.020, 0.019, 0.022, 0.020, 0.019, 0.021, 0.020, 0.018, 0.021]
-            mon_def = {
-                "monitor_id": monitor["monitor_id"], "met_id": "MET-09", "alert_codes": monitor["alert_code"],
-                "table_name": tbl_short, "column_name": monitor.get("column_name") or "",
-                "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
-                "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "high", "min_n": 10},
-            }
+            if metric == "null_rate":
+                method = "MAD"
+                history = cfg.get("baseline_history") or [0.018, 0.020, 0.019, 0.021, 0.018, 0.020, 0.019, 0.022, 0.020, 0.019, 0.021, 0.020, 0.018, 0.021]
+                mon_def = {
+                    "monitor_id": monitor["monitor_id"], "met_id": "MET-09", "alert_codes": monitor["alert_code"],
+                    "table_name": tbl_short, "column_name": "",
+                    "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
+                    "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
+                    "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "high", "min_n": 10},
+                }
+                exp_rng = [round(min(history), 4), round(max(history), 4)]
+                th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]*100:.1f}%–{exp_rng[1]*100:.1f}%)"
+            elif metric in ("duplicate_count", "dup_rate"):
+                method = "RULE"
+                history = []
+                max_allow = float(cfg.get("max_allowed", 0.0))
+                mon_def = {
+                    "monitor_id": monitor["monitor_id"], "met_id": "MET-10", "alert_codes": monitor["alert_code"],
+                    "table_name": tbl_short, "column_name": "",
+                    "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
+                    "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
+                    "params": {"op": "<=", "threshold": max_allow},
+                }
+                exp_rng = [0.0, max_allow]
+                th_txt = f"RULE <= {max_allow}"
+            else:
+                method = "MAD"
+                history = cfg.get("baseline_history") or [1000.0, 1020.0, 990.0, 1010.0, 995.0, 1005.0, 1015.0, 985.0, 1000.0, 1010.0, 990.0, 1005.0, 1000.0, 1010.0]
+                mon_def = {
+                    "monitor_id": monitor["monitor_id"], "met_id": "MET-01", "alert_codes": monitor["alert_code"],
+                    "table_name": tbl_short, "column_name": "", "metric": metric, "segment_key": "",
+                    "method": method, "seasonality": "none", "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
+                    "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "both", "min_n": 10},
+                }
+                exp_rng = [round(min(history), 2), round(max(history), 2)]
+                th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]}–{exp_rng[1]})"
+
+            eng.monitors.append(mon_def)
+            eng.by_key[(tbl_short, "", metric)].append(mon_def)
+            eng.set_state(monitor["monitor_id"], mode="ACTIVE")
             for i, h_val in enumerate(history):
-                eng.ingest(tbl_short, metric, f"2026-12-{i+1:02d}", {"value": h_val, "denominator": max(n, 1000)})
-            res = eng.evaluate(mon_def, "2026-12-20", {"value": float(val), "denominator": n})
+                d_str = f"2026-12-{i+1:02d}"
+                eng.ingest({
+                    "table_name": tbl_short, "metric": metric, "observed_for": d_str,
+                    "collected_at": f"{d_str}T06:00:00", "value": float(h_val), "denominator": max(n, 1000),
+                })
+            pid = eng.ingest({
+                "table_name": tbl_short, "metric": metric, "observed_for": "2026-12-20",
+                "collected_at": "2026-12-20T06:00:00", "value": float(val), "denominator": n,
+            })
+            eng.finalize()
+            pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())
+            evals = eng.evaluate(pt)
+            res = evals[0] if evals else {"status": "PASS", "detail": "no_eval"}
             st = res["status"]
-            exp_rng = [round(min(history), 4), round(max(history), 4)]
-            th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]*100:.1f}%–{exp_rng[1]*100:.1f}%)"
-        elif metric in ("duplicate_count", "dup_rate"):
-            method = "RULE"
-            max_allow = float(cfg.get("max_allowed", 0.0))
-            mon_def = {
-                "monitor_id": monitor["monitor_id"], "met_id": "MET-10", "alert_codes": monitor["alert_code"],
-                "table_name": tbl_short, "column_name": monitor.get("column_name") or "",
-                "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
-                "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                "params": {"op": "<=", "threshold": max_allow},
-            }
-            res = eng.evaluate(mon_def, "2026-12-20", {"value": float(val), "denominator": n})
-            st = res["status"]
-            exp_rng = [0.0, max_allow]
-            th_txt = f"RULE <= {max_allow}"
-        else:
-            method = "MAD"
-            history = cfg.get("baseline_history") or [1000.0, 1020.0, 990.0, 1010.0, 995.0, 1005.0, 1015.0, 985.0, 1000.0, 1010.0, 990.0, 1005.0, 1000.0, 1010.0]
-            mon_def = {
-                "monitor_id": monitor["monitor_id"], "met_id": "MET-01", "alert_codes": monitor["alert_code"],
-                "table_name": tbl_short, "column_name": "", "metric": metric, "segment_key": "",
-                "method": method, "seasonality": "none", "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "both", "min_n": 10},
-            }
-            for i, h_val in enumerate(history):
-                eng.ingest(tbl_short, metric, f"2026-12-{i+1:02d}", {"value": h_val, "denominator": int(h_val)})
-            res = eng.evaluate(mon_def, "2026-12-20", {"value": float(val), "denominator": n})
-            st = res["status"]
-            exp_rng = [round(min(history), 2), round(max(history), 2)]
-            th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]}–{exp_rng[1]})"
+        finally:
+            eng.con.close()
 
         return {
             "status": st,
@@ -1316,12 +1342,13 @@ class SP07MonitoringScheduler:
         # Tìm downstream từ lineage thật / fixture
         dns = []
         if mon["asset_fqn"] in self.service.fixture["assets"]:
-            impact = self.service.lineage.analyze_impact(mon["asset_fqn"])
-            for d in (impact.get("downstream_tables") or []) + (impact.get("downstream_reports") or []) + (impact.get("downstream_dashboards") or []):
-                dns.append({"fqn": d.get("fqn") or d.get("id"), "name": d.get("name"), "type": d.get("type", "table"), "domain": d.get("domain", mon["domain"])})
+            down_fqns, _ = self.service.lineage.traverse_downstream(mon["asset_fqn"])
+            for dfqn in down_fqns or []:
+                da = self.service.fixture["assets"].get(dfqn) or {}
+                dns.append({"fqn": dfqn, "name": da.get("name") or dfqn.split(".")[-1], "type": da.get("type", "table"), "domain": da.get("domain", mon["domain"]), "status": "AT_RISK"})
         elif hasattr(self.service.iam, "lineage_by_fqn") and mon["asset_fqn"] in self.service.iam.lineage_by_fqn:
             for dfqn in self.service.iam.lineage_by_fqn[mon["asset_fqn"]].get("downstream") or []:
-                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": "table", "domain": mon["domain"]})
+                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": "table", "domain": mon["domain"], "status": "AT_RISK"})
 
         root_causes = [
             {
@@ -1337,7 +1364,7 @@ class SP07MonitoringScheduler:
         deadline = (_now_dt() + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
 
         self.service.con.execute(
-            "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 49) + ")",
+            "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 48) + ")",
             (
                 inc_id,
                 f"[Tự động] {mon['name_vi']} trên {mon['asset_fqn'].split('.')[-1]}",
@@ -1364,7 +1391,7 @@ class SP07MonitoringScheduler:
         # Đẩy vào Outbox F-56 & xả bằng SP06SchedulerOutboxWorker (F-60)
         notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
         self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
-        deliv = self.service.outbox.enqueue(
+        deliv = self.service.outbox.create_and_enqueue(
             incident_id=inc_id,
             idempotency_key=f"sched-{inc_id}-{observed_for}",
             priority=prio,
