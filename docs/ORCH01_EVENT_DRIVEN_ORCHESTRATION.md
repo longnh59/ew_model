@@ -1,126 +1,81 @@
-# ORCH-01 — Kiến Trúc, Bằng Chứng Kiểm Thử & Hướng Dẫn Vận Hành Điều Phối Hướng Sự Kiện
+# ORCH-01 (R02) — Kiến Trúc, Bằng Chứng Kiểm Thử & Hướng Dẫn Vận Hành Điều Phối Hướng Sự Kiện
 
-- **Task ID:** `ORCH-01`
+- **Task ID:** `ORCH-01` (Revision **`R02`**, khắc phục toàn bộ phát hiện `F01–F06` từ `CHANGES_REQUESTED`)
+- **Base review:** `58e2d8b9b7fe6e36e2ea9d052996d1965a89c437`
 - **Repository:** `longnh59/ew_model`
 - **Nhánh tính năng:** `feat/orch01-event-driven-orchestration` (tạo từ `main` @ `db5d7c971cfd50446756f05455f13776613ea208`)
 - **Nhánh điều phối theo dõi:** `control/agent-orchestration`
-- **Trạng thái bàn giao:** **`REVIEW`** (dừng tại `REVIEW`; không auto-merge, không tự phê duyệt, không thay đổi hay kích hoạt lại `SP-06`)
+- **Trạng thái bàn giao:** **`REVIEW`** (dừng tại `REVIEW`; không merge, không tự phê duyệt, không kích hoạt production, không thay đổi hay kích hoạt lại `SP-06`)
 
 ---
 
-## 1. Mục Tiêu & Kiến Trúc Tổng Quan
+## 1. Khắc Phục Độc Lập Các Phát Hiện Review (`F01–F06`)
 
-`ORCH-01` bổ sung cơ chế nhận nhiệm vụ tự động hướng sự kiện từ GPT Chief Architect / chủ sở hữu repository thông qua GitHub Events trên nhánh `control/agent-orchestration`, đồng thời giữ nguyên cơ chế cron 15 phút (`ew-model-github-task-watcher`) làm fallback an toàn.
-
-```mermaid
-flowchart LR
-    A["GPT Chief Architect / Owner\nPush signed commit to\ncontrol/agent-orchestration"] --> B[".agents/events/*.json\n.agents/approvals/*.json\n.agents/queue/tasks.json"]
-    B --> C["GitHub Actions\nagent-event-dispatcher.yml\nconcurrency: max=1"]
-    C --> D["Self-hosted Runner cách ly\nlabels: ew-model-orch, isolated"]
-    D --> E["orchestration/event_dispatcher.py\n(Python 3.11+ stdlib only)"]
-    E --> F{"Kiểm tra fail-closed:\n1. Schema & cấm khóa lệnh\n2. event_id dedup ledger\n3. Author/Committer/gpgsig\n4. Status trước Queue\n5. Raw blob SHA-256\n6. Phê duyệt độc lập\n7. Target branch & Global lock"}
-    F -- "Không đạt" --> G["Từ chối / Trì hoãn an toàn\nGhi audit ledger"]
-    F -- "Đạt 100%" --> H["Static prompt -> agy -p\n(không bỏ qua quyền CLI,\nđã lọc biến production)"]
-    H --> I["Worktree riêng feat/*\nChạy CI -W default\nPush non-force"]
-    I --> J["Cập nhật .agents/status/<TASK>.json (REVIEW)\nGhi .agents/reports/<TASK>_REPORT.md\nPhát sự kiện REVIEW_READY"]
-    K["Cron 15 phút fallback\new-model-github-task-watcher"] -. "Đọc cùng status trước queue" .-> E
-```
-
----
-
-## 2. Ma Trận Đáp Ứng 14 Yêu Cầu `ORCH-01`
-
-| # | Yêu cầu | Cài đặt / Tệp nguồn | Trạng thái xác minh |
+| Mã | Phát hiện | Khắc phục triển khai trong R02 | Kiểm thử tái hiện |
 |---|---|---|---|
-| 1 | Kiểm tra Antigravity CLI và khả năng chạy `agy -p` | Cài chính thức `agy.exe v1.6.3` tại `%LOCALAPPDATA%\agy\bin\agy.exe` (xác minh SHA-512 khớp 100%); kiểm tra `agy login --status` (`exit=0`) và `agy -p ... --output-format json` (`status=SUCCESS`, `3.12s`) | **PASS (Thật cục bộ)** |
-| 2 | Thiết lập GitHub Actions Self-hosted Runner cục bộ trong môi trường cách ly | Tạo vùng cách ly `C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\{download,runner,work,state,logs,locks}`; viết 3 script `orchestration/{setup_isolated_runner,register_runner,start_isolated_runner}.ps1` (chặn chạy quyền Admin, lọc biến production/secret, xác minh SHA-256 bản `v2.339.1`) | **Cục bộ PASS / Online `PENDING_OWNER_REGISTRATION`** (cần token đăng ký 1 giờ từ chủ repo và tải gói `actions-runner-win-x64-2.339.1.zip`) |
-| 3 | Event dispatcher theo dõi `control/agent-orchestration` | `.github/workflows/agent-event-dispatcher.yml` + `orchestration/event_dispatcher.py` | **PASS** |
-| 4 | Nhận sự kiện từ `.agents/events/` và `.agents/approvals/` | `EventDispatcher.process_event_file()`, `_find_independent_approval()`, `orchestration/schemas/README.md` | **PASS** |
-| 5 | Kiểm tra nguồn phát, `task_id`, instruction SHA-256, `control_commit`, phê duyệt độc lập | `verify_commit_trusted()` (author/committer/`gpgsig` từ `git cat-file -p`), SHA-256 trực tiếp trên raw Git blob bytes tại cả `control_commit` và `ctrl_head`, phê duyệt độc lập trong `.agents/approvals/` | **PASS** |
-| 6 | Không thực thi trực tiếp câu lệnh từ event payload | Allowlist khóa JSON + quét đệ quy chặn `FORBIDDEN_PAYLOAD_KEYS` (`command`, `shell`, `script`, `prompt_override`, ...); dùng `build_static_worker_prompt()` và `subprocess.run(..., shell=False)` | **PASS** |
-| 7 | Chỉ cho phép 1 task chạy đồng thời | GitHub Actions `concurrency: { group: ew-model-agent-orchestration, cancel-in-progress: false }`, `_find_any_active_task()` trên `.agents/status/*.json` và `ExecutionLock` nguyên tử (`O_CREAT \| O_EXCL`) | **PASS** |
-| 8 | Chống xử lý trùng bằng `event_id` và execution lock | `EventLedger` ghi nguyên tử `state/processed_events.json` + `ExecutionLock` tại `state/locks/orchestration.lock` | **PASS** |
-| 9 | Đọc status trước queue; không chạy lại task `REVIEW` | `process_event_file()` đọc `.agents/status/<TASK_ID>.json` trước `.agents/queue/tasks.json`; mọi trạng thái `CLAIMED/RUNNING/TESTING/REVIEW/BLOCKED/DONE/APPROVED` bị chặn ngay (`SKIPPED_STATUS_REVIEW`), bảo vệ tuyệt đối `SP-06` | **PASS** |
-| 10 | Giữ cron 15 phút làm fallback | Giữ nguyên `C:\Users\longph\.gemini\config\sidecars\ew-model-github-task-watcher\sidecar.json` (`CRON_TZ=Asia/Ho_Chi_Minh */15 * * * *`) và `approvals.json` không chỉnh sửa | **PASS** |
-| 11 | Cập nhật status, report và phát sự kiện `REVIEW_READY` | `build_review_ready_event()` + `publish_review_ready()` (kèm `auto_merge=false`, `self_approved=false`) và tự động bỏ qua `REVIEW_READY` khi quét lại để không tạo vòng lặp | **PASS** |
-| 12 | Không auto-merge, không tự phê duyệt, không truy cập production, không bỏ qua quyền CLI | `FORBIDDEN_APPROVERS`, `FORBIDDEN_CLI_FLAGS` (`--dangerously-skip-permissions` ném `SecurityViolationError`), `sanitize_env()` lọc biến production/secret, cấm push `main`/`--force` | **PASS** |
-| 13 | Kiểm thử event hợp lệ, trùng, giả mạo, mất kết nối, runner restart | `orchestration/test_event_dispatcher.py` (14 test dùng Git repo bare/clone thật, khóa đĩa thật, phục hồi stale lock & ledger qua restart) | **14/14 PASS** |
-| 14 | Báo cáo bằng chứng kiểm thử và hướng dẫn vận hành | Tài liệu này (`docs/ORCH01_EVENT_DRIVEN_ORCHESTRATION.md`) + `.agents/reports/ORCH-01_REPORT.md` | **PASS** |
+| **F01** | Chỉ kiểm tra sự tồn tại header `gpgsig` chưa xác minh mật mã | `GitControlClient.verify_commit_signature()` chạy trực tiếp **`git verify-commit --raw`** + `git show -s --format=%G?%n%GS%n%GK%n%GF`, yêu cầu `exit=0`, mã trạng thái `G`/`U` và đối chiếu người ký/key ID/fingerprint với `trusted_signers` (`_signer_matches_trusted`). Đã nạp `github-web-flow.gpg` vào keyring cô lập và xác minh thực tế commit `86192157` (`GOODSIG` / `VALIDSIG`, `B5690EEEBB952194`, `968479A1AFF927E37D1A566BB5690EEEBB952194`). | `test_f01_invalid_signatures_and_untrusted_signer_rejected` (header giả mạo, không ký, khóa không tin cậy) |
+| **F02** | Phản hồi CLI thiếu `status` mặc định thành `SUCCESS` | `validate_agy_headless_response()` kiểm tra fail-closed: bắt buộc `returncode == 0`, stdout là JSON object hợp lệ, trường `status` có mặt tường minh và bằng `"SUCCESS"`, không có `error`, có `conversation_id` không rỗng và `response` kiểu `str`. | `test_f02_cli_response_validation_fail_closed` (9 kịch bản lỗi + 1 hợp lệ) |
+| **F03** | Dry-run tiêu thụ `event_id` thật trong ledger | Tách riêng **`AuditLog`** (`state/logs/audit_events.jsonl`, append-only cho mọi lượt kể cả `dry-run`) và **`EventLedger`** (`state/processed_events.json`, chỉ ghi lượt thật). `EventLedger.record()` ném `SecurityViolationError` nếu nhận `dry_run=True`. | `test_f03_dry_run_does_not_consume_event_id_then_real_run_succeeds` + `ORCH-SMOKE-01` |
+| **F04** | Kết luận `REVIEW_READY` mà chưa xác minh đầu ra trên remote | `EventDispatcher.verify_remote_review_delivery()` bắt buộc `git fetch` remote và `git ls-remote --heads origin <target_branch>`, xác minh đủ `.agents/status/<TASK>.json` (`REVIEW`, đúng `execution_id`, `target_head_commit == remote HEAD`, không `auto_merge`/`self_approved`), `.agents/reports/<TASK>_REPORT.md` không rỗng, và sự kiện `REVIEW_READY` tương ứng. Thiếu bất kỳ thành phần nào → `EXECUTION_VERIFICATION_FAILED`. | `test_f04_cli_succeeds_without_report_fails_closed` + `ORCH-SMOKE-01` |
+| **F05** | Chưa hỗ trợ luồng sửa task đang `REVIEW` theo revision mới | Bổ sung `CHANGES_REQUESTED` và `TASK_REVISION_READY` (`REVISION_EVENT_TYPES`). Yêu cầu `revision_id` mới (chưa nằm trong `completed_revisions`), `base_review_commit` khớp cả `status.target_head_commit` lẫn remote HEAD của `target_branch`, phê duyệt độc lập khớp chính xác `revision_id` + `base_review_commit`, và xác minh commit mới tiến lên sau thực thi. Revision cũ bị chặn bằng `SKIPPED_OLD_REVISION`. | `test_f05_revision_workflow_and_block_old_revision` |
+| **F06** | Runner chỉ cảnh báo khi thiếu cách ly; chạy dispatcher từ worktree chưa kiểm tra sạch | `verify_runner_isolation()` và `verify_clean_dispatcher_tree()` (kích hoạt qua `--require-isolated`, `--dispatcher-root`, `--expected-dispatcher-commit`) cùng step đầu của `.github/workflows/agent-event-dispatcher.yml` và `start_isolated_runner.ps1` **fail closed** (`throw` / exit `4`) nếu thiếu `EW_ORCH_ISOLATED=1`, `EW_PRODUCTION_ACCESS!=0`, chạy bằng Administrator, rò rỉ biến production/secret, worktree bẩn hoặc lệch commit đã ghim. | `test_f06_isolation_and_clean_dispatcher_tree_fail_closed` |
 
 ---
 
-## 3. Bằng Chứng Kiểm Thử (`Python 3.12.13`, `-W default`)
+## 2. Hoàn Thiện Hạ Tầng & Khóa Dùng Chung Với Cron 15 Phút
 
-### 3.1. Xác minh Antigravity CLI (`agy -p`)
+1. **GitHub Actions Self-hosted Runner `v2.339.1`:**
+   - Đã tải, xác minh SHA-256 (`f9db00513c1fd98332b2a58c3a4ddc9598074e90f729f465c71a3057048ec54d`, `RUNNER_SHA256_MATCH=True`) và giải nén đầy đủ vào vùng cách ly `C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\runner\` (`Runner.Listener.exe --version` = `2.339.1`, `config.cmd` và `run.cmd` sẵn sàng).
+   - Keyring GPG cô lập tại `C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\gnupg\` đã nạp khóa chính thức `GitHub <noreply@github.com>` (`B5690EEEBB952194` / `968479A1AFF927E37D1A566BB5690EEEBB952194`).
+2. **Giữ nguyên Cron 15 phút & dùng chung Execution Lock:**
+   - `C:\Users\longph\.gemini\config\sidecars\ew-model-github-task-watcher\sidecar.json` (`CRON_TZ=Asia/Ho_Chi_Minh */15 * * * *`) giữ nguyên không chỉnh sửa.
+   - Bổ sung giao diện khóa dùng chung `orchestration/cron_lock.cmd` (`python -m orchestration.event_dispatcher --lock-action status|acquire|release --lock-owner-kind cron_fallback`) trỏ vào đúng tệp `C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\state\locks\orchestration.lock` mà event dispatcher sử dụng. Khi một bên đang giữ khóa, bên còn lại dừng ngay (`SKIPPED_LOCKED` / exit `3`) mà không tiêu thụ `event_id`.
+3. **GitHub Actions CI Python `3.11` & `3.13`:**
+   - Lần chạy trước (`58e2d8b`, run `#51248341375`): `test (3.11)` **PASS**, `test (3.13)` **PASS**.
+   - Sau khi push R02, kết quả CI trực tuyến trên Python `3.11` và `3.13` sẽ được kiểm tra và ghi nhận trong báo cáo bàn giao.
 
-- **Binary:** `C:\Users\longph\AppData\Local\agy\bin\agy.exe` (`v1.6.3`)
-- **Checksum SHA-512:** khớp 100% manifest chính thức (`AGY_SHA512_MATCH=True`)
-- **Xác thực:** `agy login --status` → Google OAuth đang đăng nhập (`AGY_LOGIN_EXIT=0`)
-- **Kiểm thử headless không bỏ qua quyền CLI:**
-  - Lệnh: `agy -p "Reply with exactly: ORCH01_AGY_HEADLESS_OK" --output-format json --print-timeout 60s --disable-slash-commands`
-  - Kết quả: `AGY_PRINT_EXIT=0`, `status="SUCCESS"`, `response="ORCH01_AGY_HEADLESS_OK\n"`, `duration_seconds=3.12s`, `conversation_id="c99fd5a2-494f-4488-a6bc-63648a247007"`.
+---
 
-### 3.2. Kết quả kiểm thử tự động & hồi quy CI (`-W default`, 0 cảnh báo)
+## 3. Bằng Chứng Kiểm Thử (`Python 3.12.13`, `-W default`, 0 cảnh báo)
+
+### 3.1. Kiểm thử End-to-End độc lập `ORCH-SMOKE-01` (`orchestration/run_smoke_e2e.py`)
+
+Luồng thực thi thật trong bare Git repository cô lập (`Event → Dispatcher → agy -p → Git → Report → REVIEW_READY → F04 Verify`):
+- **Chữ ký mật mã (`F01`):** `git verify-commit` xác minh khóa Ed25519 thật của `96105590+longnh59@users.noreply.github.com`.
+- **Dry-run (`F03`):** `VERIFIED_DRY_RUN`, không tiêu thụ `event_id`.
+- **Chạy thật cùng `event_id`:** `DISPATCHED_REVIEW_READY` (`execution_id=exec-orch-smoke-01-20261223-044603`).
+- **Antigravity CLI thật (`F02`, không bỏ qua quyền CLI):** `agy.exe v1.6.3`, `returncode=0`, `status="SUCCESS"`, `conversation_id="51e3f4b9-652e-4321-a413-2eca9e7330c5"`, `duration=4.65s`, `response="SMOKE_OK:ORCH-SMOKE-01:exec-orch-smoke-01-20261223-044603"`.
+- **Xác minh remote (`F04`):** xác minh đủ `status_file=.agents/status/ORCH-SMOKE-01.json`, `report_file=.agents/reports/ORCH-SMOKE-01_REPORT.md`, `target_head_commit=2eeb940ad35d3cbc88ac61f00f3c99d7ffa26eed`, `review_ready_event=.agents/events/evt-orch-smoke-01-review-ready-20261223044611.json`.
+- **Chống trùng lặp:** chạy lặp cùng `event_id` trả `SKIPPED_DUPLICATE_EVENT`, tổng `3` dòng trong `AuditLog`.
+
+### 3.2. Bộ kiểm thử tự động & hồi quy CI (`-W default`)
 
 | Nhóm kiểm thử | Kết quả | Thời gian | Ghi chú |
 |---|---|---:|---|
-| `orchestration.test_event_dispatcher` | **14/14 PASS** | `33.29s` | Event hợp lệ, trùng, giả mạo (nguồn/chữ ký/SHA-256/phê duyệt/tiêm lệnh), `REVIEW` & `SP-06`, khóa đồng thời, mất kết nối, runner restart & stale lock, cấm `--dangerously-skip-permissions`, lọc biến production |
-| `dq_ew` (core + SP-M02..SP-M04) | **82/82 PASS** | `69.11s` | Hồi quy nền sạch |
-| `live_lab` (flow, config API, AI Ops, multi-DB, asset spec, regression) | **63/63 PASS** | `17.66s` | Hồi quy nền sạch |
-| `datamind_deploy` (SP-01..SP-M05) | **99/99 PASS** | `22.16s` | Hồi quy nền sạch |
-| **Tổng cộng** | **258/258 PASS** (`0` fail, `0` error, `0` skip) | **`142.22s`** | **PASS cục bộ (`-W default`, 0 cảnh báo)** |
-| PowerShell syntax check (`setup/register/start_isolated_runner.ps1`) | **3/3 PASS** | `<1s` | `0` lỗi cú pháp AST |
-| Dry-run trực tiếp với `dq_ew_control` (`--no-fetch --dry-run`) | **PASS (`[]`)** | `<1s` | Không tự kích hoạt `SP-06` (`REVIEW`), thoát mã `0` |
-
-### 3.3. Hạng mục chờ chủ sở hữu hoàn tất (`PENDING_OWNER_REGISTRATION`)
-
-1. **Tải gói & đăng ký online GitHub Actions Self-hosted Runner:** CDN `release-assets.githubusercontent.com` bị giới hạn băng thông cục bộ (~16 KB/s tại thời điểm kiểm tra) và thao tác `config.cmd` bắt buộc Registration Token ngắn hạn (1 giờ) do chủ sở hữu repo cấp từ GitHub UI.
-2. **Kích hoạt workflow trên `control/agent-orchestration`:** Theo yêu cầu dừng tại `REVIEW` và không auto-merge, `.github/workflows/agent-event-dispatcher.yml` được bàn giao trên nhánh `feat/orch01-event-driven-orchestration` để Chief Architect / chủ sở hữu rà soát trước khi đưa lên `control/agent-orchestration`.
-3. **CI GitHub Actions trên Python `3.11` và `3.13`:** Máy cục bộ chỉ cài Python `3.12.13`; kiểm tra xanh CI GitHub Actions sau khi push nhánh.
+| `orchestration.test_event_dispatcher` (R02) | **13/13 PASS** | `69.90s` | Đủ F01–F06, dry-run→real, chữ ký thật `git verify-commit`, CLI JSON lỗi/thiếu status, CLI OK nhưng thiếu report, revision `CHANGES_REQUESTED`/`TASK_REVISION_READY`, khóa dùng chung cron+event, mất kết nối, runner restart |
+| `orchestration.run_smoke_e2e` (`ORCH-SMOKE-01`) | **PASS** | `15s` | Chạy thật toàn bộ chuỗi với `agy.exe -p` |
+| Xác minh thực tế `git verify-commit` trên `control/agent-orchestration` @ `86192157` | **PASS (`exit=0`)** | `<1s` | `GOODSIG` / `VALIDSIG` khớp `B5690EEEBB952194` |
+| PowerShell AST syntax (`setup/register/start_isolated_runner.ps1`) + `cron_lock.cmd status` | **PASS (`0` lỗi)** | `<1s` | Runner `v2.339.1` đã giải nén & xác minh SHA-256 |
+| Hồi quy CI nền (`dq_ew` 82 + `live_lab` 63 + `datamind_deploy` 99) | **244/244 PASS** | `108.93s` | `0` fail, `0` error, `0` warning |
 
 ---
 
-## 4. Hướng Dẫn Vận Hành (Operations Runbook)
+## 4. Hướng Dẫn Vận Hành & Các Bước Cần Chủ Sở Hữu Thao Tác Trực Tiếp
 
-### 4.1. Cài đặt và đăng ký Self-hosted Runner cục bộ (một lần duy nhất)
+**Tuyệt đối không gửi Registration Token hay bí mật qua chat.** Chỉ có 3 thao tác cần chủ sở hữu thực hiện trực tiếp trên máy cục bộ / GitHub UI sau khi duyệt `REVIEW`:
 
-Mở PowerShell **bằng tài khoản người dùng chuẩn (KHÔNG Run as Administrator)**:
-
-```powershell
-# Bước 1: Tải actions-runner-win-x64-2.339.1.zip, xác minh SHA-256 và giải nén vào vùng cách ly
-.\orchestration\setup_isolated_runner.ps1
-
-# Bước 2: Lấy Registration Token tại https://github.com/longnh59/ew_model/settings/actions/runners/new
-# (Token có hiệu lực 1 giờ; tuyệt đối không ghi vào file hay Git)
-$env:GH_RUNNER_REG_TOKEN = "<DAN_TOKEN_NGAN_HAN_TAI_DAY>"
-.\orchestration\register_runner.ps1
-```
-
-### 4.2. Khởi động Runner cách ly hằng ngày
-
-```powershell
-.\orchestration\start_isolated_runner.ps1
-```
-
-Khi khởi động (hoặc sau khi máy/runner restart):
-1. Script xác nhận không chạy bằng quyền Administrator.
-2. Lọc bỏ toàn bộ biến môi trường production/secret (`PROD_*`, `DATABASE_URL`, `PG*`, `OPENAI_*`, `*_SECRET`, ...), đặt `EW_ORCH_ISOLATED=1` và `EW_PRODUCTION_ACCESS=0`.
-3. Chạy 1 lượt catch-up của `orchestration.event_dispatcher` để xử lý sự kiện bị lỡ trong thời gian mất mạng (đã chống trùng bằng `state/processed_events.json` và phục hồi stale lock nếu PID cũ đã chết).
-4. Khởi chạy `runner\run.cmd` lắng nghe sự kiện GitHub trên nhãn `[self-hosted, windows, ew-model-orch, isolated]`.
-
-### 4.3. Kích hoạt workflow trên `control/agent-orchestration` (chỉ sau khi REVIEW đạt)
-
-Sau khi Chief Architect / chủ sở hữu duyệt nhánh `feat/orch01-event-driven-orchestration`, copy `.github/workflows/agent-event-dispatcher.yml` (hoặc merge qua PR được duyệt) lên `control/agent-orchestration` bằng commit có chữ ký của chủ sở hữu.
-
-### 4.4. Quy trình phát nhiệm vụ mới từ GPT Chief Architect
-
-1. Thêm hướng dẫn `.agents/tasks/<TASK_ID>.md` và cập nhật `.agents/queue/tasks.json` trên `control/agent-orchestration` (lấy `control_commit` và raw blob `instruction_sha256`).
-2. Chủ sở hữu độc lập tạo `.agents/approvals/<TASK_ID>.json` (commit có `gpgsig`, `approved: true`, `approved_by != antigravity`, `auto_approve_others: false`).
-3. Phát sự kiện `.agents/events/evt-<task_id>-dispatch-<ts>.json` với `event_type: "TASK_DISPATCH"`.
-4. Runner cách ly nhận push event, xác minh toàn bộ chốt chặn, chạy nhiệm vụ trong worktree riêng `feat/*`, kiểm thử với `-W default`, cập nhật `.agents/status/<TASK_ID>.json` (`REVIEW`), ghi `.agents/reports/<TASK_ID>_REPORT.md`, và phát sự kiện `REVIEW_READY` trong `.agents/events/`.
-
-### 4.5. Xử lý sự cố thường gặp
-
-- **Mất kết nối GitHub:** Dispatcher trả `DEFERRED_NETWORK_ERROR`, không ghi `event_id` vào ledger và giải phóng lock. Khi có mạng trở lại, lượt catch-up lúc runner restart hoặc cron fallback 15 phút (`ew-model-github-task-watcher`) sẽ xử lý an toàn mà không trùng lặp.
-- **Runner treo hoặc tắt đột ngột:** File khóa tại `C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\state\locks\orchestration.lock` chứa `pid`, `hostname`, `lease_expires_at`. Lần chạy kế tiếp tự động lưu bản sao khóa cũ vào `state\logs\stale_locks\` nếu PID đã chết hoặc lease hết hạn, nhưng vẫn đọc `.agents/status/<TASK_ID>.json` từ remote trước nên không cướp việc đang chạy ở nơi khác.
-- **Khởi chạy `agy -p` báo thiếu đăng nhập:** Chạy `agy login` một lần trên terminal tương tác (tuyệt đối không dùng `--dangerously-skip-permissions`).
+1. **Đăng ký Self-hosted Runner trực tiếp trên máy cục bộ** (gói `v2.339.1` đã tải & giải nén sẵn tại `dq_ew_runner\runner\`):
+   - Mở `https://github.com/longnh59/ew_model/settings/actions/runners/new` để lấy Registration Token (hết hạn sau 1 giờ).
+   - Trên PowerShell người dùng chuẩn (KHÔNG Run as Administrator):
+     ```powershell
+     $env:GH_RUNNER_REG_TOKEN = "<NHAP_TRUC_TIEP_TREN_TERMINAL_CUC_BO>"
+     .\orchestration\register_runner.ps1
+     ```
+2. **Tạo bản checkout sạch đã ghim commit cho dispatcher (F06) và khởi động runner:**
+   ```powershell
+   git clone --branch feat/orch01-event-driven-orchestration https://github.com/longnh59/ew_model.git C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\dispatcher_clean
+   .\orchestration\start_isolated_runner.ps1 -ExpectedDispatcherCommit "<COMMIT_SHA_DA_DUYET>"
+   ```
+3. **Sau khi duyệt `REVIEW`:**
+   - Đưa `.github/workflows/agent-event-dispatcher.yml` lên nhánh `control/agent-orchestration` bằng commit có chữ ký, và cấu hình Repository Variables (`EW_ORCH_DISPATCHER_ROOT`, `EW_ORCH_DISPATCHER_COMMIT`) trong GitHub Settings.
+   - (Tùy chọn do chủ sở hữu chủ động sửa `sidecar.json` theo chính sách không tự sửa sidecar): bổ sung gọi `cron_lock.cmd acquire/release` vào bước đầu/cuối của `ew-model-github-task-watcher` để đồng bộ khóa dùng chung trên đĩa.

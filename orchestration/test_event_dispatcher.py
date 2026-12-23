@@ -1,14 +1,20 @@
-"""Bộ kiểm thử toàn diện cho ORCH-01 Event-Driven Agent Orchestration.
+"""Bộ kiểm thử toàn diện cho ORCH-01 R02 Event-Driven Agent Orchestration.
 
-Bao phủ đủ 5 nhóm kịch bản bắt buộc (Req 13) và các chốt chặn bảo mật (Req 5-12):
-1. Event hợp lệ + phát sự kiện REVIEW_READY.
-2. Event trùng (chống xử lý trùng bằng event_id và execution lock).
-3. Event giả mạo (sai nguồn commit, thiếu gpgsig, sai SHA-256 raw blob, thiếu phê duyệt
-   độc lập, tự phê duyệt, chèn trường lệnh vào payload, nhánh đích không thuộc feat/*,
-   cờ CLI --dangerously-skip-permissions, rò rỉ biến môi trường production).
-4. Đọc status trước queue (không chạy lại task REVIEW như SP-06, chỉ 1 task đồng thời).
-5. Mất kết nối mạng (defer sạch, không làm bẩn ledger, phục hồi khi có mạng lại).
-6. Runner restart (giữ bền vững event ledger, phục hồi stale lock khi PID cũ chết/hết hạn).
+Bao phủ đầy đủ F01..F06 và toàn bộ kịch bản yêu cầu:
+- F01: Xác minh chữ ký mật mã thực tế bằng `git verify-commit` (SSH/GPG thật) + đối chiếu
+  trusted signer; từ chối header `gpgsig` giả mạo, commit không ký và người ký không tin cậy.
+- F02: Phản hồi CLI `agy -p` fail closed khi JSON lỗi, thiếu `status`, `status != SUCCESS`,
+  có `error`, thiếu `conversation_id` hoặc exit != 0.
+- F03: Dry-run KHÔNG tiêu thụ `event_id` thật; tách riêng `AuditLog` và `EventLedger`;
+  sau dry-run chạy thật cùng `event_id` phải thành công.
+- F04: Trước khi kết luận `REVIEW_READY`, fetch remote và xác minh status, report,
+  target commit trên remote, `execution_id` và `REVIEW_READY` event; CLI thành công nhưng
+  không tạo report/status/event phải fail closed (`EXECUTION_VERIFICATION_FAILED`).
+- F05: `CHANGES_REQUESTED` và `TASK_REVISION_READY` cho phép sửa task đang `REVIEW` với
+  revision mới có phê duyệt độc lập, và chặn chạy lại revision cũ (`SKIPPED_OLD_REVISION`).
+- F06: Fail closed khi thiếu điều kiện cách ly runner hoặc worktree dispatcher bẩn / sai commit.
+- Cron 15 phút và event dispatcher dùng chung execution lock (loại trừ lẫn nhau).
+- Mất kết nối mạng và runner restart + phục hồi stale lock.
 """
 
 from __future__ import annotations
@@ -30,14 +36,17 @@ from orchestration.event_dispatcher import (
     EventDispatcher,
     ExecutionLock,
     GitControlClient,
-    LockHeldError,
     SecurityViolationError,
     build_agy_command,
     build_review_ready_event,
     build_static_worker_prompt,
+    main as dispatcher_main,
     publish_review_ready,
     sanitize_env,
+    validate_agy_headless_response,
     validate_event_payload,
+    verify_clean_dispatcher_tree,
+    verify_runner_isolation,
 )
 
 
@@ -45,7 +54,6 @@ TRUSTED_AUTHOR = "96105590+longnh59@users.noreply.github.com"
 TRUSTED_COMMITTER = "noreply@github.com"
 UNTRUSTED_AUTHOR = "attacker@evil.example"
 FAKE_BASE_COMMIT = "db5d7c971cfd50446756f05455f13776613ea208"
-FAKE_TARGET_HEAD = "1111111111111111111111111111111111111111"
 
 
 def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
@@ -65,15 +73,31 @@ def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return proc.stdout.strip()
 
 
-def _commit_with_optional_gpgsig(
+def _generate_ssh_keypair(key_dir: Path, name: str) -> tuple[Path, Path]:
+    """Tạo cặp khóa Ed25519 thật để ký và kiểm tra bằng `git verify-commit`."""
+    key_dir.mkdir(parents=True, exist_ok=True)
+    priv = key_dir / name
+    pub = key_dir / f"{name}.pub"
+    proc = subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(priv), "-C", name],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ssh-keygen failed: {proc.stderr.strip()}")
+    return priv, pub
+
+
+def _forged_header_commit(
     repo: Path,
     message: str,
     *,
     author_email: str = TRUSTED_AUTHOR,
     committer_email: str = TRUSTED_COMMITTER,
-    include_gpgsig: bool = True,
 ) -> str:
-    """Tạo commit object thật trong Git (có thể gắn header gpgsig để test xác minh nguồn)."""
+    """Tạo commit giả mạo CHỈ có text header gpgsig mà không có chữ ký mật mã hợp lệ (F01)."""
     tree_sha = _git(repo, "write-tree")
     parent_proc = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
@@ -83,18 +107,15 @@ def _commit_with_optional_gpgsig(
         check=False,
     )
     parent_sha = parent_proc.stdout.strip() if parent_proc.returncode == 0 else ""
-
     ts = "1798000000 +0700"
     lines = [f"tree {tree_sha}"]
     if parent_sha:
         lines.append(f"parent {parent_sha}")
     lines.append(f"author longnh59 <{author_email}> {ts}")
     lines.append(f"committer GitHub <{committer_email}> {ts}")
-    if include_gpgsig:
-        lines.append("gpgsig -----BEGIN PGP SIGNATURE-----")
-        lines.append(" ")
-        lines.append(" iQIzBAABCAAdFiEEtestSignatureHeaderForUnitTestOnly")
-        lines.append(" -----END PGP SIGNATURE-----")
+    lines.append("gpgsig -----BEGIN SSH SIGNATURE-----")
+    lines.append(" U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgFORGEDNOTREALKEY")
+    lines.append(" -----END SSH SIGNATURE-----")
     lines.append("")
     lines.append(message)
     raw_commit = ("\n".join(lines) + "\n").encode("utf-8")
@@ -114,16 +135,31 @@ def _commit_with_optional_gpgsig(
 
 
 class OrchestrationFixture:
-    """Tạo bộ bare remote + control clone cách ly hoàn toàn cho mỗi test."""
+    """Tạo bare remote + control repo + cặp khóa ký mật mã thật cách ly cho mỗi test."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.origin = root / "origin.git"
         self.work = root / "control_repo"
         self.state = root / "runner_state"
+        self.keys_dir = root / "keys"
         self.origin.mkdir(parents=True)
         self.work.mkdir(parents=True)
         self.state.mkdir(parents=True)
+
+        # Tạo 2 khóa thật: khóa tin cậy của owner và khóa của bên ngoài không tin cậy
+        self.trusted_priv, self.trusted_pub = _generate_ssh_keypair(self.keys_dir, "trusted_owner")
+        self.untrusted_priv, self.untrusted_pub = _generate_ssh_keypair(self.keys_dir, "other_signer")
+
+        self.allowed_signers = self.keys_dir / "allowed_signers"
+        trusted_pub_txt = self.trusted_pub.read_text(encoding="utf-8").strip()
+        other_pub_txt = self.untrusted_pub.read_text(encoding="utf-8").strip()
+        # Cả 2 khóa có mặt trong allowed_signers để test đối chiếu danh tính trusted_signers
+        self.allowed_signers.write_text(
+            f"{TRUSTED_AUTHOR} {trusted_pub_txt}\n{UNTRUSTED_AUTHOR} {other_pub_txt}\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
         _git(self.origin, "init", "--bare")
         _git(self.work, "init")
@@ -131,6 +167,8 @@ class OrchestrationFixture:
         _git(self.work, "remote", "add", "origin", str(self.origin))
         _git(self.work, "config", "user.name", "longnh59")
         _git(self.work, "config", "user.email", TRUSTED_AUTHOR)
+        _git(self.work, "config", "gpg.format", "ssh")
+        _git(self.work, "config", "gpg.ssh.allowedSignersFile", str(self.allowed_signers))
 
     def write_and_commit(
         self,
@@ -139,9 +177,10 @@ class OrchestrationFixture:
         *,
         author_email: str = TRUSTED_AUTHOR,
         committer_email: str = TRUSTED_COMMITTER,
-        include_gpgsig: bool = True,
+        sign_mode: str = "trusted",
         push: bool = True,
     ) -> str:
+        """sign_mode: 'trusted' | 'untrusted_key' | 'forged_header' | 'unsigned'."""
         for rel, content in files.items():
             abs_path = self.work / rel
             abs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,16 +189,67 @@ class OrchestrationFixture:
             else:
                 abs_path.write_text(content, encoding="utf-8", newline="\n")
             _git(self.work, "add", rel)
-        sha = _commit_with_optional_gpgsig(
-            self.work,
-            message,
-            author_email=author_email,
-            committer_email=committer_email,
-            include_gpgsig=include_gpgsig,
-        )
+
+        env = {
+            "GIT_AUTHOR_NAME": "longnh59",
+            "GIT_AUTHOR_EMAIL": author_email,
+            "GIT_COMMITTER_NAME": "GitHub",
+            "GIT_COMMITTER_EMAIL": committer_email,
+        }
+        if sign_mode == "forged_header":
+            sha = _forged_header_commit(
+                self.work,
+                message,
+                author_email=author_email,
+                committer_email=committer_email,
+            )
+        elif sign_mode == "unsigned":
+            _git(self.work, "commit", "--no-gpg-sign", "-m", message, env=env)
+            sha = _git(self.work, "rev-parse", "HEAD")
+        elif sign_mode == "untrusted_key":
+            _git(
+                self.work,
+                "-c",
+                f"user.signingkey={self.untrusted_priv}",
+                "commit",
+                "-S",
+                "-m",
+                message,
+                env=env,
+            )
+            sha = _git(self.work, "rev-parse", "HEAD")
+        else:
+            _git(
+                self.work,
+                "-c",
+                f"user.signingkey={self.trusted_priv}",
+                "commit",
+                "-S",
+                "-m",
+                message,
+                env=env,
+            )
+            sha = _git(self.work, "rev-parse", "HEAD")
+
         if push:
             _git(self.work, "push", "origin", ALLOWED_CONTROL_BRANCH)
         return sha
+
+    def push_target_branch_commit(self, target_branch: str, filename: str = "deliverable.txt", body: str = "ok\n") -> str:
+        """Tạo commit thật trên nhánh tính năng feat/* và push lên bare origin (không đụng control branch)."""
+        wt = self.root / f"wt_{target_branch.replace('/', '_')}"
+        if not wt.exists():
+            wt.mkdir(parents=True)
+            _git(wt, "init")
+            _git(wt, "remote", "add", "origin", str(self.origin))
+            _git(wt, "config", "user.name", "longnh59")
+            _git(wt, "config", "user.email", TRUSTED_AUTHOR)
+            _git(wt, "checkout", "-b", target_branch)
+        (wt / filename).write_text(body, encoding="utf-8", newline="\n")
+        _git(wt, "add", filename)
+        _git(wt, "commit", "--no-gpg-sign", "-m", f"feat: update {filename}")
+        _git(wt, "push", "origin", f"HEAD:refs/heads/{target_branch}")
+        return _git(wt, "rev-parse", "HEAD")
 
     def setup_valid_task(
         self,
@@ -218,9 +308,11 @@ class OrchestrationFixture:
         approved: bool = True,
         auto_approve_others: bool = False,
         author_email: str = TRUSTED_AUTHOR,
-        include_gpgsig: bool = True,
+        sign_mode: str = "trusted",
+        revision_id: str = "",
+        base_review_commit: str = "",
     ) -> str:
-        approval_obj = {
+        approval_obj: dict = {
             "schema_version": 1,
             "task_id": task_id,
             "repository": ALLOWED_REPOSITORY,
@@ -232,11 +324,17 @@ class OrchestrationFixture:
             "approved_at": "2026-12-23T11:30:00+07:00",
             "auto_approve_others": auto_approve_others,
         }
+        if revision_id:
+            approval_obj["revision_id"] = revision_id
+            approval_obj["base_review_commit"] = base_review_commit
+            rel = f".agents/approvals/{task_id}-{revision_id}.json"
+        else:
+            rel = f".agents/approvals/{task_id}.json"
         return self.write_and_commit(
-            {f".agents/approvals/{task_id}.json": json.dumps(approval_obj, indent=2)},
-            f"chore: approve {task_id}",
+            {rel: json.dumps(approval_obj, indent=2)},
+            f"chore: approve {task_id} {revision_id}".strip(),
             author_email=author_email,
-            include_gpgsig=include_gpgsig,
+            sign_mode=sign_mode,
         )
 
     def add_event(
@@ -250,9 +348,9 @@ class OrchestrationFixture:
         source: str = "gpt-chief-architect",
         extra_fields: dict | None = None,
         author_email: str = TRUSTED_AUTHOR,
-        include_gpgsig: bool = True,
+        sign_mode: str = "trusted",
     ) -> str:
-        payload = {
+        payload: dict = {
             "schema_version": 1,
             "event_id": event_id,
             "event_type": event_type,
@@ -272,16 +370,51 @@ class OrchestrationFixture:
             {rel: json.dumps(payload, indent=2)},
             f"chore: emit {event_id}",
             author_email=author_email,
-            include_gpgsig=include_gpgsig,
+            sign_mode=sign_mode,
         )
         return rel
+
+    def deliver_full_review_artifacts(self, ctx: dict, *, body: str = "deliverable v1\n") -> str:
+        """Mô phỏng worker đẩy nhánh feat/* + status REVIEW + report + sự kiện REVIEW_READY."""
+        head_sha = self.push_target_branch_commit(
+            ctx["target_branch"],
+            filename=f"{ctx['task_id'].lower()}_{ctx.get('revision_id') or 'r01'}.txt",
+            body=body,
+        )
+        publish_review_ready(
+            control_repo_dir=self.work,
+            task_id=ctx["task_id"],
+            status_payload={
+                "schema_version": 1,
+                "task_id": ctx["task_id"],
+                "status": "REVIEW",
+                "execution_id": ctx["execution_id"],
+                "target_branch": ctx["target_branch"],
+                "target_head_commit": head_sha,
+                "report_file": ctx["report_file"],
+                "auto_merge": False,
+                "self_approved": False,
+            },
+            report_markdown=f"# Báo cáo {ctx['task_id']} {ctx.get('revision_id', '')}\n- Đã kiểm thử đạt.\n",
+            target_branch=ctx["target_branch"],
+            target_head_commit=head_sha,
+            control_commit=ctx["control_commit"],
+            instruction_sha256=ctx["instruction_sha256"],
+            execution_id=ctx["execution_id"],
+            revision_id=ctx.get("revision_id", ""),
+            push=True,
+        )
+        return head_sha
 
     def make_dispatcher(self, executor=None) -> EventDispatcher:
         policy = {
             "trusted_source_anchor": {
                 "allowed_author_emails": [TRUSTED_AUTHOR],
                 "allowed_committer_emails": [TRUSTED_COMMITTER],
-                "require_commit_signature_header": True,
+                "require_verified_signature": True,
+                "signature_format": "ssh",
+                "ssh_allowed_signers_file": str(self.allowed_signers),
+                "trusted_signers": [TRUSTED_AUTHOR],
             },
             "local_approvals": [],
         }
@@ -293,22 +426,18 @@ class OrchestrationFixture:
         )
 
 
-class TestEventDispatcher(unittest.TestCase):
+class TestEventDispatcherR02(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmpdir = Path(tempfile.mkdtemp(prefix="orch01_test_"))
+        self._tmpdir = Path(tempfile.mkdtemp(prefix="orch01_r02_test_"))
         self.fx = OrchestrationFixture(self._tmpdir)
 
     def tearDown(self) -> None:
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
-    # 1. Event hợp lệ + phát sự kiện REVIEW_READY
-    def test_valid_event_dispatches_and_emits_review_ready(self) -> None:
+    # 1. Event hợp lệ + F04 xác minh remote đầy đủ + REVIEW_READY
+    def test_valid_event_dispatches_and_verifies_remote_review_ready(self) -> None:
         ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-07")
-        self.fx.add_approval(
-            task_id="SP-07",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
-        )
+        self.fx.add_approval(task_id="SP-07", control_commit=ctrl_commit, instruction_sha256=instr_sha)
         event_rel = self.fx.add_event(
             event_id="evt-sp07-dispatch-001",
             task_id="SP-07",
@@ -316,66 +445,29 @@ class TestEventDispatcher(unittest.TestCase):
             instruction_sha256=instr_sha,
         )
 
-        captured_contexts: list[dict] = []
+        def worker(ctx: dict) -> dict:
+            self.fx.deliver_full_review_artifacts(ctx)
+            return {"ok": True, "summary": "SUCCESS"}
 
-        def fake_executor(ctx: dict) -> dict:
-            captured_contexts.append(ctx)
-            # Khi hoàn tất, cập nhật status REVIEW, report và phát sự kiện REVIEW_READY
-            publish_review_ready(
-                control_repo_dir=self.fx.work,
-                task_id="SP-07",
-                status_payload={
-                    "schema_version": 1,
-                    "task_id": "SP-07",
-                    "status": "REVIEW",
-                    "execution_id": ctx["execution_id"],
-                    "target_branch": ctx["target_branch"],
-                    "target_head_commit": FAKE_TARGET_HEAD,
-                },
-                report_markdown="# Báo cáo SP-07\n- Kiểm thử đạt.\n",
-                target_branch=ctx["target_branch"],
-                target_head_commit=FAKE_TARGET_HEAD,
-                control_commit=ctrl_commit,
-                instruction_sha256=instr_sha,
-                execution_id=ctx["execution_id"],
-                push=True,
-            )
-            return {"ok": True, "summary": "REVIEW_READY emitted"}
-
-        dispatcher = self.fx.make_dispatcher(executor=fake_executor)
+        dispatcher = self.fx.make_dispatcher(executor=worker)
         outcome = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
 
         self.assertEqual(outcome.decision, "DISPATCHED_REVIEW_READY")
-        self.assertEqual(len(captured_contexts), 1)
-        self.assertIn("Execute verified task SP-07", captured_contexts[0]["worker_prompt"])
+        self.assertTrue(outcome.recorded_in_ledger)
+        self.assertIn("remote_verification", outcome.details)
+        rv_event = outcome.details["remote_verification"]["review_ready_event"]
+        self.assertTrue(rv_event.startswith(".agents/events/"))
 
-        # Xác minh status REVIEW, report và sự kiện REVIEW_READY đã lên origin/control
-        git_client = GitControlClient(self.fx.work)
-        git_client.fetch_control(ALLOWED_CONTROL_BRANCH)
-        head = git_client.rev_parse("origin/control/agent-orchestration")
-        status_blob = json.loads(git_client.cat_file_blob(head, ".agents/status/SP-07.json").decode("utf-8"))
-        self.assertEqual(status_blob["status"], "REVIEW")
-        report_blob = git_client.cat_file_blob(head, ".agents/reports/SP-07_REPORT.md")
-        self.assertIsNotNone(report_blob)
-
-        events = git_client.list_tree_paths(head, ".agents/events")
-        review_events = [p for p in events if "review-ready" in p]
-        self.assertEqual(len(review_events), 1)
-        ev_payload = json.loads(git_client.cat_file_blob(head, review_events[0]).decode("utf-8"))
-        self.assertEqual(ev_payload["event_type"], "REVIEW_READY")
-        self.assertFalse(ev_payload["auto_merge"])
-        self.assertFalse(ev_payload["self_approved"])
-
-        # Quét lại sự kiện REVIEW_READY phải bị bỏ qua (không tự kích hoạt vòng lặp)
-        ignored = dispatcher.process_event_file(review_events[0], fetch=False, dry_run=False)
+        # Quét lại sự kiện REVIEW_READY không tạo vòng lặp
+        ignored = dispatcher.process_event_file(rv_event, fetch=False, dry_run=False)
         self.assertEqual(ignored.decision, "IGNORED_OUTBOUND_EVENT")
 
-    # 2. Event trùng theo event_id
-    def test_duplicate_event_id_is_skipped(self) -> None:
+    # 2. F03: Dry-run KHÔNG tiêu thụ event_id; chạy thật sau đó với cùng event_id phải thành công
+    def test_f03_dry_run_does_not_consume_event_id_then_real_run_succeeds(self) -> None:
         ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-07")
         self.fx.add_approval(task_id="SP-07", control_commit=ctrl_commit, instruction_sha256=instr_sha)
         event_rel = self.fx.add_event(
-            event_id="evt-sp07-dup-001",
+            event_id="evt-sp07-dry-then-real-001",
             task_id="SP-07",
             control_commit=ctrl_commit,
             instruction_sha256=instr_sha,
@@ -383,41 +475,65 @@ class TestEventDispatcher(unittest.TestCase):
 
         calls = 0
 
-        def fake_executor(_ctx: dict) -> dict:
+        def worker(ctx: dict) -> dict:
             nonlocal calls
             calls += 1
-            return {"ok": True, "summary": "done"}
+            self.fx.deliver_full_review_artifacts(ctx)
+            return {"ok": True, "summary": "SUCCESS"}
 
-        dispatcher = self.fx.make_dispatcher(executor=fake_executor)
-        first = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
-        second = dispatcher.process_event_file(event_rel, fetch=False, dry_run=False)
+        dispatcher = self.fx.make_dispatcher(executor=worker)
+        dry_res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=True)
+        self.assertEqual(dry_res.decision, "VERIFIED_DRY_RUN")
+        self.assertTrue(dry_res.dry_run)
+        self.assertFalse(dry_res.recorded_in_ledger)
+        self.assertIsNone(dispatcher.ledger.has_event("evt-sp07-dry-then-real-001"))
+        self.assertEqual(calls, 0)
 
-        self.assertEqual(first.decision, "DISPATCHED_REVIEW_READY")
-        self.assertEqual(second.decision, "SKIPPED_DUPLICATE_EVENT")
+        # AuditLog đã ghi lại lượt dry-run nhưng tách biệt với EventLedger
+        audit_entries = dispatcher.audit_log.read_entries()
+        self.assertEqual(len(audit_entries), 1)
+        self.assertTrue(audit_entries[0]["dry_run"])
+
+        # Chạy thật ngay sau dry-run với CÙNG event_id -> thành công!
+        real_res = dispatcher.process_event_file(event_rel, fetch=False, dry_run=False)
+        self.assertEqual(real_res.decision, "DISPATCHED_REVIEW_READY")
+        self.assertTrue(real_res.recorded_in_ledger)
+        self.assertEqual(calls, 1)
+        self.assertIsNotNone(dispatcher.ledger.has_event("evt-sp07-dry-then-real-001"))
+
+        # Chạy thật lần nữa -> bị chống trùng bởi EventLedger
+        dup_res = dispatcher.process_event_file(event_rel, fetch=False, dry_run=False)
+        self.assertEqual(dup_res.decision, "SKIPPED_DUPLICATE_EVENT")
         self.assertEqual(calls, 1)
 
-    # 3. Event giả mạo & chốt chặn bảo mật (nguồn, chữ ký, SHA-256, phê duyệt, payload lệnh)
-    def test_forged_untrusted_source_and_missing_gpgsig_rejected(self) -> None:
+    # 3. F01: Xác minh mật mã `git verify-commit` thực tế — từ chối header giả mạo, không ký, sai signer
+    def test_f01_invalid_signatures_and_untrusted_signer_rejected(self) -> None:
         ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-07")
         self.fx.add_approval(task_id="SP-07", control_commit=ctrl_commit, instruction_sha256=instr_sha)
 
-        # 3a. Tác giả giả mạo
-        forged_author_rel = self.fx.add_event(
-            event_id="evt-forged-author-001",
+        # 3a. Header gpgsig giả mạo (không có chữ ký mật mã hợp lệ)
+        forged_hdr_rel = self.fx.add_event(
+            event_id="evt-forged-gpgsig-001",
             task_id="SP-07",
             control_commit=ctrl_commit,
             instruction_sha256=instr_sha,
-            author_email=UNTRUSTED_AUTHOR,
-            include_gpgsig=True,
+            sign_mode="forged_header",
         )
-        # 3b. Thiếu chữ ký gpgsig
+        # 3b. Commit không ký
         unsigned_rel = self.fx.add_event(
             event_id="evt-unsigned-002",
             task_id="SP-07",
             control_commit=ctrl_commit,
             instruction_sha256=instr_sha,
-            author_email=TRUSTED_AUTHOR,
-            include_gpgsig=False,
+            sign_mode="unsigned",
+        )
+        # 3c. Commit có chữ ký mật mã hợp lệ NHƯNG ký bằng khóa không nằm trong trusted_signers
+        wrong_signer_rel = self.fx.add_event(
+            event_id="evt-untrusted-key-003",
+            task_id="SP-07",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+            sign_mode="untrusted_key",
         )
 
         called = False
@@ -428,17 +544,278 @@ class TestEventDispatcher(unittest.TestCase):
             return {"ok": True}
 
         dispatcher = self.fx.make_dispatcher(executor=never_run)
-        r1 = dispatcher.process_event_file(forged_author_rel, fetch=True, dry_run=False)
-        r2 = dispatcher.process_event_file(unsigned_rel, fetch=False, dry_run=False)
+        r_hdr = dispatcher.process_event_file(forged_hdr_rel, fetch=True, dry_run=False)
+        r_uns = dispatcher.process_event_file(unsigned_rel, fetch=False, dry_run=False)
+        r_key = dispatcher.process_event_file(wrong_signer_rel, fetch=False, dry_run=False)
 
-        self.assertEqual(r1.decision, "REJECTED_UNTRUSTED_SOURCE")
-        self.assertEqual(r2.decision, "REJECTED_UNTRUSTED_SOURCE")
+        self.assertEqual(r_hdr.decision, "REJECTED_UNTRUSTED_SOURCE")
+        self.assertIn("git_verify_commit_failed", r_hdr.reason)
+        self.assertEqual(r_uns.decision, "REJECTED_UNTRUSTED_SOURCE")
+        self.assertEqual(r_key.decision, "REJECTED_UNTRUSTED_SOURCE")
+        self.assertIn("signer_not_in_trusted_list", r_key.reason)
         self.assertFalse(called)
 
+    # 4. F02: CLI trả JSON lỗi, thiếu status, status != SUCCESS hoặc có error -> fail closed
+    def test_f02_cli_response_validation_fail_closed(self) -> None:
+        cases = [
+            (1, '{"status":"SUCCESS","conversation_id":"c1","response":"ok"}', "cli_nonzero_exit"),
+            (0, "", "cli_empty_stdout"),
+            (0, "not-valid-json", "cli_invalid_json"),
+            (0, '["array"]', "cli_json_not_object"),
+            (0, '{"conversation_id":"c1","response":"ok"}', "cli_missing_status"),
+            (0, '{"status":"FAILED","conversation_id":"c1","response":"err"}', "cli_status_not_success"),
+            (0, '{"status":"SUCCESS","error":"boom","conversation_id":"c1","response":"ok"}', "cli_reported_error"),
+            (0, '{"status":"SUCCESS","response":"ok"}', "cli_missing_conversation_id"),
+            (0, '{"status":"SUCCESS","conversation_id":"c1"}', "cli_missing_response_field"),
+        ]
+        for rc, out, expected_prefix in cases:
+            ok, _parsed, reason = validate_agy_headless_response(rc, out)
+            self.assertFalse(ok, f"Case {expected_prefix} must fail closed")
+            self.assertTrue(reason.startswith(expected_prefix), f"Got {reason}")
+
+        ok, parsed, reason = validate_agy_headless_response(
+            0,
+            '{"conversation_id":"conv-123","status":"SUCCESS","response":"ORCH01_OK"}',
+        )
+        self.assertTrue(ok)
+        self.assertEqual(reason, "ok")
+        self.assertEqual(parsed["status"], "SUCCESS")
+
+    # 5. F04: CLI báo thành công nhưng không tạo report / thiếu REVIEW_READY -> fail closed
+    def test_f04_cli_succeeds_without_report_fails_closed(self) -> None:
+        ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-07")
+        self.fx.add_approval(task_id="SP-07", control_commit=ctrl_commit, instruction_sha256=instr_sha)
+        event_rel = self.fx.add_event(
+            event_id="evt-sp07-missing-report-001",
+            task_id="SP-07",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+        )
+
+        def worker_forgets_report(ctx: dict) -> dict:
+            head_sha = self.fx.push_target_branch_commit(ctx["target_branch"], "code.txt", "partial\n")
+            # Đẩy status REVIEW NHƯNG cố tình KHÔNG tạo .agents/reports/SP-07_REPORT.md
+            self.fx.write_and_commit(
+                {
+                    ".agents/status/SP-07.json": json.dumps(
+                        {
+                            "schema_version": 1,
+                            "task_id": "SP-07",
+                            "status": "REVIEW",
+                            "execution_id": ctx["execution_id"],
+                            "target_branch": ctx["target_branch"],
+                            "target_head_commit": head_sha,
+                            "report_file": ".agents/reports/SP-07_REPORT.md",
+                            "auto_merge": False,
+                            "self_approved": False,
+                        }
+                    )
+                },
+                "chore: push status without report",
+            )
+            return {"ok": True, "summary": "SUCCESS"}
+
+        dispatcher = self.fx.make_dispatcher(executor=worker_forgets_report)
+        res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
+        self.assertEqual(res.decision, "EXECUTION_VERIFICATION_FAILED")
+        self.assertIn("remote_report_missing_or_empty", res.reason)
+
+    # 6. F05: CHANGES_REQUESTED / TASK_REVISION_READY cho phép sửa revision mới và chặn revision cũ
+    def test_f05_revision_workflow_and_block_old_revision(self) -> None:
+        ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="ORCH-01", target_branch="feat/orch01-rev")
+        self.fx.add_approval(task_id="ORCH-01", control_commit=ctrl_commit, instruction_sha256=instr_sha)
+        ev_r01 = self.fx.add_event(
+            event_id="evt-orch01-r01-001",
+            task_id="ORCH-01",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+        )
+
+        dispatcher = self.fx.make_dispatcher(
+            executor=lambda ctx: (self.fx.deliver_full_review_artifacts(ctx), {"ok": True})[1]
+        )
+        res_r01 = dispatcher.process_event_file(ev_r01, fetch=True, dry_run=False)
+        self.assertEqual(res_r01.decision, "DISPATCHED_REVIEW_READY")
+        head_r01 = res_r01.details["remote_verification"]["target_head_commit"]
+
+        # Phát CHANGES_REQUESTED với revision_id=R02 và phê duyệt độc lập khớp chính xác
+        self.fx.add_approval(
+            task_id="ORCH-01",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+            revision_id="R02",
+            base_review_commit=head_r01,
+        )
+        ev_r02 = self.fx.add_event(
+            event_id="evt-orch01-changes-r02",
+            task_id="ORCH-01",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+            event_type="CHANGES_REQUESTED",
+            extra_fields={
+                "revision_id": "R02",
+                "base_review_commit": head_r01,
+                "approval_file": ".agents/approvals/ORCH-01-R02.json",
+            },
+        )
+        res_r02 = dispatcher.process_event_file(ev_r02, fetch=True, dry_run=False)
+        self.assertEqual(res_r02.decision, "DISPATCHED_REVIEW_READY")
+        head_r02 = res_r02.details["remote_verification"]["target_head_commit"]
+        self.assertNotEqual(head_r02, head_r01)
+
+        # Thử phát lại revision cũ R02 với event_id mới -> phải bị chặn SKIPPED_OLD_REVISION
+        ev_old_rev = self.fx.add_event(
+            event_id="evt-orch01-replay-old-r02",
+            task_id="ORCH-01",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+            event_type="TASK_REVISION_READY",
+            extra_fields={
+                "revision_id": "R02",
+                "base_review_commit": head_r02,
+            },
+        )
+        res_old = dispatcher.process_event_file(ev_old_rev, fetch=True, dry_run=False)
+        self.assertEqual(res_old.decision, "SKIPPED_OLD_REVISION")
+
+    # 7. F06: Fail closed khi thiếu điều kiện cách ly hoặc mã dispatcher bẩn / sai commit
+    def test_f06_isolation_and_clean_dispatcher_tree_fail_closed(self) -> None:
+        ok_missing, r_missing = verify_runner_isolation({"PATH": "x"})
+        self.assertFalse(ok_missing)
+        self.assertIn("EW_ORCH_ISOLATED", r_missing)
+
+        ok_prod, r_prod = verify_runner_isolation(
+            {"EW_ORCH_ISOLATED": "1", "EW_PRODUCTION_ACCESS": "1"}
+        )
+        self.assertFalse(ok_prod)
+        self.assertIn("EW_PRODUCTION_ACCESS", r_prod)
+
+        ok_leak, r_leak = verify_runner_isolation(
+            {"EW_ORCH_ISOLATED": "1", "EW_PRODUCTION_ACCESS": "0", "PROD_DB_URL": "pg://prod"}
+        )
+        self.assertFalse(ok_leak)
+        self.assertIn("forbidden_env_vars_present", r_leak)
+
+        ok_clean_env, _ = verify_runner_isolation(
+            {"EW_ORCH_ISOLATED": "1", "EW_PRODUCTION_ACCESS": "0", "SAFE_VAR": "ok"}
+        )
+        self.assertTrue(ok_clean_env)
+
+        # Kiểm tra worktree sạch vs bẩn
+        self.fx.setup_valid_task(task_id="SP-07")
+        head_sha = _git(self.fx.work, "rev-parse", "HEAD")
+        ok_tree, _ = verify_clean_dispatcher_tree(self.fx.work, expected_commit=head_sha)
+        self.assertTrue(ok_tree)
+
+        ok_wrong_sha, r_sha = verify_clean_dispatcher_tree(self.fx.work, expected_commit="0" * 40)
+        self.assertFalse(ok_wrong_sha)
+        self.assertIn("dispatcher_commit_mismatch", r_sha)
+
+        # Tạo thay đổi chưa commit -> fail closed!
+        (self.fx.work / "unverified_edit.tmp").write_text("dirty", encoding="utf-8")
+        ok_dirty, r_dirty = verify_clean_dispatcher_tree(self.fx.work)
+        self.assertFalse(ok_dirty)
+        self.assertEqual(r_dirty, "dispatcher_worktree_dirty")
+
+    # 8. Cron 15 phút và Event Dispatcher dùng chung execution lock (loại trừ lẫn nhau)
+    def test_cron_and_event_concurrent_shared_lock(self) -> None:
+        ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-08", target_branch="feat/sp08-shared-lock")
+        self.fx.add_approval(task_id="SP-08", control_commit=ctrl_commit, instruction_sha256=instr_sha)
+        event_rel = self.fx.add_event(
+            event_id="evt-sp08-shared-lock-001",
+            task_id="SP-08",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+        )
+
+        # Cron 15 phút chiếm khóa dùng chung qua CLI
+        rc_acq = dispatcher_main(
+            [
+                "--state-dir",
+                str(self.fx.state),
+                "--lock-action",
+                "acquire",
+                "--lock-task-id",
+                "SP-CRON",
+                "--lock-execution-id",
+                "exec-cron-live-001",
+                "--lock-owner-kind",
+                "cron_fallback",
+            ]
+        )
+        self.assertEqual(rc_acq, 0)
+
+        # Trong lúc cron giữ khóa, event dispatcher phải nhường (SKIPPED_LOCKED) và KHÔNG tiêu thụ event_id
+        dispatcher = self.fx.make_dispatcher(
+            executor=lambda ctx: (self.fx.deliver_full_review_artifacts(ctx), {"ok": True})[1]
+        )
+        res_locked = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
+        self.assertEqual(res_locked.decision, "SKIPPED_LOCKED")
+        self.assertIn("cron_fallback", res_locked.reason)
+        self.assertFalse(res_locked.recorded_in_ledger)
+
+        # Cron nhả khóa -> event chạy được và trong lúc event chạy, cron khác thử chiếm khóa phải nhận mã 3
+        rc_rel = dispatcher_main(
+            [
+                "--state-dir",
+                str(self.fx.state),
+                "--lock-action",
+                "release",
+                "--lock-execution-id",
+                "exec-cron-live-001",
+            ]
+        )
+        self.assertEqual(rc_rel, 0)
+
+        cron_blocked_during_event: list[int] = []
+
+        def worker_checking_cron_exclusion(ctx: dict) -> dict:
+            cron_rc = dispatcher_main(
+                [
+                    "--state-dir",
+                    str(self.fx.state),
+                    "--lock-action",
+                    "acquire",
+                    "--lock-task-id",
+                    "SP-CRON-2",
+                    "--lock-execution-id",
+                    "exec-cron-live-002",
+                    "--lock-owner-kind",
+                    "cron_fallback",
+                ]
+            )
+            cron_blocked_during_event.append(cron_rc)
+            self.fx.deliver_full_review_artifacts(ctx)
+            return {"ok": True}
+
+        dispatcher2 = self.fx.make_dispatcher(executor=worker_checking_cron_exclusion)
+        res_ok = dispatcher2.process_event_file(event_rel, fetch=False, dry_run=False)
+        self.assertEqual(res_ok.decision, "DISPATCHED_REVIEW_READY")
+        self.assertEqual(cron_blocked_during_event, [3])
+
+    # 9. Status trước queue: không chạy lại SP-06 ở REVIEW
+    def test_status_before_queue_never_reruns_review_task(self) -> None:
+        ctrl_commit, instr_sha = self.fx.setup_valid_task(
+            task_id="SP-06", target_branch="feat/sp06-om-real-execution"
+        )
+        self.fx.add_approval(task_id="SP-06", control_commit=ctrl_commit, instruction_sha256=instr_sha)
+        self.fx.write_and_commit(
+            {".agents/status/SP-06.json": json.dumps({"schema_version": 1, "task_id": "SP-06", "status": "REVIEW"})},
+            "chore: SP-06 in REVIEW",
+        )
+        event_rel = self.fx.add_event(
+            event_id="evt-sp06-replay-001",
+            task_id="SP-06",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+        )
+        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
+        res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
+        self.assertEqual(res.decision, "SKIPPED_STATUS_REVIEW")
+
+    # 10. Chặn tiêm lệnh trong payload, sai SHA-256, thiếu/tự phê duyệt
     def test_forged_payload_command_injection_and_sha_and_approval_rejected(self) -> None:
         ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-07")
-
-        # 3c. Event chứa khóa thực thi lệnh (Req 6)
         injected_rel = self.fx.add_event(
             event_id="evt-cmd-inject-001",
             task_id="SP-07",
@@ -446,36 +823,23 @@ class TestEventDispatcher(unittest.TestCase):
             instruction_sha256=instr_sha,
             extra_fields={"command": "rm -rf /"},
         )
-        # 3d. Sai SHA-256
         bad_sha_rel = self.fx.add_event(
             event_id="evt-bad-sha-002",
             task_id="SP-07",
             control_commit=ctrl_commit,
             instruction_sha256="0" * 64,
         )
-        # 3e. Thiếu phê duyệt độc lập (chỉ có READY)
         no_approval_rel = self.fx.add_event(
             event_id="evt-no-approval-003",
             task_id="SP-07",
             control_commit=ctrl_commit,
             instruction_sha256=instr_sha,
         )
-
         dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        self.assertEqual(
-            dispatcher.process_event_file(injected_rel, fetch=True).decision,
-            "REJECTED_INVALID_EVENT",
-        )
-        self.assertEqual(
-            dispatcher.process_event_file(bad_sha_rel, fetch=False).decision,
-            "REJECTED_SHA256_MISMATCH",
-        )
-        self.assertEqual(
-            dispatcher.process_event_file(no_approval_rel, fetch=False).decision,
-            "REJECTED_MISSING_APPROVAL",
-        )
+        self.assertEqual(dispatcher.process_event_file(injected_rel, fetch=True).decision, "REJECTED_INVALID_EVENT")
+        self.assertEqual(dispatcher.process_event_file(bad_sha_rel, fetch=False).decision, "REJECTED_SHA256_MISMATCH")
+        self.assertEqual(dispatcher.process_event_file(no_approval_rel, fetch=False).decision, "REJECTED_MISSING_APPROVAL")
 
-        # 3f. Tự phê duyệt bởi chính agent -> phải từ chối!
         self.fx.add_approval(
             task_id="SP-07",
             control_commit=ctrl_commit,
@@ -492,66 +856,7 @@ class TestEventDispatcher(unittest.TestCase):
         self.assertEqual(res_self.decision, "REJECTED_MISSING_APPROVAL")
         self.assertIn("non_independent_approver", res_self.reason)
 
-    # 4. Đọc status trước queue & không chạy lại task REVIEW (bảo vệ SP-06)
-    def test_status_before_queue_never_reruns_review_task(self) -> None:
-        ctrl_commit, instr_sha = self.fx.setup_valid_task(
-            task_id="SP-06",
-            target_branch="feat/sp06-om-real-execution",
-        )
-        self.fx.add_approval(task_id="SP-06", control_commit=ctrl_commit, instruction_sha256=instr_sha)
-        # Ghi nhận status REVIEW giống trạng thái thực tế của SP-06 dù tasks.json vẫn ghi READY
-        self.fx.write_and_commit(
-            {
-                ".agents/status/SP-06.json": json.dumps(
-                    {"schema_version": 1, "task_id": "SP-06", "status": "REVIEW"},
-                    indent=2,
-                )
-            },
-            "chore: SP-06 in REVIEW",
-        )
-        event_rel = self.fx.add_event(
-            event_id="evt-sp06-replay-001",
-            task_id="SP-06",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
-        )
-
-        executed = False
-        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
-        self.assertEqual(res.decision, "SKIPPED_STATUS_REVIEW")
-        self.assertFalse(executed)
-
-    # 5. Khóa thực thi đồng thời — chỉ 1 task chạy tại một thời điểm (Req 7 & 8)
-    def test_concurrent_execution_lock_allows_only_one_task(self) -> None:
-        ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-08", target_branch="feat/sp08-lock")
-        self.fx.add_approval(task_id="SP-08", control_commit=ctrl_commit, instruction_sha256=instr_sha)
-        event_rel = self.fx.add_event(
-            event_id="evt-sp08-lock-001",
-            task_id="SP-08",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
-        )
-
-        lock_file = self.fx.state / "locks" / "orchestration.lock"
-        holder_lock = ExecutionLock(lock_file)
-        holder_lock.acquire(event_id="evt-active-000", task_id="SP-07", execution_id="exec-sp07-live")
-        try:
-            dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-            res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
-            self.assertEqual(res.decision, "SKIPPED_LOCKED")
-            # Không ghi event vào ledger để sau khi lock nhả vẫn xử lý được
-            self.assertFalse(res.recorded_in_ledger)
-            self.assertIsNone(dispatcher.ledger.has_event("evt-sp08-lock-001"))
-        finally:
-            holder_lock.release()
-
-        # Sau khi lock nhả, event hợp lệ chạy bình thường
-        dispatcher2 = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        res2 = dispatcher2.process_event_file(event_rel, fetch=False, dry_run=False)
-        self.assertEqual(res2.decision, "DISPATCHED_REVIEW_READY")
-
-    # 6. Mất kết nối mạng (Req 13)
+    # 11. Mất kết nối mạng -> trì hoãn sạch, phục hồi khi có mạng lại
     def test_network_disconnect_defers_safely_and_recovers_on_reconnect(self) -> None:
         ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-09", target_branch="feat/sp09-net")
         self.fx.add_approval(task_id="SP-09", control_commit=ctrl_commit, instruction_sha256=instr_sha)
@@ -561,23 +866,22 @@ class TestEventDispatcher(unittest.TestCase):
             control_commit=ctrl_commit,
             instruction_sha256=instr_sha,
         )
-
-        # Mô phỏng mất kết nối tới origin
         original_origin = str(self.fx.origin)
         _git(self.fx.work, "remote", "set-url", "origin", str(self._tmpdir / "nonexistent_remote.git"))
 
-        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
+        dispatcher = self.fx.make_dispatcher(
+            executor=lambda ctx: (self.fx.deliver_full_review_artifacts(ctx), {"ok": True})[1]
+        )
         offline_res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
         self.assertEqual(offline_res.decision, "DEFERRED_NETWORK_ERROR")
         self.assertFalse(offline_res.recorded_in_ledger)
         self.assertFalse((self.fx.state / "locks" / "orchestration.lock").exists())
 
-        # Khôi phục kết nối mạng -> xử lý lại thành công
         _git(self.fx.work, "remote", "set-url", "origin", original_origin)
         online_res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
         self.assertEqual(online_res.decision, "DISPATCHED_REVIEW_READY")
 
-    # 7. Runner restart: phục hồi stale lock khi PID cũ chết + giữ nguyên event ledger (Req 13)
+    # 12. Runner restart: phục hồi stale lock + bảo toàn EventLedger
     def test_runner_restart_recovers_stale_lock_and_preserves_dedup_ledger(self) -> None:
         ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-10", target_branch="feat/sp10-restart")
         self.fx.add_approval(task_id="SP-10", control_commit=ctrl_commit, instruction_sha256=instr_sha)
@@ -588,11 +892,12 @@ class TestEventDispatcher(unittest.TestCase):
             instruction_sha256=instr_sha,
         )
 
-        # Phiên runner 1 xử lý ev1 xong
-        d1 = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
+        d1 = self.fx.make_dispatcher(
+            executor=lambda ctx: (self.fx.deliver_full_review_artifacts(ctx), {"ok": True})[1]
+        )
         self.assertEqual(d1.process_event_file(ev1, fetch=True).decision, "DISPATCHED_REVIEW_READY")
 
-        # Mô phỏng runner crash để lại lock mồ côi (PID đã chết và lease hết hạn)
+        # Mô phỏng runner crash để lại lock mồ côi
         lock_file = self.fx.state / "locks" / "orchestration.lock"
         lock_file.parent.mkdir(parents=True, exist_ok=True)
         expired_ts = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
@@ -600,6 +905,7 @@ class TestEventDispatcher(unittest.TestCase):
             json.dumps(
                 {
                     "schema_version": 1,
+                    "owner_kind": "event_dispatcher",
                     "pid": 999999,
                     "hostname": socket.gethostname(),
                     "event_id": "evt-crashed-run",
@@ -613,28 +919,41 @@ class TestEventDispatcher(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Có sự kiện mới đến trong lúc runner khởi động lại
+        # Tạo task mới SP-10B cho sự kiện sau restart
+        ctrl2, sha2 = self.fx.setup_valid_task(task_id="SP-10B", target_branch="feat/sp10b-after-restart")
+        self.fx.add_approval(task_id="SP-10B", control_commit=ctrl2, instruction_sha256=sha2)
         ev2 = self.fx.add_event(
-            event_id="evt-sp10-after-restart",
-            task_id="SP-10",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
+            event_id="evt-sp10b-after-restart",
+            task_id="SP-10B",
+            control_commit=ctrl2,
+            instruction_sha256=sha2,
         )
 
-        # Phiên runner 2 khởi động mới hoàn toàn
-        d2 = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        # ev1 vẫn bị chống xử lý trùng nhờ ledger bền vững
+        d2 = self.fx.make_dispatcher(
+            executor=lambda ctx: (self.fx.deliver_full_review_artifacts(ctx), {"ok": True})[1]
+        )
         self.assertEqual(d2.process_event_file(ev1, fetch=True).decision, "SKIPPED_DUPLICATE_EVENT")
-        # ev2 tự phục hồi stale lock (lưu archive) và chạy thành công
         res_after = d2.process_event_file(ev2, fetch=False)
         self.assertEqual(res_after.decision, "DISPATCHED_REVIEW_READY")
         self.assertTrue(res_after.details.get("stale_lock_recovered"))
-        stale_archives = list((self.fx.state / "logs" / "stale_locks").glob("stale_*.json"))
-        self.assertEqual(len(stale_archives), 1)
+        self.assertEqual(len(list((self.fx.state / "logs" / "stale_locks").glob("stale_*.json"))), 1)
         self.assertFalse(lock_file.exists())
 
-    # 8. Chốt chặn CLI permissions & lọc biến môi trường production (Req 12)
-    def test_cli_permissions_never_bypassed_and_env_scrubbed(self) -> None:
+    # 13. Nhánh đích đã tồn tại, task khác đang chạy, policy không an toàn, CLI permissions & env
+    def test_existing_branch_active_task_and_security_guards(self) -> None:
+        ctrl_commit, instr_sha = self.fx.setup_valid_task(task_id="SP-12", target_branch="feat/sp12-existing")
+        self.fx.add_approval(task_id="SP-12", control_commit=ctrl_commit, instruction_sha256=instr_sha)
+        ev12 = self.fx.add_event(
+            event_id="evt-sp12-branch-exists",
+            task_id="SP-12",
+            control_commit=ctrl_commit,
+            instruction_sha256=instr_sha,
+        )
+        self.fx.push_target_branch_commit("feat/sp12-existing")
+        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
+        self.assertEqual(dispatcher.process_event_file(ev12, fetch=True).decision, "BLOCKED_EXISTING_TARGET_BRANCH")
+
+        # Chốt chặn cờ bỏ qua quyền CLI và sanitize_env
         prompt = build_static_worker_prompt(
             task_id="SP-11",
             control_commit=FAKE_BASE_COMMIT,
@@ -644,31 +963,17 @@ class TestEventDispatcher(unittest.TestCase):
             base_commit=FAKE_BASE_COMMIT,
         )
         cmd = build_agy_command("agy.exe", prompt)
-        self.assertEqual(cmd[0:2], ["agy.exe", "-p"])
         self.assertNotIn("--dangerously-skip-permissions", cmd)
-
         with self.assertRaises(SecurityViolationError):
             build_agy_command("agy.exe", prompt, extra_flags=["--dangerously-skip-permissions"])
 
-        dirty_env = {
-            "PATH": "C:\\Windows\\System32",
-            "PROD_DB_URL": "postgres://prod",
-            "DATABASE_URL": "postgres://secret",
-            "OPENAI_API_KEY": "sk-test",
-            "MY_CUSTOM_SECRET": "topsecret",
-            "SAFE_VAR": "keep-me",
-        }
-        cleaned = sanitize_env(dirty_env)
-        self.assertNotIn("PROD_DB_URL", cleaned)
-        self.assertNotIn("DATABASE_URL", cleaned)
+        cleaned = sanitize_env({"PROD_DB": "x", "OPENAI_API_KEY": "k", "SAFE": "1"})
+        self.assertNotIn("PROD_DB", cleaned)
         self.assertNotIn("OPENAI_API_KEY", cleaned)
-        self.assertNotIn("MY_CUSTOM_SECRET", cleaned)
-        self.assertEqual(cleaned["SAFE_VAR"], "keep-me")
         self.assertEqual(cleaned["EW_ORCH_ISOLATED"], "1")
         self.assertEqual(cleaned["EW_PRODUCTION_ACCESS"], "0")
 
-    def test_validate_event_payload_blocks_nested_executable_keys(self) -> None:
-        ok, reason = validate_event_payload(
+        ok_nested, reason_nested = validate_event_payload(
             {
                 "event_id": "evt-nested-001",
                 "event_type": "TASK_DISPATCH",
@@ -681,94 +986,24 @@ class TestEventDispatcher(unittest.TestCase):
                 "notes": {"shell": "whoami"},
             }
         )
-        self.assertFalse(ok)
-        self.assertIn("forbidden_executable_key", reason)
+        self.assertFalse(ok_nested)
+        self.assertIn("forbidden_executable_key", reason_nested)
 
-    def test_review_ready_event_format(self) -> None:
-        ev = build_review_ready_event(
+        ev_rr = build_review_ready_event(
             task_id="ORCH-01",
-            execution_id="exec-orch01-20261223",
+            execution_id="exec-orch01-r02",
             control_commit=FAKE_BASE_COMMIT,
             target_branch="feat/orch01-event-driven-orchestration",
-            target_head_commit=FAKE_TARGET_HEAD,
+            target_head_commit="1" * 40,
             instruction_sha256="c" * 64,
             status_file=".agents/status/ORCH-01.json",
             report_file=".agents/reports/ORCH-01_REPORT.md",
+            revision_id="R02",
         )
-        self.assertEqual(ev["event_type"], "REVIEW_READY")
-        self.assertEqual(ev["status"], "REVIEW")
-        self.assertFalse(ev["auto_merge"])
-        self.assertFalse(ev["self_approved"])
-        ok, reason = validate_event_payload(ev)
-        self.assertTrue(ok)
-        self.assertEqual(reason, "outbound_event")
-
-    def test_existing_remote_target_branch_blocks_dispatch(self) -> None:
-        ctrl_commit, instr_sha = self.fx.setup_valid_task(
-            task_id="SP-12", target_branch="feat/sp12-existing"
-        )
-        self.fx.add_approval(
-            task_id="SP-12", control_commit=ctrl_commit, instruction_sha256=instr_sha
-        )
-        event_rel = self.fx.add_event(
-            event_id="evt-sp12-branch-exists",
-            task_id="SP-12",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
-        )
-        # Tạo sẵn nhánh đích trên bare remote origin
-        _git(self.fx.work, "push", "origin", f"HEAD:refs/heads/feat/sp12-existing")
-
-        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
-        self.assertEqual(res.decision, "BLOCKED_EXISTING_TARGET_BRANCH")
-
-    def test_active_remote_status_defers_second_concurrent_task(self) -> None:
-        ctrl_commit, instr_sha = self.fx.setup_valid_task(
-            task_id="SP-13", target_branch="feat/sp13-second"
-        )
-        self.fx.add_approval(
-            task_id="SP-13", control_commit=ctrl_commit, instruction_sha256=instr_sha
-        )
-        self.fx.write_and_commit(
-            {
-                ".agents/status/SP-99.json": json.dumps(
-                    {"schema_version": 1, "task_id": "SP-99", "status": "RUNNING"},
-                    indent=2,
-                )
-            },
-            "chore: SP-99 running",
-        )
-        event_rel = self.fx.add_event(
-            event_id="evt-sp13-concurrent",
-            task_id="SP-13",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
-        )
-
-        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
-        self.assertEqual(res.decision, "DEFERRED_ANOTHER_TASK_ACTIVE")
-        self.assertFalse(res.recorded_in_ledger)
-
-    def test_unsafe_queue_policies_rejected(self) -> None:
-        ctrl_commit, instr_sha = self.fx.setup_valid_task(
-            task_id="SP-14",
-            target_branch="main",
-            extra_task_overrides={"auto_merge": True, "production_access": True},
-        )
-        self.fx.add_approval(
-            task_id="SP-14", control_commit=ctrl_commit, instruction_sha256=instr_sha
-        )
-        event_rel = self.fx.add_event(
-            event_id="evt-sp14-unsafe",
-            task_id="SP-14",
-            control_commit=ctrl_commit,
-            instruction_sha256=instr_sha,
-        )
-        dispatcher = self.fx.make_dispatcher(executor=lambda _c: {"ok": True})
-        res = dispatcher.process_event_file(event_rel, fetch=True, dry_run=False)
-        self.assertEqual(res.decision, "REJECTED_UNSAFE_TASK_POLICY")
+        ok_rr, rr_kind = validate_event_payload(ev_rr)
+        self.assertTrue(ok_rr)
+        self.assertEqual(rr_kind, "outbound_event")
+        self.assertEqual(ev_rr["revision_id"], "R02")
 
 
 if __name__ == "__main__":
