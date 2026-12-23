@@ -41,7 +41,17 @@
     "status": "Chờ xác nhận",
     "range_text": "Object tiêu chí → {0..3: mô tả}",
     "type": "object",
-    "applied_in": "engine.score_downstream_count, engine.tier, config_store.list_tables, static/app.js (openTableDrawer)"
+    "applied_in": "static/app.js (openTableDrawer)"
+  },
+  "tier_downstream_count_min": {
+    "ref": "DEC-37 · Q-43.2",
+    "description": "Số bảng phía sau (theo lineage) tối thiểu để tiêu chí 'số bảng phía sau' đạt 1 / 2 / 3 điểm",
+    "source": "Tự đặt",
+    "status": "Chờ xác nhận",
+    "range_text": "Số nguyên >= 1, mốc 1 <= mốc 2 <= mốc 3",
+    "type": "dict_int",
+    "min": 1,
+    "applied_in": "engine.score_downstream_count, config_store.list_tables"
   },
   "tier_override": {
     "ref": "DEC-26 · Q-43.5",
@@ -179,7 +189,7 @@
     "status": "Chờ xác nhận",
     "range_text": "HH:MM; thứ + HH:MM",
     "type": "object",
-    "applied_in": "scheduler.run_scheduled_digests, config_store._seed_if_empty"
+    "applied_in": "scheduler.run_scheduled_digests, scheduler.run_k03"
   },
   "notify_retry": {
     "ref": "DEC-35 · Q-58.7 · BUG-06",

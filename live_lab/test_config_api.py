@@ -183,6 +183,23 @@ class ConfigApiTests(unittest.TestCase):
             finally:
                 store.con.close()
 
+    def test_CFG11_policy_new_key_added_to_existing_db(self):
+        """DEC-37: config.db đã có cfg_policy nhưng thiếu khóa mới thì khóa được bổ sung, giá trị đã chỉnh giữ nguyên."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _make_store(tmp)
+            store.con.execute("DELETE FROM cfg_policy WHERE key='tier_downstream_count_min'")
+            store.con.execute("UPDATE cfg_policy SET value_json='{\"1\": 12, \"2\": 8, \"3\": 4}' WHERE key='tier_thresholds'")
+            store.con.commit()
+            store.con.close()
+            store = config_store.ConfigStore(Path(tmp) / "config.db", Path(tmp) / "config")
+            try:
+                pol = store.get_policy()
+                self.assertEqual(pol["tier_downstream_count_min"], {"1": 1, "2": 3, "3": 6})
+                self.assertEqual(pol["tier_thresholds"], {"1": 12, "2": 8, "3": 4})
+                store.list_tables()
+            finally:
+                store.con.close()
+
     def test_CFG04_defaults_diff_detects_min_denominator(self):
         """CFG-04: Giữ nguyên giá trị min_denominator (100 vs 1000) và báo lệch qua get_defaults_diff."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -497,6 +514,11 @@ class ConfigApiTests(unittest.TestCase):
                 self.assertEqual((by_name["t_ds2"]["downstream_tables_count"], by_name["t_ds2"]["c_downstream_count"]), (2, 1))
                 self.assertEqual((by_name["t_ds3"]["downstream_tables_count"], by_name["t_ds3"]["c_downstream_count"]), (3, 2))
                 self.assertEqual((by_name["t_ds6"]["downstream_tables_count"], by_name["t_ds6"]["c_downstream_count"]), (6, 3))
+                # DEC-37: mốc phải tăng dần; điểm đổi theo mốc số, không theo câu mô tả tier_rubric
+                with self.assertRaises(ValueError):
+                    store.set_policy("tier_downstream_count_min", {"1": 3, "2": 1, "3": 6}, actor="tester")
+                store.set_policy("tier_downstream_count_min", {"1": 1, "2": 2, "3": 6}, actor="tester")
+                self.assertEqual({r["table_name"]: r for r in store.list_tables()}["t_ds2"]["c_downstream_count"], 2)
             finally:
                 store.con.close()
 

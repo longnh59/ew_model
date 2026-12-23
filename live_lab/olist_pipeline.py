@@ -330,6 +330,7 @@ def setup_olist_cfg_dir(cfg_dir):
     defaults["segment_sets"]["br_states"] = [s for s, _ in BR_STATES]
     defaults["min_denominator"] = 50
     (cfg_dir / "defaults.json").write_text(json.dumps(defaults, ensure_ascii=False, indent=2), "utf-8")
+    (cfg_dir / "policy.json").write_text((ROOT / "dq_ew" / "policy.json").read_text("utf-8"), "utf-8")
 
     with (cfg_dir / "holidays.csv").open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)

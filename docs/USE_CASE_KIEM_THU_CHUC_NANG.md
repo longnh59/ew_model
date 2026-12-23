@@ -898,7 +898,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 
 | UC | Nhóm | Mã trong Báo cáo | Chuyển trạng thái | Thành phần mã | Kết quả |
 |---|---|---|---|---|---|
-| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `engine.score_downstream_count`, `config_store.list_tables`; khóa `tier_thresholds`, `tier_rubric` (POL-10) | Đạt |
+| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `engine.score_downstream_count`, `config_store.list_tables`; khóa `tier_thresholds`, `tier_rubric`, `tier_downstream_count_min` (POL-10) | Đạt (`test_POL10_UC01_tier_rubric_downstream_count`) |
 | UC-02 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_force_tier1_flags`, `tier_upstream_of_tier1_max` | Đạt |
 | UC-03 | F-01 | Xếp Tier | SM-06.T2, T4 | `config_store.upsert_table`, `config_store.confirm_tier`, `config_store.list_tables`; khóa `tier_override`, `tier_review` (POL-08, POL-09) | Đạt O1, O3 (O2 chưa chặn sinh monitor trước xác nhận) |
 | UC-04 | F-02 | Monitor × Tier | SM-01.T1, T2 | | |
@@ -914,7 +914,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 | UC-14 | F-04 | Khối thu metric | — | | |
 | UC-15 | F-04 | K-05, MET-18, MET-28, MET-31 | — | | |
 | UC-16 | F-04 | K-06 | SM-01.T1, T3 | | |
-| UC-17 | F-04 | Mục 10 | — | `db_adapters.run_with_source_limits`, `BaseAdapter.statement_timeout_sql`, `collect_s2.py`, `collect_local.collect_tables_with_limits`; khóa `source_limits` (POL-07) | Đạt O2–O5 (O1 bộ nhớ chờ Q-55.4) |
+| UC-17 | F-04 | Mục 10 | — | `db_adapters.run_with_source_limits`, `BaseAdapter.statement_timeout_sql`, `collect_s2.py`, `collect_local.collect_tables_with_limits` (chưa nối vào luồng thu lab `collect_all_for_day`); khóa `source_limits` (POL-07) | Đạt O2–O5 ở mức hàm (`test_POL07_UC17_source_limits`, `test_POL07_collect_local_parallel_and_atomic_timeout`); O1 chờ Q-55.2, Q-55.4 |
 | UC-18 | F-05 | Lưu theo khóa | SM-02.T1–T3 | | |
 | UC-19 | F-05 | Cờ loại trừ | SM-02.T4–T6 | | |
 | UC-20 | F-05 | Settle window | SM-02.T1, T3 | | |

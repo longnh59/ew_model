@@ -293,6 +293,8 @@ def validate_default_value(key, value, meta=None):
             _check_num(f"{key}.{k}", v, is_int=True, vmin=spec.get("min"), vmax=spec.get("max"))
         if key == "tier_thresholds" and (set(value) != {"1", "2", "3"} or not value["1"] >= value["2"] >= value["3"]):
             raise ValueError("tier_thresholds: phải có đủ khóa 1, 2, 3 và T1 >= T2 >= T3")
+        if key == "tier_downstream_count_min" and (set(value) != {"1", "2", "3"} or not value["1"] <= value["2"] <= value["3"]):
+            raise ValueError("tier_downstream_count_min: phải có đủ khóa 1, 2, 3 và mốc 1 <= mốc 2 <= mốc 3")
     elif t == "str_list":
         if not isinstance(value, list) or any(not isinstance(x, str) or not x.strip() for x in value):
             raise ValueError(f"{key}: phải là danh sách chuỗi không rỗng")
@@ -456,11 +458,14 @@ class ConfigStore:
             d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
             for k, v in d.items():
                 self.con.execute("INSERT INTO cfg_defaults VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
-        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] == 0:
-            pol_path = self.cfg_dir / "policy.json"
-            if not pol_path.exists():
-                pol_path = Path(__file__).resolve().parent / "config" / "policy.json"
-            pol = json.loads(pol_path.read_text("utf-8"))
+        pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+        if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] > 0:
+            # config.db đã có: chỉ bổ sung khóa chính sách mới (ví dụ DEC-37), không ghi đè giá trị đã chỉnh
+            for k, v in pol.items():
+                if self.con.execute("SELECT 1 FROM cfg_policy WHERE key=?", (k,)).fetchone() is None:
+                    self.con.execute("INSERT INTO cfg_policy VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
+                    self._audit("policy", k, "migrate_add", None, v, actor="system")
+        else:
             for k, v in pol.items():
                 # config.db cũ còn khóa chính sách trong cfg_defaults: giữ giá trị đã chỉnh rồi chuyển sang cfg_policy
                 old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (k,)).fetchone()
@@ -494,15 +499,11 @@ class ConfigStore:
                 for r in csv.DictReader(f):
                     self.con.execute("INSERT INTO cfg_holidays VALUES(?,?,?)", (r["date"], r["label"], now))
         if self.con.execute("SELECT COUNT(*) FROM cfg_schedules").fetchone()[0] == 0:
-            pol_sched = self.get_policy()["notify_schedule"]
-            daily_dig_at = str(pol_sched["daily_digest_at"])
-            weekly_rep_at = str(pol_sched["weekly_report_at"])
             defaults_sched = [
                 ("DQ_EW_Daily_Batch_K01_K02", "daily", "DAILY", "05:00", 24, 1, "ETL 6 tầng + thu metric K-01/K-02 sau batch"),
-                ("DQ_EW_Metadata_K03", "k03", "HOURLY", "00:05", 1, 1, "Thu metadata & heartbeat collector định kỳ mỗi giờ"),
+                ("DQ_EW_Metadata_K03", "k03", "HOURLY", "00:05", 1, 1,
+                 "Thu metadata & heartbeat mỗi giờ; gửi bản tin P3 / báo cáo tuần Tier 4 khi tới giờ notify_schedule"),
                 ("DQ_EW_Governance_K04", "k04", "DAILY", "06:00", 24, 1, "Kiểm tra quản trị & tuân thủ Bộ quy tắc hằng ngày"),
-                ("DQ_EW_Daily_Digest_P3", "digest", "DAILY", daily_dig_at, 24, 1, "Gom bản tin tổng hợp P3 hằng ngày (notify_schedule)"),
-                ("DQ_EW_Weekly_Report_T4", "digest", "WEEKLY", weekly_rep_at, 168, 1, "Báo cáo tổng hợp bảng Tier 4 hằng tuần (notify_schedule)"),
             ]
             for s in defaults_sched:
                 self.con.execute("INSERT INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)", (*s, now))
@@ -685,7 +686,7 @@ class ConfigStore:
         by_name = {r["table_name"]: r for r in rows}
         pol = self.get_policy()
         th, force, up_max = pol["tier_thresholds"], pol["tier_force_tier1_flags"], pol["tier_upstream_of_tier1_max"]
-        rubric = pol.get("tier_rubric")
+        ds_mins = pol["tier_downstream_count_min"]
         rev_cfg = pol["tier_review"]
         rev_days = int(rev_cfg["interval_days"])
         criteria = ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage")
@@ -718,7 +719,7 @@ class ConfigStore:
             visiting = set() if visiting is None else set(visiting)
             r = by_name[name]
             ds_cnt = downstream_count(name)
-            ds_pts = _eng.score_downstream_count(ds_cnt, rubric)
+            ds_pts = _eng.score_downstream_count(ds_cnt, ds_mins)
             sc = sum(ds_pts if c == "c_downstream_count" else int(r[c] or 0) for c in criteria)
             if any(r.get(f) == 1 for f in force):
                 auto_t = 1
@@ -852,7 +853,10 @@ class ConfigStore:
         self._audit(
             "table", name, "update" if old else "create", before,
             {**data, "domain": domain, "connection_id": conn_id, "tier_override_reason": ovr_reason,
-             "tier_override_by": ovr_by, "tier_override_at": ovr_at},
+             "tier_override_by": ovr_by, "tier_override_at": ovr_at,
+             # R-30 / POL-09: ghi lại các bảng upstream bị đánh dấu đánh giá lại Tier do lineage đổi
+             # ponytail: khôi phục audit không gỡ cờ của các bảng này; steward gỡ bằng xác nhận Tier
+             "tier_review_flagged": sorted(affected_upstreams)},
             actor,
         )
         self.con.commit()

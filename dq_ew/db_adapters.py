@@ -14,7 +14,6 @@ Nguyên tắc RB-04: Module chỉ dùng thư viện chuẩn Python; driver ngoà
 import concurrent.futures
 import importlib
 import importlib.util
-import json
 import sqlite3
 import threading
 import time
@@ -22,18 +21,6 @@ from collections import OrderedDict
 from pathlib import Path
 
 import asset_spec
-
-_DEFAULT_POLICY_CACHE = None
-
-
-def _default_source_limits():
-    """Đọc cấu hình source_limits.default trực tiếp từ dq_ew/policy.json (R-28, không viết cứng số)."""
-    global _DEFAULT_POLICY_CACHE
-    if _DEFAULT_POLICY_CACHE is None:
-        pol_p = Path(__file__).resolve().parent / "policy.json"
-        _DEFAULT_POLICY_CACHE = json.loads(pol_p.read_text("utf-8")) if pol_p.exists() else {}
-    return dict((_DEFAULT_POLICY_CACHE.get("source_limits") or {}).get("default") or {})
-
 
 class BaseAdapter:
     """Lớp cơ sở sinh truy vấn SQL push-down chuẩn cho một dialect CSDL."""
@@ -634,11 +621,9 @@ def test_connection(conn_cfg):
 
 
 def resolve_source_limits(policy_source_limits, source_name="default"):
-    """POL-07 (UC-17): Lấy giới hạn tài nguyên cho nguồn; chưa khai báo riêng thì dùng khóa 'default' từ policy.json."""
+    """POL-07 (UC-17): Lấy giới hạn tài nguyên cho nguồn; chưa khai báo riêng thì dùng khóa 'default' của source_limits (policy.json)."""
     cfg = policy_source_limits if isinstance(policy_source_limits, dict) else {}
-    base = _default_source_limits()
-    if isinstance(cfg.get("default"), dict):
-        base.update(cfg["default"])
+    base = dict(cfg.get("default") or {})
     if source_name and source_name != "default" and isinstance(cfg.get(source_name), dict):
         base.update(cfg[source_name])
     return base
