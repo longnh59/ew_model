@@ -182,6 +182,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "expected_arrival_hm": "06:00",
             "settle_window_min": 0,
             "retry_backoff_base_s": 30,
+            "max_backoff_s": 3600,
             "max_retries": 3,
             "lease_ttl_s": 120,
             "holidays": [],
@@ -361,11 +362,12 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
         if cadence not in sp08_core.BusinessTimeResolver.SUPPORTED_CADENCES:
             raise ValueError(f"default_cadence '{cadence}' không hợp lệ (hỗ trợ {sorted(sp08_core.BusinessTimeResolver.SUPPORTED_CADENCES)})")
         retry_base = int(payload.get("retry_backoff_base_s", 30))
+        max_bo = int(payload.get("max_backoff_s", 3600))
         max_ret = int(payload.get("max_retries", 3))
         lease_ttl = int(payload.get("lease_ttl_s", 120))
         settle_m = int(payload.get("settle_window_min", 0))
-        if not (0 <= settle_m <= 240) or not (1 <= max_ret <= 10) or not (5 <= lease_ttl <= 3600) or not (1 <= retry_base <= 3600):
-            raise ValueError("Tham số settle_window/retry/lease vượt khoảng cho phép")
+        if not (0 <= settle_m <= 240) or not (1 <= max_ret <= 10) or not (5 <= lease_ttl <= 3600) or not (1 <= retry_base <= 3600) or not (retry_base <= max_bo <= 86400):
+            raise ValueError("Tham số settle_window/retry/backoff/lease vượt khoảng cho phép")
         return {
             "enabled": bool(payload.get("enabled", True)),
             "interval_seconds": iv,
@@ -376,6 +378,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "expected_arrival_hm": str(payload.get("expected_arrival_hm") or "06:00").strip(),
             "settle_window_min": settle_m,
             "retry_backoff_base_s": retry_base,
+            "max_backoff_s": max_bo,
             "max_retries": max_ret,
             "lease_ttl_s": lease_ttl,
             "holidays": [str(h).strip() for h in (payload.get("holidays") or []) if str(h).strip()],
@@ -774,14 +777,20 @@ class MultiDBConnector:
 
 
 class SP07ConfigCenterStore:
-    """Agent 6: Kho cấu hình 12 phân hệ bền vững trong SQLite có lịch sử phiên bản & Rollback."""
+    """Agent 6: Kho cấu hình 12 phân hệ bền vững (SQLite local/demo hoặc PostgreSQL OperationalStore — F-81) có lịch sử phiên bản & Rollback."""
 
-    def __init__(self, con: sqlite3.Connection, lock: threading.RLock, *, om_base_url: str = "", om_version: str = "1.5.0", gateway_url: str = "", default_source_db_path: str = "") -> None:
+    def __init__(self, con: Any, lock: threading.RLock, *, om_base_url: str = "", om_version: str = "1.5.0", gateway_url: str = "", default_source_db_path: str = "", store: Any = None) -> None:
         self.con = con
+        self.store = store
         self._lock = lock
         self.connector = MultiDBConnector()
         with self._lock:
-            self.con.executescript(SP07_SCHEMA_SQL)
+            if self.store is not None:
+                self.store.execute_ddl(SP07_SCHEMA_SQL)
+            elif hasattr(self.con, "execute_ddl"):
+                self.con.execute_ddl(SP07_SCHEMA_SQL)
+            else:
+                self.con.executescript(SP07_SCHEMA_SQL)
             self._ensure_defaults(om_base_url=om_base_url, om_version=om_version, gateway_url=gateway_url, default_source_db_path=default_source_db_path)
             self.con.commit()
 
@@ -1209,6 +1218,7 @@ class SP07MonitoringScheduler:
     ) -> dict[str, Any]:
         """Thực thi trọn vẹn 1 monitor: Business Time (F-75) -> Retry/Idempotency (F-76) -> Distributed Lease (F-80) -> Collect -> Engine -> Incident/Outbox."""
         exec_dt = sp08_core.InjectableClock._ensure_tz(now_dt) if now_dt is not None else self.clock.now()
+        start_clock_dt = self.clock.now()
         eff_worker = worker_id or self.worker_id
         self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="RUNNING", current_task=monitor_id)
 
@@ -1276,11 +1286,31 @@ class SP07MonitoringScheduler:
                         "incident_id": dup["incident_id"],
                         "detail": f"Đã hoàn tất đánh giá nghiệp vụ kỳ {eff_obs} ({dup['status']})",
                     }
-                # Kiểm tra retry backoff nếu trước đó gặp lỗi kỹ thuật
+                # F-76 & F-82: Kiểm tra trạng thái retry (tách rõ initial attempt + max_retries -> tối đa 1 + max_retries lần gọi)
                 r_state = self.service.con.execute(
                     "SELECT * FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)
                 ).fetchone()
                 if r_state is not None:
+                    prev_att = int(r_state["attempt_count"])
+                    rec_max_ret = int(r_state["max_retries"])
+                    max_total_attempts = 1 + max(0, rec_max_ret)
+                    if r_state["last_status"] == "RETRY_EXHAUSTED" or prev_att >= max_total_attempts:
+                        return {
+                            "run_id": run_id,
+                            "monitor_id": monitor_id,
+                            "mode": mode,
+                            "observed_for": eff_obs,
+                            "time_context": time_ctx,
+                            "status": "RETRY_EXHAUSTED",
+                            "attempt_count": prev_att,
+                            "retry_count": max(0, prev_att - 1),
+                            "max_retries": rec_max_ret,
+                            "incident_id": None,
+                            "detail": (
+                                f"Đã vượt giới hạn thử lại ({max(0, prev_att - 1)}/{rec_max_ret} retry, tổng {prev_att} lần gọi). "
+                                f"Cần kiểm tra nguồn và gọi reset_retry_state hoặc force_rerun để phục hồi có kiểm soát."
+                            ),
+                        }
                     nxt_dt = datetime.fromisoformat(r_state["next_retry_at"])
                     if nxt_dt.tzinfo is None:
                         nxt_dt = nxt_dt.replace(tzinfo=TZ_VN)
@@ -1292,11 +1322,21 @@ class SP07MonitoringScheduler:
                             "observed_for": eff_obs,
                             "time_context": time_ctx,
                             "status": "RETRY_PENDING",
-                            "attempt_count": int(r_state["attempt_count"]),
+                            "attempt_count": prev_att,
+                            "retry_count": max(0, prev_att - 1),
+                            "max_retries": rec_max_ret,
                             "next_retry_at": r_state["next_retry_at"],
                             "incident_id": None,
-                            "detail": f"Chờ backoff tới {r_state['next_retry_at']} (lần thử {r_state['attempt_count']}/{r_state['max_retries']})",
+                            "detail": f"Chờ backoff tới {r_state['next_retry_at']} (lần gọi {prev_att}/{max_total_attempts}, retry {max(0, prev_att - 1)}/{rec_max_ret})",
                         }
+            elif force_rerun:
+                # Phục hồi có kiểm soát bằng force_rerun: xóa trạng thái RETRY_EXHAUSTED cũ kèm audit
+                prev_ex = self.service.con.execute("SELECT last_status FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
+                if prev_ex is not None and prev_ex["last_status"] == "RETRY_EXHAUSTED":
+                    self.service.con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
+                    self.service._audit(actor_id, "Scheduler", "scheduler_retry_reset", "monitor", monitor_id, mon["domain"],
+                                        "RETRY_EXHAUSTED", "RESET_BY_FORCE_RERUN", f"Phục hồi có kiểm soát bằng force_rerun cho kỳ {eff_obs}")
+                    self.service.con.commit()
 
         # F-80: Chiếm distributed lease bền vững trong DB (chống trùng giữa nhiều worker/process)
         lease = self.lease_mgr.acquire_monitor_lease(
@@ -1368,46 +1408,62 @@ class SP07MonitoringScheduler:
                 collected = {"ok": False, "status": "UNAVAILABLE", "detail": "Production mode yêu cầu cấu hình conn_id hợp lệ trong Connection Registry (F-77)", "source": "unconfigured_production_source", "measured_at": started}
                 evaluated = self._evaluate_collected_metric(mon, collected, det_params)
 
-            # Kiểm tra fencing token trước khi ghi kết quả (chống zombie worker ghi đè sau mất lease — F-80)
-            if not self.lease_mgr.verify_fencing_token(lease_key, worker_id=eff_worker, fencing_token=fencing_token):
-                return {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "status": "LEASE_LOST_ABORTED", "incident_id": None, "detail": "Worker đã mất lease trước khi ghi kết quả"}
+            # F-83: Tính thời điểm ghi bằng exec_dt + độ trôi thực tế của clock trong lúc thu thập
+            # (vừa giữ nguyên ngữ nghĩa khi truyền now_dt lịch sử, vừa bắt chính xác lease hết hạn khi worker chạy chậm!)
+            elapsed_collect = self.clock.now() - start_clock_dt
+            write_dt = exec_dt + (elapsed_collect if elapsed_collect > timedelta(0) else timedelta(0))
+            if not self.lease_mgr.verify_fencing_token(lease_key, worker_id=eff_worker, fencing_token=fencing_token, now_dt=write_dt):
+                return {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "status": "LEASE_LOST_ABORTED", "incident_id": None, "detail": "Worker đã mất lease hoặc lease hết hạn trước khi ghi kết quả (F-83)"}
 
             eval_status = evaluated["status"]
             incident_id = None
             notif_result = None
-            lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(exec_dt, collected.get("watermark"))
+            lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(write_dt, collected.get("watermark"))
 
-            with self.service._lock:
+            # F-83: Xác nhận quyền ghi (worker_id, fencing_token, lease_expires_at > now) VÀ ghi kết quả NGUYÊN TỬ
+            # trong cùng một giao dịch (BEGIN IMMEDIATE trên SQLite / FOR UPDATE trên PostgreSQL)!
+            def _atomic_persist(tx_con):
+                nonlocal incident_id, notif_result
                 if mode == "SHADOW":
-                    run_status = f"SHADOW_{eval_status}"
-                    self.service._audit(actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
-                                        None, run_status, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}")
+                    r_stat = f"SHADOW_{eval_status}"
                 elif eval_status in ("FAIL", "WARN"):
-                    incident_id, notif_result = self._open_or_update_incident_from_engine(mon, collected, evaluated, eff_obs, actor_id, exec_dt=exec_dt, time_ctx=time_ctx)
-                    run_status = f"ALERT_{eval_status}"
+                    r_stat = f"ALERT_{eval_status}"
                 elif eval_status == "PASS":
-                    run_status = "PASS"
+                    r_stat = "PASS"
                 else:
-                    run_status = eval_status  # UNAVAILABLE | TIMEOUT | INSUFFICIENT_DATA | UNVERIFIED
+                    r_stat = eval_status  # UNAVAILABLE | TIMEOUT | INSUFFICIENT_DATA | UNVERIFIED
 
-                # Cập nhật bảng retry state (F-76)
-                if run_status in sp08_core.TERMINAL_BUSINESS_STATUSES:
-                    self.service.con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
-                elif run_status in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA"):
-                    prev_r = self.service.con.execute("SELECT attempt_count FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
+                retry_meta: dict[str, Any] = {}
+                if r_stat in sp08_core.TERMINAL_BUSINESS_STATUSES:
+                    tx_con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
+                elif r_stat in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA"):
+                    prev_r = tx_con.execute("SELECT attempt_count FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
                     att = (int(prev_r["attempt_count"]) if prev_r else 0) + 1
+                    retry_cnt = max(0, att - 1)
                     max_ret = int(sched_cfg.get("max_retries", 3))
                     base_bo = int(sched_cfg.get("retry_backoff_base_s", 30))
-                    backoff_s = base_bo * (2 ** max(0, att - 1))
-                    next_retry = (exec_dt + timedelta(seconds=backoff_s)).isoformat(timespec="seconds")
-                    self.service.con.execute(
+                    max_bo = int(sched_cfg.get("max_backoff_s", 3600))
+                    backoff_s = min(max_bo, base_bo * (2 ** max(0, att - 1)))
+                    exhausted = att >= (1 + max(0, max_ret))
+                    persisted_retry_status = "RETRY_EXHAUSTED" if exhausted else r_stat
+                    next_retry = (write_dt + timedelta(seconds=backoff_s)).isoformat(timespec="seconds")
+                    tx_con.execute(
                         "INSERT INTO sp08_monitor_retry_state VALUES(?,?,?,?,?,?,?,?,?) "
-                        "ON CONFLICT(retry_key) DO UPDATE SET attempt_count=excluded.attempt_count, last_status=excluded.last_status, "
-                        "last_error=excluded.last_error, next_retry_at=excluded.next_retry_at, updated_at=excluded.updated_at",
-                        (idem_key, monitor_id, eff_obs, att, max_ret, run_status, evaluated.get("detail", ""), next_retry, started),
+                        "ON CONFLICT(retry_key) DO UPDATE SET attempt_count=excluded.attempt_count, max_retries=excluded.max_retries, "
+                        "last_status=excluded.last_status, last_error=excluded.last_error, next_retry_at=excluded.next_retry_at, updated_at=excluded.updated_at",
+                        (idem_key, monitor_id, eff_obs, att, max_ret, persisted_retry_status, evaluated.get("detail", ""), next_retry, started),
                     )
+                    retry_meta = {
+                        "attempt_count": att,
+                        "retry_count": retry_cnt,
+                        "max_retries": max_ret,
+                        "backoff_seconds": backoff_s,
+                        "exhausted": exhausted,
+                    }
+                    if exhausted:
+                        r_stat = "RETRY_EXHAUSTED"
 
-                details = {
+                det_payload = {
                     "mode": mode,
                     "worker_id": eff_worker,
                     "fencing_token": fencing_token,
@@ -1415,9 +1471,49 @@ class SP07MonitoringScheduler:
                     "data_lag_minutes": lag_min,
                     "collected": collected,
                     "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
-                    "notification": notif_result,
+                    "retry_meta": retry_meta,
+                    "notification": None,
                 }
-                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, run_status, incident_id, details, started, self.clock.now_iso(), update=True)
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, r_stat, None, det_payload, started, write_dt.isoformat(timespec="seconds"), update=True, con=tx_con)
+                return r_stat, retry_meta
+
+            try:
+                run_status, retry_meta = self.lease_mgr.execute_fenced_write(
+                    lease_key,
+                    worker_id=eff_worker,
+                    fencing_token=fencing_token,
+                    write_fn=_atomic_persist,
+                    now_dt=write_dt,
+                )
+            except sp08_core.LeaseExpiredOrStolenError as exc:
+                return {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "status": "LEASE_LOST_ABORTED", "incident_id": None, "detail": str(exc)}
+
+            with self.service._lock:
+                if mode == "SHADOW":
+                    self.service._audit(actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
+                                        None, run_status, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}")
+                elif eval_status in ("FAIL", "WARN"):
+                    incident_id, notif_result = self._open_or_update_incident_from_engine(mon, collected, evaluated, eff_obs, actor_id, exec_dt=write_dt, time_ctx=time_ctx)
+                    self.service.con.execute("UPDATE sp07_scheduler_run SET incident_id=? WHERE run_id=?", (incident_id, run_id))
+                elif run_status == "RETRY_EXHAUSTED":
+                    # F-82: Cảnh báo vận hành & đưa vào Outbox (idempotent) khi cạn số lần retry
+                    self.service._audit(
+                        actor_id, "Scheduler", "scheduler_retry_exhausted", "monitor", monitor_id, mon["domain"],
+                        eval_status, "RETRY_EXHAUSTED",
+                        f"Monitor {monitor_id} kỳ {eff_obs} cạn retry ({retry_meta.get('retry_count')}/{retry_meta.get('max_retries')}, tổng {retry_meta.get('attempt_count')} lần gọi): {evaluated.get('detail', '')}",
+                    )
+                    notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+                    deliv = self.service.outbox.create_and_enqueue(
+                        incident_id=f"OPS-RETRY-{monitor_id}",
+                        idempotency_key=f"retry-exhausted|{idem_key}",
+                        priority="P2",
+                        primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
+                        fallback_channel=notif_cfg.get("fallback_channel", "email"),
+                        recipient=str(mon.get("team_id") or "team_ops"),
+                        message=f"[OPS-RETRY_EXHAUSTED] Monitor {monitor_id} ({mon['asset_fqn']}) kỳ {eff_obs} thất bại sau {retry_meta.get('attempt_count')} lần thử ({eval_status}).",
+                        max_attempts=int(notif_cfg.get("max_attempts", 3)),
+                    )
+                    notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": "RETRY_EXHAUSTED"}
                 self.service.con.commit()
 
             self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="IDLE", current_task=None, inc_processed=1)
@@ -1431,6 +1527,7 @@ class SP07MonitoringScheduler:
                 "status": run_status,
                 "eval_status": eval_status,
                 "incident_id": incident_id,
+                "retry_meta": retry_meta,
                 "collected": collected,
                 "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
                 "notification": notif_result,
@@ -1558,14 +1655,40 @@ class SP07MonitoringScheduler:
         self.service.con.execute("UPDATE spm05_incident SET notification_status=? WHERE incident_id=?", (new_notif_st, inc_id))
         return inc_id, {"delivery_id": deliv["delivery_id"], "drain": drain}
 
-    def _save_run(self, run_id, trigger_type, monitor_id, observed_for, idem_key, status, incident_id, details, started_at, finished_at, update=False):
+    def reset_retry_state(
+        self,
+        monitor_id: str,
+        observed_for: str,
+        *,
+        actor_id: str = "usr_ops_core",
+        reason: str = "Phục hồi có kiểm soát sau khi xử lý lỗi nguồn",
+        partition_date: str | None = None,
+    ) -> dict[str, Any]:
+        """F-82: Cơ chế phục hồi có kiểm soát cho monitor đã rơi vào RETRY_EXHAUSTED (kèm audit)."""
+        p_date = str(partition_date or observed_for)[:10]
+        idem_key = f"{monitor_id}|{observed_for}|{p_date}"
+        with self.service._lock:
+            row = self.service.con.execute("SELECT * FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
+            prev_st = row["last_status"] if row else None
+            self.service.con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
+            mon = self.service.con.execute("SELECT domain FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            dom = mon["domain"] if mon else "platform"
+            self.service._audit(
+                actor_id, "Scheduler", "scheduler_retry_reset", "monitor", monitor_id, dom,
+                prev_st, "RESET", f"Reset trạng thái retry kỳ {observed_for}: {reason}",
+            )
+            self.service.con.commit()
+            return {"reset": bool(row), "retry_key": idem_key, "previous_status": prev_st, "actor_id": actor_id, "reason": reason}
+
+    def _save_run(self, run_id, trigger_type, monitor_id, observed_for, idem_key, status, incident_id, details, started_at, finished_at, update=False, con=None):
+        target = con if con is not None else self.service.con
         if update:
-            self.service.con.execute(
+            target.execute(
                 "UPDATE sp07_scheduler_run SET status=?, incident_id=?, details_json=?, finished_at=? WHERE run_id=?",
                 (status, incident_id, json.dumps(details, ensure_ascii=False), finished_at, run_id),
             )
         else:
-            self.service.con.execute(
+            target.execute(
                 "INSERT INTO sp07_scheduler_run VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (run_id, trigger_type, monitor_id, observed_for, idem_key, status, incident_id, json.dumps(details, ensure_ascii=False), started_at, finished_at),
             )

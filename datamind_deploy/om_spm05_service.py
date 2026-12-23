@@ -356,11 +356,13 @@ class SPM05OperatorService:
             self._align_fixture_owners()
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         self.con = self.store.connect()
-        if self.store.backend_type == "sqlite":
-            self.con.executescript(SCHEMA_SQL)
-            self.con.commit()
-        outbox_path = ":memory:" if self.db_path == ":memory:" else str(pathlib.Path(self.db_path).with_name("spm05_outbox.db"))
-        self.outbox = dr.NotificationDeliveryOutbox(outbox_path)
+        self.store.execute_ddl(SCHEMA_SQL)
+        # F-81: Trên PostgreSQL, Outbox dùng chung PostgresOperationalStore (tuyệt đối không mở SQLite!)
+        if self.store.backend_type == "postgresql":
+            self.outbox = dr.NotificationDeliveryOutbox(store=self.store)
+        else:
+            outbox_path = ":memory:" if self.db_path == ":memory:" else str(pathlib.Path(self.db_path).with_name("spm05_outbox.db"))
+            self.outbox = dr.NotificationDeliveryOutbox(outbox_path)
         # F-79: Production KHÔNG khởi tạo FakeDeliveryTransport; dùng ProductionNotificationTransport!
         if self.production_mode:
             self.transport = sp08_core.ProductionNotificationTransport(
@@ -380,6 +382,7 @@ class SPM05OperatorService:
             om_version=self.om_version,
             gateway_url=self.ai_gateway.gateway_url,
             default_source_db_path=str(self.source_db.db_path) if self.source_db is not None else "",
+            store=self.store,
         )
         self._apply_live_config_to_runtime()
         if not self.production_mode:

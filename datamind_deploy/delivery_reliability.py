@@ -158,7 +158,7 @@ class FakeDeliveryTransport:
 
 
 class NotificationDeliveryOutbox:
-    """Durable SQLite notification outbox with explicit confirmation, retry, fallback, lease fencing & DLQ."""
+    """Durable notification outbox (SQLite local/demo hoặc PostgreSQL OperationalStore — F-81) with confirmation, retry, fallback, lease fencing & DLQ."""
 
     def __init__(
         self,
@@ -167,16 +167,26 @@ class NotificationDeliveryOutbox:
         retry_policy: dict[str, Any] | None = None,
         notify_content: str = "aggregate_only",
         now_fn=None,
+        store: Any = None,
     ) -> None:
         self.db_path = str(db_path)
-        self.con = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.con.row_factory = sqlite3.Row
-        self.con.executescript(DELIVERY_SCHEMA)
-        # F-59: Idempotent migration cho SQLite DB cũ chưa có cột attempt_reserved_at
-        cols = {r[1] for r in self.con.execute("PRAGMA table_info(notification_delivery)")}
-        if "attempt_reserved_at" not in cols:
-            self.con.execute("ALTER TABLE notification_delivery ADD COLUMN attempt_reserved_at TEXT")
-        self.con.commit()
+        self._store = store
+        if store is not None and getattr(store, "backend_type", "sqlite") == "postgresql":
+            self.backend_type = "postgresql"
+            self._owns_con = False
+            self.con = store.connect()
+            store.execute_ddl(DELIVERY_SCHEMA)
+        else:
+            self.backend_type = "sqlite"
+            self._owns_con = True
+            self.con = sqlite3.connect(self.db_path, check_same_thread=False)
+            self.con.row_factory = sqlite3.Row
+            self.con.executescript(DELIVERY_SCHEMA)
+            # F-59: Idempotent migration cho SQLite DB cũ chưa có cột attempt_reserved_at
+            cols = {r[1] for r in self.con.execute("PRAGMA table_info(notification_delivery)")}
+            if "attempt_reserved_at" not in cols:
+                self.con.execute("ALTER TABLE notification_delivery ADD COLUMN attempt_reserved_at TEXT")
+            self.con.commit()
         pol = retry_policy or {}
         self.max_attempts = max(1, int(pol.get("max_attempts", 3)))
         self.fallback_channel = pol.get("fallback_channel")
@@ -186,6 +196,8 @@ class NotificationDeliveryOutbox:
         self._now_fn = now_fn or (lambda: datetime.now(TZ_VN))
 
     def close(self) -> None:
+        if not getattr(self, "_owns_con", True):
+            return
         try:
             self.con.close()
         except sqlite3.Error:
@@ -254,6 +266,8 @@ class NotificationDeliveryOutbox:
         self.con.commit()
         return self.get(did)  # type: ignore[return-value]
 
+    enqueue = create_and_enqueue
+
     def get(self, delivery_id: str) -> dict[str, Any] | None:
         r = self.con.execute("SELECT * FROM notification_delivery WHERE delivery_id=?", (delivery_id,)).fetchone()
         return dict(r) if r else None
@@ -271,17 +285,20 @@ class NotificationDeliveryOutbox:
         now_dt = self._now_fn()
         now_iso = now_dt.isoformat()
         exp_iso = (now_dt + timedelta(seconds=self.lease_sec)).isoformat()
-        self.con.execute("BEGIN IMMEDIATE")
+        order_col = "delivery_id" if self.backend_type == "postgresql" else "rowid"
+        lock_clause = " FOR UPDATE" if self.backend_type == "postgresql" else ""
+        if self.backend_type != "postgresql":
+            self.con.execute("BEGIN IMMEDIATE")
         try:
             row = self.con.execute(
                 "SELECT * FROM notification_delivery "
                 "WHERE (state IN (?, ?) AND (next_retry_at IS NULL OR next_retry_at <= ?)) "
                 "   OR (state = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?) "
-                "ORDER BY created_at, rowid LIMIT 1",
+                f"ORDER BY created_at, {order_col} LIMIT 1{lock_clause}",
                 (DeliveryState.QUEUED, DeliveryState.RETRY_PENDING, now_iso, DeliveryState.SENDING, now_iso),
             ).fetchone()
             if not row:
-                self.con.execute("ROLLBACK")
+                self.con.rollback()
                 return None
             new_ver = int(row["lease_version"]) + 1
             cur = self.con.execute(
@@ -290,13 +307,13 @@ class NotificationDeliveryOutbox:
                 (DeliveryState.SENDING, worker_id, new_ver, exp_iso, row["delivery_id"], row["lease_version"]),
             )
             if cur.rowcount != 1:
-                self.con.execute("ROLLBACK")
+                self.con.rollback()
                 return None
             self._audit(row["delivery_id"], worker_id, "claim", row["state"], DeliveryState.SENDING, row["active_channel"], int(row["attempt_count"]), f"lease_v={new_ver}")
             self.con.commit()
             return self.get(row["delivery_id"])
         except Exception:
-            self.con.execute("ROLLBACK")
+            self.con.rollback()
             raise
 
     def process_one(

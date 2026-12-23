@@ -62,6 +62,14 @@ NON_TERMINAL_RETRYABLE_STATUSES = frozenset({
     "RUNNING",
 })
 
+EXHAUSTED_RETRY_STATUSES = frozenset({
+    "RETRY_EXHAUSTED",
+})
+
+
+class LeaseExpiredOrStolenError(RuntimeError):
+    """Phát sinh khi worker mất quyền sở hữu lease (hết hạn hoặc bị worker khác tiếp quản) tại thời điểm ghi nguyên tử."""
+
 SP08_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sp08_worker_lease (
     lease_key TEXT PRIMARY KEY,
@@ -278,8 +286,165 @@ class BusinessTimeResolver:
 
 
 # ==========================================================
-# Agent 3: Operational Storage Abstraction (F-78)
+# Agent 3: Operational Storage Abstraction (F-78, F-81)
 # ==========================================================
+class _DictRow(dict):
+    """Hàng kết quả tương thích cả truy cập theo tên cột row['col'], chỉ số row[0] và dict(row)."""
+
+    def __init__(self, columns: list[str], values: tuple[Any, ...]) -> None:
+        super().__init__(zip(columns, values))
+        self._values = tuple(values)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return self._values[key]
+        return super().__getitem__(key)
+
+
+def _split_sql_statements(script: str) -> list[str]:
+    """Tách kịch bản DDL thành từng câu lệnh SQL an toàn (tôn trọng chuỗi nháy đơn) để thực thi trên PostgreSQL không dùng executescript."""
+    stmts: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        if ch == "'" and not in_single:
+            in_single = True
+            buf.append(ch)
+        elif ch == "'" and in_single:
+            if i + 1 < n and script[i + 1] == "'":
+                buf.append("''")
+                i += 1
+            else:
+                in_single = False
+                buf.append(ch)
+        elif ch == ";" and not in_single:
+            stmt = "".join(buf).strip()
+            if stmt:
+                stmts.append(stmt)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        stmts.append(tail)
+    return stmts
+
+
+def translate_sqlite_sql_to_postgres(sql: str) -> str:
+    """Chuyển đổi câu lệnh SQL tham số hóa sang cú pháp PostgreSQL chuẩn (%s, BIGSERIAL, không dùng SQLite rowid)."""
+    import re as _re
+    out_chars: list[str] = []
+    in_single = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'" and not in_single:
+            in_single = True
+            out_chars.append(ch)
+        elif ch == "'" and in_single:
+            if i + 1 < n and sql[i + 1] == "'":
+                out_chars.append("''")
+                i += 1
+            else:
+                in_single = False
+                out_chars.append(ch)
+        elif ch == "?" and not in_single:
+            out_chars.append("%s")
+        else:
+            out_chars.append(ch)
+        i += 1
+    translated = "".join(out_chars)
+    translated = _re.sub(r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b", "BIGSERIAL PRIMARY KEY", translated, flags=_re.IGNORECASE)
+    return translated
+
+
+class _PostgresCursorResult:
+    """Kết quả truy vấn chuẩn hóa từ cursor DB-API 2.0 PostgreSQL (đóng cursor ngay sau khi đọc)."""
+
+    def __init__(self, rows: list[_DictRow], rowcount: int) -> None:
+        self._rows = rows
+        self._idx = 0
+        self.rowcount = rowcount
+
+    def fetchone(self) -> _DictRow | None:
+        if self._idx < len(self._rows):
+            r = self._rows[self._idx]
+            self._idx += 1
+            return r
+        return None
+
+    def fetchall(self) -> list[_DictRow]:
+        rest = self._rows[self._idx:]
+        self._idx = len(self._rows)
+        return rest
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+
+class PostgresConnectionAdapter:
+    """Adapter DB-API 2.0 cho PostgreSQL: dịch placeholder '?' -> '%s', ánh xạ cột theo cursor.description,
+    tuyệt đối KHÔNG gọi API SQLite (executescript / PRAGMA / sqlite3.connect)."""
+
+    backend_type = "postgresql"
+
+    def __init__(self, raw_con: Any) -> None:
+        self._raw = raw_con
+
+    def execute(self, sql: str, params: Any = ()) -> _PostgresCursorResult:
+        pg_sql = translate_sqlite_sql_to_postgres(sql).strip()
+        if pg_sql.upper() in ("BEGIN", "BEGIN IMMEDIATE", "BEGIN EXCLUSIVE"):
+            return _PostgresCursorResult([], 0)
+        if pg_sql.upper() == "COMMIT":
+            self._raw.commit()
+            return _PostgresCursorResult([], 0)
+        if pg_sql.upper() == "ROLLBACK":
+            self._raw.rollback()
+            return _PostgresCursorResult([], 0)
+        cur = self._raw.cursor()
+        try:
+            if params:
+                cur.execute(pg_sql, tuple(params))
+            else:
+                cur.execute(pg_sql)
+            rows: list[_DictRow] = []
+            if getattr(cur, "description", None):
+                cols = [d[0] for d in cur.description]
+                rows = [_DictRow(cols, r) for r in cur.fetchall()]
+            rc = int(getattr(cur, "rowcount", 0) or 0)
+            return _PostgresCursorResult(rows, rc)
+        finally:
+            cur.close()
+
+    def execute_ddl(self, script: str) -> int:
+        stmts = _split_sql_statements(script)
+        executed = 0
+        cur = self._raw.cursor()
+        try:
+            for stmt in stmts:
+                pg_stmt = translate_sqlite_sql_to_postgres(stmt)
+                cur.execute(pg_stmt)
+                executed += 1
+        finally:
+            cur.close()
+        self._raw.commit()
+        return executed
+
+    def commit(self) -> None:
+        self._raw.commit()
+
+    def rollback(self) -> None:
+        self._raw.rollback()
+
+    def close(self) -> None:
+        self._raw.close()
+
+
 class OperationalStore:
     """Lớp trừu tượng lưu trữ trạng thái vận hành (SQLite cho local/demo; PostgreSQL cho production)."""
 
@@ -288,6 +453,13 @@ class OperationalStore:
     verification_status: str = "UNVERIFIED"
 
     def connect(self) -> Any:
+        raise NotImplementedError
+
+    def execute_ddl(self, script: str) -> None:
+        raise NotImplementedError
+
+    @contextmanager
+    def atomic_transaction(self):
         raise NotImplementedError
 
     def check_health(self) -> dict[str, Any]:
@@ -318,6 +490,10 @@ class SQLiteOperationalStore(OperationalStore):
 
     def connect(self) -> sqlite3.Connection:
         return self.con
+
+    def execute_ddl(self, script: str) -> None:
+        self.con.executescript(script)
+        self.con.commit()
 
     @contextmanager
     def atomic_transaction(self):
@@ -355,7 +531,7 @@ class SQLiteOperationalStore(OperationalStore):
 
 
 class PostgresOperationalStore(OperationalStore):
-    """Triển khai OperationalStore trên PostgreSQL (bắt buộc cho production — không fallback SQLite âm thầm)."""
+    """Triển khai OperationalStore trên PostgreSQL (bắt buộc cho production — không fallback SQLite âm thầm, F-78 & F-81)."""
 
     backend_type = "postgresql"
     is_production_safe = True
@@ -366,18 +542,23 @@ class PostgresOperationalStore(OperationalStore):
             raise ValueError("F-78: Thiếu DQ_PG_DSN để khởi tạo PostgresOperationalStore")
         self._connection_factory = connection_factory
         self.driver_name = self._detect_driver()
-        self.verification_status = "VERIFIED_DRIVER" if (self.driver_name or connection_factory) else "UNVERIFIED_DRIVER_MISSING"
-        self.con = None
+        self.raw_con = None
+        self.con: PostgresConnectionAdapter | None = None
         if connection_factory is not None:
-            self.con = connection_factory(self.dsn)
+            self.raw_con = connection_factory(self.dsn)
+            # F-81: Không bao giờ đánh dấu LIVE PG VERIFIED khi chạy bằng mock connection_factory!
+            self.verification_status = "UNVERIFIED_ON_LIVE_PG_MOCK_API"
         elif self.driver_name:
             mod = importlib.import_module(self.driver_name)
-            self.con = mod.connect(self.dsn)
+            self.raw_con = mod.connect(self.dsn)
+            self.verification_status = "UNVERIFIED_ON_LIVE_PG"
         else:
+            self.verification_status = "UNVERIFIED_DRIVER_MISSING"
             raise RuntimeError(
                 "F-78: Không tìm thấy driver PostgreSQL (psycopg / psycopg2) trong môi trường hiện tại — "
                 "từ chối fallback SQLite âm thầm ở chế độ production (UNVERIFIED_ON_LIVE_PG)."
             )
+        self.con = PostgresConnectionAdapter(self.raw_con)
 
     @staticmethod
     def _detect_driver() -> str | None:
@@ -389,36 +570,49 @@ class PostgresOperationalStore(OperationalStore):
                 continue
         return None
 
+    def execute_ddl(self, script: str) -> None:
+        if self.con is None:
+            raise RuntimeError("F-81: Kết nối PostgreSQL chưa được khởi tạo")
+        self.con.execute_ddl(script)
+
+    @contextmanager
+    def atomic_transaction(self):
+        """Giao dịch nguyên tử trên PostgreSQL (commit khi thành công, rollback khi lỗi — không dùng BEGIN IMMEDIATE SQLite)."""
+        if self.con is None:
+            raise RuntimeError("F-81: Kết nối PostgreSQL chưa được khởi tạo")
+        try:
+            yield self.con
+            self.con.commit()
+        except Exception:
+            try:
+                self.con.rollback()
+            except Exception:
+                pass
+            raise
+
     def apply_migrations(self, migration_dir: Path) -> list[str]:
         """Áp dụng lần lượt 001_sp06_up.sql -> 002_sp07_up.sql -> 003_sp08_up.sql trên PostgreSQL."""
         applied = []
-        cur = self.con.cursor()
-        try:
-            for fname in ("001_sp06_up.sql", "002_sp07_up.sql", "003_sp08_up.sql"):
-                fpath = Path(migration_dir) / fname
-                if fpath.is_file():
-                    cur.execute(fpath.read_text(encoding="utf-8"))
-                    applied.append(fname)
-            self.con.commit()
-        finally:
-            cur.close()
+        for fname in ("001_sp06_up.sql", "002_sp07_up.sql", "003_sp08_up.sql"):
+            fpath = Path(migration_dir) / fname
+            if fpath.is_file():
+                self.execute_ddl(fpath.read_text(encoding="utf-8"))
+                applied.append(fname)
         return applied
 
-    def connect(self) -> Any:
+    def connect(self) -> PostgresConnectionAdapter:
+        if self.con is None:
+            raise RuntimeError("F-81: Kết nối PostgreSQL chưa được khởi tạo")
         return self.con
 
     def check_health(self) -> dict[str, Any]:
         if self.con is None:
             return {"ok": False, "backend": "postgresql", "verification_status": self.verification_status, "error": "Chưa mở kết nối PostgreSQL"}
-        cur = self.con.cursor()
         try:
-            cur.execute("SELECT 1")
-            cur.fetchone()
-            return {"ok": True, "backend": "postgresql", "driver": self.driver_name or "injected", "verification_status": self.verification_status, "production_safe": True}
+            ok = bool(self.con.execute("SELECT 1").fetchone())
+            return {"ok": ok, "backend": "postgresql", "driver": self.driver_name or "injected_mock", "verification_status": self.verification_status, "production_safe": True}
         except Exception as exc:
-            return {"ok": False, "backend": "postgresql", "error": str(exc), "production_safe": True}
-        finally:
-            cur.close()
+            return {"ok": False, "backend": "postgresql", "error": str(exc), "verification_status": self.verification_status, "production_safe": True}
 
     def close(self) -> None:
         if self.con is not None:
@@ -460,15 +654,14 @@ def create_operational_store(
 class DistributedLeaseManager:
     """Khóa thực thi phân tán lưu bền vững trong DB (chống trùng nhiều process/worker, heartbeat & crash recovery)."""
 
-    def __init__(self, store: SQLiteOperationalStore, lock: threading.RLock, clock: InjectableClock) -> None:
+    def __init__(self, store: OperationalStore, lock: threading.RLock, clock: InjectableClock) -> None:
         self.store = store
         self._lock = lock
         self.clock = clock
 
     def ensure_schema(self) -> None:
         with self._lock:
-            self.store.con.executescript(SP08_SCHEMA_SQL)
-            self.store.con.commit()
+            self.store.execute_ddl(SP08_SCHEMA_SQL)
 
     def record_worker_heartbeat(self, worker_id: str, *, role: str = "scheduler", status: str = "ALIVE", current_task: str | None = None, inc_processed: int = 0) -> dict[str, Any]:
         now = self.clock.now_iso()
@@ -548,12 +741,14 @@ class DistributedLeaseManager:
                 }
 
     def renew_lease(self, lease_key: str, *, worker_id: str, fencing_token: int, lease_ttl_s: int = 120, now_dt: datetime | None = None) -> bool:
-        """Gia hạn lease chỉ khi worker_id và fencing_token còn khớp (chống zombie worker)."""
+        """Gia hạn lease chỉ khi worker_id, fencing_token khớp VÀ lease chưa hết hạn (F-83)."""
         cur_dt = InjectableClock._ensure_tz(now_dt) if now_dt is not None else self.clock.now()
         now_iso = cur_dt.isoformat(timespec="seconds")
         exp_iso = (cur_dt + timedelta(seconds=max(5, int(lease_ttl_s)))).isoformat(timespec="seconds")
         with self._lock:
             with self.store.atomic_transaction() as tx:
+                if not self._verify_lease_row(tx, lease_key, worker_id=worker_id, fencing_token=fencing_token, cur_dt=cur_dt):
+                    return False
                 cur = tx.execute(
                     "UPDATE sp08_worker_lease SET heartbeat_at=?, lease_expires_at=? "
                     "WHERE lease_key=? AND worker_id=? AND fencing_token=? AND state='HELD'",
@@ -572,21 +767,65 @@ class DistributedLeaseManager:
                 )
                 return int(cur.rowcount or 0) == 1
 
-    def verify_fencing_token(self, lease_key: str, *, worker_id: str, fencing_token: int) -> bool:
+    @staticmethod
+    def _parse_iso_tz(ts_str: str | None) -> datetime | None:
+        if not ts_str:
+            return None
+        try:
+            dt = datetime.fromisoformat(str(ts_str))
+            return dt.replace(tzinfo=TZ_VN) if dt.tzinfo is None else dt.astimezone(TZ_VN)
+        except Exception:
+            return None
+
+    def _verify_lease_row(self, tx: Any, lease_key: str, *, worker_id: str, fencing_token: int, cur_dt: datetime) -> bool:
+        """Kiểm tra nguyên tử lease còn hiệu lực: state='HELD', worker_id, fencing_token VÀ lease_expires_at > cur_dt (F-83)."""
+        lock_suffix = " FOR UPDATE" if getattr(self.store, "backend_type", "sqlite") == "postgresql" else ""
+        row = tx.execute(
+            f"SELECT worker_id, fencing_token, state, lease_expires_at FROM sp08_worker_lease WHERE lease_key=?{lock_suffix}",
+            (lease_key,),
+        ).fetchone()
+        if not row:
+            return False
+        if row["state"] != "HELD" or row["worker_id"] != worker_id or int(row["fencing_token"]) != int(fencing_token):
+            return False
+        exp_dt = self._parse_iso_tz(row["lease_expires_at"])
+        if exp_dt is None or exp_dt <= cur_dt:
+            return False
+        return True
+
+    def verify_fencing_token(self, lease_key: str, *, worker_id: str, fencing_token: int, now_dt: datetime | None = None) -> bool:
+        """F-83: Bắt buộc kiểm tra đồng thời worker_id, fencing_token, state='HELD' VÀ lease_expires_at > cur_dt."""
+        cur_dt = InjectableClock._ensure_tz(now_dt) if now_dt is not None else self.clock.now()
         with self._lock:
-            row = self.store.con.execute(
-                "SELECT worker_id, fencing_token, state FROM sp08_worker_lease WHERE lease_key=?",
-                (lease_key,),
-            ).fetchone()
-            return bool(row and row["state"] == "HELD" and row["worker_id"] == worker_id and int(row["fencing_token"]) == int(fencing_token))
+            return self._verify_lease_row(self.store.connect(), lease_key, worker_id=worker_id, fencing_token=fencing_token, cur_dt=cur_dt)
+
+    def execute_fenced_write(
+        self,
+        lease_key: str,
+        *,
+        worker_id: str,
+        fencing_token: int,
+        write_fn,
+        now_dt: datetime | None = None,
+    ) -> Any:
+        """F-83: Xác nhận quyền ghi (worker_id, fencing_token, lease_expires_at > now) VÀ thực thi ghi kết quả
+        trong CÙNG một giao dịch nguyên tử; ném LeaseExpiredOrStolenError nếu đã hết hạn hoặc bị worker khác chiếm."""
+        cur_dt = InjectableClock._ensure_tz(now_dt) if now_dt is not None else self.clock.now()
+        with self._lock:
+            with self.store.atomic_transaction() as tx:
+                if not self._verify_lease_row(tx, lease_key, worker_id=worker_id, fencing_token=fencing_token, cur_dt=cur_dt):
+                    raise LeaseExpiredOrStolenError(
+                        f"F-83: Worker '{worker_id}' mất quyền ghi cho lease '{lease_key}' (token={fencing_token}, hết hạn hoặc bị tiếp quản tại {cur_dt.isoformat(timespec='seconds')})"
+                    )
+                return write_fn(tx)
 
     def list_active_leases(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(r) for r in self.store.con.execute("SELECT * FROM sp08_worker_lease ORDER BY heartbeat_at DESC LIMIT 50").fetchall()]
+            return [dict(r) for r in self.store.connect().execute("SELECT * FROM sp08_worker_lease ORDER BY heartbeat_at DESC LIMIT 50").fetchall()]
 
     def list_worker_heartbeats(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(r) for r in self.store.con.execute("SELECT * FROM sp08_worker_heartbeat ORDER BY last_heartbeat_at DESC LIMIT 30").fetchall()]
+            return [dict(r) for r in self.store.connect().execute("SELECT * FROM sp08_worker_heartbeat ORDER BY last_heartbeat_at DESC LIMIT 30").fetchall()]
 
 
 # ==========================================================
