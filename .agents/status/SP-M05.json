@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "task_id": "SP-M05",
+  "title": "OpenMetadata-first operator workspace (offline)",
+  "status": "BLOCKED",
+  "blocked_reason": "EXISTING_TARGET_BRANCH_AND_WORKTREE",
+  "blocked_detail": "Nhánh đích origin/feat/spm05-om-operator-experience đã tồn tại tại commit 43660c7f505dbd89e50ad90ec95eed97389a7f4a (10 commit từ đúng base_commit 993ff520bfcc63b84ab0f087087bf871683b46a6) cùng worktree cục bộ dq_ew_spm05. Theo claim_policy trong .agents/queue/tasks.json và quy định trong .agents/tasks/SP-M05.md ('Nếu nhánh đích hoặc công việc đang chạy đã tồn tại, dừng và báo BLOCKED để đối chiếu'), watcher dừng an toàn, không ghi đè hay chạy trùng.",
+  "repository": "longnh59/ew_model",
+  "control_branch": "control/agent-orchestration",
+  "control_commit_verified": "57bfef7b3da4ee89ea870cf92c62703d931fdefd",
+  "instruction_file": ".agents/tasks/SP-M05.md",
+  "instruction_sha256": "a417e39a73bbfeaceddbc6aad63fdbb293074fbb361c6c620922eebb2435d354",
+  "instruction_sha256_verified": true,
+  "instruction_blob_bytes": 6893,
+  "owner_approval": {
+    "approved_by": "repository_owner",
+    "approved_at": "2026-12-23T09:42:47+07:00",
+    "scoped_only_to_this_task": true
+  },
+  "execution_id": "exec-spm05-20261223-094600",
+  "worker_id": "antigravity-ew-model-watcher",
+  "attempt_count": 1,
+  "max_attempts": 3,
+  "started_at": "2026-12-23T09:46:00+07:00",
+  "heartbeat_at": "2026-12-23T09:46:30+07:00",
+  "lease_expires_at": "2026-12-23T10:16:30+07:00",
+  "base_branch": "feat/spm04-enterprise-dq-coverage",
+  "base_commit": "993ff520bfcc63b84ab0f087087bf871683b46a6",
+  "target_branch": "feat/spm05-om-operator-experience",
+  "existing_target_evidence": {
+    "remote_head": "43660c7f505dbd89e50ad90ec95eed97389a7f4a",
+    "branch_url": "https://github.com/longnh59/ew_model/tree/feat/spm05-om-operator-experience",
+    "commits_ahead_of_base": 10,
+    "diff_shortstat": "57 files changed, 6523 insertions(+), 46 deletions(-)",
+    "tests_reported": "281/281 PASS on Python 3.12.13 (-W default, 0 Warning, 0 ResourceWarning); Python 3.11 & 3.13 BLOCKED local (CI configured)",
+    "screenshots_count": 18,
+    "release_decision_in_branch": "CONDITIONAL PASS (OFFLINE READY — CHƯA SẴN SÀNG PRODUCTION)"
+  },
+  "report_file": ".agents/reports/SP-M05_REPORT.md",
+  "next_action_required": "Chủ sở hữu đối chiếu nhánh hiện có 43660c7f505dbd89e50ad90ec95eed97389a7f4a: (A) Xác nhận dùng nhánh hiện có để chuyển trạng thái sang REVIEW cho ChatGPT thẩm định; hoặc (B) Cập nhật target_branch mới trong tasks.json nếu muốn chạy mới độc lập."
+}
