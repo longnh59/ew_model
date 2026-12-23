@@ -1,0 +1,1945 @@
+{
+  "sprint": "SP-10",
+  "n_eval_seeds": 30,
+  "elapsed_seconds": 60.59,
+  "priority_calibration_f85": {
+    "n_eval_seeds": 30,
+    "n_scenarios": 120,
+    "total_runs": 3600,
+    "ground_truth_modified": false,
+    "official_policy_modified": false,
+    "current_policy": {
+      "confusion_matrix": {
+        "P1": {
+          "P1": 1889,
+          "P2": 30,
+          "P3": 30,
+          "NONE": 1
+        },
+        "P2": {
+          "P1": 511,
+          "P2": 90,
+          "P3": 0,
+          "NONE": 59
+        },
+        "P3": {
+          "P1": 0,
+          "P2": 60,
+          "P3": 30,
+          "NONE": 30
+        },
+        "NONE": {
+          "P1": 73,
+          "P2": 0,
+          "P3": 0,
+          "NONE": 797
+        }
+      },
+      "metrics": {
+        "p1_total": 1950,
+        "p1_exact": 1889,
+        "p1_downgraded_to_p2": 30,
+        "p1_downgraded_to_p3": 30,
+        "p1_missed_detection": 1,
+        "detection_recall_on_p1": 0.9995,
+        "exact_p1_recall": 0.9687,
+        "p1_downgrade_rate": 0.0308,
+        "p1_missed_detection_rate": 0.0005,
+        "p2_escalated_to_p1": 511,
+        "p3_escalated_to_p1": 0,
+        "none_escalated_to_p1": 73,
+        "total_false_p1_escalations": 584,
+        "p1_false_escalation_rate": 0.3539,
+        "exact_p1_precision": 0.7638
+      }
+    },
+    "misclassification_breakdown": {
+      "p1_to_p2": [
+        {
+          "scenario_id": "EV2-083",
+          "dq_dimension": "DQ-12",
+          "domain": "ecommerce",
+          "tier": 3,
+          "fault_family": "novel_batch_expected_total_drift",
+          "split": "holdout_novel",
+          "signal_kind": "batch_eta",
+          "expected_priority": "P1",
+          "count": 30
+        }
+      ],
+      "p1_to_p3": [
+        {
+          "scenario_id": "EV2-078",
+          "dq_dimension": "DQ-12",
+          "domain": "ecommerce",
+          "tier": 4,
+          "fault_family": "batch_126m_mid_stall",
+          "split": "test",
+          "signal_kind": "batch_eta",
+          "expected_priority": "P1",
+          "count": 30
+        }
+      ],
+      "p1_to_none": [
+        {
+          "scenario_id": "EV2-102",
+          "dq_dimension": "DQ-16",
+          "domain": "banking",
+          "tier": 1,
+          "fault_family": "root_cause_cascade_lineage",
+          "split": "test",
+          "signal_kind": "volume",
+          "expected_priority": "P1",
+          "count": 1
+        }
+      ],
+      "p2_to_p1": [
+        {
+          "scenario_id": "EV2-004",
+          "dq_dimension": "DQ-01",
+          "domain": "telecom",
+          "tier": 1,
+          "fault_family": "stale_watermark",
+          "split": "test",
+          "signal_kind": "freshness_stale",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-018",
+          "dq_dimension": "DQ-03",
+          "domain": "ecommerce",
+          "tier": 1,
+          "fault_family": "null_gradual_drift",
+          "split": "test",
+          "signal_kind": "null_drift",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-019",
+          "dq_dimension": "DQ-03",
+          "domain": "finance",
+          "tier": 2,
+          "fault_family": "null_spike_tier2",
+          "split": "test",
+          "signal_kind": "null_rate",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-027",
+          "dq_dimension": "DQ-04",
+          "domain": "customer",
+          "tier": 1,
+          "fault_family": "duplicate_dedup_regression",
+          "split": "test",
+          "signal_kind": "duplicate",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-032",
+          "dq_dimension": "DQ-05",
+          "domain": "ecommerce",
+          "tier": 2,
+          "fault_family": "invalid_discount_gt_price",
+          "split": "test",
+          "signal_kind": "validity",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-033",
+          "dq_dimension": "DQ-05",
+          "domain": "telecom",
+          "tier": 1,
+          "fault_family": "invalid_negative_duration",
+          "split": "test",
+          "signal_kind": "validity",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-037",
+          "dq_dimension": "DQ-06",
+          "domain": "finance",
+          "tier": 2,
+          "fault_family": "consistency_date_order",
+          "split": "test",
+          "signal_kind": "consistency",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-039",
+          "dq_dimension": "DQ-06",
+          "domain": "customer",
+          "tier": 2,
+          "fault_family": "consistency_kyc_active",
+          "split": "test",
+          "signal_kind": "consistency",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-048",
+          "dq_dimension": "DQ-08",
+          "domain": "ecommerce",
+          "tier": 1,
+          "fault_family": "gradual_drift",
+          "split": "test",
+          "signal_kind": "distribution_drift",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-050",
+          "dq_dimension": "DQ-08",
+          "domain": "customer",
+          "tier": 2,
+          "fault_family": "gradual_cohort_psi",
+          "split": "test",
+          "signal_kind": "distribution_drift",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-051",
+          "dq_dimension": "DQ-08",
+          "domain": "telecom",
+          "tier": 2,
+          "fault_family": "abrupt_region_psi",
+          "split": "test",
+          "signal_kind": "distribution_drift",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-054",
+          "dq_dimension": "DQ-08",
+          "domain": "finance",
+          "tier": 1,
+          "fault_family": "novel_tail_skew_drift",
+          "split": "holdout_novel",
+          "signal_kind": "distribution_drift",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-064",
+          "dq_dimension": "DQ-10",
+          "domain": "ecommerce",
+          "tier": 1,
+          "fault_family": "pipeline_runtime_cusum_drift",
+          "split": "test",
+          "signal_kind": "pipeline",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-084",
+          "dq_dimension": "DQ-13",
+          "domain": "finance",
+          "tier": 2,
+          "fault_family": "d1_late_arrival",
+          "split": "test",
+          "signal_kind": "freshness_delay",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-085",
+          "dq_dimension": "DQ-13",
+          "domain": "banking",
+          "tier": 2,
+          "fault_family": "d1_late_arrival",
+          "split": "test",
+          "signal_kind": "freshness_delay",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-091",
+          "dq_dimension": "DQ-14",
+          "domain": "telecom",
+          "tier": 2,
+          "fault_family": "missing_province_dn",
+          "split": "test",
+          "signal_kind": "segment_coverage",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-092",
+          "dq_dimension": "DQ-14",
+          "domain": "customer",
+          "tier": 1,
+          "fault_family": "segment_partial_drop",
+          "split": "test",
+          "signal_kind": "segment_coverage",
+          "expected_priority": "P2",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-111",
+          "dq_dimension": "DQ-16",
+          "domain": "customer",
+          "tier": 2,
+          "fault_family": "undetectable_legal_policy_change",
+          "split": "test",
+          "signal_kind": "volume",
+          "expected_priority": "P2",
+          "count": 1
+        }
+      ],
+      "p3_to_p1": [],
+      "none_to_p1": [
+        {
+          "scenario_id": "EV2-040",
+          "dq_dimension": "DQ-06",
+          "domain": "telecom",
+          "tier": 1,
+          "fault_family": "consistency_clean",
+          "split": "test",
+          "signal_kind": "consistency",
+          "expected_priority": "NONE",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-079",
+          "dq_dimension": "DQ-12",
+          "domain": "banking",
+          "tier": 1,
+          "fault_family": "batch_126m_slow_start_recover",
+          "split": "test",
+          "signal_kind": "batch_eta",
+          "expected_priority": "NONE",
+          "count": 30
+        },
+        {
+          "scenario_id": "EV2-116",
+          "dq_dimension": "DQ-04",
+          "domain": "banking",
+          "tier": 2,
+          "fault_family": "tier2_dup_clean",
+          "split": "test",
+          "signal_kind": "volume",
+          "expected_priority": "NONE",
+          "count": 13
+        }
+      ]
+    },
+    "shadow_policy_proposal_pending_approval": {
+      "status": "SHADOW_ONLY_NOT_ACTIVE",
+      "confusion_matrix": {
+        "P1": {
+          "P1": 1889,
+          "P2": 60,
+          "P3": 0,
+          "NONE": 1
+        },
+        "P2": {
+          "P1": 150,
+          "P2": 391,
+          "P3": 60,
+          "NONE": 59
+        },
+        "P3": {
+          "P1": 0,
+          "P2": 0,
+          "P3": 90,
+          "NONE": 30
+        },
+        "NONE": {
+          "P1": 60,
+          "P2": 13,
+          "P3": 0,
+          "NONE": 797
+        }
+      },
+      "metrics": {
+        "p1_total": 1950,
+        "p1_exact": 1889,
+        "p1_downgraded_to_p2": 60,
+        "p1_downgraded_to_p3": 0,
+        "p1_missed_detection": 1,
+        "detection_recall_on_p1": 0.9995,
+        "exact_p1_recall": 0.9687,
+        "p1_downgrade_rate": 0.0308,
+        "p1_missed_detection_rate": 0.0005,
+        "p2_escalated_to_p1": 150,
+        "p3_escalated_to_p1": 0,
+        "none_escalated_to_p1": 60,
+        "total_false_p1_escalations": 210,
+        "p1_false_escalation_rate": 0.1273,
+        "exact_p1_precision": 0.9
+      }
+    }
+  },
+  "runtime_parity_f86_f87": {
+    "n_parity_cases": 8,
+    "status_parity_a_vs_b": "8/8",
+    "status_parity_b_vs_c": "8/8",
+    "priority_parity_b_vs_c": "8/8",
+    "runtime_db_measured_duplicates": {
+      "source_of_truth": "SQLite persisted spm05_incident & notification_delivery tables (NOT hardcoded by config)",
+      "total_unique_incidents": 5,
+      "duplicate_incidents_observed": 0,
+      "incident_duplicate_rate": 0.0,
+      "total_unique_notifications": 5,
+      "duplicate_notifications_observed": 0,
+      "notification_duplicate_rate": 0.0
+    },
+    "true_monitor_day_workload_f87": {
+      "observed_tables": 55,
+      "observed_days": 30,
+      "total_observed_monitor_days": 1650,
+      "total_alerts": 79,
+      "true_positive_alerts": 42,
+      "false_positive_alerts": 37,
+      "alerts_per_100_monitor_days": 4.79,
+      "false_alerts_per_100_monitor_days": 2.24,
+      "contrast_with_sp09_scenario_density": "SP-09 báo 75.36 alerts / 100 kịch bản tiêm lỗi (76% kịch bản có lỗi), KHÔNG phải mật độ vận hành thực tế theo monitor-day!"
+    },
+    "comparisons": [
+      {
+        "case_id": "PAR-01",
+        "sp09_scenario_id": "EV2-016",
+        "metric": "null_rate",
+        "expected_status": "FAIL",
+        "track_a_sp09_adapter": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-09-07",
+          "incident_id": null,
+          "root_cause": "dwh.customer.raw_kyc_documents",
+          "downstream_impact_count": 25,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": "1",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": "INC-SCH-41E8D3",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 4,
+          "delivery_attempts": 1,
+          "recovery_status": "RECOVERED"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-02",
+        "sp09_scenario_id": "EV2-017",
+        "metric": "null_rate",
+        "expected_status": "FAIL",
+        "track_a_sp09_adapter": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-09-16",
+          "incident_id": null,
+          "root_cause": "dwh.banking.stg_core_txn_clean",
+          "downstream_impact_count": 8,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": "1",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": "INC-SCH-293AC7",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 4,
+          "delivery_attempts": 1,
+          "recovery_status": "RECOVERED"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-03",
+        "sp09_scenario_id": "EV2-023",
+        "metric": "dup_rate",
+        "expected_status": "FAIL",
+        "track_a_sp09_adapter": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-09-09",
+          "incident_id": null,
+          "root_cause": "dwh.banking.raw_core_txn",
+          "downstream_impact_count": 9,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": "1",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": "INC-SCH-4748DF",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 4,
+          "delivery_attempts": 1,
+          "recovery_status": "RECOVERED"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-04",
+        "sp09_scenario_id": "EV2-024",
+        "metric": "dup_rate",
+        "expected_status": "FAIL",
+        "track_a_sp09_adapter": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-09-19",
+          "incident_id": null,
+          "root_cause": "dwh.ecommerce.raw_orders",
+          "downstream_impact_count": 10,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": "1",
+          "root_cause": "dwh.ecommerce.raw_ecommerce_t01",
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": "INC-SCH-705A3B",
+          "root_cause": "dwh.ecommerce.raw_ecommerce_t01",
+          "downstream_impact_count": 5,
+          "delivery_attempts": 1,
+          "recovery_status": "RECOVERED"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-05",
+        "sp09_scenario_id": "EV2-008",
+        "metric": "row_count",
+        "expected_status": "FAIL",
+        "track_a_sp09_adapter": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-09-06",
+          "incident_id": null,
+          "root_cause": "dwh.banking.raw_core_txn",
+          "downstream_impact_count": 9,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": "1",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "FAIL",
+          "priority": "P1",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": "INC-SCH-2552E6",
+          "root_cause": "dwh.banking.raw_banking_t02",
+          "downstream_impact_count": 4,
+          "delivery_attempts": 1,
+          "recovery_status": "RECOVERED"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-06",
+        "sp09_scenario_id": "EV2-021",
+        "metric": "null_rate",
+        "expected_status": "PASS",
+        "track_a_sp09_adapter": {
+          "detected_status": "PASS",
+          "priority": "NONE",
+          "detection_time": "2026-10-24",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "PASS",
+          "priority": "NONE",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "PASS",
+          "priority": "NONE",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_APPLICABLE"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-07",
+        "sp09_scenario_id": "EV2-028",
+        "metric": "dup_rate",
+        "expected_status": "PASS",
+        "track_a_sp09_adapter": {
+          "detected_status": "PASS",
+          "priority": "NONE",
+          "detection_time": "2026-10-27",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "PASS",
+          "priority": "NONE",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "PASS",
+          "priority": "NONE",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_APPLICABLE"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      },
+      {
+        "case_id": "PAR-08",
+        "sp09_scenario_id": "EV2-107",
+        "metric": "null_rate",
+        "expected_status": "INSUFFICIENT_DATA",
+        "track_a_sp09_adapter": {
+          "detected_status": "INSUFFICIENT_DATA",
+          "priority": "NONE",
+          "detection_time": "2026-10-06",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ADAPTER"
+        },
+        "track_b_real_engine": {
+          "detected_status": "INSUFFICIENT_DATA",
+          "priority": "NONE",
+          "detection_time": "2026-12-21T06:00:00",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_EXECUTED_IN_ENGINE_ONLY"
+        },
+        "track_c_full_runtime": {
+          "detected_status": "INSUFFICIENT_DATA",
+          "priority": "NONE",
+          "detection_time": "2026-12-22T07:00:00+07:00",
+          "incident_id": null,
+          "root_cause": null,
+          "downstream_impact_count": 0,
+          "delivery_attempts": 0,
+          "recovery_status": "NOT_APPLICABLE"
+        },
+        "parity_status_a_vs_b": true,
+        "parity_status_b_vs_c": true,
+        "parity_priority_b_vs_c": true
+      }
+    ]
+  },
+  "recovery_qualification_f88": {
+    "n_eval_seeds": 30,
+    "sp09_baseline": {
+      "correct": 31,
+      "total": 60,
+      "accuracy": 0.5167,
+      "failed_count": 29,
+      "failed_by_scenario": {
+        "EV2-109": 29
+      },
+      "failed_cases_sample": [
+        {
+          "seed": 2001,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 416476.6,
+          "full_value": 577541.1,
+          "mad_median": 531179.1,
+          "mad_sigma": 77421.97,
+          "mad_hi_fail": 825382.57,
+          "mad_z_partial": -1.482,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=236975.6, hi=825382.6) nên partial=416476.6 bị chấm PASS"
+        },
+        {
+          "seed": 2002,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 408380.7,
+          "full_value": 576265.9,
+          "mad_median": 530829.2,
+          "mad_sigma": 64676.2,
+          "mad_hi_fail": 776598.76,
+          "mad_z_partial": -1.893,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=285059.6, hi=776598.8) nên partial=408380.7 bị chấm PASS"
+        },
+        {
+          "seed": 2003,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 405863.9,
+          "full_value": 555584.5,
+          "mad_median": 535725.05,
+          "mad_sigma": 70426.98,
+          "mad_hi_fail": 803347.59,
+          "mad_z_partial": -1.844,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=268102.5, hi=803347.6) nên partial=405863.9 bị chấm PASS"
+        },
+        {
+          "seed": 2004,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 398909.2,
+          "full_value": 564088.8,
+          "mad_median": 532276.85,
+          "mad_sigma": 57448.01,
+          "mad_hi_fail": 750579.28,
+          "mad_z_partial": -2.322,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=313974.4, hi=750579.3) nên partial=398909.2 bị chấm PASS"
+        },
+        {
+          "seed": 2006,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 381638.7,
+          "full_value": 525993.2,
+          "mad_median": 526780.9,
+          "mad_sigma": 85278.19,
+          "mad_hi_fail": 850838.02,
+          "mad_z_partial": -1.702,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=202723.8, hi=850838.0) nên partial=381638.7 bị chấm PASS"
+        },
+        {
+          "seed": 2007,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 383631.3,
+          "full_value": 526465.5,
+          "mad_median": 527921.05,
+          "mad_sigma": 74471.07,
+          "mad_hi_fail": 810911.12,
+          "mad_z_partial": -1.938,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=244931.0, hi=810911.1) nên partial=383631.3 bị chấm PASS"
+        },
+        {
+          "seed": 2008,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 386632.8,
+          "full_value": 547659.2,
+          "mad_median": 529716.8,
+          "mad_sigma": 67841.55,
+          "mad_hi_fail": 787514.7,
+          "mad_z_partial": -2.109,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=271918.9, hi=787514.7) nên partial=386632.8 bị chấm PASS"
+        },
+        {
+          "seed": 2009,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 403031.1,
+          "full_value": 554323.4,
+          "mad_median": 535880.45,
+          "mad_sigma": 55653.32,
+          "mad_hi_fail": 747363.07,
+          "mad_z_partial": -2.387,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=324397.8, hi=747363.1) nên partial=403031.1 bị chấm PASS"
+        },
+        {
+          "seed": 2010,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 387066.7,
+          "full_value": 542046.8,
+          "mad_median": 539031.3,
+          "mad_sigma": 65363.98,
+          "mad_hi_fail": 787414.42,
+          "mad_z_partial": -2.325,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=290648.2, hi=787414.4) nên partial=387066.7 bị chấm PASS"
+        },
+        {
+          "seed": 2011,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 417732.4,
+          "full_value": 585416.8,
+          "mad_median": 535356.1,
+          "mad_sigma": 82001.42,
+          "mad_hi_fail": 846961.5,
+          "mad_z_partial": -1.434,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=223750.7, hi=846961.5) nên partial=417732.4 bị chấm PASS"
+        }
+      ],
+      "all_failed_cases": [
+        {
+          "seed": 2001,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 416476.6,
+          "full_value": 577541.1,
+          "mad_median": 531179.1,
+          "mad_sigma": 77421.97,
+          "mad_hi_fail": 825382.57,
+          "mad_z_partial": -1.482,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=236975.6, hi=825382.6) nên partial=416476.6 bị chấm PASS"
+        },
+        {
+          "seed": 2002,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 408380.7,
+          "full_value": 576265.9,
+          "mad_median": 530829.2,
+          "mad_sigma": 64676.2,
+          "mad_hi_fail": 776598.76,
+          "mad_z_partial": -1.893,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=285059.6, hi=776598.8) nên partial=408380.7 bị chấm PASS"
+        },
+        {
+          "seed": 2003,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 405863.9,
+          "full_value": 555584.5,
+          "mad_median": 535725.05,
+          "mad_sigma": 70426.98,
+          "mad_hi_fail": 803347.59,
+          "mad_z_partial": -1.844,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=268102.5, hi=803347.6) nên partial=405863.9 bị chấm PASS"
+        },
+        {
+          "seed": 2004,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 398909.2,
+          "full_value": 564088.8,
+          "mad_median": 532276.85,
+          "mad_sigma": 57448.01,
+          "mad_hi_fail": 750579.28,
+          "mad_z_partial": -2.322,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=313974.4, hi=750579.3) nên partial=398909.2 bị chấm PASS"
+        },
+        {
+          "seed": 2006,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 381638.7,
+          "full_value": 525993.2,
+          "mad_median": 526780.9,
+          "mad_sigma": 85278.19,
+          "mad_hi_fail": 850838.02,
+          "mad_z_partial": -1.702,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=202723.8, hi=850838.0) nên partial=381638.7 bị chấm PASS"
+        },
+        {
+          "seed": 2007,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 383631.3,
+          "full_value": 526465.5,
+          "mad_median": 527921.05,
+          "mad_sigma": 74471.07,
+          "mad_hi_fail": 810911.12,
+          "mad_z_partial": -1.938,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=244931.0, hi=810911.1) nên partial=383631.3 bị chấm PASS"
+        },
+        {
+          "seed": 2008,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 386632.8,
+          "full_value": 547659.2,
+          "mad_median": 529716.8,
+          "mad_sigma": 67841.55,
+          "mad_hi_fail": 787514.7,
+          "mad_z_partial": -2.109,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=271918.9, hi=787514.7) nên partial=386632.8 bị chấm PASS"
+        },
+        {
+          "seed": 2009,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 403031.1,
+          "full_value": 554323.4,
+          "mad_median": 535880.45,
+          "mad_sigma": 55653.32,
+          "mad_hi_fail": 747363.07,
+          "mad_z_partial": -2.387,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=324397.8, hi=747363.1) nên partial=403031.1 bị chấm PASS"
+        },
+        {
+          "seed": 2010,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 387066.7,
+          "full_value": 542046.8,
+          "mad_median": 539031.3,
+          "mad_sigma": 65363.98,
+          "mad_hi_fail": 787414.42,
+          "mad_z_partial": -2.325,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=290648.2, hi=787414.4) nên partial=387066.7 bị chấm PASS"
+        },
+        {
+          "seed": 2011,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 417732.4,
+          "full_value": 585416.8,
+          "mad_median": 535356.1,
+          "mad_sigma": 82001.42,
+          "mad_hi_fail": 846961.5,
+          "mad_z_partial": -1.434,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=223750.7, hi=846961.5) nên partial=417732.4 bị chấm PASS"
+        },
+        {
+          "seed": 2012,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 368267.4,
+          "full_value": 515130.8,
+          "mad_median": 530122.2,
+          "mad_sigma": 60890.53,
+          "mad_hi_fail": 761506.21,
+          "mad_z_partial": -2.658,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=298738.2, hi=761506.2) nên partial=368267.4 bị chấm PASS"
+        },
+        {
+          "seed": 2013,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 391288.5,
+          "full_value": 544191.2,
+          "mad_median": 547117.25,
+          "mad_sigma": 55179.18,
+          "mad_hi_fail": 756798.15,
+          "mad_z_partial": -2.824,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=337436.3, hi=756798.2) nên partial=391288.5 bị chấm PASS"
+        },
+        {
+          "seed": 2014,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 373932.1,
+          "full_value": 514684.5,
+          "mad_median": 542925.25,
+          "mad_sigma": 73691.6,
+          "mad_hi_fail": 822953.31,
+          "mad_z_partial": -2.293,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=262897.2, hi=822953.3) nên partial=373932.1 bị chấm PASS"
+        },
+        {
+          "seed": 2015,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 393792.6,
+          "full_value": 554489.3,
+          "mad_median": 521211.9,
+          "mad_sigma": 83920.27,
+          "mad_hi_fail": 840108.94,
+          "mad_z_partial": -1.518,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=202314.9, hi=840108.9) nên partial=393792.6 bị chấm PASS"
+        },
+        {
+          "seed": 2016,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 399146.7,
+          "full_value": 561500.4,
+          "mad_median": 532843.0,
+          "mad_sigma": 71812.03,
+          "mad_hi_fail": 805728.71,
+          "mad_z_partial": -1.862,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=259957.3, hi=805728.7) nên partial=399146.7 bị chấm PASS"
+        },
+        {
+          "seed": 2017,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 410553.5,
+          "full_value": 580033.1,
+          "mad_median": 525851.65,
+          "mad_sigma": 100989.52,
+          "mad_hi_fail": 909611.84,
+          "mad_z_partial": -1.142,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=142091.5, hi=909611.8) nên partial=410553.5 bị chấm PASS"
+        },
+        {
+          "seed": 2018,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 366968.7,
+          "full_value": 507066.3,
+          "mad_median": 521796.7,
+          "mad_sigma": 88362.0,
+          "mad_hi_fail": 857572.29,
+          "mad_z_partial": -1.752,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=186021.1, hi=857572.3) nên partial=366968.7 bị chấm PASS"
+        },
+        {
+          "seed": 2019,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 391955.5,
+          "full_value": 547204.9,
+          "mad_median": 518108.15,
+          "mad_sigma": 98525.52,
+          "mad_hi_fail": 892505.11,
+          "mad_z_partial": -1.28,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=143711.2, hi=892505.1) nên partial=391955.5 bị chấm PASS"
+        },
+        {
+          "seed": 2020,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 399594.8,
+          "full_value": 554078.4,
+          "mad_median": 535589.35,
+          "mad_sigma": 72504.33,
+          "mad_hi_fail": 811105.8,
+          "mad_z_partial": -1.876,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=260072.9, hi=811105.8) nên partial=399594.8 bị chấm PASS"
+        },
+        {
+          "seed": 2021,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 402437.1,
+          "full_value": 554450.8,
+          "mad_median": 527994.0,
+          "mad_sigma": 100762.76,
+          "mad_hi_fail": 910892.49,
+          "mad_z_partial": -1.246,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=145095.5, hi=910892.5) nên partial=402437.1 bị chấm PASS"
+        },
+        {
+          "seed": 2022,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 396469.1,
+          "full_value": 543329.6,
+          "mad_median": 526301.25,
+          "mad_sigma": 79682.63,
+          "mad_hi_fail": 829095.26,
+          "mad_z_partial": -1.629,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=223507.2, hi=829095.3) nên partial=396469.1 bị chấm PASS"
+        },
+        {
+          "seed": 2023,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 390393.6,
+          "full_value": 550084.1,
+          "mad_median": 532204.45,
+          "mad_sigma": 92157.01,
+          "mad_hi_fail": 882401.08,
+          "mad_z_partial": -1.539,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=182007.8, hi=882401.1) nên partial=390393.6 bị chấm PASS"
+        },
+        {
+          "seed": 2024,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 372949.7,
+          "full_value": 522485.0,
+          "mad_median": 526948.75,
+          "mad_sigma": 85489.16,
+          "mad_hi_fail": 851807.57,
+          "mad_z_partial": -1.801,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=202089.9, hi=851807.6) nên partial=372949.7 bị chấm PASS"
+        },
+        {
+          "seed": 2025,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 393846.0,
+          "full_value": 555140.2,
+          "mad_median": 535568.85,
+          "mad_sigma": 71993.57,
+          "mad_hi_fail": 809144.43,
+          "mad_z_partial": -1.969,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=261993.3, hi=809144.4) nên partial=393846.0 bị chấm PASS"
+        },
+        {
+          "seed": 2026,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 387024.8,
+          "full_value": 531247.8,
+          "mad_median": 530564.35,
+          "mad_sigma": 76763.99,
+          "mad_hi_fail": 822267.5,
+          "mad_z_partial": -1.87,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=238861.2, hi=822267.5) nên partial=387024.8 bị chấm PASS"
+        },
+        {
+          "seed": 2027,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 399534.2,
+          "full_value": 555969.1,
+          "mad_median": 533733.65,
+          "mad_sigma": 53663.15,
+          "mad_hi_fail": 737653.63,
+          "mad_z_partial": -2.501,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=329813.7, hi=737653.6) nên partial=399534.2 bị chấm PASS"
+        },
+        {
+          "seed": 2028,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 372540.5,
+          "full_value": 520691.0,
+          "mad_median": 538578.5,
+          "mad_sigma": 58967.08,
+          "mad_hi_fail": 762653.4,
+          "mad_z_partial": -2.816,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=314503.6, hi=762653.4) nên partial=372540.5 bị chấm PASS"
+        },
+        {
+          "seed": 2029,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 397875.2,
+          "full_value": 558341.2,
+          "mad_median": 535436.05,
+          "mad_sigma": 76763.25,
+          "mad_hi_fail": 827136.38,
+          "mad_z_partial": -1.792,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=243735.7, hi=827136.4) nên partial=397875.2 bị chấm PASS"
+        },
+        {
+          "seed": 2030,
+          "scenario_id": "EV2-109",
+          "fault_family": "partial_then_full_recovery",
+          "partial_value": 418891.9,
+          "full_value": 585039.0,
+          "mad_median": 530937.1,
+          "mad_sigma": 80212.89,
+          "mad_hi_fail": 835746.06,
+          "mad_z_partial": -1.397,
+          "mad_status_partial": "PASS",
+          "root_cause_of_failure": "Row-count MAD band rộng (lo=226128.1, hi=835746.1) nên partial=418891.9 bị chấm PASS"
+        }
+      ]
+    },
+    "sp10_seven_state_verifier": {
+      "correct": 60,
+      "total": 60,
+      "accuracy": 1.0,
+      "partial_state_distribution": {
+        "PARTIALLY_RECOVERED": 60
+      },
+      "full_state_distribution": {
+        "RECOVERED": 60
+      },
+      "auto_closed_count": 0,
+      "seven_state_gate_matrix": [
+        {
+          "case": "SOURCE_UNAVAILABLE",
+          "recovery_state": "SOURCE_UNAVAILABLE",
+          "reason_code": "SOURCE_DISCONNECTED_OR_TIMEOUT",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "INSUFFICIENT_DATA",
+          "recovery_state": "INSUFFICIENT_DATA",
+          "reason_code": "SAMPLE_BELOW_MINIMUM",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "STILL_FAILING_STALE_WM",
+          "recovery_state": "STILL_FAILING",
+          "reason_code": "STALE_WATERMARK_NOT_NEWER",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "STILL_FAILING_WRONG_PART",
+          "recovery_state": "STILL_FAILING",
+          "reason_code": "WRONG_PARTITION_EVIDENCE",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "PARTIALLY_RECOVERED",
+          "recovery_state": "PARTIALLY_RECOVERED",
+          "reason_code": "IMPROVED_BUT_OUTSIDE_SLA_OR_BAND",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "PENDING_STABILITY",
+          "recovery_state": "PENDING_STABILITY",
+          "reason_code": "AWAITING_CONSECUTIVE_CLEAN_PERIODS",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "DOWNSTREAM_UNRESOLVED",
+          "recovery_state": "DOWNSTREAM_UNRESOLVED",
+          "reason_code": "DOWNSTREAM_IMPACTS_STILL_OPEN",
+          "can_manual_close": false,
+          "auto_closed": false
+        },
+        {
+          "case": "RECOVERED",
+          "recovery_state": "RECOVERED",
+          "reason_code": "ALL_RECOVERY_GATES_PASSED",
+          "can_manual_close": true,
+          "auto_closed": false
+        }
+      ]
+    }
+  },
+  "eta_qualification_agent5": {
+    "n_eval_seeds": 30,
+    "n_regimes": 9,
+    "checkpoints_min": [
+      15,
+      30,
+      60,
+      90,
+      120,
+      180
+    ],
+    "sp09_hybrid_regression_root_cause": {
+      "sp09_linear_mae_min": 504.42,
+      "sp09_ml_mae_min": 32.59,
+      "sp09_hybrid_mae_min": 508.02,
+      "sp09_hybrid_p90_ae_min": 2853.02,
+      "explanation": "Trong SP-09, khi batch rơi vào mid_stall (rate=0.04x), nhánh Hybrid lấy max(lin_finish_min, deadline+60) nên vẫn đưa ngoại suy tuyến tính ~3.100 phút vào tính MAE/P90; đồng thời trên batch tuyến tính ổn định, trộn cố định 0.55*Linear + 0.45*ML làm tăng sai số từ 2.4-4.8m lên 15.6m khiến tổng Hybrid MAE (508.02m) kém hơn cả Linear (504.42m)."
+    },
+    "overall_forecastable_regression": {
+      "total_checkpoints": 1620,
+      "forecastable_count": 1110,
+      "stalled_or_unforecastable_count": 510,
+      "forecast_coverage": 0.6852,
+      "linear": {
+        "mae": 43.34,
+        "medae": 32.5,
+        "p90_ae": 113.28,
+        "p95_ae": 125.02,
+        "n": 1110
+      },
+      "smoothed": {
+        "mae": 33.91,
+        "medae": 10.03,
+        "p90_ae": 106.87,
+        "p95_ae": 116.01,
+        "n": 1110
+      },
+      "ml": {
+        "mae": 35.45,
+        "medae": 37.3,
+        "p90_ae": 64.07,
+        "p95_ae": 71.66,
+        "n": 1110
+      },
+      "hybrid_stall_separated": {
+        "mae": 35.65,
+        "medae": 17.22,
+        "p90_ae": 106.87,
+        "p95_ae": 116.01,
+        "n": 1110
+      }
+    },
+    "by_checkpoint_min": {
+      "15": {
+        "total_checkpoints": 270,
+        "forecastable_count": 210,
+        "stalled_or_unforecastable_count": 60,
+        "forecast_coverage": 0.7778,
+        "linear": {
+          "mae": 47.55,
+          "medae": 39.52,
+          "p90_ae": 109.21,
+          "p95_ae": 113.33,
+          "n": 210
+        },
+        "smoothed": {
+          "mae": 47.55,
+          "medae": 39.52,
+          "p90_ae": 109.21,
+          "p95_ae": 113.33,
+          "n": 210
+        },
+        "ml": {
+          "mae": 40.01,
+          "medae": 47.76,
+          "p90_ae": 72.33,
+          "p95_ae": 73.51,
+          "n": 210
+        },
+        "hybrid_stall_separated": {
+          "mae": 47.55,
+          "medae": 39.52,
+          "p90_ae": 109.21,
+          "p95_ae": 113.33,
+          "n": 210
+        }
+      },
+      "30": {
+        "total_checkpoints": 270,
+        "forecastable_count": 210,
+        "stalled_or_unforecastable_count": 60,
+        "forecast_coverage": 0.7778,
+        "linear": {
+          "mae": 60.63,
+          "medae": 39.89,
+          "p90_ae": 155.59,
+          "p95_ae": 162.75,
+          "n": 210
+        },
+        "smoothed": {
+          "mae": 40.62,
+          "medae": 20.56,
+          "p90_ae": 109.24,
+          "p95_ae": 114.22,
+          "n": 210
+        },
+        "ml": {
+          "mae": 40.09,
+          "medae": 50.82,
+          "p90_ae": 68.3,
+          "p95_ae": 69.36,
+          "n": 210
+        },
+        "hybrid_stall_separated": {
+          "mae": 40.62,
+          "medae": 20.56,
+          "p90_ae": 109.24,
+          "p95_ae": 114.22,
+          "n": 210
+        }
+      },
+      "60": {
+        "total_checkpoints": 270,
+        "forecastable_count": 150,
+        "stalled_or_unforecastable_count": 120,
+        "forecast_coverage": 0.5556,
+        "linear": {
+          "mae": 76.43,
+          "medae": 93.75,
+          "p90_ae": 128.37,
+          "p95_ae": 138.22,
+          "n": 150
+        },
+        "smoothed": {
+          "mae": 50.76,
+          "medae": 38.05,
+          "p90_ae": 113.53,
+          "p95_ae": 116.71,
+          "n": 150
+        },
+        "ml": {
+          "mae": 40.55,
+          "medae": 45.58,
+          "p90_ae": 64.3,
+          "p95_ae": 65.62,
+          "n": 150
+        },
+        "hybrid_stall_separated": {
+          "mae": 53.97,
+          "medae": 38.05,
+          "p90_ae": 113.53,
+          "p95_ae": 116.71,
+          "n": 150
+        }
+      },
+      "90": {
+        "total_checkpoints": 270,
+        "forecastable_count": 180,
+        "stalled_or_unforecastable_count": 90,
+        "forecast_coverage": 0.6667,
+        "linear": {
+          "mae": 35.56,
+          "medae": 20.53,
+          "p90_ae": 106.72,
+          "p95_ae": 112.97,
+          "n": 180
+        },
+        "smoothed": {
+          "mae": 39.22,
+          "medae": 20.53,
+          "p90_ae": 128.2,
+          "p95_ae": 132.64,
+          "n": 180
+        },
+        "ml": {
+          "mae": 38.26,
+          "medae": 40.57,
+          "p90_ae": 76.52,
+          "p95_ae": 77.15,
+          "n": 180
+        },
+        "hybrid_stall_separated": {
+          "mae": 41.85,
+          "medae": 26.68,
+          "p90_ae": 128.2,
+          "p95_ae": 132.64,
+          "n": 180
+        }
+      },
+      "120": {
+        "total_checkpoints": 270,
+        "forecastable_count": 150,
+        "stalled_or_unforecastable_count": 120,
+        "forecast_coverage": 0.5556,
+        "linear": {
+          "mae": 35.12,
+          "medae": 38.01,
+          "p90_ae": 79.89,
+          "p95_ae": 84.22,
+          "n": 150
+        },
+        "smoothed": {
+          "mae": 19.66,
+          "medae": 3.89,
+          "p90_ae": 52.79,
+          "p95_ae": 56.11,
+          "n": 150
+        },
+        "ml": {
+          "mae": 38.54,
+          "medae": 35.45,
+          "p90_ae": 58.79,
+          "p95_ae": 59.71,
+          "n": 150
+        },
+        "hybrid_stall_separated": {
+          "mae": 22.47,
+          "medae": 14.98,
+          "p90_ae": 54.78,
+          "p95_ae": 56.99,
+          "n": 150
+        }
+      },
+      "180": {
+        "total_checkpoints": 270,
+        "forecastable_count": 210,
+        "stalled_or_unforecastable_count": 60,
+        "forecast_coverage": 0.7778,
+        "linear": {
+          "mae": 10.73,
+          "medae": 2.7,
+          "p90_ae": 38.19,
+          "p95_ae": 39.11,
+          "n": 210
+        },
+        "smoothed": {
+          "mae": 7.17,
+          "medae": 1.58,
+          "p90_ae": 38.19,
+          "p95_ae": 39.11,
+          "n": 210
+        },
+        "ml": {
+          "mae": 18.02,
+          "medae": 19.27,
+          "p90_ae": 34.3,
+          "p95_ae": 36.89,
+          "n": 210
+        },
+        "hybrid_stall_separated": {
+          "mae": 9.79,
+          "medae": 3.19,
+          "p90_ae": 38.19,
+          "p95_ae": 39.11,
+          "n": 210
+        }
+      }
+    },
+    "by_regime": {
+      "normal_progress": {
+        "total_checkpoints": 180,
+        "forecastable_count": 180,
+        "stalled_or_unforecastable_count": 0,
+        "forecast_coverage": 1.0,
+        "linear": {
+          "mae": 3.11,
+          "medae": 2.14,
+          "p90_ae": 6.33,
+          "p95_ae": 10.27,
+          "n": 180
+        },
+        "smoothed": {
+          "mae": 3.11,
+          "medae": 2.14,
+          "p90_ae": 6.33,
+          "p95_ae": 10.27,
+          "n": 180
+        },
+        "ml": {
+          "mae": 43.1,
+          "medae": 44.78,
+          "p90_ae": 58.79,
+          "p95_ae": 60.02,
+          "n": 180
+        },
+        "hybrid_stall_separated": {
+          "mae": 3.11,
+          "medae": 2.14,
+          "p90_ae": 6.33,
+          "p95_ae": 10.27,
+          "n": 180
+        },
+        "sla_breach_confusion": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 30,
+          "fn": 0
+        }
+      },
+      "slowdown": {
+        "total_checkpoints": 180,
+        "forecastable_count": 180,
+        "stalled_or_unforecastable_count": 0,
+        "forecast_coverage": 1.0,
+        "linear": {
+          "mae": 75.09,
+          "medae": 83.6,
+          "p90_ae": 117.31,
+          "p95_ae": 118.75,
+          "n": 180
+        },
+        "smoothed": {
+          "mae": 75.25,
+          "medae": 89.7,
+          "p90_ae": 117.31,
+          "p95_ae": 118.75,
+          "n": 180
+        },
+        "ml": {
+          "mae": 55.15,
+          "medae": 57.85,
+          "p90_ae": 64.3,
+          "p95_ae": 65.62,
+          "n": 180
+        },
+        "hybrid_stall_separated": {
+          "mae": 77.74,
+          "medae": 86.22,
+          "p90_ae": 117.31,
+          "p95_ae": 118.75,
+          "n": 180
+        },
+        "sla_breach_confusion": {
+          "tp": 30,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "mid_stall": {
+        "total_checkpoints": 180,
+        "forecastable_count": 120,
+        "stalled_or_unforecastable_count": 60,
+        "forecast_coverage": 0.6667,
+        "linear": {
+          "mae": 71.92,
+          "medae": 93.17,
+          "p90_ae": 100.57,
+          "p95_ae": 102.62,
+          "n": 120
+        },
+        "smoothed": {
+          "mae": 71.92,
+          "medae": 93.17,
+          "p90_ae": 100.57,
+          "p95_ae": 102.62,
+          "n": 120
+        },
+        "ml": {
+          "mae": 28.5,
+          "medae": 34.5,
+          "p90_ae": 44.24,
+          "p95_ae": 45.35,
+          "n": 120
+        },
+        "hybrid_stall_separated": {
+          "mae": 71.7,
+          "medae": 93.17,
+          "p90_ae": 100.57,
+          "p95_ae": 102.62,
+          "n": 120
+        },
+        "sla_breach_confusion": {
+          "tp": 30,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "full_stall": {
+        "total_checkpoints": 180,
+        "forecastable_count": 0,
+        "stalled_or_unforecastable_count": 180,
+        "forecast_coverage": 0.0,
+        "linear": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "smoothed": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "ml": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "hybrid_stall_separated": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "sla_breach_confusion": {
+          "tp": 30,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "recovery_after_stall": {
+        "total_checkpoints": 180,
+        "forecastable_count": 150,
+        "stalled_or_unforecastable_count": 30,
+        "forecast_coverage": 0.8333,
+        "linear": {
+          "mae": 4.47,
+          "medae": 2.33,
+          "p90_ae": 11.18,
+          "p95_ae": 14.92,
+          "n": 150
+        },
+        "smoothed": {
+          "mae": 29.84,
+          "medae": 5.67,
+          "p90_ae": 130.42,
+          "p95_ae": 133.89,
+          "n": 150
+        },
+        "ml": {
+          "mae": 58.95,
+          "medae": 68.92,
+          "p90_ae": 76.86,
+          "p95_ae": 77.22,
+          "n": 150
+        },
+        "hybrid_stall_separated": {
+          "mae": 29.84,
+          "medae": 5.67,
+          "p90_ae": 130.42,
+          "p95_ae": 133.89,
+          "n": 150
+        },
+        "sla_breach_confusion": {
+          "tp": 0,
+          "fp": 30,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "expected_total_incorrect": {
+        "total_checkpoints": 180,
+        "forecastable_count": 180,
+        "stalled_or_unforecastable_count": 0,
+        "forecast_coverage": 1.0,
+        "linear": {
+          "mae": 38.69,
+          "medae": 38.47,
+          "p90_ae": 44.65,
+          "p95_ae": 47.12,
+          "n": 180
+        },
+        "smoothed": {
+          "mae": 38.69,
+          "medae": 38.47,
+          "p90_ae": 44.65,
+          "p95_ae": 47.12,
+          "n": 180
+        },
+        "ml": {
+          "mae": 7.82,
+          "medae": 6.83,
+          "p90_ae": 18.57,
+          "p95_ae": 19.17,
+          "n": 180
+        },
+        "hybrid_stall_separated": {
+          "mae": 38.69,
+          "medae": 38.47,
+          "p90_ae": 44.65,
+          "p95_ae": 47.12,
+          "n": 180
+        },
+        "sla_breach_confusion": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 0,
+          "fn": 30
+        }
+      },
+      "throughput_unstable": {
+        "total_checkpoints": 180,
+        "forecastable_count": 180,
+        "stalled_or_unforecastable_count": 0,
+        "forecast_coverage": 1.0,
+        "linear": {
+          "mae": 95.48,
+          "medae": 91.15,
+          "p90_ae": 156.56,
+          "p95_ae": 163.11,
+          "n": 180
+        },
+        "smoothed": {
+          "mae": 16.06,
+          "medae": 4.12,
+          "p90_ae": 62.8,
+          "p95_ae": 66.6,
+          "n": 180
+        },
+        "ml": {
+          "mae": 40.1,
+          "medae": 42.03,
+          "p90_ae": 51.39,
+          "p95_ae": 54.02,
+          "n": 180
+        },
+        "hybrid_stall_separated": {
+          "mae": 24.44,
+          "medae": 17.56,
+          "p90_ae": 62.8,
+          "p95_ae": 66.6,
+          "n": 180
+        },
+        "sla_breach_confusion": {
+          "tp": 0,
+          "fp": 0,
+          "tn": 30,
+          "fn": 0
+        }
+      },
+      "batch_cancellation": {
+        "total_checkpoints": 180,
+        "forecastable_count": 0,
+        "stalled_or_unforecastable_count": 180,
+        "forecast_coverage": 0.0,
+        "linear": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "smoothed": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "ml": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "hybrid_stall_separated": {
+          "mae": null,
+          "medae": null,
+          "p90_ae": null,
+          "p95_ae": null,
+          "n": 0
+        },
+        "sla_breach_confusion": {
+          "tp": 30,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      },
+      "missing_checkpoints": {
+        "total_checkpoints": 180,
+        "forecastable_count": 120,
+        "stalled_or_unforecastable_count": 60,
+        "forecast_coverage": 0.6667,
+        "linear": {
+          "mae": 4.8,
+          "medae": 3.86,
+          "p90_ae": 9.97,
+          "p95_ae": 12.49,
+          "n": 120
+        },
+        "smoothed": {
+          "mae": 4.8,
+          "medae": 3.86,
+          "p90_ae": 9.97,
+          "p95_ae": 12.49,
+          "n": 120
+        },
+        "ml": {
+          "mae": 6.51,
+          "medae": 6.73,
+          "p90_ae": 8.67,
+          "p95_ae": 9.3,
+          "n": 120
+        },
+        "hybrid_stall_separated": {
+          "mae": 4.8,
+          "medae": 3.86,
+          "p90_ae": 9.97,
+          "p95_ae": 12.49,
+          "n": 120
+        },
+        "sla_breach_confusion": {
+          "tp": 30,
+          "fp": 0,
+          "tn": 0,
+          "fn": 0
+        }
+      }
+    },
+    "sla_breach_early_warning": {
+      "tp": 150,
+      "fp": 30,
+      "tn": 60,
+      "fn": 30,
+      "sla_breach_recall": 0.8333,
+      "false_early_warnings": 30,
+      "false_early_warning_rate": 0.3333,
+      "lead_time_mean_min": 160.2,
+      "lead_time_p50_min": 150.0
+    }
+  }
+}

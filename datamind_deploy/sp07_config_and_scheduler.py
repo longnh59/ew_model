@@ -1202,7 +1202,8 @@ class SP07MonitoringScheduler:
                     "table_name": tbl_short, "column_name": "",
                     "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
                     "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                    "params": {"op": "<=", "threshold": max_allow},
+                    # F-86a: dq_ew.detect.rule(v, op, fail, warn) dùng OPS={'gt','lt','ge','le','eq','ne'} để kiểm tra VI PHẠM!
+                    "params": {"op": "gt", "fail": max_allow, "min_denominator": 30},
                 }
                 exp_rng = [0.0, max_allow]
                 th_txt = f"RULE <= {max_allow}"
@@ -1213,7 +1214,8 @@ class SP07MonitoringScheduler:
                     "monitor_id": monitor["monitor_id"], "met_id": "MET-01", "alert_codes": monitor["alert_code"],
                     "table_name": tbl_short, "column_name": "", "metric": metric, "segment_key": "",
                     "method": method, "seasonality": "none", "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                    "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "both", "min_n": 10},
+                    # F-86b: Volume/count metric (row_count) không áp ngưỡng mẫu số tỷ lệ min_denominator=500 làm nuốt mất lỗi tụt bản ghi!
+                    "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "both", "min_n": 10, "min_denominator": 30},
                 }
                 exp_rng = [round(min(history), 2), round(max(history), 2)]
                 th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]}–{exp_rng[1]})"
@@ -1221,15 +1223,18 @@ class SP07MonitoringScheduler:
             eng.monitors.append(mon_def)
             eng.by_key[(tbl_short, "", metric)].append(mon_def)
             eng.set_state(monitor["monitor_id"], mode="ACTIVE")
+            is_volume_metric = metric in ("row_count", "rows_inserted", "segment_row_count")
             for i, h_val in enumerate(history):
                 d_str = f"2026-12-{i+1:02d}"
                 eng.ingest({
                     "table_name": tbl_short, "metric": metric, "observed_for": d_str,
-                    "collected_at": f"{d_str}T06:00:00", "value": float(h_val), "denominator": max(n, 1000),
+                    "collected_at": f"{d_str}T06:00:00", "value": float(h_val),
+                    "denominator": None if is_volume_metric else max(n, 1000),
                 })
             pid = eng.ingest({
                 "table_name": tbl_short, "metric": metric, "observed_for": "2026-12-20",
-                "collected_at": "2026-12-20T06:00:00", "value": float(val), "denominator": n,
+                "collected_at": "2026-12-20T06:00:00", "value": float(val),
+                "denominator": None if is_volume_metric else n,
             })
             eng.finalize()
             pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())

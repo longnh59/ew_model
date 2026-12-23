@@ -1,0 +1,9 @@
+policy,expected_priority,P1,P2,P3,NONE
+current_active_policy,P1,1889,30,30,1
+current_active_policy,P2,511,90,0,59
+current_active_policy,P3,0,60,30,30
+current_active_policy,NONE,73,0,0,797
+shadow_proposal_pending_approval,P1,1889,60,0,1
+shadow_proposal_pending_approval,P2,150,391,60,59
+shadow_proposal_pending_approval,P3,0,0,90,30
+shadow_proposal_pending_approval,NONE,60,13,0,797

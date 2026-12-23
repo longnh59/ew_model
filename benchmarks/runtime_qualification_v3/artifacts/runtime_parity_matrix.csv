@@ -1,0 +1,9 @@
+case_id,sp09_scenario_id,metric,expected_status,a_status,a_prio,b_status,b_prio,c_status,c_prio,c_incident_id,c_downstream_count,c_delivery_attempts,c_recovery_status,parity_a_vs_b,parity_b_vs_c,parity_prio_b_vs_c
+PAR-01,EV2-016,null_rate,FAIL,FAIL,P1,FAIL,P1,FAIL,P1,INC-SCH-41E8D3,4,1,RECOVERED,True,True,True
+PAR-02,EV2-017,null_rate,FAIL,FAIL,P1,FAIL,P1,FAIL,P1,INC-SCH-293AC7,4,1,RECOVERED,True,True,True
+PAR-03,EV2-023,dup_rate,FAIL,FAIL,P1,FAIL,P1,FAIL,P1,INC-SCH-4748DF,4,1,RECOVERED,True,True,True
+PAR-04,EV2-024,dup_rate,FAIL,FAIL,P1,FAIL,P1,FAIL,P1,INC-SCH-705A3B,5,1,RECOVERED,True,True,True
+PAR-05,EV2-008,row_count,FAIL,FAIL,P1,FAIL,P1,FAIL,P1,INC-SCH-2552E6,4,1,RECOVERED,True,True,True
+PAR-06,EV2-021,null_rate,PASS,PASS,NONE,PASS,NONE,PASS,NONE,,0,0,NOT_APPLICABLE,True,True,True
+PAR-07,EV2-028,dup_rate,PASS,PASS,NONE,PASS,NONE,PASS,NONE,,0,0,NOT_APPLICABLE,True,True,True
+PAR-08,EV2-107,null_rate,INSUFFICIENT_DATA,INSUFFICIENT_DATA,NONE,INSUFFICIENT_DATA,NONE,INSUFFICIENT_DATA,NONE,,0,0,NOT_APPLICABLE,True,True,True
