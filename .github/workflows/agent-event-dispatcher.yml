@@ -1,0 +1,88 @@
+name: Event-Driven Agent Orchestration Dispatcher (ORCH-01)
+
+# Chỉ kích hoạt trên nhánh control/agent-orchestration khi có thay đổi sự kiện,
+# phê duyệt độc lập hoặc hàng đợi tác vụ. Không nhận lệnh từ issue/PR/comment.
+on:
+  push:
+    branches:
+      - control/agent-orchestration
+    paths:
+      - ".agents/events/*.json"
+      - ".agents/approvals/*.json"
+      - ".agents/queue/tasks.json"
+  workflow_dispatch:
+    inputs:
+      event_file:
+        description: "Đường dẫn tương đối .agents/events/<event_id>.json (để trống để quét toàn bộ)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Chạy xác minh không gọi agy -p"
+        required: false
+        type: boolean
+        default: true
+
+# Quyền tối thiểu: không ghi trực tiếp từ GITHUB_TOKEN, không auto-merge.
+permissions:
+  contents: read
+
+# Bảo đảm tối đa 1 lượt điều phối chạy đồng thời; không hủy ngang tác vụ đang chạy (Req 7).
+concurrency:
+  group: ew-model-agent-orchestration
+  cancel-in-progress: false
+
+jobs:
+  dispatch-agent-event:
+    # Chỉ chạy trên self-hosted runner cách ly cục bộ của longnh59/ew_model (Req 2).
+    runs-on: [self-hosted, windows, ew-model-orch, isolated]
+    timeout-minutes: 45
+    if: github.repository == 'longnh59/ew_model' && github.ref == 'refs/heads/control/agent-orchestration'
+
+    steps:
+      - name: Kiểm tra điều kiện nhánh và môi trường cách ly
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ("$env:EW_ORCH_ISOLATED" -ne "1") {
+            Write-Warning "Runner chưa đặt EW_ORCH_ISOLATED=1; dispatcher vẫn sẽ tự lọc biến môi trường production/secret."
+          }
+          if ("$env:EW_PRODUCTION_ACCESS" -eq "1") {
+            throw "Vi phạm bảo mật: EW_PRODUCTION_ACCESS phải luôn là 0."
+          }
+
+      - name: Xác minh đường dẫn sự kiện (không nội suy payload vào shell)
+        id: resolve
+        shell: pwsh
+        env:
+          INPUT_EVENT_FILE: ${{ github.event.inputs.event_file }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          CONTROL_REPO: ${{ vars.EW_CONTROL_REPO_DIR || 'C:\Users\longph\.gemini\antigravity\scratch\dq_ew_control' }}
+          STATE_DIR: ${{ vars.EW_ORCH_STATE_DIR || 'C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner\state' }}
+          POLICY_FILE: ${{ vars.EW_ORCH_POLICY_FILE || 'C:\Users\longph\.gemini\config\sidecars\ew-model-github-task-watcher\approvals.json' }}
+          PYTHON_BIN: ${{ vars.EW_ORCH_PYTHON_BIN || 'C:\Program Files\LibreOffice\program\python.exe' }}
+          DISPATCHER_ROOT: ${{ vars.EW_ORCH_DISPATCHER_ROOT || 'C:\Users\longph\.gemini\antigravity\scratch\dq_ew_worktrees\ORCH-01' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:INPUT_EVENT_FILE -and ($env:INPUT_EVENT_FILE -notmatch '^\.agents/events/[A-Za-z0-9._-]+\.json$')) {
+            throw "Đường dẫn event_file không hợp lệ: $($env:INPUT_EVENT_FILE)"
+          }
+          $pyArgs = @(
+            "-W", "default",
+            "-m", "orchestration.event_dispatcher",
+            "--control-repo", $env:CONTROL_REPO,
+            "--state-dir", $env:STATE_DIR,
+            "--policy-file", $env:POLICY_FILE
+          )
+          if ($env:INPUT_EVENT_FILE) {
+            $pyArgs += @("--event-file", $env:INPUT_EVENT_FILE)
+          }
+          if ($env:INPUT_DRY_RUN -eq "true") {
+            $pyArgs += "--dry-run"
+          }
+          Push-Location $env:DISPATCHER_ROOT
+          try {
+            & $env:PYTHON_BIN @pyArgs
+            exit $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
