@@ -44,6 +44,7 @@ import sp06_data_collector as col_mod
 import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
 import sp11_om_preflight as om_preflight
+import sp12_dq_collectors as sp12_col
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
@@ -1546,19 +1547,35 @@ class SPM05OperatorService:
                 conn_rec = self.config_store.get_connection(orig_ev["conn_id"])
                 det_params = self.config_store.get_section("detector_parameters")["value"]
                 obs_for = str(orig_ev.get("observed_for") or orig_ev.get("partition_date") or "").strip()
+                mon_row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (inc["monitor_id"],)).fetchone()
+                mon_dict = dict(mon_row) if mon_row else {"monitor_id": inc["monitor_id"], "asset_fqn": fqn, "alert_code": inc["dq_code"], "dq_code": inc["dq_code"], "tier": inc["tier"], "detector": inc["detection_method"]}
+                mon_dict["config"] = json.loads(mon_dict.get("config_json") or "{}") if "config_json" in mon_dict else {"metric": inc["metric"]}
                 if not conn_rec:
                     collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL {orig_ev['conn_id']}", "source": orig_ev["conn_id"], "measured_at": _now_iso()}
                 else:
+                    lin_ctx = None
+                    if mon_dict.get("dq_code") == "DQ-12":
+                        dn_fqns, _ = self.lineage.traverse_downstream(fqn) if fqn in self.fixture["assets"] else ([], [])
+                        up_fqns, _ = self.lineage.traverse_upstream(fqn) if fqn in self.fixture["assets"] else ([], [])
+                        watch_fqns = list(set([fqn] + list(up_fqns or [])))
+                        ph = ",".join(["?"] * len(watch_fqns))
+                        r_cnt = self.con.execute(
+                            f"SELECT COUNT(*) AS c FROM spm05_incident WHERE asset_fqn IN ({ph}) AND incident_status != 'RESOLVED' AND incident_id != ?",
+                            (*watch_fqns, incident_id),
+                        ).fetchone()
+                        lin_ctx = {"downstream_count": len(dn_fqns or []), "active_upstream_incidents": int(r_cnt["c"] or 0) if r_cnt else 0}
                     collected = self.config_store.connector.collect_metric_readonly(
                         orig_ev["conn_id"], conn_rec["config"],
                         table=orig_ev["table_name"],
                         column=orig_ev.get("column_name", ""),
                         metric=inc["metric"],
                         observed_for=obs_for or "2026-12-20",
+                        partition_col=mon_dict["config"].get("partition_col") or "observed_for",
+                        dq_code=mon_dict.get("dq_code") or inc.get("dq_code"),
+                        rule_spec=mon_dict["config"].get("rule_spec"),
+                        now_dt=self.clock.now() if getattr(self, "clock", None) else None,
+                        lineage_context=lin_ctx,
                     )
-                mon_row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (inc["monitor_id"],)).fetchone()
-                mon_dict = dict(mon_row) if mon_row else {"monitor_id": inc["monitor_id"], "asset_fqn": fqn, "alert_code": inc["dq_code"], "tier": inc["tier"], "detector": inc["detection_method"]}
-                mon_dict["config"] = json.loads(mon_dict.get("config_json") or "{}") if "config_json" in mon_dict else {"metric": inc["metric"]}
                 ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params)
                 rem_status = ev["status"]
                 rem_ev = {
@@ -2151,6 +2168,18 @@ class SPM05OperatorService:
         if missing_metrics:
             backtest = {**backtest, "estimated_alerts_30d": 0, "note": f"Thiếu metric bắt buộc: {', '.join(missing_metrics)}"}
 
+        # SP-12 (Agent 7): Trả thêm trạng thái hỗ trợ dialect, tác động downstream & ước tính chi phí truy vấn thực!
+        conn_id = str(body.get("conn_id") or "").strip()
+        conn_rec = self.config_store.get_connection(conn_id) if conn_id else None
+        db_type = (conn_rec["config"].get("db_type") if conn_rec else body.get("db_type")) or "sqlite"
+        try:
+            rule_spec_clean = sp12_col.validate_structured_rule_spec(tpl["dq_dimension"], body.get("rule_spec"))
+        except ValueError as exc:
+            return {"status_code": 400, "error": str(exc)}
+        dialect_info = sp12_col.get_dialect_support_matrix().get(sp12_col.normalize_dialect(db_type))
+        q_cost = sp12_col.estimate_query_cost(db_type=db_type, dq_code=tpl["dq_dimension"], rule_spec=rule_spec_clean)
+        dn_fqns, _ = self.lineage.traverse_downstream(asset_fqn) if asset_fqn in self.fixture["assets"] else ([], [])
+
         return {
             "status_code": 200,
             "valid": len(missing_metrics) == 0,
@@ -2159,6 +2188,10 @@ class SPM05OperatorService:
             "asset": asset,
             "template": tpl,
             "expected_recipients": owner_info["responsible_owners"] or [owner_info["responsible_team"]],
+            "downstream_impact": {"count": len(dn_fqns or []), "assets": list(dn_fqns or [])[:10]},
+            "dialect_support": dialect_info,
+            "estimated_query_cost": q_cost,
+            "rule_spec_validated": rule_spec_clean,
             "dry_run_preview": {
                 **backtest,
                 "would_emit_notification": False if body.get("mode", "SHADOW") == "SHADOW" else True,
@@ -2196,7 +2229,9 @@ class SPM05OperatorService:
             "table_name": body.get("table_name") or asset["name"],
             "metric": body.get("metric") or (tpl["required_metrics"][0] if tpl.get("required_metrics") else "null_rate"),
             "partition_col": body.get("partition_col") or "observed_for",
+            "watermark_col": body.get("watermark_col") or "updated_at",
             "baseline_history": body.get("baseline_history"),
+            "rule_spec": preview.get("rule_spec_validated") or {},
             "max_allowed": body.get("max_allowed", 0.0),
         }
         with self._lock:

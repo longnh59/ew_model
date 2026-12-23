@@ -38,6 +38,7 @@ import om_spm05_iam as spm05_iam
 import sp06_data_collector as col_mod
 import sp06_ops_worker as ops_worker
 import sp08_runtime_core as sp08_core
+import sp12_dq_collectors as sp12_col
 
 TZ_VN = timezone(timedelta(hours=7))
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -576,6 +577,34 @@ class MultiDBConnector:
                     "latency_ms": round((time.monotonic() - t0) * 1000, 2),
                 }
 
+        if db_type == "duckdb" and _is_driver_installed("duckdb"):
+            try:
+                import duckdb  # type: ignore[import-not-found]
+                with closing(duckdb.connect(str(conn_cfg.get("path") or ":memory:"), read_only=bool(conn_cfg.get("path")))) as con:
+                    row = con.execute("SELECT 1").fetchone()
+                    tbl_cnt = con.execute(
+                        "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema NOT IN ('information_schema','pg_catalog')"
+                    ).fetchone()[0]
+                return {
+                    "ok": bool(row and row[0] == 1),
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "read_only": True,
+                    "driver_installed": True,
+                    "table_count": int(tbl_cnt),
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+                    "message": f"Kết nối DuckDB chỉ đọc thành công ({tbl_cnt} bảng).",
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "driver_installed": True,
+                    "error": str(exc),
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+                }
+
         installed = _is_driver_installed(db_type)
         sample_sql = adapter.build_table_stats_sql(conn_cfg.get("schema") or "public", "sample_table")
         if not installed:
@@ -632,6 +661,40 @@ class MultiDBConnector:
             except Exception as exc:
                 return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": []}
 
+        if db_type == "duckdb" and _is_driver_installed("duckdb"):
+            try:
+                import duckdb  # type: ignore[import-not-found]
+                with closing(duckdb.connect(str(conn_cfg.get("path") or ":memory:"), read_only=bool(conn_cfg.get("path")))) as con:
+                    rows = con.execute(
+                        "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+                        "WHERE table_schema NOT IN ('information_schema','pg_catalog') ORDER BY table_schema, table_name"
+                    ).fetchall()
+                    tables = []
+                    schemas_set: set[str] = set()
+                    for sch, tname, ttype in rows:
+                        if not IDENT_RE.match(str(tname)):
+                            continue
+                        schemas_set.add(str(sch))
+                        cols_r = con.execute(
+                            "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+                            "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
+                            (str(sch), str(tname)),
+                        ).fetchall()
+                        cols = [{"name": str(c[0]), "type": str(c[1]), "nullable": str(c[2]).upper() != "NO"} for c in cols_r]
+                        qt = adapter.qid(str(tname))
+                        qs = adapter.qid(str(sch))
+                        cnt = int(con.execute(f"SELECT COUNT(*) FROM {qs}.{qt}").fetchone()[0])
+                        tables.append({"schema": str(sch), "table": str(tname), "type": str(ttype), "row_count": cnt, "columns": cols})
+                return {
+                    "ok": True,
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "schemas": sorted(schemas_set) or ["main"],
+                    "tables": tables,
+                }
+            except Exception as exc:
+                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": []}
+
         return {
             "ok": False,
             "db_type": db_type,
@@ -670,6 +733,81 @@ class MultiDBConnector:
             f"SELECT {qp}, COUNT(*) AS row_count FROM {full_tbl} WHERE {qp} = '{p_val}' GROUP BY {qp};"
         )
 
+    @staticmethod
+    def _open_remote_readonly_connection(db_type: str, conn_cfg: dict[str, Any], timeout_s: float) -> Any:
+        """SP-12 Agent 6: Mở kết nối CHỈ ĐỌC DB-API 2.0 cho dialect ngoài SQLite khi driver khả dụng.
+        KHÔNG lưu password dạng rõ; chỉ đọc từ biến môi trường `password_env` tại runtime.
+        """
+        dtype = sp12_col.normalize_dialect(db_type)
+        pwd_env = str(conn_cfg.get("password_env") or "").strip()
+        password = os.environ.get(pwd_env, "") if pwd_env else ""
+        host = str(conn_cfg.get("host") or "127.0.0.1")
+        port = int(conn_cfg.get("port") or 0)
+        database = str(conn_cfg.get("database") or "")
+        username = str(conn_cfg.get("username") or "")
+        timeout_int = max(1, int(timeout_s))
+
+        if dtype == "duckdb":
+            import duckdb  # type: ignore[import-not-found]
+            return duckdb.connect(str(conn_cfg.get("path") or ":memory:"), read_only=bool(conn_cfg.get("path")))
+
+        if dtype == "postgresql":
+            dsn = str(conn_cfg.get("dsn") or "").strip()
+            if not dsn and conn_cfg.get("dsn_env"):
+                dsn = os.environ.get(str(conn_cfg["dsn_env"]), "")
+            try:
+                import psycopg  # type: ignore[import-not-found]
+                con = psycopg.connect(
+                    dsn or f"host={host} port={port or 5432} dbname={database} user={username} password={password}",
+                    connect_timeout=timeout_int,
+                    autocommit=True,
+                )
+            except ImportError:
+                import psycopg2  # type: ignore[import-not-found]
+                con = psycopg2.connect(
+                    dsn or f"host={host} port={port or 5432} dbname={database} user={username} password={password}",
+                    connect_timeout=timeout_int,
+                )
+                con.autocommit = True
+            with closing(con.cursor()) as cur:
+                cur.execute("SET default_transaction_read_only = on")
+                cur.execute(f"SET statement_timeout = {max(500, int(timeout_s * 1000))}")
+            return con
+
+        if dtype == "mysql_singlestore":
+            import pymysql  # type: ignore[import-not-found]
+            con = pymysql.connect(
+                host=host, port=port or 3306, user=username, password=password, database=database,
+                connect_timeout=timeout_int, read_timeout=timeout_int, write_timeout=timeout_int, autocommit=True,
+            )
+            with closing(con.cursor()) as cur:
+                cur.execute("SET SESSION TRANSACTION READ ONLY")
+            return con
+
+        if dtype == "sqlserver":
+            import pyodbc  # type: ignore[import-not-found]
+            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={database};UID={username};PWD={password};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate=yes"
+            con = pyodbc.connect(cs, timeout=timeout_int, readonly=True)
+            con.timeout = timeout_int
+            return con
+
+        if dtype == "oracle":
+            import oracledb  # type: ignore[import-not-found]
+            con = oracledb.connect(user=username, password=password, dsn=f"{host}:{port or 1521}/{database}")
+            con.call_timeout = max(500, int(timeout_s * 1000))
+            with closing(con.cursor()) as cur:
+                cur.execute("SET TRANSACTION READ ONLY")
+            return con
+
+        if dtype == "clickhouse":
+            import clickhouse_connect  # type: ignore[import-not-found]
+            return clickhouse_connect.get_client(
+                host=host, port=port or 8123, username=username, password=password, database=database,
+                connect_timeout=timeout_int, send_receive_timeout=timeout_int, settings={"readonly": 1},
+            )
+
+        raise ValueError(f"Dialect không được hỗ trợ: {db_type}")
+
     def collect_metric_readonly(
         self,
         conn_id: str,
@@ -681,77 +819,107 @@ class MultiDBConnector:
         observed_for: str = "2026-12-20",
         partition_col: str = "observed_for",
         timeout_override_s: float | None = None,
+        dq_code: str = "",
+        rule_spec: dict[str, Any] | None = None,
+        now_dt: datetime | None = None,
+        lineage_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Thực thi truy vấn tổng hợp chỉ đọc có giới hạn concurrency, timeout và fetchmany (R-04..R-07)."""
-        db_type = str(conn_cfg.get("db_type") or "sqlite").lower()
+        """SP-12 Agents 3-6: Thực thi truy vấn tổng hợp push-down CHỈ ĐỌC cho cả 16 nhóm DQ & 7 dialect
+        (có giới hạn concurrency, timeout, parameter binding và cleanup tài nguyên)."""
+        db_type = sp12_col.normalize_dialect(str(conn_cfg.get("db_type") or "sqlite"))
         adapter = db_adapters.get_adapter(db_type)
-        qt = validate_sql_ident(table, adapter, "table")
-        qp = validate_sql_ident(partition_col, adapter, "partition_col")
+        validate_sql_ident(table, adapter, "table")
+        validate_sql_ident(partition_col, adapter, "partition_col")
+        eff_dq = sp12_col.resolve_dq_code({"dq_code": dq_code, "metric": metric, "config": {"metric": metric, "dq_code": dq_code}}, explicit_dq_code=dq_code)
         timeout_s = float(timeout_override_s if timeout_override_s is not None else conn_cfg.get("query_timeout_s", 5.0))
         row_limit = int(conn_cfg.get("row_limit", 10000))
         sem = self._get_semaphore(conn_id, int(conn_cfg.get("max_concurrency", 2)))
+        schema = str(conn_cfg.get("schema") or "")
         t0 = time.monotonic()
 
-        if db_type != "sqlite":
-            sql_preview = self.generate_readonly_inspection_sql(
-                db_type=db_type, schema=conn_cfg.get("schema", ""), table=table, column=column,
-                observed_for=observed_for, metric=metric, partition_col=partition_col,
-            )
+        # Kiểm tra cấu trúc rule trước khi mở kết nối (cấm SQL tùy ý!)
+        validated_spec = sp12_col.validate_structured_rule_spec(eff_dq, rule_spec)
+        sql_preview, params_preview = sp12_col.build_pushdown_sql_preview(
+            db_type=db_type,
+            dq_code=eff_dq,
+            table=table,
+            column=column,
+            observed_for=observed_for,
+            partition_col=partition_col,
+            schema=schema,
+            rule_spec=validated_spec,
+        )
+
+        # Với các dialect ngoài SQLite: nếu driver chưa cài đặt thì trả UNVERIFIED trung thực kèm SQL push-down
+        if db_type != "sqlite" and not _is_driver_installed(db_type):
             return {
                 "ok": False,
                 "status": "UNVERIFIED",
+                "verification_status": "UNVERIFIED",
+                "driver_installed": False,
+                "required_drivers": list(adapter.driver_modules),
                 "observed_value": None,
                 "denominator": 0,
                 "source": f"{db_type}:{conn_id}",
                 "dialect": db_type,
+                "dq_code": eff_dq,
                 "query_sql": sql_preview,
+                "query_params": list(params_preview),
                 "measured_at": _now_iso(),
-                "detail": f"Dialect '{db_type}' chưa có kết nối thực cục bộ (UNVERIFIED).",
+                "detail": f"UNVERIFIED: Dialect '{db_type}' chưa cài driver {list(adapter.driver_modules)} trong môi trường cục bộ.",
             }
 
         with sem:
             try:
-                with closing(self._open_sqlite_readonly(conn_cfg["path"], timeout_s)) as con:
-                    if metric == "null_rate":
-                        qc = validate_sql_ident(column or "so_dinh_danh", adapter, "column")
-                        sql = f"SELECT COUNT(*) AS n, SUM(CASE WHEN {qc} IS NULL OR {qc} = '' THEN 1 ELSE 0 END) AS nulls, MAX(updated_at) AS wm FROM {qt} WHERE {qp} = ?"
-                        cur = con.execute(sql, (observed_for,))
-                        rows = cur.fetchmany(row_limit)
-                        r = rows[0] if rows else None
-                        n = int(r["n"] or 0) if r else 0
-                        nulls = int(r["nulls"] or 0) if r else 0
-                        val = round(nulls / n, 6) if n > 0 else None
-                        wm = str(r["wm"] or "") if r else ""
-                    elif metric in ("duplicate_count", "dup_rate"):
-                        qc = validate_sql_ident(column or "order_id", adapter, "column")
-                        sql = f"SELECT COUNT(*) AS n, (COUNT(*) - COUNT(DISTINCT {qc})) AS dups, MAX(updated_at) AS wm FROM {qt} WHERE {qp} = ?"
-                        cur = con.execute(sql, (observed_for,))
-                        rows = cur.fetchmany(row_limit)
-                        r = rows[0] if rows else None
-                        n = int(r["n"] or 0) if r else 0
-                        dups = int(r["dups"] or 0) if r else 0
-                        val = float(dups) if metric == "duplicate_count" else (round(dups / n, 6) if n > 0 else None)
-                        wm = str(r["wm"] or "") if r else ""
-                    else:
-                        sql = f"SELECT COUNT(*) AS n, MAX(updated_at) AS wm FROM {qt} WHERE {qp} = ?"
-                        cur = con.execute(sql, (observed_for,))
-                        rows = cur.fetchmany(row_limit)
-                        r = rows[0] if rows else None
-                        n = int(r["n"] or 0) if r else 0
-                        val = float(n)
-                        wm = str(r["wm"] or "") if r else ""
-                return {
-                    "ok": True,
-                    "status": "COLLECTED",
-                    "observed_value": val,
-                    "denominator": n,
-                    "watermark": wm,
-                    "measured_at": _now_iso(),
-                    "source": f"sqlite_readonly:{Path(conn_cfg['path']).name}:{table}",
-                    "dialect": "sqlite",
-                    "query_sql": sql,
-                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
-                }
+                if db_type == "sqlite":
+                    with closing(self._open_sqlite_readonly(conn_cfg["path"], timeout_s)) as con:
+                        res = sp12_col.collect_and_compute_dq_on_connection(
+                            con,
+                            dialect="sqlite",
+                            conn_id=f"{Path(conn_cfg['path']).name}:{table}",
+                            dq_code=eff_dq,
+                            table=table,
+                            column=column,
+                            metric=metric,
+                            observed_for=observed_for,
+                            partition_col=partition_col,
+                            schema=schema,
+                            rule_spec=validated_spec,
+                            row_limit=row_limit,
+                            now_dt=now_dt,
+                            lineage_context=lineage_context,
+                        )
+                    res["source"] = f"sqlite_readonly:{Path(conn_cfg['path']).name}:{table}"
+                    res["verification_status"] = "VERIFIED_LOCAL"
+                    res["dq_code"] = eff_dq
+                    res["latency_ms"] = round((time.monotonic() - t0) * 1000, 2)
+                    if res.get("status") == "OK":
+                        res["status"] = "COLLECTED"
+                    return res
+
+                with closing(self._open_remote_readonly_connection(db_type, conn_cfg, timeout_s)) as con:
+                    res = sp12_col.collect_and_compute_dq_on_connection(
+                        con,
+                        dialect=db_type,
+                        conn_id=f"{conn_id}:{table}",
+                        dq_code=eff_dq,
+                        table=table,
+                        column=column,
+                        metric=metric,
+                        observed_for=observed_for,
+                        partition_col=partition_col,
+                        schema=schema,
+                        rule_spec=validated_spec,
+                        row_limit=row_limit,
+                        now_dt=now_dt,
+                        lineage_context=lineage_context,
+                    )
+                res["verification_status"] = "VERIFIED_LOCAL" if db_type == "duckdb" else "VERIFIED_LIVE"
+                res["dq_code"] = eff_dq
+                res["latency_ms"] = round((time.monotonic() - t0) * 1000, 2)
+                if res.get("status") == "OK":
+                    res["status"] = "COLLECTED"
+                return res
             except col_mod.SourceUnavailableError as exc:
                 return {
                     "ok": False,
@@ -759,8 +927,9 @@ class MultiDBConnector:
                     "observed_value": None,
                     "denominator": 0,
                     "measured_at": _now_iso(),
-                    "source": f"sqlite_readonly:{conn_id}:{table}",
-                    "dialect": "sqlite",
+                    "source": f"{db_type}_readonly:{conn_id}:{table}",
+                    "dialect": db_type,
+                    "dq_code": eff_dq,
                     "detail": str(exc),
                 }
             except sqlite3.OperationalError as exc:
@@ -773,7 +942,21 @@ class MultiDBConnector:
                     "measured_at": _now_iso(),
                     "source": f"sqlite_readonly:{conn_id}:{table}",
                     "dialect": "sqlite",
+                    "dq_code": eff_dq,
                     "detail": "Truy vấn vượt quá giới hạn timeout" if is_to else str(exc),
+                }
+            except Exception as exc:
+                is_to = "timeout" in str(exc).lower() or "canceling statement" in str(exc).lower()
+                return {
+                    "ok": False,
+                    "status": "TIMEOUT" if is_to else "UNAVAILABLE",
+                    "observed_value": None,
+                    "denominator": 0,
+                    "measured_at": _now_iso(),
+                    "source": f"{db_type}_readonly:{conn_id}:{table}",
+                    "dialect": db_type,
+                    "dq_code": eff_dq,
+                    "detail": str(exc),
                 }
 
 
@@ -1191,115 +1374,12 @@ class SP07MonitoringScheduler:
         }
 
     def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any]) -> dict[str, Any]:
-        """Chạy dq_ew.Engine thật để đánh giá metric thu thập được — không hardcode PASS/FAIL."""
-        if not collected.get("ok"):
-            return {
-                "status": collected.get("status", "UNAVAILABLE"),
-                "observed_value": None,
-                "denominator": 0,
-                "threshold_text": "Nguồn không khả dụng / timeout",
-                "expected_range": None,
-                "detail": collected.get("detail") or "Không thể đọc nguồn dữ liệu",
-                "detector_version": col_mod.DETECTOR_VERSION,
-                "method": monitor.get("detector") or "MAD",
-            }
-
-        n = int(collected.get("denominator") or 0)
-        min_n = int(det_params.get("min_sample_size", 30))
-        val = collected.get("observed_value")
-        if n < min_n or val is None:
-            return {
-                "status": "INSUFFICIENT_DATA",
-                "observed_value": val,
-                "denominator": n,
-                "threshold_text": f"Yêu cầu tối thiểu {min_n} mẫu (hiện có {n})",
-                "expected_range": None,
-                "detail": f"Chưa đủ mẫu thống kê ({n} < {min_n}) — không trả PASS",
-                "detector_version": col_mod.DETECTOR_VERSION,
-                "method": monitor.get("detector") or "MAD",
-            }
-
-        cfg = monitor.get("config") or {}
-        metric = str(cfg.get("metric") or "null_rate")
-        eng = Engine()
-        try:
-            tbl_short = monitor["asset_fqn"].split(".")[-1]
-            eng.tables[tbl_short] = {"table_name": tbl_short, "tier": int(monitor.get("tier") or 2), "owner": monitor.get("owner_id") or "", "upstream": ""}
-
-            if metric == "null_rate":
-                method = "MAD"
-                history = cfg.get("baseline_history") or [0.018, 0.020, 0.019, 0.021, 0.018, 0.020, 0.019, 0.022, 0.020, 0.019, 0.021, 0.020, 0.018, 0.021]
-                mon_def = {
-                    "monitor_id": monitor["monitor_id"], "met_id": "MET-09", "alert_codes": monitor["alert_code"],
-                    "table_name": tbl_short, "column_name": "",
-                    "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
-                    "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                    "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "high", "min_n": 10},
-                }
-                exp_rng = [round(min(history), 4), round(max(history), 4)]
-                th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]*100:.1f}%–{exp_rng[1]*100:.1f}%)"
-            elif metric in ("duplicate_count", "dup_rate"):
-                method = "RULE"
-                history = []
-                max_allow = float(cfg.get("max_allowed", 0.0))
-                mon_def = {
-                    "monitor_id": monitor["monitor_id"], "met_id": "MET-10", "alert_codes": monitor["alert_code"],
-                    "table_name": tbl_short, "column_name": "",
-                    "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
-                    "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                    # F-86a: dq_ew.detect.rule(v, op, fail, warn) dùng OPS={'gt','lt','ge','le','eq','ne'} để kiểm tra VI PHẠM!
-                    "params": {"op": "gt", "fail": max_allow, "min_denominator": 30},
-                }
-                exp_rng = [0.0, max_allow]
-                th_txt = f"RULE <= {max_allow}"
-            else:
-                method = "MAD"
-                history = cfg.get("baseline_history") or [1000.0, 1020.0, 990.0, 1010.0, 995.0, 1005.0, 1015.0, 985.0, 1000.0, 1010.0, 990.0, 1005.0, 1000.0, 1010.0]
-                mon_def = {
-                    "monitor_id": monitor["monitor_id"], "met_id": "MET-01", "alert_codes": monitor["alert_code"],
-                    "table_name": tbl_short, "column_name": "", "metric": metric, "segment_key": "",
-                    "method": method, "seasonality": "none", "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                    # F-86b: Volume/count metric (row_count) không áp ngưỡng mẫu số tỷ lệ min_denominator=500 làm nuốt mất lỗi tụt bản ghi!
-                    "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "both", "min_n": 10, "min_denominator": 30},
-                }
-                exp_rng = [round(min(history), 2), round(max(history), 2)]
-                th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]}–{exp_rng[1]})"
-
-            eng.monitors.append(mon_def)
-            eng.by_key[(tbl_short, "", metric)].append(mon_def)
-            eng.set_state(monitor["monitor_id"], mode="ACTIVE")
-            is_volume_metric = metric in ("row_count", "rows_inserted", "segment_row_count")
-            for i, h_val in enumerate(history):
-                d_str = f"2026-12-{i+1:02d}"
-                eng.ingest({
-                    "table_name": tbl_short, "metric": metric, "observed_for": d_str,
-                    "collected_at": f"{d_str}T06:00:00", "value": float(h_val),
-                    "denominator": None if is_volume_metric else max(n, 1000),
-                })
-            pid = eng.ingest({
-                "table_name": tbl_short, "metric": metric, "observed_for": "2026-12-20",
-                "collected_at": "2026-12-20T06:00:00", "value": float(val),
-                "denominator": None if is_volume_metric else n,
-            })
-            eng.finalize()
-            pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())
-            evals = eng.evaluate(pt)
-            res = evals[0] if evals else {"status": "PASS", "detail": "no_eval"}
-            st = res["status"]
-        finally:
-            eng.con.close()
-
-        return {
-            "status": st,
-            "observed_value": round(float(val), 6),
-            "denominator": n,
-            "threshold_text": th_txt,
-            "expected_range": exp_rng,
-            "detail": f"dq_ew.Engine ({method}): {st} (obs={round(float(val), 6)}, n={n}, {res.get('detail', '')})",
-            "detector_version": col_mod.DETECTOR_VERSION,
-            "method": method,
-            "engine_raw": res,
-        }
+        """SP-12: Chạy dq_ew.Engine thật cho ĐỦ 16 nhóm DQ-01..DQ-16 — không hardcode PASS/FAIL và không tạo engine thứ hai."""
+        return sp12_col.evaluate_dq_via_real_engine(
+            monitor=monitor,
+            collected=collected,
+            det_params=det_params,
+        )
 
     def run_single_monitor(
         self,
@@ -1465,6 +1545,22 @@ class SP07MonitoringScheduler:
             conn_id = cfg.get("conn_id")
             table_name = cfg.get("table_name") or mon["asset_fqn"].split(".")[-1]
             metric = cfg.get("metric") or "null_rate"
+            eff_dq = sp12_col.resolve_dq_code(mon)
+            rule_spec = cfg.get("rule_spec") if isinstance(cfg.get("rule_spec"), dict) else {}
+            lineage_ctx: dict[str, Any] | None = None
+            if eff_dq == "DQ-12":
+                dn_list = self.service.graph.downstreams(mon["asset_fqn"]) if hasattr(self.service, "graph") else []
+                up_list = self.service.graph.upstreams(mon["asset_fqn"]) if hasattr(self.service, "graph") and hasattr(self.service.graph, "upstreams") else []
+                up_set = set(up_list) | {mon["asset_fqn"]}
+                with self.service._lock:
+                    open_rows = self.service.con.execute(
+                        "SELECT asset_fqn FROM incidents WHERE status NOT IN ('CLOSED','RESOLVED')"
+                    ).fetchall()
+                active_up = sum(1 for r in open_rows if str(r[0]) in up_set)
+                # Hỗ trợ ngưỡng nguồn mở rộng từ rule_spec (nếu cấu hình kiểm tra upstream cụ thể)
+                if "active_upstream_incidents_override" in rule_spec:
+                    active_up = int(rule_spec["active_upstream_incidents_override"])
+                lineage_ctx = {"downstream_count": len(dn_list), "active_upstream_incidents": active_up}
             collected: dict[str, Any]
             if conn_id:
                 conn_rec = self.service.config_store.get_connection(conn_id)
@@ -1479,6 +1575,10 @@ class SP07MonitoringScheduler:
                         observed_for=time_ctx["partition_date"],
                         partition_col=cfg.get("partition_col") or "observed_for",
                         timeout_override_s=timeout_override_s,
+                        dq_code=eff_dq,
+                        rule_spec=rule_spec,
+                        now_dt=exec_dt,
+                        lineage_context=lineage_ctx,
                     )
                 evaluated = self._evaluate_collected_metric(mon, collected, det_params)
             elif self.service.collector is not None and not self.service.production_mode:
