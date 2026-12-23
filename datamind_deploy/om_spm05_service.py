@@ -2125,6 +2125,8 @@ class SPM05OperatorService:
                 "templates": self.catalog_doc["templates"],
                 "dimensions": list(op_sum.ALL_16_DQ_DIMENSIONS),
                 "assets": assets,
+                "connections": self.config_store.list_connections(),
+                "dialect_matrix": sp12_col.get_dialect_support_matrix(),
                 "can_configure": "configure_monitor" in user["permissions"],
                 "can_activate": "activate_monitor" in user["permissions"],
             }
