@@ -416,6 +416,16 @@ def _v2_ops_digest(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_setup_wizard_get(svc, _m, _body, headers, query):
+    r = svc.get_setup_wizard_state(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_setup_wizard_step(svc, m, body, headers, query):
+    r = svc.execute_setup_wizard_step(_extract_session_id(headers, query), int(m.group("step")), body)
+    return r.get("status_code", 200), r
+
+
 def _v2_monitor_backfill(svc, m, body, headers, query):
     r = svc.run_monitor_backfill(
         _extract_session_id(headers, query),
@@ -468,6 +478,8 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/operations/status$"), _v2_ops_status),
     ("POST", re.compile(r"^/api/v2/operations/sla-check$"), _v2_ops_sla_check),
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
+    ("GET", re.compile(r"^/api/v2/setup-wizard$"), _v2_setup_wizard_get),
+    ("POST", re.compile(r"^/api/v2/setup-wizard/step/(?P<step>\d+)$"), _v2_setup_wizard_step),
 )
 
 

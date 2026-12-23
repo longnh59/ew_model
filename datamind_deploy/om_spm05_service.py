@@ -43,6 +43,7 @@ import sp06_ai_gateway as gw_mod
 import sp06_data_collector as col_mod
 import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
+import sp11_om_preflight as om_preflight
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
@@ -59,6 +60,14 @@ SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS spm05_meta (
     k TEXT PRIMARY KEY,
     v TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sp11_setup_wizard_state (
+    wizard_id TEXT PRIMARY KEY,
+    current_step INTEGER NOT NULL DEFAULT 1,
+    steps_json TEXT NOT NULL DEFAULT '{}',
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS spm05_incident (
@@ -2668,3 +2677,265 @@ class SPM05OperatorService:
                         reassigned.append({"incident_id": r["incident_id"], "old_assignee": aid, "new_team": team_q})
             self.con.commit()
         return {"reassigned_count": len(reassigned), "reassigned": reassigned}
+
+    # ==========================================================
+    # SP-11 Agent 7: Trình hướng dẫn cấu hình ban đầu 10 bước (Backend thật)
+    # ==========================================================
+    def _load_wizard_saved_steps(self) -> tuple[int, dict]:
+        row = self.con.execute(
+            "SELECT current_step, steps_json FROM sp11_setup_wizard_state WHERE wizard_id='default'"
+        ).fetchone()
+        if not row:
+            return 1, {}
+        return int(row["current_step"] or 1), json.loads(row["steps_json"] or "{}")
+
+    def get_setup_wizard_state(self, session_id):
+        """Trả trạng thái trực tiếp của 10 bước cấu hình ban đầu gắn với backend thật."""
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            cur_step, saved = self._load_wizard_saved_steps()
+            om_sec = self.config_store.get_section("openmetadata_connection")["value"]
+            sla_sec = self.config_store.get_section("tier_sla")["value"]
+            notif_sec = self.config_store.get_section("notification_escalation")["value"]
+            conns = self.config_store.list_connections()
+            mons = [dict(r) for r in self.con.execute("SELECT * FROM spm05_monitor ORDER BY monitor_id").fetchall()]
+            shadow_mons = [m for m in mons if m["mode"] == "SHADOW"]
+            active_mons = [m for m in mons if m["mode"] == "ACTIVE"]
+            owner_audit = []
+            for m in mons[:30]:
+                rt = self.scheduler._resolve_owner_routing(m["asset_fqn"], m["domain"], m.get("owner_id"), m.get("team_id"))
+                owner_audit.append({
+                    "monitor_id": m["monitor_id"],
+                    "asset_fqn": m["asset_fqn"],
+                    "owner_status": rt["owner_status"],
+                    "assignee": f"{rt['assignee_type']}:{rt['assignee_id']}",
+                })
+            missing_owners = [o for o in owner_audit if o["owner_status"] != "ACTIVE_OWNER" and o["owner_status"] != "MULTI_OWNER_ACTIVE"]
+            rdy = self.check_readiness()
+            ob_ms = self.outbox.summary_milestones()
+
+            def _step_obj(no: int, code: str, title: str, auto_ok: bool, summary: str, detail: dict):
+                sv = saved.get(str(no)) or {}
+                status = sv.get("status") or ("COMPLETED" if auto_ok else "PENDING")
+                return {
+                    "step": no,
+                    "code": code,
+                    "title": title,
+                    "status": status,
+                    "ready": bool(status == "COMPLETED" or auto_ok),
+                    "summary": sv.get("summary") or summary,
+                    "last_error": sv.get("last_error"),
+                    "updated_at": sv.get("updated_at"),
+                    "detail": detail,
+                }
+
+            steps = [
+                _step_obj(1, "om_connection", "1. Kết nối OpenMetadata", bool(om_sec.get("base_url")),
+                          f"URL: {om_sec.get('base_url') or 'Chưa cấu hình'} · API v1",
+                          {"base_url": om_sec.get("base_url"), "auth_provider": om_sec.get("auth_provider", "oidc"), "api_version": "v1"}),
+                _step_obj(2, "iam_sync", "2. Đồng bộ người dùng và phân quyền", len(self.iam.users_by_id) > 0,
+                          f"{len(self.iam.users_by_id)} người dùng · {len(self.iam.teams_by_id)} đội · Q-26 mở",
+                          {"users_count": len(self.iam.users_by_id), "teams_count": len(self.iam.teams_by_id), "q26_status": "OPEN_CONFIGURABLE"}),
+                _step_obj(3, "source_db", "3. Kết nối CSDL nguồn", len(conns) > 0,
+                          f"{len(conns)} kết nối chỉ đọc đã khai báo (hỗ trợ 7 dialect)",
+                          {"connections_count": len(conns), "connections": [{"conn_id": c["conn_id"], "db_type": c["db_type"], "status": c["status"]} for c in conns[:10]]}),
+                _step_obj(4, "domain_tables", "4. Chọn Domain và bảng", len(self.fixture["assets"]) > 0,
+                          f"{len(iam.DOMAINS)} domain · {len(self.fixture['assets'])} tài sản dữ liệu",
+                          {"domains_count": len(iam.DOMAINS), "assets_count": len(self.fixture["assets"])}),
+                _step_obj(5, "monitor_template", "5. Chọn monitor template", len(mons) > 0,
+                          f"{len(self.catalog_doc['templates'])} mẫu (16 nhóm DQ) · {len(mons)} monitor đã tạo",
+                          {"templates_count": len(self.catalog_doc["templates"]), "monitors_count": len(mons)}),
+                _step_obj(6, "sla_config", "6. Cấu hình SLA", bool(sla_sec),
+                          f"Tier 1: {sla_sec.get('tier_1', {}).get('sla_minutes', 30)}p · Tier 2: {sla_sec.get('tier_2', {}).get('sla_minutes', 60)}p",
+                          {"tier_sla": sla_sec}),
+                _step_obj(7, "shadow_dry_run", "7. Chạy thử SHADOW", len(shadow_mons) > 0 or bool((saved.get("7") or {}).get("status") == "COMPLETED"),
+                          f"{len(shadow_mons)} monitor SHADOW · {len(active_mons)} ACTIVE",
+                          {"shadow_monitors": len(shadow_mons), "active_monitors": len(active_mons)}),
+                _step_obj(8, "alert_routing", "8. Kiểm tra cảnh báo và routing", bool(notif_sec.get("primary_channel")),
+                          f"Kênh: {notif_sec.get('primary_channel')} -> fallback {notif_sec.get('fallback_channel') or 'none'} · dry_run={notif_sec.get('dry_run', True)}",
+                          {"notification_config": notif_sec, "outbox_milestones": ob_ms}),
+                _step_obj(9, "owner_verification", "9. Kiểm tra người phụ trách", len(owner_audit) > 0 and len(missing_owners) == 0,
+                          f"{len(owner_audit) - len(missing_owners)}/{len(owner_audit)} monitor có owner hoạt động · {len(missing_owners)} cần chuyển hàng đợi đội",
+                          {"checked": len(owner_audit), "missing_or_inactive": len(missing_owners), "items": owner_audit[:10]}),
+                _step_obj(10, "activation_gate", "10. Đánh giá điều kiện kích hoạt", False,
+                          "Kiểm tra đủ 9 bước trước + sẵn sàng hạ tầng + phê duyệt Q-26/Q-58/Q-59",
+                          {"readiness": rdy, "open_governance_questions": ["Q-26", "Q-58", "Q-59", "F-85_PRIORITY_POLICY", "F-88_TTL"]}),
+            ]
+            completed_steps = sum(1 for s in steps[:9] if s["ready"])
+            steps[9]["detail"]["prerequisites_met"] = f"{completed_steps}/9"
+            steps[9]["detail"]["can_activate_production"] = bool(completed_steps == 9 and rdy.get("ready") and self.store.backend_type == "postgresql")
+            if steps[9]["status"] != "COMPLETED" and completed_steps == 9:
+                steps[9]["summary"] = f"Đạt 9/9 bước nền (lưu ý: storage={self.store.backend_type}, chờ phê duyệt Q-26/Q-58/Q-59 để bật Production)."
+            return {
+                "status_code": 200,
+                "current_step": cur_step,
+                "completed_count": sum(1 for s in steps if s["ready"]),
+                "total_steps": 10,
+                "can_manage": "manage_config" in auth["user"]["permissions"],
+                "steps": steps,
+            }
+
+    def execute_setup_wizard_step(self, session_id, step_no: int, payload: dict):
+        """Thực thi và kiểm tra hợp lệ từng bước (1..10) của trình hướng dẫn cấu hình ban đầu qua backend thật."""
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        if not (1 <= int(step_no) <= 10):
+            return {"status_code": 400, "error": f"Bước thiết lập không hợp lệ: {step_no} (chỉ hỗ trợ 1..10)"}
+
+        body = payload or {}
+        now_iso = _now_iso()
+        actor = auth["user"]
+        result: dict = {}
+        err_msg: str | None = None
+
+        if step_no == 1:
+            # Kiểm tra kết nối OpenMetadata bằng sp11_om_preflight (mặc định dry_run=True an toàn!)
+            om_cfg = {
+                "om_base_url": str(body.get("om_base_url") or "http://127.0.0.1:8585").strip(),
+                "api_version": str(body.get("api_version") or "v1").strip(),
+                "auth_provider": str(body.get("auth_provider") or "oidc").strip(),
+                "oidc_issuer": str(body.get("oidc_issuer") or "https://idp.example.internal/realms/datamind").strip(),
+                "oidc_audience": str(body.get("oidc_audience") or "ew-dq-workspace").strip(),
+                "oidc_jwks_uri": str(body.get("oidc_jwks_uri") or "").strip(),
+                "bot_token_ref": str(body.get("bot_token_ref") or "env:OM_BOT_TOKEN").strip(),
+                "expected_om_version": str(body.get("expected_om_version") or "1.5.4").strip(),
+            }
+            pf = om_preflight.run_om_preflight(om_cfg, dry_run=bool(body.get("dry_run", True)), allow_external=False)
+            result = pf
+            if not pf["ok"]:
+                err_msg = "; ".join(pf["config_validation"]["errors"]) or pf.get("overall_status", "Preflight OM thất bại")
+        elif step_no == 2:
+            # Đồng bộ & kiểm tra ánh xạ User/Team/Role từ OpenMetadata/IAM
+            result = {
+                "users_synced": len(self.iam.users_by_id),
+                "teams_synced": len(self.iam.teams_by_id),
+                "roles_mapped": len(rest_iam_mod.OM_TO_EW_ROLE_MAP),
+                "q26_policy": "OPEN_CONFIGURABLE",
+            }
+            if result["users_synced"] == 0:
+                err_msg = "Chưa có người dùng nào được đồng bộ từ OpenMetadata."
+        elif step_no == 3:
+            # Kiểm tra kết nối CSDL nguồn (hoặc test 1 conn_id chỉ định)
+            conn_id = str(body.get("conn_id") or "").strip()
+            conns = self.config_store.list_connections()
+            if conn_id:
+                rec = self.config_store.get_connection(conn_id)
+                if not rec:
+                    err_msg = f"Không tìm thấy kết nối CSDL '{conn_id}'."
+                else:
+                    result = self.config_store.connector.test_connection(rec["config"])
+                    if not result.get("ok") and result.get("verification_status") != "UNVERIFIED":
+                        err_msg = result.get("error") or "Kiểm tra kết nối CSDL thất bại."
+            elif conns:
+                result = {"connections_checked": len(conns), "connections": [c["conn_id"] for c in conns]}
+            else:
+                err_msg = "Chưa có kết nối CSDL nguồn nào — hãy khai báo ít nhất 1 kết nối chỉ đọc."
+        elif step_no == 4:
+            dom = str(body.get("domain") or "").strip()
+            assets = [a for a in self.fixture["assets"].values() if (not dom or a.get("domain") == dom)]
+            if not assets:
+                err_msg = f"Không tìm thấy tài sản nào thuộc domain '{dom}'."
+            else:
+                result = {"domain": dom or "all", "selected_tables_count": len(assets), "sample_tables": [a["fqn"] for a in assets[:5]]}
+        elif step_no == 5:
+            alert_code = str(body.get("alert_code") or "DQ03-T01").strip()
+            tpl = next((t for t in self.catalog_doc["templates"] if t["alert_code"] == alert_code), None)
+            if not tpl:
+                err_msg = f"Không tìm thấy monitor template '{alert_code}'."
+            else:
+                result = {"alert_code": tpl["alert_code"], "dq_dimension": tpl["dq_dimension"], "detector": tpl["detector"], "required_metrics": tpl["required_metrics"]}
+        elif step_no == 6:
+            t1_sla = int(body.get("tier_1_sla_minutes") or 30)
+            t2_sla = int(body.get("tier_2_sla_minutes") or 60)
+            if not (5 <= t1_sla <= 1440) or not (5 <= t2_sla <= 2880):
+                err_msg = "Giá trị SLA phải nằm trong khoảng hợp lệ (5..1440 phút cho Tier 1, 5..2880 phút cho Tier 2)."
+            else:
+                cur_sla = self.config_store.get_section("tier_sla")["value"]
+                new_sla = {
+                    **cur_sla,
+                    "tier_1": {**cur_sla.get("tier_1", {}), "sla_minutes": t1_sla},
+                    "tier_2": {**cur_sla.get("tier_2", {}), "sla_minutes": t2_sla},
+                }
+                if "manage_config" in actor["permissions"]:
+                    self.config_store.update_section("tier_sla", new_sla, actor_id=actor["user_id"], reason=str(body.get("reason") or "Thiết lập SLA qua Setup Wizard bước 6"))
+                result = {"tier_sla": new_sla}
+        elif step_no == 7:
+            # Chạy thử chế độ SHADOW trên monitor mẫu hoặc tạo monitor SHADOW an toàn
+            mid = str(body.get("monitor_id") or "").strip()
+            if not mid:
+                row = self.con.execute("SELECT monitor_id FROM spm05_monitor WHERE mode='SHADOW' LIMIT 1").fetchone()
+                if not row:
+                    row = self.con.execute("SELECT monitor_id FROM spm05_monitor LIMIT 1").fetchone()
+                mid = row["monitor_id"] if row else ""
+            if not mid:
+                err_msg = "Chưa có monitor nào để chạy thử chế độ SHADOW."
+            else:
+                run_res = self.scheduler.run_single_monitor(mid, trigger_type="manual", actor_id=actor["user_id"])
+                result = {"monitor_id": mid, "run_status": run_res.get("status"), "eval_status": run_res.get("eval_status"), "observed_for": run_res.get("observed_for")}
+        elif step_no == 8:
+            notif_cfg = self.config_store.get_section("notification_escalation")["value"]
+            result = {
+                "primary_channel": notif_cfg.get("primary_channel"),
+                "fallback_channel": notif_cfg.get("fallback_channel"),
+                "dry_run": bool(notif_cfg.get("dry_run", True)),
+                "outbox_milestones": self.outbox.summary_milestones(),
+                "note": "DRY_RUN chỉ mô phỏng an toàn, KHÔNG được coi là DELIVERED thực tế (F-89).",
+            }
+        elif step_no == 9:
+            reconciled = self.reconcile_inactive_owners(actor_id=actor["user_id"])
+            mons = [dict(r) for r in self.con.execute("SELECT monitor_id, asset_fqn, domain, owner_id, team_id FROM spm05_monitor").fetchall()]
+            checked = [self.scheduler._resolve_owner_routing(m["asset_fqn"], m["domain"], m.get("owner_id"), m.get("team_id")) for m in mons]
+            result = {
+                "monitors_checked": len(checked),
+                "active_owners": sum(1 for c in checked if c["owner_status"] in ("ACTIVE_OWNER", "MULTI_OWNER_ACTIVE")),
+                "routed_to_team_queue": sum(1 for c in checked if c["assignee_type"] == "team"),
+                "inactive_owners_reconciled": reconciled["reassigned_count"],
+            }
+        elif step_no == 10:
+            st = self.get_setup_wizard_state(session_id)
+            prereq_ok = sum(1 for s in st["steps"][:9] if s["ready"])
+            rdy = self.check_readiness()
+            result = {
+                "prerequisites_passed": f"{prereq_ok}/9",
+                "readiness": rdy,
+                "storage_backend": self.store.backend_type,
+                "production_activation_allowed": bool(prereq_ok == 9 and rdy.get("ready") and self.store.backend_type == "postgresql"),
+                "pending_governance_approvals": ["Q-26", "Q-58", "Q-59", "F-85_PRIORITY_POLICY", "F-88_TTL"],
+            }
+            if prereq_ok < 9:
+                err_msg = f"Mới đạt {prereq_ok}/9 bước tiền điều kiện — cần hoàn tất các bước trước khi kích hoạt."
+
+        with self._lock:
+            cur_step, saved = self._load_wizard_saved_steps()
+            saved[str(step_no)] = {
+                "status": "ERROR" if err_msg else "COMPLETED",
+                "last_error": err_msg,
+                "summary": err_msg or f"Đã kiểm tra & xác nhận bước {step_no} thành công.",
+                "updated_at": now_iso,
+                "result": result,
+            }
+            next_step = min(10, step_no + 1) if not err_msg else step_no
+            self.con.execute(
+                "INSERT INTO sp11_setup_wizard_state(wizard_id, current_step, steps_json, updated_by, updated_at) "
+                "VALUES('default',?,?,?,?) "
+                "ON CONFLICT(wizard_id) DO UPDATE SET current_step=excluded.current_step, steps_json=excluded.steps_json, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                (max(cur_step, next_step), json.dumps(saved, ensure_ascii=False), actor["user_id"], now_iso),
+            )
+            self._audit(
+                actor["user_id"], actor["role"], f"setup_wizard_step_{step_no}", "setup_wizard", f"step-{step_no}", "platform",
+                None, "ERROR" if err_msg else "COMPLETED", err_msg or f"Hoàn tất bước {step_no} của Setup Wizard",
+            )
+            self.con.commit()
+
+        wiz = self.get_setup_wizard_state(session_id)
+        return {
+            "status_code": 400 if err_msg else 200,
+            "ok": err_msg is None,
+            "step": step_no,
+            "error": err_msg,
+            "result": result,
+            "wizard": wiz,
+        }

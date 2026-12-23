@@ -15,16 +15,18 @@
     state.govTab = subTab;
 
     try {
-      const [gov, cc, ops] = await Promise.all([
+      const [gov, cc, ops, wiz] = await Promise.all([
         API.get("/api/v2/governance"),
         API.get("/api/v2/config/center"),
         API.get("/api/v2/operations/status"),
+        API.get("/api/v2/setup-wizard").catch(function () { return { steps: [], completed_count: 0, total_steps: 10 }; }),
       ]);
       const secs = cc.sections || {};
       const canManage = !!cc.can_manage;
       const canRunSched = !!cc.can_run_scheduler;
 
       const tabs = [
+        ["wizard", "★ Thiết lập ban đầu (10 bước)"],
         ["ops", "0. Vận hành liên tục"],
         ["om", "1. OpenMetadata & OIDC"],
         ["db", "2. Kết nối CSDL (7 Dialect)"],
@@ -38,7 +40,53 @@
 
       let body = "";
 
-      if (subTab === "ops") {
+      if (subTab === "wizard") {
+        const wSteps = wiz.steps || [];
+        body = `
+          <div class="stack-md">
+            <section class="card stack-sm">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Trình hướng dẫn cấu hình ban đầu (10 bước · Backend thật)</h2>
+                  <p class="xs muted">Hoàn tất từng bước theo thứ tự: kết nối OpenMetadata, đồng bộ quyền, CSDL nguồn, mẫu monitor, SLA, chạy thử SHADOW và cổng kích hoạt.</p>
+                </div>
+                <span class="badge badge-info">Tiến độ: ${UI.esc(wiz.completed_count || 0)}/${UI.esc(wiz.total_steps || 10)} bước</span>
+              </div>
+              <div id="wizStatusBanner" class="stack-sm"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Bước</th>
+                      <th scope="col">Trạng thái</th>
+                      <th scope="col">Tóm tắt kiểm tra backend</th>
+                      <th scope="col">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${wSteps.map(function (st) {
+                      const badgeType = st.status === "COMPLETED" ? "PASS" : (st.status === "ERROR" ? "FAIL" : (st.ready ? "PASS" : "WARN"));
+                      const badgeTxt = st.status === "COMPLETED" ? "ĐÃ XÁC NHẬN" : (st.status === "ERROR" ? "LỖI — THỬ LẠI" : (st.ready ? "SẴN SÀNG" : "CHỜ THIẾT LẬP"));
+                      return `<tr>
+                        <td><strong>${UI.esc(st.title)}</strong><div class="xs muted mono">${UI.esc(st.code)}</div></td>
+                        <td>${UI.statusBadge(badgeType, badgeTxt)}</td>
+                        <td>
+                          <div>${UI.esc(st.summary || "")}</div>
+                          ${st.last_error ? `<div class="xs badge badge-fail">${UI.esc(st.last_error)}</div>` : ""}
+                        </td>
+                        <td>
+                          <button type="button" class="btn btn-sm btn-primary" data-wiz-run="${UI.esc(st.step)}">
+                            ${st.status === "ERROR" ? "Thử lại" : "Kiểm tra &amp; Lưu"}
+                          </button>
+                        </td>
+                      </tr>`;
+                    }).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>`;
+      } else if (subTab === "ops") {
         const deps = ops.dependencies || {};
         const stg = deps.storage || {};
         const omDep = deps.openmetadata || {};
@@ -650,6 +698,31 @@
       });
 
       // Tab 8: Config Rollback
+      container.querySelectorAll("[data-wiz-run]").forEach(function (b) {
+        b.addEventListener("click", async function () {
+          const stepNo = Number(b.dataset.wizRun);
+          const origTxt = b.textContent;
+          b.disabled = true;
+          b.textContent = "Đang kiểm tra...";
+          const banner = container.querySelector("#wizStatusBanner");
+          try {
+            const res = await API.post(`/api/v2/setup-wizard/step/${stepNo}`, { dry_run: true });
+            UI.showToast(`Bước ${stepNo}: Đã xác nhận thành công`, "success");
+            if (banner) {
+              banner.innerHTML = `<div class="badge badge-pass">Bước ${UI.esc(stepNo)} hoàn tất (${UI.esc(res.wizard && res.wizard.completed_count)}/${UI.esc(res.wizard && res.wizard.total_steps)})</div>`;
+            }
+            renderConfigCenter(container, state, navigate, { tab: "wizard" });
+          } catch (err) {
+            UI.showToast(`Bước ${stepNo} lỗi: ${err.message}`, "error");
+            if (banner) {
+              banner.innerHTML = `<div class="badge badge-fail">Lỗi bước ${UI.esc(stepNo)}: ${UI.esc(err.message)} — Nhấn "Thử lại" sau khi khắc phục.</div>`;
+            }
+            b.disabled = false;
+            b.textContent = "Thử lại";
+          }
+        });
+      });
+
       container.querySelectorAll("[data-cfg-rb]").forEach(function (b) {
         b.addEventListener("click", function () {
           const hid = b.dataset.cfgRb;

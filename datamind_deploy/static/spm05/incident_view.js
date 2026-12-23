@@ -47,28 +47,42 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th scope="col">Ưu tiên</th>
-                  <th scope="col">Sự cố</th>
-                  <th scope="col">Loại</th>
+                  <th scope="col">Ưu tiên / Chuyển cấp</th>
+                  <th scope="col">Sự cố &amp; Kỳ dữ liệu</th>
+                  <th scope="col">Loại &amp; SLA</th>
                   <th scope="col">Domain / Asset</th>
                   <th scope="col">Trạng thái sự cố</th>
-                  <th scope="col">Phục hồi / Thông báo</th>
+                  <th scope="col">Phục hồi / Thông báo thực tế</th>
                   <th scope="col">Phụ trách</th>
                   <th scope="col">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 ${items.map(function (i) {
+                  const escHist = i.escalation_history || [];
+                  const lastEsc = escHist.length ? escHist[escHist.length - 1] : null;
+                  const origPeriod = (i.original_evidence && (i.original_evidence.observed_for || i.original_evidence.period)) || "—";
+                  const slaBadge = i.incident_status === "RESOLVED"
+                    ? "Đã đóng"
+                    : (i.overdue ? ("Quá hạn " + Math.abs(i.sla_minutes_left) + "p") : ("Hạn SLA còn " + i.sla_minutes_left + "p"));
+                  const recVer = i.remeasure_evidence && i.remeasure_evidence.recovery_verification;
+                  const recLabel = recVer ? recVer.recovery_state : i.recovery_status;
                   return `<tr>
-                    <td>${UI.priorityBadge(i.priority)}</td>
+                    <td class="stack-sm">
+                      ${UI.priorityBadge(i.priority)}
+                      ${lastEsc ? `<span class="badge badge-fail">Tăng cấp ${UI.esc(lastEsc.from_priority)}&rarr;${UI.esc(lastEsc.to_priority)}</span>` : `<span class="badge badge-info">Sự cố mới</span>`}
+                    </td>
                     <td>
                       <button type="button" class="btn btn-ghost btn-sm" data-open-inc="${UI.esc(i.incident_id)}"><strong>${UI.esc(i.incident_id)}</strong> · ${UI.esc(i.title)}</button>
-                      <div class="xs muted">${UI.esc(i.dq_code)} · Nguồn: ${UI.esc(i.provenance)}</div>
+                      <div class="xs muted">${UI.esc(i.dq_code)} · Kỳ: <strong>${UI.esc(origPeriod)}</strong> · Nguồn: ${UI.esc(i.provenance)}</div>
                     </td>
-                    <td><span class="badge ${i.is_root ? "badge-fail" : "badge-warn"}">${i.is_root ? "Sự cố gốc" : "Ảnh hưởng con"}</span></td>
+                    <td class="stack-sm">
+                      <span class="badge ${i.is_root ? "badge-fail" : "badge-warn"}">${i.is_root ? "Sự cố gốc" : "Ảnh hưởng con"}</span>
+                      <span class="xs muted">${UI.esc(slaBadge)}</span>
+                    </td>
                     <td><div>${UI.esc(i.domain)}</div><div class="mono xs muted">${UI.esc(i.asset_name)}</div></td>
                     <td>${UI.statusBadge(i.incident_status)}</td>
-                    <td class="stack-sm">${UI.statusBadge(i.recovery_status)} ${UI.statusBadge(i.notification_status)}</td>
+                    <td class="stack-sm">${UI.statusBadge(recLabel)} ${UI.statusBadge(i.notification_status)}</td>
                     <td>${UI.esc(i.assignee_id || "Chưa giao")}</td>
                     <td><button type="button" class="btn btn-sm btn-primary" data-open-inc="${UI.esc(i.incident_id)}">Mở hồ sơ</button></td>
                   </tr>`;
@@ -145,6 +159,12 @@
               <div class="kv-row"><span>Mức sai lệch</span><span class="tabular">${inc.deviation_pct != null ? UI.esc(inc.deviation_pct + "%") : "—"}</span></div>
               <div class="kv-row"><span>Ngưỡng / Quy tắc</span><span>${UI.esc(inc.threshold_text)}</span></div>
               <div class="kv-row"><span>Độ tin cậy &amp; Phương pháp</span><span>${UI.esc(inc.confidence)} · ${UI.esc(inc.detection_method)} (${UI.esc(inc.detection_type)})</span></div>
+              <div class="kv-row"><span>Kỳ dữ liệu &amp; Hạn SLA</span><span>${UI.esc((inc.original_evidence && (inc.original_evidence.observed_for || inc.original_evidence.period)) || "—")} · Hạn: ${UI.esc(inc.sla_deadline_at || "—")} (${UI.esc(slaText)})</span></div>
+              <div class="kv-row"><span>Trạng thái gửi thông báo thực tế (F-89)</span>${UI.statusBadge(inc.notification_status)}</div>
+              ${(inc.escalation_history && inc.escalation_history.length) ? `
+              <div class="kv-row"><span>Chuyển cấp ưu tiên (F-90)</span><span class="badge badge-fail">${UI.esc(inc.escalation_history.map(function (e) { return e.from_priority + " -> " + e.to_priority + " (" + e.observed_for + ")"; }).join("; "))}</span></div>` : ""}
+              ${(inc.remeasure_evidence && inc.remeasure_evidence.recovery_verification) ? `
+              <div class="kv-row"><span>Xác minh phục hồi 7 trạng thái (F-91)</span>${UI.statusBadge(inc.remeasure_evidence.recovery_verification.recovery_state)} <span class="xs muted">${UI.esc(inc.remeasure_evidence.recovery_verification.reason_code)}</span></div>` : ""}
               <div class="kv-row"><span>Nguồn gốc sự kiện</span><span class="badge badge-info">${UI.esc(inc.provenance)}</span></div>
             </section>
             <section class="card stack-sm">

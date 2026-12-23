@@ -652,7 +652,7 @@ class ReadOnlyMetricCollector:
                 res = self._run_engine_detector(
                     "DQ_COVERAGE", asset_fqn, "segment_row_count",
                     {"expected_segments": ["HN", "HCM", "LAO_CAI", "DA_NANG"], "segment_counts": seg_counts},
-                    observed_for=observed_for, denominator=total,
+                    observed_for=observed_for, denominator=None,
                 )
                 if res["status"] == "PASS" and seg_counts.get("LAO_CAI", 0) < 10:
                     res = {**res, "status": "WARN", "detail": f"Phân đoạn LAO_CAI mới phục hồi một phần ({seg_counts['LAO_CAI']} dòng)"}
