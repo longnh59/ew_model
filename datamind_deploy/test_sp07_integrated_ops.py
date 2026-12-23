@@ -74,7 +74,7 @@ def _create_test_source_sqlite(db_path: Path, *, null_count: int = 18, total_row
         con.execute("DELETE FROM txn_core_banking WHERE observed_for=?", (observed_for,))
         now = datetime.now(TZ_VN).isoformat(timespec="seconds")
         rows = [
-            (f"TX-{i:06d}", observed_for, None if i < null_count else f"ID_{i:06d}", 50000.0 + i, now)
+            (f"TX-{observed_for}-{i:06d}", observed_for, None if i < null_count else f"ID_{i:06d}", 50000.0 + i, now)
             for i in range(total_rows)
         ]
         con.executemany("INSERT INTO txn_core_banking VALUES(?,?,?,?,?)", rows)
@@ -331,6 +331,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 finally:
                     svc.scheduler._cycle_lock.release()
 
+                _create_test_source_sqlite(src_db, null_count=85, total_rows=1000, observed_for="2026-12-22")
                 r_sched1 = svc.scheduler.run_single_monitor("MON-EDGE-LOW", trigger_type="scheduled", observed_for="2026-12-22")
                 r_sched2 = svc.scheduler.run_single_monitor("MON-EDGE-LOW", trigger_type="scheduled", observed_for="2026-12-22")
                 self.assertEqual(r_sched2["status"], "SKIPPED_IDEMPOTENT")

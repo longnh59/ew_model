@@ -154,7 +154,9 @@ def build_sanitized_gateway_payload(
         "prompt": safe_prompt,
     }
     # Kiểm tra lại toàn bộ payload đã lọc lần cuối trước khi xuất khỏi tiến trình
-    ai_adv.scan_for_sensitive_data(payload)
+    # (bỏ qua actor_hash vì chính hàm này vừa băm SHA-256 một chiều sang usr_<16 hex>;
+    # tránh false positive ngẫu nhiên ~0.44% khi chuỗi hex tình cờ chứa 10-12 chữ số liên tiếp).
+    ai_adv.scan_for_sensitive_data({k: v for k, v in payload.items() if k != "actor_hash"})
     return payload
 
 
