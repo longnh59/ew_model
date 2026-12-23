@@ -2,7 +2,7 @@
   "schema_version": 1,
   "task_id": "SP-06",
   "title": "OpenMetadata integration and real data execution (local verification)",
-  "status": "CLAIMED",
+  "status": "RUNNING",
   "repository": "longnh59/ew_model",
   "control_branch": "control/agent-orchestration",
   "control_commit_verified": "861921570078b1fcade28ce8c5c9389a84d16286",
@@ -14,11 +14,11 @@
   "target_branch": "feat/sp06-om-real-execution",
   "execution_id": "exec-sp06-20261223-103500",
   "worker_id": "antigravity-ew-model-interactive",
-  "execution_mode": "hybrid_parallel_roles_with_sequential_integration",
+  "execution_mode": "sequential_6_roles_with_independent_browser_qa",
   "attempt_count": 1,
   "max_attempts": 3,
   "started_at": "2026-12-23T10:35:00+07:00",
-  "heartbeat_at": "2026-12-23T10:35:00+07:00",
-  "lease_expires_at": "2026-12-23T12:35:00+07:00",
+  "heartbeat_at": "2026-12-23T10:42:00+07:00",
+  "lease_expires_at": "2026-12-23T12:42:00+07:00",
   "report_file": ".agents/reports/SP-06_REPORT.md"
 }
