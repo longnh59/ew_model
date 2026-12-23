@@ -76,8 +76,10 @@ def verify_incident_recovery(
 
     gates: dict[str, Any] = {
         "source_available": False,
+        "source_matched": False,
         "partition_matched": False,
         "watermark_newer": False,
+        "evidence_not_expired": False,
         "sample_sufficient": False,
         "within_stat_and_sla_threshold": False,
         "stability_met": False,
@@ -111,10 +113,30 @@ def verify_incident_recovery(
         )
     gates["source_available"] = True
 
-    # --- Gate 2: Kiểm tra đúng partition ---
+    # --- Gate 1b (F-91): Kiểm tra khớp nguồn dữ liệu (conn_id / source / table_name / asset_fqn nếu có) ---
+    for src_key in ("conn_id", "source", "table_name", "asset_fqn"):
+        orig_s = str(original_evidence.get(src_key) or "").strip()
+        obs_s = str(remeasure_observation.get(src_key) or "").strip()
+        if orig_s and obs_s and orig_s != obs_s:
+            return _result(
+                RecoveryState.STILL_FAILING,
+                "WRONG_DATA_SOURCE",
+                f"Bằng chứng đo lại đến từ nguồn '{obs_s}' ({src_key}) không khớp nguồn gốc '{orig_s}'.",
+                sm04_recommendation="KEEP_OPEN_WRONG_SOURCE",
+            )
+    gates["source_matched"] = True
+
+    # --- Gate 2 (F-91): Kiểm tra đúng partition — FAIL-CLOSED nếu thiếu partition_date! ---
     exp_part = str(original_evidence.get("partition_date") or original_evidence.get("observed_for") or "").strip()
     obs_part = str(remeasure_observation.get("partition_date") or remeasure_observation.get("observed_for") or "").strip()
-    if exp_part and obs_part and obs_part != exp_part:
+    if not obs_part:
+        return _result(
+            RecoveryState.INSUFFICIENT_DATA,
+            "MISSING_PARTITION_DATE",
+            "Thiếu partition_date / observed_for trong bằng chứng đo lại — từ chối xác nhận phục hồi (fail-closed F-91).",
+            sm04_recommendation="KEEP_OPEN_MISSING_EVIDENCE",
+        )
+    if exp_part and obs_part != exp_part:
         return _result(
             RecoveryState.STILL_FAILING,
             "WRONG_PARTITION_EVIDENCE",
@@ -123,17 +145,56 @@ def verify_incident_recovery(
         )
     gates["partition_matched"] = True
 
-    # --- Gate 3: Watermark phải mới hơn bằng chứng gốc (nếu cả 2 có watermark) ---
-    orig_wm = _parse_ts(original_evidence.get("watermark"))
-    new_wm = _parse_ts(remeasure_observation.get("watermark"))
-    if orig_wm is not None and new_wm is not None and new_wm <= orig_wm:
+    # --- Gate 3 (F-91): Watermark bắt buộc có, đúng định dạng ISO-8601 và MỚI HƠN bằng chứng gốc — FAIL-CLOSED! ---
+    raw_new_wm = remeasure_observation.get("watermark")
+    if raw_new_wm is None or not str(raw_new_wm).strip():
+        return _result(
+            RecoveryState.INSUFFICIENT_DATA,
+            "MISSING_WATERMARK",
+            "Thiếu watermark trong bằng chứng đo lại — từ chối xác nhận phục hồi (fail-closed F-91).",
+            sm04_recommendation="KEEP_OPEN_MISSING_WATERMARK",
+        )
+    new_wm = _parse_ts(str(raw_new_wm))
+    if new_wm is None:
+        return _result(
+            RecoveryState.STILL_FAILING,
+            "INVALID_WATERMARK_TIMESTAMP",
+            f"Watermark đo lại '{raw_new_wm}' không đúng định dạng timestamp ISO-8601 hợp lệ.",
+            sm04_recommendation="KEEP_OPEN_INVALID_TIMESTAMP",
+        )
+    raw_orig_wm = original_evidence.get("watermark")
+    orig_wm = _parse_ts(str(raw_orig_wm)) if (raw_orig_wm is not None and str(raw_orig_wm).strip()) else None
+    if orig_wm is not None and new_wm <= orig_wm:
         return _result(
             RecoveryState.STILL_FAILING,
             "STALE_WATERMARK_NOT_NEWER",
-            f"Watermark đo lại ({remeasure_observation.get('watermark')}) không mới hơn bằng chứng gốc ({original_evidence.get('watermark')}).",
+            f"Watermark đo lại ({raw_new_wm}) không mới hơn bằng chứng gốc ({raw_orig_wm}).",
             sm04_recommendation="KEEP_OPEN_STALE_DATA",
         )
     gates["watermark_newer"] = True
+
+    # --- Gate 3b (F-91): Kiểm tra quá hạn bằng chứng theo TTL NẾU chính sách đã cấu hình (không tự chốt TTL mặc định!) ---
+    if evidence_ttl_min is not None:
+        ttl_m = float(evidence_ttl_min)
+        raw_meas = remeasure_observation.get("measured_at") or raw_new_wm
+        meas_dt = _parse_ts(str(raw_meas))
+        now_dt = _parse_ts(str(pol.get("now_iso"))) if pol.get("now_iso") else datetime.now(TZ_VN)
+        if meas_dt is None:
+            return _result(
+                RecoveryState.INSUFFICIENT_DATA,
+                "INVALID_MEASURED_AT_FOR_TTL",
+                "Không thể xác minh thời hạn hiệu lực TTL vì thiếu hoặc sai định dạng measured_at.",
+                sm04_recommendation="KEEP_OPEN_REMEASURE_TTL",
+            )
+        age_min = (now_dt - meas_dt).total_seconds() / 60.0
+        if age_min > ttl_m:
+            return _result(
+                RecoveryState.INSUFFICIENT_DATA,
+                "EVIDENCE_TTL_EXPIRED",
+                f"Bằng chứng đo lại đã quá hạn TTL cấu hình ({age_min:.1f} phút > {ttl_m:.1f} phút) — cần đo lại mới.",
+                sm04_recommendation="KEEP_OPEN_REMEASURE_EXPIRED",
+            )
+    gates["evidence_not_expired"] = True
 
     # --- Gate 4: Đủ mẫu thống kê ---
     denom = int(remeasure_observation.get("denominator") or 0)

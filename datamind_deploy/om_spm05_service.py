@@ -43,6 +43,7 @@ import sp06_ai_gateway as gw_mod
 import sp06_data_collector as col_mod
 import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
+from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
     "dwh.banking.raw_banking_t01",
@@ -108,7 +109,10 @@ CREATE TABLE IF NOT EXISTS spm05_incident (
     version INTEGER NOT NULL DEFAULT 1,
     close_reason TEXT,
     close_note TEXT,
-    closed_at TEXT
+    closed_at TEXT,
+    last_delivery_id TEXT,
+    escalation_history_json TEXT NOT NULL DEFAULT '[]',
+    occurrences_json TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS spm05_plan (
@@ -357,6 +361,16 @@ class SPM05OperatorService:
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         self.con = self.store.connect()
         self.store.execute_ddl(SCHEMA_SQL)
+        # SP-11 (F-89/F-90): Migration idempotent thêm cột last_delivery_id, escalation_history_json, occurrences_json cho DB cũ
+        if self.store.backend_type != "postgresql":
+            inc_cols = {r[1] for r in self.con.execute("PRAGMA table_info(spm05_incident)").fetchall()}
+            if "last_delivery_id" not in inc_cols:
+                self.con.execute("ALTER TABLE spm05_incident ADD COLUMN last_delivery_id TEXT")
+            if "escalation_history_json" not in inc_cols:
+                self.con.execute("ALTER TABLE spm05_incident ADD COLUMN escalation_history_json TEXT NOT NULL DEFAULT '[]'")
+            if "occurrences_json" not in inc_cols:
+                self.con.execute("ALTER TABLE spm05_incident ADD COLUMN occurrences_json TEXT NOT NULL DEFAULT '[]'")
+            self.con.commit()
         # F-81: Trên PostgreSQL, Outbox dùng chung PostgresOperationalStore (tuyệt đối không mở SQLite!)
         if self.store.backend_type == "postgresql":
             self.outbox = dr.NotificationDeliveryOutbox(store=self.store)
@@ -819,14 +833,15 @@ class SPM05OperatorService:
                 orig_ev["throughput_rps"] = b126.get("throughput_rps")
                 orig_ev["engine_detail"] = b126.get("detail")
             self.con.execute(
-                "INSERT INTO spm05_incident VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 51) + ")",
                 (iid, title, desc, fqn, aname, dom, dqc, dqdim, mid, met, pri, sev, tier,
                  ist, ast, apst, nst, rst, ost, is_root, par, own, team, asgn, atype,
                  obs, json.dumps(expr), devp, thr, den, dmeth, dtype, conf, prov,
                  det_at, sla_at, sla_left, ovd, "still_failing",
                  json.dumps(orig_ev, ensure_ascii=False), None,
                  json.dumps(_ds(fqn), ensure_ascii=False), "[]",
-                 json.dumps(rcs, ensure_ascii=False), 1, None, None, None),
+                 json.dumps(rcs, ensure_ascii=False), 1, None, None, None,
+                 None, "[]", json.dumps([orig_ev], ensure_ascii=False)),
             )
 
         for e in extra_specs:
@@ -840,7 +855,7 @@ class SPM05OperatorService:
                        "provenance": "WORKFLOW_FIXTURE", "status": "FAIL"}
             rem_ev = {"evidence_id": f"EV-{iid}-REM", "period": "2026-12-20", "observed_value": 0.005, "status": "PASS", "measured_at": _now_iso()} if is_res else None
             self.con.execute(
-                "INSERT INTO spm05_incident VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 51) + ")",
                 (iid, title, title + " (Dữ liệu mô phỏng tái lập SP-M05).", fqn, aname, dom, dqc, dqdim, f"M.{dqc}.{iid}", dqc.lower(),
                  pri, "Cao" if pri == "P1" else "Trung bình", 1 if pri == "P1" else 2,
                  ist, ast, "APPROVED" if is_res else "NOT_REQUIRED", "DELIVERED", "VERIFIED" if is_res else "UNVERIFIED", "SYNCED",
@@ -851,7 +866,8 @@ class SPM05OperatorService:
                  json.dumps(orig_ev, ensure_ascii=False), json.dumps(rem_ev, ensure_ascii=False) if rem_ev else None,
                  json.dumps(_ds(fqn), ensure_ascii=False), "[]" if not is_res else json.dumps([d["fqn"] for d in _ds(fqn)]),
                  json.dumps([{"cause": "Dấu hiệu bất thường cần kiểm tra đối chiếu nguồn", "confidence": "MEDIUM", "evidence": [f"EV-{iid}-ORIG"]}], ensure_ascii=False),
-                 1, "đã sửa" if is_res else None, "Đã đo lại PASS và xác minh đủ downstream" if is_res else None, _now_iso() if is_res else None),
+                 1, "đã sửa" if is_res else None, "Đã đo lại PASS và xác minh đủ downstream" if is_res else None, _now_iso() if is_res else None,
+                 None, "[]", json.dumps([orig_ev], ensure_ascii=False)),
             )
 
         # Seed 2 kế hoạch xử lý đang chờ Data Owner phê duyệt (hiển thị ngay ở "Chờ tôi phê duyệt")
@@ -942,6 +958,9 @@ class SPM05OperatorService:
         d["downstreams"] = json.loads(d.pop("downstream_json") or "[]")
         d["verified_downstreams"] = json.loads(d.pop("verified_downstreams_json") or "[]")
         d["root_causes"] = json.loads(d.pop("root_causes_json") or "[]")
+        d["escalation_history"] = json.loads(d.pop("escalation_history_json", "[]") or "[]")
+        d["occurrences"] = json.loads(d.pop("occurrences_json", "[]") or "[]")
+        d["is_escalated"] = len(d["escalation_history"]) > 0
         d["is_root"] = bool(d["is_root"])
         d["overdue"] = bool(d["overdue"])
         return d
@@ -1464,8 +1483,38 @@ class SPM05OperatorService:
             self.con.commit()
             return {"status_code": 200, "source_scenario": scenario, "source_db": self.source_db.db_path.name}
 
+    def _recovery_policy_for_incident(self, inc: dict) -> dict:
+        """Lấy tham số chính sách xác minh phục hồi cấu hình được (không tự chốt Q-59 hoặc TTL chính thức)."""
+        sched_cfg = self.config_store.get_section("scheduler_and_maintenance")["value"] if hasattr(self, "config_store") else {}
+        pol: dict = {
+            "min_sample_size": int(sched_cfg.get("recovery_min_sample_size", 30)),
+            "required_stable_periods": int(sched_cfg.get("recovery_required_stable_periods", 1)),
+            "now_iso": self.clock.now().isoformat() if getattr(self, "clock", None) is not None else _now_iso(),
+        }
+        if sched_cfg.get("recovery_evidence_ttl_minutes") is not None:
+            pol["evidence_ttl_minutes"] = float(sched_cfg["recovery_evidence_ttl_minutes"])
+        return pol
+
+    @staticmethod
+    def _map_recovery_state_to_status(recovery_state: str, inc_status: str) -> tuple[str, str]:
+        """Ánh xạ 7 trạng thái verify_incident_recovery sang (recovery_status, incident_status) — KHÔNG BAO GIỜ tự đóng (Q-59)."""
+        keep_resolved = inc_status == "RESOLVED"
+        if recovery_state == RecoveryState.RECOVERED:
+            return "REMEASURED_PASS", ("RESOLVED" if keep_resolved else "PENDING_RECOVERY")
+        if recovery_state == RecoveryState.PARTIALLY_RECOVERED:
+            return "PARTIAL_RECOVERY", ("RESOLVED" if keep_resolved else "IN_PROGRESS")
+        if recovery_state == RecoveryState.PENDING_STABILITY:
+            return "PENDING_STABILITY", ("RESOLVED" if keep_resolved else "IN_PROGRESS")
+        if recovery_state == RecoveryState.INSUFFICIENT_DATA:
+            return "INSUFFICIENT_DATA", ("RESOLVED" if keep_resolved else "IN_PROGRESS")
+        if recovery_state == RecoveryState.SOURCE_UNAVAILABLE:
+            return "UNVERIFIED_OFFLINE", ("RESOLVED" if keep_resolved else "IN_PROGRESS")
+        if recovery_state == RecoveryState.DOWNSTREAM_UNRESOLVED:
+            return "ROOT_OK_DOWNSTREAM_FAIL", ("RESOLVED" if keep_resolved else "PENDING_RECOVERY")
+        return "FAILED", ("RESOLVED" if keep_resolved else "IN_PROGRESS")
+
     def remeasure_incident(self, session_id, incident_id, *, idempotency_key=None):
-        """F-72: Đọc lại từ nguồn chỉ đọc & chạy lại dq_ew.Engine thật, giữ bằng chứng gốc bất biến, không tự đóng (Q-59)."""
+        """F-72 & F-91: Đọc lại từ nguồn chỉ đọc, chạy dq_ew.Engine & verify_incident_recovery (fail-closed), giữ bằng chứng gốc bất biến, không tự đóng (Q-59)."""
         with self._lock:
             cached = self._check_idempotency(idempotency_key)
             if cached:
@@ -1481,11 +1530,13 @@ class SPM05OperatorService:
             scen = inc["source_scenario"]
             fqn = inc["asset_fqn"]
             orig_ev = inc.get("original_evidence") or {}
+            rec_policy = self._recovery_policy_for_incident(inc)
 
-            # SP-07 (Agent 2 & 3): Đo lại trực tiếp trên kết nối DB cấu hình động (conn_id + table_name)
+            # SP-07 & F-91: Đo lại trực tiếp trên kết nối DB cấu hình động (conn_id + table_name)
             if orig_ev.get("conn_id") and orig_ev.get("table_name"):
                 conn_rec = self.config_store.get_connection(orig_ev["conn_id"])
                 det_params = self.config_store.get_section("detector_parameters")["value"]
+                obs_for = str(orig_ev.get("observed_for") or orig_ev.get("partition_date") or "").strip()
                 if not conn_rec:
                     collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL {orig_ev['conn_id']}", "source": orig_ev["conn_id"], "measured_at": _now_iso()}
                 else:
@@ -1494,15 +1545,35 @@ class SPM05OperatorService:
                         table=orig_ev["table_name"],
                         column=orig_ev.get("column_name", ""),
                         metric=inc["metric"],
-                        observed_for=orig_ev.get("observed_for", "2026-12-20"),
+                        observed_for=obs_for or "2026-12-20",
                     )
                 mon_row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (inc["monitor_id"],)).fetchone()
                 mon_dict = dict(mon_row) if mon_row else {"monitor_id": inc["monitor_id"], "asset_fqn": fqn, "alert_code": inc["dq_code"], "tier": inc["tier"], "detector": inc["detection_method"]}
                 mon_dict["config"] = json.loads(mon_dict.get("config_json") or "{}") if "config_json" in mon_dict else {"metric": inc["metric"]}
                 ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params)
                 rem_status = ev["status"]
-                if rem_status in ("UNAVAILABLE", "TIMEOUT"):
-                    rem_ev = {**ev, "source": collected.get("source"), "measured_at": collected.get("measured_at", _now_iso()), "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}"}
+                rem_ev = {
+                    **{k: v for k, v in ev.items() if k != "engine_raw"},
+                    "source": collected.get("source"),
+                    "conn_id": orig_ev.get("conn_id"),
+                    "table_name": orig_ev.get("table_name"),
+                    "dialect": collected.get("dialect", "sqlite"),
+                    "observed_for": obs_for,
+                    "partition_date": obs_for,
+                    "measured_at": collected.get("measured_at", _now_iso()),
+                    "watermark": collected.get("watermark", ""),
+                    "query_sql": collected.get("query_sql"),
+                    "stat_status": rem_status,
+                    "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}",
+                    "provenance": "REAL_COLLECTOR_ENGINE",
+                }
+                ver = verify_incident_recovery(
+                    original_evidence=orig_ev,
+                    remeasure_observation=rem_ev,
+                    policy=rec_policy,
+                )
+                rem_ev["recovery_verification"] = ver
+                if ver["recovery_state"] == RecoveryState.SOURCE_UNAVAILABLE:
                     self.con.execute(
                         "UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
                         (json.dumps(rem_ev, ensure_ascii=False), incident_id),
@@ -1512,42 +1583,43 @@ class SPM05OperatorService:
                     self.con.commit()
                     return {"status_code": 503, "error": "Nguồn dữ liệu mất kết nối hoặc timeout — không thể xác minh phục hồi", "remeasure_evidence": rem_ev}
 
-                if rem_status == "INSUFFICIENT_DATA":
-                    rec_status, new_inc_st = "INSUFFICIENT_DATA", ("IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
-                elif rem_status == "PASS":
-                    rec_status, new_inc_st = "REMEASURED_PASS", ("PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
-                elif rem_status == "WARN":
-                    rec_status, new_inc_st = "PARTIAL_RECOVERY", ("IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
-                else:
-                    rec_status, new_inc_st = "FAILED", ("IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
-                rem_ev = {
-                    **{k: v for k, v in ev.items() if k != "engine_raw"},
-                    "source": collected.get("source"),
-                    "dialect": collected.get("dialect", "sqlite"),
-                    "measured_at": collected.get("measured_at", _now_iso()),
-                    "watermark": collected.get("watermark", ""),
-                    "query_sql": collected.get("query_sql"),
-                    "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}",
-                    "provenance": "REAL_COLLECTOR_ENGINE",
-                }
+                rec_status, new_inc_st = self._map_recovery_state_to_status(ver["recovery_state"], inc["incident_status"])
                 self.con.execute(
                     "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
                     (new_inc_st, rec_status, json.dumps(rem_ev, ensure_ascii=False), incident_id),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
-                            inc["recovery_status"], rec_status, f"Đọc lại nguồn thực {rem_ev['source']}: {rem_status} (obs={rem_ev.get('observed_value')})")
-                resp = {"status_code": 200, "remeasure_evidence": rem_ev,
+                            inc["recovery_status"], rec_status, f"Đọc lại nguồn thực {rem_ev['source']}: {rem_status} -> {ver['recovery_state']} ({ver['reason_code']})")
+                resp = {"status_code": 200, "remeasure_evidence": rem_ev, "recovery_verification": ver,
                         "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
                 self._save_idempotency(idempotency_key, resp)
                 self.con.commit()
                 return resp
 
-            # Luồng chính F-72: Đọc nguồn SQLite chỉ đọc & chạy lại Engine thật
+            # Luồng chính F-72 & F-91: Đọc nguồn SQLite chỉ đọc & chạy lại Engine + verify_incident_recovery thật
             if fqn in _SQLITE_BACKED_ASSETS:
                 ev = self.collector.collect_and_evaluate_asset(fqn, metric=inc["metric"])
                 rem_status = ev["status"]
-                if rem_status == "UNAVAILABLE":
-                    rem_ev = {**ev, "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}"}
+                obs_for = str(ev.get("observed_for") or orig_ev.get("observed_for") or orig_ev.get("partition_date") or orig_ev.get("period") or "2026-12-20").strip()
+                wm_val = str(ev.get("watermark") or ev.get("measured_at") or datetime.now(TZ_VN).isoformat()).strip()
+                denom_val = ev.get("denominator") if ev.get("denominator") is not None else (ev.get("sample_size") if ev.get("sample_size") is not None else 0)
+                rem_ev = {
+                    **ev,
+                    "observed_for": obs_for,
+                    "partition_date": obs_for,
+                    "watermark": wm_val,
+                    "denominator": int(denom_val or 0),
+                    "stat_status": rem_status,
+                    "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}",
+                    "provenance": "REAL_COLLECTOR_ENGINE",
+                }
+                ver = verify_incident_recovery(
+                    original_evidence=orig_ev,
+                    remeasure_observation=rem_ev,
+                    policy=rec_policy,
+                )
+                rem_ev["recovery_verification"] = ver
+                if ver["recovery_state"] == RecoveryState.SOURCE_UNAVAILABLE:
                     self.con.execute(
                         "UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
                         (json.dumps(rem_ev, ensure_ascii=False), incident_id),
@@ -1557,24 +1629,7 @@ class SPM05OperatorService:
                     self.con.commit()
                     return {"status_code": 503, "error": "Nguồn dữ liệu mất kết nối — không thể xác minh phục hồi", "remeasure_evidence": rem_ev}
 
-                if rem_status == "INSUFFICIENT_DATA":
-                    rec_status = "INSUFFICIENT_DATA"
-                    new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
-                elif rem_status == "PASS":
-                    rec_status = "REMEASURED_PASS"
-                    new_inc_st = "PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
-                elif rem_status == "WARN":
-                    rec_status = "PARTIAL_RECOVERY"
-                    new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
-                else:
-                    rec_status = "FAILED"
-                    new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
-
-                rem_ev = {
-                    **ev,
-                    "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}",
-                    "provenance": "REAL_COLLECTOR_ENGINE",
-                }
+                rec_status, new_inc_st = self._map_recovery_state_to_status(ver["recovery_state"], inc["incident_status"])
                 # Giữ nguyên original_evidence bất biến (F-19/F-72) và KHÔNG tự đóng sự cố (Q-59)!
                 self.con.execute(
                     "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
@@ -1582,18 +1637,22 @@ class SPM05OperatorService:
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
                             inc["recovery_status"], rec_status,
-                            f"Đọc lại nguồn {rem_ev['source']} & chạy {rem_ev['detector_version']}: {rem_status} (obs={rem_ev.get('observed_value')})")
-                resp = {"status_code": 200, "remeasure_evidence": rem_ev,
+                            f"Đọc lại nguồn {rem_ev['source']} & chạy {rem_ev['detector_version']}: {rem_status} -> {ver['recovery_state']} ({ver['reason_code']})")
+                resp = {"status_code": 200, "remeasure_evidence": rem_ev, "recovery_verification": ver,
                         "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
                 self._save_idempotency(idempotency_key, resp)
                 self.con.commit()
                 return resp
 
-            # Các tài sản fixture chưa có bảng riêng trong SQLite tổng hợp: vẫn chạy qua Engine thật & gắn nguồn/phiên bản detector
+            # Các tài sản fixture chưa có bảng riêng trong SQLite tổng hợp: vẫn chạy chung verify_incident_recovery!
+            obs_for = str(orig_ev.get("observed_for") or orig_ev.get("partition_date") or orig_ev.get("period") or "2026-12-20").strip()
+            now_wm = datetime.now(TZ_VN).isoformat()
             if scen == "source_disconnected":
                 rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": "UNAVAILABLE",
                           "source": self.collector._source_label(), "detector_version": col_mod.DETECTOR_VERSION,
-                          "observed_value": None, "measured_at": _now_iso(), "detail": "Mất kết nối nguồn dữ liệu (HTTP 503)"}
+                          "observed_for": obs_for, "partition_date": obs_for, "watermark": now_wm,
+                          "observed_value": None, "denominator": 0, "measured_at": now_wm, "detail": "Mất kết nối nguồn dữ liệu (HTTP 503)"}
+                rem_ev["recovery_verification"] = verify_incident_recovery(original_evidence=orig_ev, remeasure_observation=rem_ev, policy=rec_policy)
                 self.con.execute("UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
                                  (json.dumps(rem_ev, ensure_ascii=False), incident_id))
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_failed_503", "incident", incident_id, inc["domain"],
@@ -1604,8 +1663,10 @@ class SPM05OperatorService:
             if scen == "insufficient_samples":
                 rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": "INSUFFICIENT_DATA",
                           "source": self.collector._source_label(), "detector_version": col_mod.DETECTOR_VERSION,
-                          "observed_value": None, "sample_size": 0, "measured_at": _now_iso(),
+                          "observed_for": obs_for, "partition_date": obs_for, "watermark": now_wm,
+                          "observed_value": None, "sample_size": 0, "denominator": 0, "measured_at": now_wm,
                           "detail": "Thiếu mẫu khi đo lại — không trả PASS"}
+                rem_ev["recovery_verification"] = verify_incident_recovery(original_evidence=orig_ev, remeasure_observation=rem_ev, policy=rec_policy)
                 self.con.execute(
                     "UPDATE spm05_incident SET incident_status='IN_PROGRESS', recovery_status='INSUFFICIENT_DATA', remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
                     (json.dumps(rem_ev, ensure_ascii=False), incident_id),
@@ -1613,32 +1674,31 @@ class SPM05OperatorService:
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
                             inc["recovery_status"], "INSUFFICIENT_DATA", rem_ev["detail"])
                 self.con.commit()
-                return {"status_code": 200, "remeasure_evidence": rem_ev,
+                return {"status_code": 200, "remeasure_evidence": rem_ev, "recovery_verification": rem_ev["recovery_verification"],
                         "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
 
             if scen == "fully_fixed_pass":
                 exp = inc["expected_range"]
                 clean_val = round((exp[0] + exp[1]) / 2.0, 4) if (isinstance(exp, list) and len(exp) == 2 and all(isinstance(x, (int, float)) for x in exp)) else 0.0
                 rem_status = "PASS"
-                rec_status = "REMEASURED_PASS"
-                new_inc_st = "PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
                 detail = f"Đo lại qua Engine đạt PASS (giá trị mới={clean_val}, bằng chứng gốc giữ nguyên bất biến)"
             elif scen == "partially_fixed":
                 clean_val = round(float(inc["observed_value"] or 1.0) * 0.65, 4)
                 rem_status = "WARN"
-                rec_status = "PARTIAL_RECOVERY"
-                new_inc_st = "IN_PROGRESS"
                 detail = f"Mới khắc phục một phần (giá trị={clean_val}, vẫn vượt ngưỡng cảnh báo)"
             else:
                 clean_val = inc["observed_value"]
                 rem_status = "FAIL"
-                rec_status = "FAILED"
-                new_inc_st = "IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED"
                 detail = f"Nguồn chưa khắc phục — đo lại vẫn FAIL (giá trị={clean_val})"
 
-            rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": rem_status,
-                      "source": "dq_ew_engine_fixture", "detector_version": col_mod.DETECTOR_VERSION,
-                      "observed_value": clean_val, "measured_at": _now_iso(), "detail": detail}
+            rem_ev = {"evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}", "status": rem_status, "stat_status": rem_status,
+                      "source": orig_ev.get("source") or "dq_ew_engine_fixture", "detector_version": col_mod.DETECTOR_VERSION,
+                      "observed_for": obs_for, "partition_date": obs_for, "watermark": now_wm,
+                      "denominator": int(inc.get("denominator") or 1000),
+                      "observed_value": clean_val, "measured_at": now_wm, "detail": detail}
+            ver = verify_incident_recovery(original_evidence=orig_ev, remeasure_observation=rem_ev, policy=rec_policy)
+            rem_ev["recovery_verification"] = ver
+            rec_status, new_inc_st = self._map_recovery_state_to_status(ver["recovery_state"], inc["incident_status"])
             # Lưu ý: giữ nguyên original_evidence bất biến (F-19/F-72) và KHÔNG tự đóng sự cố (Q-59)!
             self.con.execute(
                 "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
@@ -1646,14 +1706,14 @@ class SPM05OperatorService:
             )
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
                         inc["recovery_status"], rec_status, detail)
-            resp = {"status_code": 200, "remeasure_evidence": rem_ev,
+            resp = {"status_code": 200, "remeasure_evidence": rem_ev, "recovery_verification": ver,
                     "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
             self._save_idempotency(idempotency_key, resp)
             self.con.commit()
             return resp
 
     def close_incident(self, session_id, incident_id, *, close_reason, verification_note, verified_downstreams=None, expected_version=None):
-        """Đóng thủ công sự cố: chặn đóng thiếu bằng chứng PASS, chặn đóng thiếu xác minh downstream (J30) & kiểm tra xung đột."""
+        """F-91: Đóng thủ công sự cố — chạy trực tiếp verify_incident_recovery (fail-closed), chặn thiếu bằng chứng/watermark/partition/TTL/downstream & xung đột."""
         with self._lock:
             row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
             if not row:
@@ -1671,17 +1731,31 @@ class SPM05OperatorService:
             if not str(verification_note or "").strip():
                 return {"status_code": 400, "error": "Bắt buộc nhập ghi chú xác minh khi đóng sự cố"}
 
-            # Nếu đóng với lý do 'đã sửa': bắt buộc có bằng chứng đo lại PASS và xác minh đủ downstream!
+            # F-91: Khi đóng với lý do 'đã sửa', chạy trực tiếp verify_incident_recovery (cùng logic với scheduler/UI/benchmark!)
             if close_reason == "đã sửa":
-                if inc["recovery_status"] != "REMEASURED_PASS":
-                    return {"status_code": 400, "error": "Không thể đóng sự cố khi chưa đo lại đạt PASS (tránh đóng chỉ dựa trên kết luận AI)"}
-                if inc["recovery_status"] == "ROOT_OK_DOWNSTREAM_FAIL":
-                    return {"status_code": 400, "error": "Downstream vẫn còn lỗi — không được đóng sự cố con khi chưa xác minh downstream"}
+                rem_ev = inc.get("remeasure_evidence")
+                if not rem_ev or inc["recovery_status"] != "REMEASURED_PASS":
+                    return {
+                        "status_code": 400,
+                        "reason_code": "MISSING_OR_FAILED_REMEASUREMENT",
+                        "error": "Không thể đóng sự cố khi chưa đo lại đạt xác minh phục hồi (tránh đóng chỉ dựa trên kết luận AI)",
+                    }
                 req_dns = {d["fqn"] for d in inc["downstreams"]}
                 ver_set = set(verified_downstreams or [])
                 missing_dns = sorted(req_dns - ver_set)
-                if missing_dns:
-                    return {"status_code": 400, "error": f"Chưa xác minh phục hồi đủ downstream ({len(missing_dns)} tài sản chưa xác nhận): {missing_dns[:3]}"}
+                obs_for_close = {**rem_ev, "unresolved_downstreams": missing_dns}
+                ver = verify_incident_recovery(
+                    original_evidence=inc.get("original_evidence") or {},
+                    remeasure_observation=obs_for_close,
+                    policy=self._recovery_policy_for_incident(inc),
+                )
+                if not ver["can_manual_close"]:
+                    return {
+                        "status_code": 400,
+                        "reason_code": ver["reason_code"],
+                        "recovery_verification": ver,
+                        "error": f"Chặn đóng sự cố ({ver['recovery_state']} / {ver['reason_code']}): {ver['detail']}",
+                    }
 
             self.con.execute(
                 "UPDATE spm05_incident SET incident_status='RESOLVED', recovery_status='VERIFIED', om_sync_status='SYNCED', "

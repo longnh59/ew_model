@@ -49,7 +49,7 @@ def validate_identifier(name: str, field: str = "identifier") -> str:
 
 
 def _now_iso() -> str:
-    return datetime.now(TZ_VN).isoformat(timespec="seconds")
+    return datetime.now(TZ_VN).isoformat()
 
 
 class CollectorTimeoutError(TimeoutError):
@@ -173,18 +173,18 @@ class SyntheticSourceDB:
                     (observed_for, "2026-12-21T03:30:00", 74_000_000, 6550.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T03:30:00"),
                 ]
             elif scenario == "partially_fixed":
-                # Tốc độ tăng lên 11.2k dòng/s nhưng vẫn còn nguy cơ trễ nhẹ sau 05:00
+                # Tốc độ tăng lên 11.2k dòng/s nhưng vẫn còn nguy cơ trễ nhẹ sau 05:00 (watermark mới hơn 03:30)
                 rows = [
                     (observed_for, "2026-12-21T01:30:00", 25_560_000, 14200.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T01:30:00"),
                     (observed_for, "2026-12-21T02:30:00", 56_000_000, 11200.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T02:30:00"),
-                    (observed_for, "2026-12-21T03:30:00", 85_000_000, 11200.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T03:30:00"),
+                    (observed_for, "2026-12-21T03:30:00", 85_000_000, 11200.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T03:40:00"),
                 ]
             elif scenario == "fully_fixed_pass":
-                # Khôi phục tốc độ 16.5k dòng/s -> đạt 112M lúc 03:30, hoàn tất ~03:44 (trước SLA 05:00 >75 phút)
+                # Khôi phục tốc độ 16.5k dòng/s -> đạt 112M lúc 03:30, hoàn tất ~03:44 (watermark mới hơn 03:30!)
                 rows = [
                     (observed_for, "2026-12-21T01:30:00", 30_000_000, 16600.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T01:30:00"),
                     (observed_for, "2026-12-21T02:30:00", 72_000_000, 16500.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T02:30:00"),
-                    (observed_for, "2026-12-21T03:30:00", 112_000_000, 16500.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T03:30:00"),
+                    (observed_for, "2026-12-21T03:30:00", 112_000_000, 16500.0, 126_000_000, "2026-12-21T01:00:00", 0, "RUNNING", "2026-12-21T03:45:00"),
                 ]
             else:
                 raise ValueError(f"Kịch bản batch 126M không hỗ trợ: {scenario}")

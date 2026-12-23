@@ -32,6 +32,7 @@ for _p in (str(ROOT / "dq_ew"), str(ROOT / "datamind_deploy"), str(ROOT)):
         sys.path.insert(0, _p)
 
 import db_adapters
+import delivery_reliability as dr
 from engine import Engine
 import om_spm05_iam as spm05_iam
 import sp06_data_collector as col_mod
@@ -394,7 +395,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
         return {
             "dry_run": bool(payload.get("dry_run", True)),
             "primary_channel": str(payload.get("primary_channel") or "oncall_chat").strip(),
-            "fallback_channel": str(payload.get("fallback_channel") or "email").strip(),
+            "fallback_channel": str(payload["fallback_channel"] if "fallback_channel" in payload else "email").strip(),
             "webhook_url_env": str(payload.get("webhook_url_env") or "DQ_WEBHOOK_URL").strip(),
             "smtp_host": str(payload.get("smtp_host") or "").strip(),
             "max_attempts": ma,
@@ -1018,39 +1019,83 @@ class SP07MonitoringScheduler:
         self.reconcile_pending_outbox()
         return recovered
 
+    def _sync_incident_notification_status(
+        self,
+        incident_id: str,
+        delivery_id: str,
+        *,
+        con: Any = None,
+        commit: bool = True,
+    ) -> str:
+        """F-89: Đọc chính xác bản ghi delivery_id trong Outbox và cập nhật incident.notification_status thực tế."""
+        rec = self.service.outbox.get(delivery_id)
+        mapped = dr.map_delivery_state_to_incident_status(rec)
+        target = con if con is not None else self.service.con
+        target.execute(
+            "UPDATE spm05_incident SET notification_status=?, last_delivery_id=? WHERE incident_id=?",
+            (mapped, delivery_id, incident_id),
+        )
+        if commit and con is None:
+            target.commit()
+        return mapped
+
+    def drain_outbox_and_sync_incidents(self, *, max_batch: int = 20) -> dict[str, Any]:
+        """F-89: Xả Outbox và đồng bộ trạng thái từng incident theo đúng delivery_id thực tế vừa xử lý."""
+        drain = self.outbox_worker.run_drain_cycle(max_batch=max_batch)
+        synced: dict[str, str] = {}
+        if drain.get("items"):
+            with self.service._lock:
+                for it in drain["items"]:
+                    inc_id = it.get("incident_id")
+                    did = it.get("delivery_id")
+                    if inc_id and did:
+                        synced[inc_id] = self._sync_incident_notification_status(inc_id, did, con=self.service.con, commit=False)
+                self.service.con.commit()
+        drain["synced_incident_statuses"] = synced
+        return drain
+
     def reconcile_pending_outbox(self) -> int:
-        """F-84: Đối soát & đẩy bù thông báo vào Outbox (idempotent theo idempotency_key) cho các incident chưa ghi Outbox sau crash."""
+        """F-84 & F-89: Đối soát & đẩy bù thông báo vào Outbox (idempotent) và đồng bộ trạng thái theo đúng từng delivery_id."""
         reconciled = 0
         with self.service._lock:
             pending_rows = self.service.con.execute(
-                "SELECT incident_id, monitor_id, asset_fqn, domain, priority, title, observed_value, assignee_id, team_id, original_evidence_json "
+                "SELECT incident_id, monitor_id, asset_fqn, domain, priority, title, observed_value, assignee_id, team_id, original_evidence_json, escalation_history_json "
                 "FROM spm05_incident WHERE notification_status='PENDING_OUTBOX'"
             ).fetchall()
             if not pending_rows:
                 return 0
             notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
-            self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
+            if hasattr(self.outbox_worker.transport, "dry_run"):
+                self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
+            enqueued_pairs: list[tuple[str, str]] = []
             for inc in pending_rows:
                 ev = json.loads(inc["original_evidence_json"] or "{}")
+                esc_hist = json.loads(inc["escalation_history_json"] or "[]")
                 obs_for = str(ev.get("observed_for") or self.clock.now().date().isoformat())
                 recipient = str(inc["assignee_id"] or inc["team_id"] or "team_ops")
-                self.service.outbox.create_and_enqueue(
+                if esc_hist:
+                    last_esc = esc_hist[-1]
+                    idem_k = f"esc-{inc['incident_id']}-{last_esc['from_priority']}-to-{last_esc['to_priority']}-{last_esc.get('observed_for', obs_for)}"
+                    msg = f"[ESCALATION {last_esc['from_priority']}->{last_esc['to_priority']}] {inc['title']} ({inc['asset_fqn']}): obs={inc['observed_value']}"
+                else:
+                    idem_k = f"sched-{inc['incident_id']}-{obs_for}"
+                    msg = f"[{inc['priority']}] {inc['title']} ({inc['asset_fqn']}): obs={inc['observed_value']}"
+                deliv = self.service.outbox.create_and_enqueue(
                     incident_id=inc["incident_id"],
-                    idempotency_key=f"sched-{inc['incident_id']}-{obs_for}",
+                    idempotency_key=idem_k,
                     priority=inc["priority"],
                     primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
                     fallback_channel=notif_cfg.get("fallback_channel", "email"),
                     recipient=recipient,
-                    message=f"[{inc['priority']}] {inc['title']} ({inc['asset_fqn']}): obs={inc['observed_value']}",
+                    message=msg,
                     max_attempts=int(notif_cfg.get("max_attempts", 3)),
                 )
-                drain = self.outbox_worker.run_drain_cycle(max_batch=5)
-                new_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
-                self.service.con.execute(
-                    "UPDATE spm05_incident SET notification_status=? WHERE incident_id=?",
-                    (new_st, inc["incident_id"]),
-                )
+                enqueued_pairs.append((inc["incident_id"], deliv["delivery_id"]))
                 reconciled += 1
+            # Xả cả batch và đồng bộ từng incident theo ĐÚNG delivery_id của nó (KHÔNG dùng processed > 0!)
+            self.outbox_worker.run_drain_cycle(max_batch=max(20, len(enqueued_pairs) * 2))
+            for iid, did in enqueued_pairs:
+                self._sync_incident_notification_status(iid, did, con=self.service.con, commit=False)
             self.service.con.commit()
         return reconciled
 
@@ -1599,15 +1644,17 @@ class SP07MonitoringScheduler:
                         max_attempts=int(outbox_task["max_attempts"]),
                     )
                     if outbox_task.get("kind") == "incident":
-                        drain = self.outbox_worker.run_drain_cycle(max_batch=5)
-                        new_notif_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
+                        drain = self.drain_outbox_and_sync_incidents(max_batch=10)
                         with self.service._lock:
-                            self.service.con.execute(
-                                "UPDATE spm05_incident SET notification_status=? WHERE incident_id=?",
-                                (new_notif_st, outbox_task["incident_id"]),
+                            actual_st = self._sync_incident_notification_status(
+                                outbox_task["incident_id"], deliv["delivery_id"],
                             )
-                            self.service.con.commit()
-                        notif_result = {"delivery_id": deliv["delivery_id"], "drain": drain}
+                        notif_result = {
+                            "delivery_id": deliv["delivery_id"],
+                            "delivery_status": actual_st,
+                            "is_escalation": bool(outbox_task.get("is_escalation", False)),
+                            "drain": drain,
+                        }
                     else:
                         notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": "RETRY_EXHAUSTED"}
 
@@ -1670,25 +1717,115 @@ class SP07MonitoringScheduler:
         """Sinh hoặc cập nhật sự cố ENGINE_GENERATED nguyên tử & idempotent (F-84), gán đúng owner & chuẩn bị Outbox."""
         con = tx_con if tx_con is not None else self.service.con
         existing = con.execute(
-            "SELECT incident_id, version, priority FROM spm05_incident WHERE monitor_id=? AND asset_fqn=? AND incident_status != 'RESOLVED' LIMIT 1",
+            "SELECT incident_id, version, priority, severity, sla_minutes_left, sla_deadline_at, escalation_history_json, occurrences_json "
+            "FROM spm05_incident WHERE monitor_id=? AND asset_fqn=? AND incident_status != 'RESOLVED' LIMIT 1",
             (mon["monitor_id"], mon["asset_fqn"]),
         ).fetchone()
 
         prio = "P1" if (evaluated["status"] == "FAIL" and int(mon.get("tier") or 2) <= 2) else ("P2" if evaluated["status"] == "FAIL" else "P3")
         sev = "CRITICAL" if prio == "P1" else ("HIGH" if prio == "P2" else "MEDIUM")
+        prio_rank = {"P1": 1, "P2": 2, "P3": 3, "P4": 4}
         routing = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"))
         cur_dt = exec_dt or self.clock.now()
         now = cur_dt.isoformat(timespec="seconds")
+        notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+        tier_sla_cfg = self.service.config_store.get_section("tier_sla")["value"]
+        sla_tier_key = "tier_1" if prio == "P1" else ("tier_2" if prio == "P2" else f"tier_{mon.get('tier', 3)}")
+        sla_min_policy = int((tier_sla_cfg.get(sla_tier_key) or tier_sla_cfg.get(f"tier_{mon.get('tier', 2)}") or {"sla_minutes": 60}).get("sla_minutes", 60))
 
         if existing:
             inc_id = existing["incident_id"]
+            old_prio = str(existing["priority"] or "P3")
+            old_rank = prio_rank.get(old_prio, 9)
+            new_rank = prio_rank.get(prio, 9)
+            occ_list = json.loads(existing["occurrences_json"] or "[]")
+            esc_list = json.loads(existing["escalation_history_json"] or "[]")
+            occ_ev_id = f"EV-{inc_id}-OCC-{len(occ_list) + 1}"
+            occ_entry = {
+                "evidence_id": occ_ev_id,
+                "observed_for": observed_for,
+                "partition_date": observed_for,
+                "status": evaluated["status"],
+                "evaluated_priority": prio,
+                "observed_value": evaluated["observed_value"],
+                "denominator": evaluated["denominator"],
+                "watermark": collected.get("watermark", ""),
+                "measured_at": collected.get("measured_at", now),
+                "detail": evaluated["detail"],
+            }
+            occ_list.append(occ_entry)
+
+            # F-90: Chuyển cấp ưu tiên trên sự cố đang mở khi mức độ tăng (P3->P2, P3->P1, P2->P1)!
+            # Tuyệt đối giữ bất biến original_evidence_json và KHÔNG tự động hạ ưu tiên (new_rank > old_rank)!
+            if new_rank < old_rank:
+                new_sla_min = min(int(existing["sla_minutes_left"] or sla_min_policy), sla_min_policy)
+                new_deadline = (cur_dt + timedelta(minutes=new_sla_min)).isoformat(timespec="seconds")
+                esc_entry = {
+                    "from_priority": old_prio,
+                    "to_priority": prio,
+                    "from_severity": existing["severity"],
+                    "to_severity": sev,
+                    "observed_for": observed_for,
+                    "evidence_id": occ_ev_id,
+                    "sla_minutes_applied": new_sla_min,
+                    "escalated_at": now,
+                    "reason": f"Tăng mức độ nghiêm trọng kỳ {observed_for}: {evaluated['detail']}",
+                }
+                esc_list.append(esc_entry)
+                con.execute(
+                    "UPDATE spm05_incident SET priority=?, severity=?, observed_value=?, denominator=?, "
+                    "sla_deadline_at=?, sla_minutes_left=?, notification_status='PENDING_OUTBOX', "
+                    "escalation_history_json=?, occurrences_json=?, version=version+1 WHERE incident_id=?",
+                    (
+                        prio, sev, evaluated["observed_value"], evaluated["denominator"],
+                        new_deadline, new_sla_min,
+                        json.dumps(esc_list, ensure_ascii=False), json.dumps(occ_list, ensure_ascii=False),
+                        inc_id,
+                    ),
+                )
+                self._audit_in_tx(
+                    con, actor_id, "Scheduler", "incident_priority_escalated", "incident", inc_id, mon["domain"],
+                    old_prio, prio, f"Chuyển cấp ưu tiên {old_prio}->{prio} kỳ {observed_for} (giữ bất biến bằng chứng gốc): {evaluated['detail']}",
+                    ts_iso=now,
+                )
+                esc_outbox_spec = {
+                    "kind": "incident",
+                    "is_escalation": True,
+                    "incident_id": inc_id,
+                    "idempotency_key": f"esc-{inc_id}-{old_prio}-to-{prio}-{observed_for}",
+                    "priority": prio,
+                    "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
+                    "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+                    "recipient": str(routing["assignee_id"] or routing["team_id"]),
+                    "message": f"[ESCALATION {old_prio}->{prio}] {mon['name_vi']} ({mon['asset_fqn']}): obs={evaluated['observed_value']}",
+                    "max_attempts": int(notif_cfg.get("max_attempts", 3)),
+                }
+                if defer_outbox:
+                    return inc_id, esc_outbox_spec
+                if hasattr(self.outbox_worker.transport, "dry_run"):
+                    self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
+                deliv = self.service.outbox.create_and_enqueue(
+                    incident_id=esc_outbox_spec["incident_id"],
+                    idempotency_key=esc_outbox_spec["idempotency_key"],
+                    priority=esc_outbox_spec["priority"],
+                    primary_channel=esc_outbox_spec["primary_channel"],
+                    fallback_channel=esc_outbox_spec["fallback_channel"],
+                    recipient=esc_outbox_spec["recipient"],
+                    message=esc_outbox_spec["message"],
+                    max_attempts=int(esc_outbox_spec["max_attempts"]),
+                )
+                drain = self.outbox_worker.run_drain_cycle(max_batch=10)
+                actual_st = self._sync_incident_notification_status(inc_id, deliv["delivery_id"], con=con, commit=False)
+                return inc_id, {"delivery_id": deliv["delivery_id"], "delivery_status": actual_st, "is_escalation": True, "drain": drain}
+
+            # Mức ưu tiên bằng nhau hoặc thấp hơn (không tự động hạ ưu tiên!) -> cập nhật occurrence, dedup thông báo
             con.execute(
-                "UPDATE spm05_incident SET observed_value=?, denominator=?, version=version+1 WHERE incident_id=?",
-                (evaluated["observed_value"], evaluated["denominator"], inc_id),
+                "UPDATE spm05_incident SET observed_value=?, denominator=?, occurrences_json=?, version=version+1 WHERE incident_id=?",
+                (evaluated["observed_value"], evaluated["denominator"], json.dumps(occ_list, ensure_ascii=False), inc_id),
             )
             self._audit_in_tx(
                 con, actor_id, "Scheduler", "scheduler_incident_updated", "incident", inc_id, mon["domain"],
-                existing["priority"], prio, f"Cập nhật phát hiện từ chu kỳ {observed_for}: {evaluated['detail']}",
+                old_prio, old_prio, f"Cập nhật phát hiện kỳ {observed_for} (giữ nguyên mức {old_prio}, đánh giá mới={prio}): {evaluated['detail']}",
                 ts_iso=now,
             )
             return inc_id, {"deduplicated": True}
@@ -1710,6 +1847,7 @@ class SP07MonitoringScheduler:
             "measured_at": collected.get("measured_at", now),
             "detector_version": evaluated["detector_version"],
             "observed_for": observed_for,
+            "partition_date": observed_for,
             "query_sql": collected.get("query_sql"),
             "detail": evaluated["detail"],
         }
@@ -1738,7 +1876,7 @@ class SP07MonitoringScheduler:
         deadline = (cur_dt + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
 
         con.execute(
-            "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 48) + ")",
+            "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 51) + ")",
             (
                 inc_id,
                 f"[Tự động] {mon['name_vi']} trên {mon['asset_fqn'].split('.')[-1]}",
@@ -1755,6 +1893,7 @@ class SP07MonitoringScheduler:
                 json.dumps(orig_ev, ensure_ascii=False), None,
                 json.dumps(dns, ensure_ascii=False), "[]",
                 json.dumps(root_causes, ensure_ascii=False), 1, None, None, None,
+                None, "[]", json.dumps([orig_ev], ensure_ascii=False),
             ),
         )
         self._audit_in_tx(
@@ -1778,7 +1917,8 @@ class SP07MonitoringScheduler:
         if defer_outbox:
             return inc_id, outbox_spec
 
-        self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
+        if hasattr(self.outbox_worker.transport, "dry_run"):
+            self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
         deliv = self.service.outbox.create_and_enqueue(
             incident_id=outbox_spec["incident_id"],
             idempotency_key=outbox_spec["idempotency_key"],
@@ -1789,10 +1929,9 @@ class SP07MonitoringScheduler:
             message=outbox_spec["message"],
             max_attempts=int(outbox_spec["max_attempts"]),
         )
-        drain = self.outbox_worker.run_drain_cycle(max_batch=5)
-        new_notif_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
-        con.execute("UPDATE spm05_incident SET notification_status=? WHERE incident_id=?", (new_notif_st, inc_id))
-        return inc_id, {"delivery_id": deliv["delivery_id"], "drain": drain}
+        drain = self.outbox_worker.run_drain_cycle(max_batch=10)
+        actual_st = self._sync_incident_notification_status(inc_id, deliv["delivery_id"], con=con, commit=False)
+        return inc_id, {"delivery_id": deliv["delivery_id"], "delivery_status": actual_st, "drain": drain}
 
     def reset_retry_state(
         self,
@@ -1866,7 +2005,7 @@ class SP07MonitoringScheduler:
                 results.append(
                     self.run_single_monitor(mid, trigger_type=trigger_type, observed_for=observed_for, force_rerun=force_rerun, actor_id=actor_id, now_dt=now_dt)
                 )
-            drain = self.outbox_worker.run_drain_cycle(max_batch=20)
+            drain = self.drain_outbox_and_sync_incidents(max_batch=20)
             return {
                 "status": "OK",
                 "status_code": 200,

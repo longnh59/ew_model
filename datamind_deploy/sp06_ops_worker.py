@@ -84,7 +84,10 @@ class NotifierOutboxTransport:
                 "message": message,
                 "ack_id": ack,
             })
-            return dr.TransportResponse(ok=True, http_status=200, accepted_by_receiver=True, ack_id=ack)
+            # F-89: Đánh dấu rõ dry_run=True và accepted_by_receiver=False để KHÔNG BAO GIỜ bị coi là DELIVERED thực tế!
+            return dr.TransportResponse(
+                ok=True, http_status=200, accepted_by_receiver=False, ack_id=ack, dry_run=True,
+            )
 
         try:
             if channel in ("oncall_chat", "chat", "webhook"):

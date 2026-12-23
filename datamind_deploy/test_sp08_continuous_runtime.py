@@ -298,11 +298,12 @@ class TestSP08ContinuousRuntime20Scenarios(unittest.TestCase):
                 self.assertEqual(rep["status_code"], 200)
                 svc.outbox.con.execute("UPDATE notification_delivery SET next_retry_at='2000-01-01T00:00:00+07:00' WHERE delivery_id=?", (deliv["delivery_id"],))
                 svc.outbox.con.commit()
-                svc.scheduler.outbox_worker.run_drain_cycle(max_batch=10)
+                # SP-11 (F-89): Gửi lại qua kênh thật OK mới đạt DELIVERED (còn dry_run=True trả DRY_RUN)
+                svc.outbox.process_one("test-w-ok", dr.FakeDeliveryTransport({"oncall_chat": ["OK"]}))
                 self.assertEqual(svc.outbox.get(deliv["delivery_id"])["state"], "DELIVERED")
 
-                # 18: Nguồn đã phục hồi (PASS) nhưng downstream chưa xác minh/còn lỗi -> chặn đóng 400
-                _seed_partition(src_db, "2026-12-20", null_cnt=19)
+                # 18: Nguồn đã phục hồi (PASS với watermark mới hơn!) nhưng downstream chưa xác minh/còn lỗi -> chặn đóng 400
+                _seed_partition(src_db, "2026-12-20", null_cnt=19, watermark_iso="2026-12-20T08:30:00+07:00")
                 rem = svc.remeasure_incident("sess-de-bank", inc_id)
                 self.assertEqual(rem["status_code"], 200)
                 self.assertEqual(rem["remeasure_evidence"]["status"], "PASS")

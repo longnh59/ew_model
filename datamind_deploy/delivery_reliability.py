@@ -30,12 +30,63 @@ class DeliveryState:
     CREATED = "CREATED"
     QUEUED = "QUEUED"
     SENDING = "SENDING"
+    ACCEPTED = "ACCEPTED"
     DELIVERED = "DELIVERED"
     RETRY_PENDING = "RETRY_PENDING"
     FAILED = "FAILED"
     DEAD_LETTER = "DEAD_LETTER"
+    DLQ = "DLQ"
+    DRY_RUN = "DRY_RUN"
+    SUPPRESSED = "SUPPRESSED"
 
-    ALL = (CREATED, QUEUED, SENDING, DELIVERED, RETRY_PENDING, FAILED, DEAD_LETTER)
+    ALL = (
+        CREATED,
+        QUEUED,
+        SENDING,
+        ACCEPTED,
+        DELIVERED,
+        RETRY_PENDING,
+        FAILED,
+        DEAD_LETTER,
+        DLQ,
+        DRY_RUN,
+        SUPPRESSED,
+    )
+
+
+def map_delivery_state_to_incident_status(rec: dict[str, Any] | None) -> str:
+    """F-89: Ánh xạ chính xác trạng thái từ bản ghi notification_delivery thực tế sang incident.notification_status.
+
+    Phân biệt rõ 9 trạng thái vận hành:
+    QUEUED, SENDING, RETRY_PENDING, ACCEPTED, DELIVERED, FAILED, DLQ, DRY_RUN, SUPPRESSED.
+    """
+    if not rec:
+        return "QUEUED"
+    st = str(rec.get("state") or "").upper()
+    if st == DeliveryState.DRY_RUN:
+        return "DRY_RUN"
+    if st == DeliveryState.SUPPRESSED:
+        return "SUPPRESSED"
+    if st == DeliveryState.DELIVERED:
+        # Chỉ trả DELIVERED khi có xác nhận gửi thật (delivery_confirmed_at != None), không phải DRY_RUN!
+        if rec.get("delivery_confirmed_at"):
+            return "DELIVERED"
+        return "ACCEPTED" if rec.get("transport_accepted_at") else "QUEUED"
+    if st == DeliveryState.ACCEPTED:
+        return "ACCEPTED"
+    if st == DeliveryState.FAILED:
+        return "FAILED"
+    if st in (DeliveryState.DEAD_LETTER, DeliveryState.DLQ):
+        if rec.get("transport_accepted_at") and not rec.get("delivery_confirmed_at"):
+            return "ACCEPTED"
+        return "DLQ"
+    if st == DeliveryState.RETRY_PENDING:
+        if rec.get("transport_accepted_at") and not rec.get("delivery_confirmed_at"):
+            return "ACCEPTED"
+        return "RETRY_PENDING"
+    if st == DeliveryState.SENDING:
+        return "SENDING"
+    return "QUEUED"
 
 
 DELIVERY_SCHEMA = """
@@ -93,6 +144,8 @@ class TransportResponse:
     retryable: bool = False
     error: str | None = None
     duplicate_suppressed: bool = False
+    dry_run: bool = False
+    suppressed: bool = False
 
 
 class FakeDeliveryTransport:
@@ -150,6 +203,8 @@ class FakeDeliveryTransport:
             return TransportResponse(ok=False, http_status=429, accepted_by_receiver=False, retryable=True, error="http_429_rate_limited")
         if outcome == "HTTP_500":
             return TransportResponse(ok=False, http_status=500, accepted_by_receiver=False, retryable=True, error="http_500_internal_error")
+        if outcome == "HTTP_503":
+            return TransportResponse(ok=False, http_status=503, accepted_by_receiver=False, retryable=True, error="http_503_service_unavailable")
         if outcome == "HTTP_400":
             return TransportResponse(ok=False, http_status=400, accepted_by_receiver=False, retryable=False, error="http_400_bad_request")
         if outcome == "DISCONNECTED":
@@ -366,6 +421,41 @@ class NotificationDeliveryOutbox:
             self.con.commit()
             return self.get(did)
 
+        # F-89: DRY_RUN và SUPPRESSED tuyệt đối KHÔNG được ghi nhận là DELIVERED thực tế!
+        if getattr(resp, "dry_run", False):
+            cur = self.con.execute(
+                "UPDATE notification_delivery SET state=?, attempt_count=?, last_attempted_at=?, "
+                "transport_accepted_at=NULL, delivery_confirmed_at=NULL, ack_id=?, last_http_status=?, last_error=NULL, "
+                "claimed_by=NULL, lease_expires_at=NULL "
+                "WHERE delivery_id=? AND claimed_by=? AND lease_version=? AND state=?",
+                (DeliveryState.DRY_RUN, attempt_no, now_iso, resp.ack_id, resp.http_status,
+                 did, worker_id, lease_v, DeliveryState.SENDING),
+            )
+            if cur.rowcount == 1:
+                self._audit(
+                    did, worker_id, "record_dry_run", DeliveryState.SENDING, DeliveryState.DRY_RUN,
+                    chan, attempt_no, f"dry_run_ack={resp.ack_id} (không gửi kênh ngoài thực tế)",
+                )
+                self.con.commit()
+            return self.get(did)
+
+        if getattr(resp, "suppressed", False):
+            cur = self.con.execute(
+                "UPDATE notification_delivery SET state=?, attempt_count=?, last_attempted_at=?, "
+                "transport_accepted_at=NULL, delivery_confirmed_at=NULL, last_http_status=?, last_error=?, "
+                "claimed_by=NULL, lease_expires_at=NULL "
+                "WHERE delivery_id=? AND claimed_by=? AND lease_version=? AND state=?",
+                (DeliveryState.SUPPRESSED, attempt_no, now_iso, resp.http_status, resp.error,
+                 did, worker_id, lease_v, DeliveryState.SENDING),
+            )
+            if cur.rowcount == 1:
+                self._audit(
+                    did, worker_id, "record_suppressed", DeliveryState.SENDING, DeliveryState.SUPPRESSED,
+                    chan, attempt_no, str(resp.error or "suppressed_by_policy"),
+                )
+                self.con.commit()
+            return self.get(did)
+
         # Fenced state update checking claimed_by + lease_version!
         if resp.ok and resp.ack_id:
             cur = self.con.execute(
@@ -492,5 +582,10 @@ class NotificationDeliveryOutbox:
             "human_acknowledged": sum(1 for r in rows if r["human_acknowledged_at"] is not None),
             "retry_pending": sum(1 for r in rows if r["state"] == DeliveryState.RETRY_PENDING),
             "failed": sum(1 for r in rows if r["state"] == DeliveryState.FAILED),
-            "dead_letter": sum(1 for r in rows if r["state"] == DeliveryState.DEAD_LETTER),
+            "dead_letter": sum(1 for r in rows if r["state"] in (DeliveryState.DEAD_LETTER, DeliveryState.DLQ)),
+            "dry_run": sum(1 for r in rows if r["state"] == DeliveryState.DRY_RUN),
+            "suppressed": sum(1 for r in rows if r["state"] == DeliveryState.SUPPRESSED),
+            "accepted_unconfirmed": sum(
+                1 for r in rows if r["transport_accepted_at"] is not None and r["delivery_confirmed_at"] is None
+            ),
         }

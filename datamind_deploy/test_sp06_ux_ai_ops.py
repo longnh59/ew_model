@@ -306,11 +306,25 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
             self.assertEqual(done["status"], "OK")
             self.assertEqual(done["processed"], 1)
             final_rec = ob.get(rec["delivery_id"])
-            self.assertEqual(final_rec["state"], dr.DeliveryState.DELIVERED)
+            # SP-11 (F-89): dry_run=True PHẢI trả DRY_RUN (không coi là DELIVERED thực tế)!
+            self.assertEqual(final_rec["state"], dr.DeliveryState.DRY_RUN)
             self.assertIsNotNone(final_rec["attempt_reserved_at"])
             actions = [a["action"] for a in ob.audit_log(rec["delivery_id"])]
             self.assertIn("reserve_attempt", actions)
-            self.assertLess(actions.index("reserve_attempt"), actions.index("confirm_delivered"))
+            self.assertLess(actions.index("reserve_attempt"), actions.index("record_dry_run"))
+
+            # Xác minh gửi thật (FakeDeliveryTransport OK) mới chuyển DELIVERED & confirm_delivered!
+            rec_real = ob.create_and_enqueue(
+                incident_id="INC-OPS-2", priority="P1", primary_channel="oncall_chat",
+                recipient="team_banking", message="[P1] Kiểm tra gửi thật F-89", idempotency_key="f59-k2-real",
+            )
+            real_worker = ops_mod.SP06SchedulerOutboxWorker(ob, dr.FakeDeliveryTransport({"oncall_chat": ["OK"]}))
+            done_real = real_worker.run_drain_cycle()
+            self.assertEqual(done_real["processed"], 1)
+            real_rec = ob.get(rec_real["delivery_id"])
+            self.assertEqual(real_rec["state"], dr.DeliveryState.DELIVERED)
+            real_actions = [a["action"] for a in ob.audit_log(rec_real["delivery_id"])]
+            self.assertLess(real_actions.index("reserve_attempt"), real_actions.index("confirm_delivered"))
         finally:
             ob.close()
 

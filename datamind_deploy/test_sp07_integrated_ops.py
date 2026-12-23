@@ -72,7 +72,7 @@ def _create_test_source_sqlite(db_path: Path, *, null_count: int = 18, total_row
             )"""
         )
         con.execute("DELETE FROM txn_core_banking WHERE observed_for=?", (observed_for,))
-        now = datetime.now(TZ_VN).isoformat(timespec="seconds")
+        now = datetime.now(TZ_VN).isoformat()
         rows = [
             (f"TX-{observed_for}-{i:06d}", observed_for, None if i < null_count else f"ID_{i:06d}", 50000.0 + i, now)
             for i in range(total_rows)
@@ -302,7 +302,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 # Kiểm tra timeout thực tế trên SQLite với hàm đệ quy CTE hoặc progress_handler timeout=0.0001s trên nhiều dòng
                 with closing(sqlite3.connect(str(src_db))) as con:
                     # 20.000 dòng đủ để set_progress_handler ngắt khi timeout rất nhỏ
-                    now = datetime.now(TZ_VN).isoformat(timespec="seconds")
+                    now = datetime.now(TZ_VN).isoformat()
                     con.executemany(
                         "INSERT OR IGNORE INTO txn_core_banking VALUES(?,?,?,?,?)",
                         [(f"TX-TO-{i}", "2026-12-21", None, 1.0, now) for i in range(25000)],
