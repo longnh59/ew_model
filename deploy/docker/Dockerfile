@@ -1,9 +1,12 @@
-# SP-11 Linux Server Production Dockerfile (OpenMetadata-First EW Model)
+# SP-12 Linux Server Production Dockerfile (OpenMetadata-First EW Model)
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    TZ=Asia/Ho_Chi_Minh
+    TZ=Asia/Ho_Chi_Minh \
+    EW_PRODUCTION_MODE=true \
+    EW_STORAGE_BACKEND=postgresql \
+    EW_DATA_DIR=/var/lib/ew_model
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl tzdata postgresql-client \
@@ -26,6 +29,6 @@ USER ewops
 EXPOSE 8766
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8766/healthz || exit 1
+  CMD curl -fsS http://127.0.0.1:8766/readyz || exit 1
 
-CMD ["python", "datamind_deploy/om_workspace_server.py", "--mode", "spm05", "--host", "0.0.0.0", "--port", "8766", "--production"]
+CMD ["python", "datamind_deploy/om_workspace_server.py", "--mode", "spm05", "--host", "0.0.0.0", "--port", "8766", "--production-mode"]

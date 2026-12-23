@@ -639,7 +639,8 @@ def build_production_om_catalog(om_base_url=None, *, sync_on_startup=True):
     eff_url = (om_base_url or os.environ.get("OM_BASE_URL", "")).strip()
     if not eff_url:
         return None
-    ad = openmetadata_adapter.OpenMetadataAdapter(base_url=eff_url, jwt_token=os.environ.get("OM_JWT_TOKEN", ""))
+    tok = (os.environ.get("OM_BOT_TOKEN") or os.environ.get("OM_JWT_TOKEN") or "").strip()
+    ad = openmetadata_adapter.OpenMetadataAdapter(base_url=eff_url, jwt_token=tok)
     verifier = om_rest_iam_catalog.StdlibOIDCVerifier()
     cat = om_rest_iam_catalog.OpenMetadataRestIamCatalog(ad, oidc_verifier=verifier, production_mode=True)
     if sync_on_startup:
@@ -650,12 +651,15 @@ def build_production_om_catalog(om_base_url=None, *, sync_on_startup=True):
     return cat
 
 
-def main():
-    sp06_ops_worker.configure_json_logging("om_workspace_server")
-    parser = argparse.ArgumentParser(description="OpenMetadata-First Operator Workspace Server (SP-M05 / SP-07 / Legacy)")
+def build_arg_parser():
+    """SP-12 (F-92): Parser chuẩn với allow_abbrev=False để bắt mọi cờ viết tắt sai như --production."""
+    parser = argparse.ArgumentParser(
+        description="OpenMetadata-First Operator Workspace Server (SP-M05 / SP-07 / SP-12)",
+        allow_abbrev=False,
+    )
     parser.add_argument("--mode", choices=("spm05", "legacy"), default="spm05")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--host", default=os.environ.get("EW_BIND_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("EW_WEB_PORT", "8766")))
     parser.add_argument("--db-dir", default=None)
     parser.add_argument("--production-mode", action="store_true")
     parser.add_argument("--allow-local-sqlite", action="store_true", help="Chỉ dùng cho kiểm thử cục bộ; mặc định production bắt buộc DQ_PG_DSN")
@@ -663,26 +667,47 @@ def main():
     parser.add_argument("--om-base-url", default=None)
     parser.add_argument("--om-version", default="1.5.0")
     parser.add_argument("--ew-base-url", default=None)
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    sp06_ops_worker.configure_json_logging("om_workspace_server")
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
 
     legacy_svc = None
     v2_svc = None
     if args.mode == "spm05":
-        if args.db_dir:
+        import sp07_worker_cli as worker_cli
+
+        cfg = worker_cli.resolve_shared_runtime_config(
+            production_mode_flag=args.production_mode,
+            allow_local_sqlite=args.allow_local_sqlite,
+            db_dir=args.db_dir,
+        )
+        errs = worker_cli.validate_runtime_config_fail_closed(cfg)
+        if errs:
+            raise RuntimeError(" ; ".join(errs))
+
+        if cfg["production_mode"] and not cfg["allow_local_sqlite"]:
+            db_path = ""
+        elif args.db_dir:
             ddir = Path(args.db_dir)
             ddir.mkdir(parents=True, exist_ok=True)
-            db_path = str(ddir / "spm05_demo.db")
+            db_path = str(ddir / ("ew_prod_local.db" if cfg["production_mode"] else "spm05_demo.db"))
         else:
             db_path = ":memory:"
-        rest_cat = build_production_om_catalog(args.om_base_url, sync_on_startup=True) if args.production_mode else None
+
+        rest_cat = build_production_om_catalog(args.om_base_url, sync_on_startup=True) if cfg["production_mode"] else None
         v2_svc = om_spm05_service.SPM05OperatorService(
             db_path=db_path,
-            production_mode=args.production_mode,
+            production_mode=cfg["production_mode"],
+            pg_dsn=cfg["pg_dsn"] or None,
             om_base_url=args.om_base_url,
             om_version=args.om_version,
             ew_base_url=args.ew_base_url or f"http://{args.host}:{args.port}",
             rest_iam_catalog=rest_cat,
-            allow_local_sqlite_in_prod=args.allow_local_sqlite,
+            allow_local_sqlite_in_prod=cfg["allow_local_sqlite"],
         )
         if rest_cat is not None and rest_cat.last_synced_at is not None:
             v2_svc._refresh_fixture_from_rest_catalog()

@@ -1,4 +1,4 @@
-# SP-11 Docker Compose Stack (Web + Scheduler + Outbox Worker + PostgreSQL 16)
+# SP-12 Docker Compose Stack (Web + Scheduler + Outbox Worker + PostgreSQL 16)
 # Sử dụng: docker compose -f deploy/docker/docker-compose.yml --env-file deploy/config/.env up -d
 services:
   postgres:
@@ -12,7 +12,8 @@ services:
       TZ: Asia/Ho_Chi_Minh
     volumes:
       - ew_pg_data:/var/lib/postgresql/data
-      - ../migrations:/docker-entrypoint-initdb.d:ro
+      # F-94: CHỈ mount thư mục migrations/up/ vào initdb (tách tuyệt đối khỏi migrations/down/)!
+      - ../migrations/up:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${EW_PG_USER:-dq_ew_app} -d ${EW_PG_DB:-dq_ew}"]
       interval: 10s
@@ -35,13 +36,15 @@ services:
     environment:
       EW_PRODUCTION_MODE: "true"
       EW_STORAGE_BACKEND: "postgresql"
+      EW_DATA_DIR: "/var/lib/ew_model"
       TZ: Asia/Ho_Chi_Minh
     ports:
       - "${EW_BIND_HOST:-127.0.0.1}:${EW_WEB_PORT:-8766}:8766"
     volumes:
+      - ew_state:/var/lib/ew_model
       - ew_logs:/var/log/ew_model
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8766/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8766/readyz"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -59,9 +62,20 @@ services:
         condition: service_healthy
     env_file:
       - ../config/.env
-    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "scheduler", "--interval", "${EW_SCHEDULER_INTERVAL_S:-300}"]
+    environment:
+      EW_PRODUCTION_MODE: "true"
+      EW_STORAGE_BACKEND: "postgresql"
+      EW_DATA_DIR: "/var/lib/ew_model"
+      TZ: Asia/Ho_Chi_Minh
+    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "scheduler", "--interval-s", "${EW_SCHEDULER_INTERVAL_S:-300}", "--db-dir", "/var/lib/ew_model", "--production-mode"]
     volumes:
+      - ew_state:/var/lib/ew_model
       - ew_logs:/var/log/ew_model
+    healthcheck:
+      test: ["CMD", "python", "datamind_deploy/sp07_worker_cli.py", "--role", "scheduler", "--production-mode", "--readiness-check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     networks:
       - ew_internal
 
@@ -76,14 +90,26 @@ services:
         condition: service_healthy
     env_file:
       - ../config/.env
-    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "outbox", "--interval", "${EW_OUTBOX_INTERVAL_S:-15}"]
+    environment:
+      EW_PRODUCTION_MODE: "true"
+      EW_STORAGE_BACKEND: "postgresql"
+      EW_DATA_DIR: "/var/lib/ew_model"
+      TZ: Asia/Ho_Chi_Minh
+    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "outbox-worker", "--interval-s", "${EW_OUTBOX_INTERVAL_S:-15}", "--db-dir", "/var/lib/ew_model", "--production-mode"]
     volumes:
+      - ew_state:/var/lib/ew_model
       - ew_logs:/var/log/ew_model
+    healthcheck:
+      test: ["CMD", "python", "datamind_deploy/sp07_worker_cli.py", "--role", "outbox-worker", "--production-mode", "--readiness-check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     networks:
       - ew_internal
 
 volumes:
   ew_pg_data:
+  ew_state:
   ew_logs:
 
 networks:

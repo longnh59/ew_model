@@ -11,7 +11,9 @@ WorkingDirectory=/opt/ew_model
 EnvironmentFile=/etc/ew_model/ew.env
 Environment=TZ=Asia/Ho_Chi_Minh
 Environment=EW_PRODUCTION_MODE=true
-ExecStart=/opt/ew_model/.venv/bin/python /opt/ew_model/datamind_deploy/sp07_worker_cli.py --role scheduler --interval ${EW_SCHEDULER_INTERVAL_S}
+Environment=EW_STORAGE_BACKEND=postgresql
+Environment=EW_DATA_DIR=/var/lib/ew_model
+ExecStart=/opt/ew_model/.venv/bin/python /opt/ew_model/datamind_deploy/sp07_worker_cli.py --role scheduler --interval-s ${EW_SCHEDULER_INTERVAL_S} --db-dir ${EW_DATA_DIR} --production-mode
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
