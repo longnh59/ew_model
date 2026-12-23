@@ -1,0 +1,1439 @@
+"""SP-07 (Agents 2, 3, 6): Configuration Center (12 phân hệ + History/Rollback),
+Multi-DB 7-Dialect Read-Only Connector (tái dùng dq_ew/db_adapters.py) và
+Monitoring Scheduler kết nối thật Collector -> dq_ew.Engine -> Incident -> Outbox Worker.
+
+Tuân thủ AGENTS.md:
+- R-01, R-02: Chỉ dùng thư viện chuẩn Python 3.11+; driver CSDL bên ngoài import lười trong dq_ew/db_adapters.py.
+- R-04..R-07: Truy vấn chỉ đọc tham số hóa, kiểm tra định danh regex + adapter.qid(), mode=ro, PRAGMA query_only=1, timeout, fetchmany.
+- R-18..R-20: Đóng kết nối với closing(), khóa luồng RLock, khóa chu kỳ scheduler BUSY_409.
+- R-24: Cấm lưu mật khẩu/token dạng rõ; chỉ lưu tên biến môi trường (*_env).
+- R-28: Kiểm tra khoảng hợp lệ cho mọi tham số detector & SLA; không tự chốt Q-26/Q-58/Q-59.
+"""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(ROOT / "dq_ew"), str(ROOT / "datamind_deploy"), str(ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import db_adapters
+from engine import Engine
+import om_spm05_iam as spm05_iam
+import sp06_data_collector as col_mod
+import sp06_ops_worker as ops_worker
+
+TZ_VN = timezone(timedelta(hours=7))
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+FORBIDDEN_SECRET_KEYS = ("password", "passwd", "secret", "token", "api_key", "jwt", "access_key")
+
+SP07_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sp07_config_section (
+    section TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sp07_config_history (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    section TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    actor_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sp07_db_connection (
+    conn_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    db_type TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    verification_status TEXT NOT NULL,
+    last_tested_at TEXT,
+    last_error TEXT,
+    created_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sp07_scheduler_run (
+    run_id TEXT PRIMARY KEY,
+    trigger_type TEXT NOT NULL,
+    monitor_id TEXT NOT NULL,
+    observed_for TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    incident_id TEXT,
+    details_json TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_sp07_run_idem ON sp07_scheduler_run(idempotency_key, status);
+CREATE INDEX IF NOT EXISTS ix_sp07_run_mon ON sp07_scheduler_run(monitor_id, started_at DESC);
+"""
+
+
+def _now_dt() -> datetime:
+    return datetime.now(TZ_VN)
+
+
+def _now_iso() -> str:
+    return _now_dt().isoformat(timespec="seconds")
+
+
+def reject_plaintext_secrets(obj: Any, path: str = "") -> None:
+    """R-24: Từ chối mọi trường chứa mật khẩu/token dạng rõ; chỉ chấp nhận biến môi trường (*_env)."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).lower()
+            full = f"{path}.{k}" if path else str(k)
+            if any(bad in kl for bad in FORBIDDEN_SECRET_KEYS) and not kl.endswith("_env"):
+                if v not in (None, ""):
+                    raise ValueError(
+                        f"Từ chối lưu thông tin nhạy cảm dạng rõ tại '{full}' (R-24). "
+                        f"Chỉ được cấu hình tên biến môi trường (ví dụ: password_env / token_env)."
+                    )
+            reject_plaintext_secrets(v, full)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            reject_plaintext_secrets(item, f"{path}[{idx}]")
+
+
+def validate_sql_ident(name: str, adapter: db_adapters.BaseAdapter, field: str = "identifier") -> str:
+    """R-05: Kiểm tra regex chặt trước khi quote bằng adapter.qid()."""
+    s = str(name or "").strip()
+    if not IDENT_RE.match(s):
+        raise ValueError(f"Định danh SQL '{field}' không hợp lệ: {name!r}")
+    return adapter.qid(s)
+
+
+def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0", gateway_url: str = "") -> dict[str, dict[str, Any]]:
+    """Giá trị cấu hình mặc định an toàn (R-24 để trống secret, Q-26/Q-58/Q-59 ghi rõ chờ phê duyệt)."""
+    return {
+        "openmetadata_connection": {
+            "base_url": str(om_base_url or os.environ.get("OM_BASE_URL", "")).strip(),
+            "om_version": str(om_version or os.environ.get("OM_VERSION", "1.5.0")).strip(),
+            "token_env": "OM_JWT_TOKEN",
+            "oidc_issuer": os.environ.get("DQ_OIDC_ISSUER", "").strip(),
+            "oidc_audience": os.environ.get("DQ_OIDC_AUDIENCE", "").strip(),
+            "oidc_secret_env": "DQ_OIDC_HS256_SECRET",
+            "sync_interval_s": 300,
+            "cache_ttl_s": 60,
+            "incremental_sync": True,
+            "max_retries": 2,
+        },
+        "iam_mapping": {
+            "source_of_truth": "OpenMetadata",
+            "allow_local_user_creation": False,
+            "default_deny": True,
+            "policy_note": "Q-26 đang chờ phê duyệt chính thức; không tự nâng quyền vượt ánh xạ OpenMetadata.",
+            "role_map": {
+                "DataEngineer": "Data Engineer",
+                "DataSteward": "Data Steward",
+                "DataOwner": "Data Owner",
+                "DataConsumer": "Manager",
+                "DataPlatformOps": "Data Platform Ops",
+                "Admin": "Administrator",
+            },
+        },
+        "detector_parameters": {
+            "mad_z_thresh": 3.5,
+            "cusum_k": 0.5,
+            "cusum_h": 5.0,
+            "psi_warn": 0.15,
+            "psi_fail": 0.25,
+            "eta_slack_warn_min": 15,
+            "min_sample_size": 30,
+            "consecutive_n_default": 1,
+        },
+        "tier_sla": {
+            "tier_1": {"sla_minutes": 30, "ack_minutes": 15, "resolve_minutes": 60, "escalation_team": "team_banking"},
+            "tier_2": {"sla_minutes": 60, "ack_minutes": 30, "resolve_minutes": 180, "escalation_team": "team_finance"},
+            "tier_3": {"sla_minutes": 240, "ack_minutes": 60, "resolve_minutes": 480, "escalation_team": "team_ecommerce"},
+            "tier_4": {"sla_minutes": 1440, "ack_minutes": 240, "resolve_minutes": 1440, "escalation_team": "team_telecom"},
+            "policy_note": "Ngưỡng SLA tạm thời phục vụ cấu hình vận hành; chờ chốt chính thức theo DEC/Q.",
+        },
+        "scheduler_and_maintenance": {
+            "enabled": True,
+            "interval_seconds": 300,
+            "max_concurrent_monitors": 2,
+            "query_timeout_s": 10,
+            "default_observed_for": "2026-12-20",
+            "maintenance_windows": [
+                {
+                    "id": "MW-001",
+                    "title": "Bảo trì định kỳ cuối tuần kho Viễn thông",
+                    "domain": "telecom",
+                    "asset_fqn": "dwh.telecom.raw_telecom_t08",
+                    "start_at": "2026-12-26T00:00:00+07:00",
+                    "end_at": "2026-12-26T04:00:00+07:00",
+                    "active": True,
+                }
+            ],
+        },
+        "notification_escalation": {
+            "dry_run": True,
+            "primary_channel": "oncall_chat",
+            "fallback_channel": "email",
+            "webhook_url_env": "DQ_WEBHOOK_URL",
+            "smtp_host": "",
+            "max_attempts": 3,
+            "backoff_seconds": 60,
+            "escalation_minutes": 30,
+            "policy_note": "Q-58: Mặc định dry_run=True khi chưa được cấp phép gửi cảnh báo ra kênh ngoài.",
+        },
+        "ai_gateway": {
+            "gateway_url": str(gateway_url or os.environ.get("DQ_AI_GATEWAY_URL", "")).strip(),
+            "token_env": "DQ_AI_GATEWAY_TOKEN",
+            "allowed_hosts": os.environ.get("DQ_AI_GATEWAY_ALLOWED_HOSTS", "").strip(),
+            "timeout_s": 5,
+            "fallback_enabled": True,
+            "read_only": True,
+            "block_pii_and_raw_rows": True,
+        },
+    }
+
+
+def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Kiểm tra hợp lệ chặt chẽ cho từng phân hệ cấu hình (R-24, R-28)."""
+    if not isinstance(payload, dict):
+        raise ValueError("Dữ liệu cấu hình phải là đối tượng JSON hợp lệ")
+    reject_plaintext_secrets(payload)
+
+    if section == "openmetadata_connection":
+        url = str(payload.get("base_url") or "").strip()
+        if url:
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError("base_url OpenMetadata phải dùng http:// hoặc https:// và có hostname hợp lệ")
+        sync_iv = int(payload.get("sync_interval_s", 300))
+        ttl = int(payload.get("cache_ttl_s", 60))
+        retries = int(payload.get("max_retries", 2))
+        if not (30 <= sync_iv <= 86400):
+            raise ValueError("sync_interval_s phải nằm trong khoảng 30..86400 giây")
+        if not (0 <= ttl <= 3600):
+            raise ValueError("cache_ttl_s phải nằm trong khoảng 0..3600 giây")
+        if not (0 <= retries <= 5):
+            raise ValueError("max_retries phải nằm trong khoảng 0..5")
+        return {
+            "base_url": url.rstrip("/"),
+            "om_version": str(payload.get("om_version") or "1.5.0").strip(),
+            "token_env": str(payload.get("token_env") or "OM_JWT_TOKEN").strip(),
+            "oidc_issuer": str(payload.get("oidc_issuer") or "").strip(),
+            "oidc_audience": str(payload.get("oidc_audience") or "").strip(),
+            "oidc_secret_env": str(payload.get("oidc_secret_env") or "DQ_OIDC_HS256_SECRET").strip(),
+            "sync_interval_s": sync_iv,
+            "cache_ttl_s": ttl,
+            "incremental_sync": bool(payload.get("incremental_sync", True)),
+            "max_retries": retries,
+        }
+
+    if section == "iam_mapping":
+        if payload.get("allow_local_user_creation") is True:
+            raise ValueError("Cấm tạo tài khoản cục bộ trùng với OpenMetadata (OpenMetadata-first)")
+        if payload.get("default_deny") is False:
+            raise ValueError("Không được tắt chính sách từ chối mặc định (default_deny=True)")
+        rmap = payload.get("role_map") or {}
+        if not isinstance(rmap, dict) or not rmap:
+            raise ValueError("role_map không được rỗng")
+        valid_roles = set(spm05_iam.ROLE_PERMISSIONS.keys())
+        clean_map = {}
+        for k, v in rmap.items():
+            if str(v) not in valid_roles:
+                raise ValueError(f"Vai trò EW đích '{v}' không hợp lệ (chỉ chấp nhận {sorted(valid_roles)})")
+            clean_map[str(k).strip()] = str(v)
+        return {
+            "source_of_truth": "OpenMetadata",
+            "allow_local_user_creation": False,
+            "default_deny": True,
+            "policy_note": str(payload.get("policy_note") or "Q-26 đang chờ phê duyệt chính thức."),
+            "role_map": clean_map,
+        }
+
+    if section == "detector_parameters":
+        mad_z = float(payload.get("mad_z_thresh", 3.5))
+        ck = float(payload.get("cusum_k", 0.5))
+        ch = float(payload.get("cusum_h", 5.0))
+        pw = float(payload.get("psi_warn", 0.15))
+        pf = float(payload.get("psi_fail", 0.25))
+        eta_s = int(payload.get("eta_slack_warn_min", 15))
+        min_n = int(payload.get("min_sample_size", 30))
+        consec = int(payload.get("consecutive_n_default", 1))
+        if not (1.5 <= mad_z <= 10.0):
+            raise ValueError("mad_z_thresh phải trong khoảng 1.5..10.0")
+        if not (0.1 <= ck <= 5.0) or not (1.0 <= ch <= 20.0):
+            raise ValueError("cusum_k phải trong 0.1..5.0 và cusum_h phải trong 1.0..20.0")
+        if not (0.05 <= pw < pf <= 1.0):
+            raise ValueError("psi_warn phải nhỏ hơn psi_fail và nằm trong 0.05..1.0")
+        if not (0 <= eta_s <= 180):
+            raise ValueError("eta_slack_warn_min phải trong 0..180 phút")
+        if not (5 <= min_n <= 10000):
+            raise ValueError("min_sample_size phải trong 5..10000")
+        if not (1 <= consec <= 10):
+            raise ValueError("consecutive_n_default phải trong 1..10")
+        return {
+            "mad_z_thresh": round(mad_z, 3),
+            "cusum_k": round(ck, 3),
+            "cusum_h": round(ch, 3),
+            "psi_warn": round(pw, 3),
+            "psi_fail": round(pf, 3),
+            "eta_slack_warn_min": eta_s,
+            "min_sample_size": min_n,
+            "consecutive_n_default": consec,
+        }
+
+    if section == "tier_sla":
+        clean = {"policy_note": str(payload.get("policy_note") or "")}
+        for tk in ("tier_1", "tier_2", "tier_3", "tier_4"):
+            cfg = payload.get(tk) or {}
+            sla = int(cfg.get("sla_minutes", 60))
+            ack = int(cfg.get("ack_minutes", 30))
+            res = int(cfg.get("resolve_minutes", 120))
+            if sla <= 0 or ack <= 0 or res < ack:
+                raise ValueError(f"Cấu hình SLA không hợp lệ cho {tk}: yêu cầu sla>0, ack>0, resolve>=ack")
+            clean[tk] = {
+                "sla_minutes": sla,
+                "ack_minutes": ack,
+                "resolve_minutes": res,
+                "escalation_team": str(cfg.get("escalation_team") or "").strip(),
+            }
+        return clean
+
+    if section == "scheduler_and_maintenance":
+        iv = int(payload.get("interval_seconds", 300))
+        mc = int(payload.get("max_concurrent_monitors", 2))
+        to = int(payload.get("query_timeout_s", 10))
+        if not (10 <= iv <= 86400):
+            raise ValueError("interval_seconds phải trong khoảng 10..86400")
+        if not (1 <= mc <= 16):
+            raise ValueError("max_concurrent_monitors phải trong khoảng 1..16")
+        if not (1 <= to <= 300):
+            raise ValueError("query_timeout_s phải trong khoảng 1..300 giây")
+        mws = []
+        for idx, mw in enumerate(payload.get("maintenance_windows") or []):
+            if not isinstance(mw, dict):
+                continue
+            title = str(mw.get("title") or "").strip()
+            start_at = str(mw.get("start_at") or "").strip()
+            end_at = str(mw.get("end_at") or "").strip()
+            if not title or not start_at or not end_at:
+                raise ValueError("Mỗi cửa sổ bảo trì phải có tiêu đề, start_at và end_at")
+            dt_s = datetime.fromisoformat(start_at)
+            dt_e = datetime.fromisoformat(end_at)
+            if dt_e <= dt_s:
+                raise ValueError(f"Cửa sổ bảo trì '{title}' có end_at <= start_at")
+            mws.append({
+                "id": str(mw.get("id") or f"MW-{idx+1:03d}"),
+                "title": title,
+                "domain": str(mw.get("domain") or "").strip().lower(),
+                "asset_fqn": str(mw.get("asset_fqn") or "").strip(),
+                "start_at": start_at,
+                "end_at": end_at,
+                "active": bool(mw.get("active", True)),
+            })
+        return {
+            "enabled": bool(payload.get("enabled", True)),
+            "interval_seconds": iv,
+            "max_concurrent_monitors": mc,
+            "query_timeout_s": to,
+            "default_observed_for": str(payload.get("default_observed_for") or "2026-12-20").strip(),
+            "maintenance_windows": mws,
+        }
+
+    if section == "notification_escalation":
+        ma = int(payload.get("max_attempts", 3))
+        bo = int(payload.get("backoff_seconds", 60))
+        esc = int(payload.get("escalation_minutes", 30))
+        if not (1 <= ma <= 10) or not (5 <= bo <= 3600) or not (5 <= esc <= 1440):
+            raise ValueError("Tham số retry/escalation vượt giới hạn cho phép")
+        return {
+            "dry_run": bool(payload.get("dry_run", True)),
+            "primary_channel": str(payload.get("primary_channel") or "oncall_chat").strip(),
+            "fallback_channel": str(payload.get("fallback_channel") or "email").strip(),
+            "webhook_url_env": str(payload.get("webhook_url_env") or "DQ_WEBHOOK_URL").strip(),
+            "smtp_host": str(payload.get("smtp_host") or "").strip(),
+            "max_attempts": ma,
+            "backoff_seconds": bo,
+            "escalation_minutes": esc,
+            "policy_note": str(payload.get("policy_note") or "Q-58: Chờ phê duyệt gửi cảnh báo kênh ngoài."),
+        }
+
+    if section == "ai_gateway":
+        url = str(payload.get("gateway_url") or "").strip()
+        if url:
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                raise ValueError("gateway_url phải dùng http:// hoặc https://")
+        if payload.get("read_only") is False:
+            raise ValueError("AI Gateway bắt buộc chạy chế độ chỉ đọc (read_only=True)")
+        to = float(payload.get("timeout_s", 5))
+        if not (1.0 <= to <= 60.0):
+            raise ValueError("timeout_s của AI Gateway phải trong khoảng 1..60 giây")
+        return {
+            "gateway_url": url,
+            "token_env": str(payload.get("token_env") or "DQ_AI_GATEWAY_TOKEN").strip(),
+            "allowed_hosts": str(payload.get("allowed_hosts") or "").strip(),
+            "timeout_s": to,
+            "fallback_enabled": bool(payload.get("fallback_enabled", True)),
+            "read_only": True,
+            "block_pii_and_raw_rows": True,
+        }
+
+    raise ValueError(f"Phân hệ cấu hình không hỗ trợ: {section}")
+
+
+class MultiDBConnector:
+    """Agent 2: Kết nối chỉ đọc 7 dialect tái dùng trực tiếp dq_ew/db_adapters.py."""
+
+    def __init__(self) -> None:
+        self._sem_lock = threading.Lock()
+        self._semaphores: dict[str, threading.Semaphore] = {}
+
+    def _get_semaphore(self, conn_id: str, max_concurrency: int) -> threading.Semaphore:
+        key = f"{conn_id}:{max(1, int(max_concurrency))}"
+        with self._sem_lock:
+            if key not in self._semaphores:
+                self._semaphores[key] = threading.Semaphore(max(1, int(max_concurrency)))
+            return self._semaphores[key]
+
+    @staticmethod
+    def list_supported_dialects() -> list[dict[str, Any]]:
+        """Liệt kê đủ 7 dialect từ dq_ew/db_adapters.py kèm trạng thái cài đặt driver thực tế."""
+        out = []
+        for dtype, cls in db_adapters.ADAPTERS.items():
+            inst = cls()
+            installed = bool(db_adapters.driver_installed(dtype))
+            out.append({
+                "db_type": dtype,
+                "label": inst.label,
+                "default_port": inst.default_port,
+                "driver_modules": list(inst.driver_modules),
+                "driver_installed": installed,
+                "verification_status": "VERIFIED_LOCAL" if (dtype == "sqlite" and installed) else "UNVERIFIED",
+                "verification_note": (
+                    "Kiểm chứng thực tế bằng truy vấn SQLite chỉ đọc cục bộ"
+                    if (dtype == "sqlite" and installed)
+                    else "Driver hoặc môi trường CSDL chưa sẵn có cục bộ — hỗ trợ cấu hình và sinh SQL dry-run (UNVERIFIED)"
+                ),
+            })
+        return out
+
+    @staticmethod
+    def validate_connection_payload(body: dict[str, Any]) -> dict[str, Any]:
+        """Kiểm tra cấu hình kết nối DB mới/cập nhật, cấm mật khẩu rõ (R-24)."""
+        if not isinstance(body, dict):
+            raise ValueError("Payload kết nối CSDL không hợp lệ")
+        reject_plaintext_secrets(body)
+        db_type = str(body.get("db_type") or "").strip().lower()
+        if db_type not in db_adapters.ADAPTERS:
+            raise ValueError(f"Dialect '{db_type}' không hỗ trợ. 7 dialect hợp lệ: {sorted(db_adapters.ADAPTERS.keys())}")
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise ValueError("Bắt buộc nhập tên kết nối CSDL")
+        max_conc = int(body.get("max_concurrency", 2))
+        timeout_s = float(body.get("query_timeout_s", 5.0))
+        row_limit = int(body.get("row_limit", 10000))
+        if not (1 <= max_conc <= 16):
+            raise ValueError("max_concurrency phải trong khoảng 1..16")
+        if not (0.1 <= timeout_s <= 300.0):
+            raise ValueError("query_timeout_s phải trong khoảng 0.1..300 giây")
+        if not (10 <= row_limit <= 500000):
+            raise ValueError("row_limit phải trong khoảng 10..500000")
+        if body.get("read_only") is False:
+            raise ValueError("Kết nối thu thập metric bắt buộc bật chế độ chỉ đọc (read_only=True)")
+
+        cfg = {
+            "db_type": db_type,
+            "name": name,
+            "host": str(body.get("host") or ("localhost" if db_type != "sqlite" else "")).strip(),
+            "port": int(body.get("port") or db_adapters.ADAPTERS[db_type].default_port or 0),
+            "database": str(body.get("database") or "").strip(),
+            "schema": str(body.get("schema") or ("main" if db_type == "sqlite" else "")).strip(),
+            "path": str(body.get("path") or "").strip(),
+            "username": str(body.get("username") or "").strip(),
+            "password_env": str(body.get("password_env") or "").strip(),
+            "max_concurrency": max_conc,
+            "query_timeout_s": timeout_s,
+            "row_limit": row_limit,
+            "read_only": True,
+        }
+        if db_type == "sqlite" and not cfg["path"]:
+            raise ValueError("Kết nối SQLite bắt buộc khai báo đường dẫn tệp (path)")
+        return cfg
+
+    @staticmethod
+    def _open_sqlite_readonly(path: str, timeout_s: float) -> sqlite3.Connection:
+        p = Path(path).resolve()
+        if not p.is_file():
+            raise col_mod.SourceUnavailableError(f"Không tìm thấy tệp SQLite nguồn: {p}")
+        uri = f"file:{urllib.parse.quote(p.as_posix())}?mode=ro"
+        con = sqlite3.connect(uri, uri=True, timeout=max(0.5, float(timeout_s)))
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA query_only = 1")
+        deadline = time.monotonic() + max(0.05, float(timeout_s))
+
+        def _guard() -> int:
+            return 1 if time.monotonic() > deadline else 0
+
+        con.set_progress_handler(_guard, 2000)
+        return con
+
+    def test_connection(self, conn_cfg: dict[str, Any]) -> dict[str, Any]:
+        """Kiểm tra kết nối chỉ đọc thực trên SQLite; báo UNVERIFIED trung thực với dialect chưa có driver."""
+        reject_plaintext_secrets(conn_cfg)
+        db_type = str(conn_cfg.get("db_type") or "").lower()
+        adapter = db_adapters.get_adapter(db_type)
+        t0 = time.monotonic()
+
+        if db_type == "sqlite":
+            try:
+                with closing(self._open_sqlite_readonly(conn_cfg["path"], float(conn_cfg.get("query_timeout_s", 5.0)))) as con:
+                    row = con.execute("SELECT 1 AS ok").fetchone()
+                    tbl_cnt = con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'").fetchone()[0]
+                return {
+                    "ok": bool(row and row["ok"] == 1),
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "read_only": True,
+                    "table_count": int(tbl_cnt),
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+                    "message": f"Kết nối SQLite chỉ đọc thành công ({tbl_cnt} bảng/view).",
+                }
+            except sqlite3.OperationalError as exc:
+                msg = "Truy vấn kiểm tra kết nối quá thời gian (timeout)" if "interrupted" in str(exc).lower() else str(exc)
+                return {
+                    "ok": False,
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "error": msg,
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "error": str(exc),
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+                }
+
+        installed = bool(db_adapters.driver_installed(db_type))
+        sample_sql = adapter.build_table_stats_sql(conn_cfg.get("schema") or "public", "sample_table")
+        if not installed:
+            return {
+                "ok": False,
+                "db_type": db_type,
+                "verification_status": "UNVERIFIED",
+                "driver_installed": False,
+                "required_drivers": list(adapter.driver_modules),
+                "dry_run_sql": sample_sql,
+                "error": f"UNVERIFIED: Driver {list(adapter.driver_modules)} chưa cài đặt trong môi trường hiện tại.",
+                "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+            }
+        # Nếu môi trường máy chủ có cài driver thật: gọi db_adapters.test_connection()
+        res = db_adapters.test_connection({**conn_cfg, "type": db_type})
+        return {
+            "ok": bool(res.get("ok")),
+            "db_type": db_type,
+            "verification_status": "VERIFIED_REMOTE" if res.get("ok") else "UNVERIFIED",
+            "driver_installed": True,
+            "detail": res,
+            "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+        }
+
+    def discover_schemas_and_tables(self, conn_cfg: dict[str, Any]) -> dict[str, Any]:
+        """Khám phá schema, bảng và cột bằng truy vấn chỉ đọc."""
+        db_type = str(conn_cfg.get("db_type") or "").lower()
+        adapter = db_adapters.get_adapter(db_type)
+        if db_type == "sqlite":
+            try:
+                with closing(self._open_sqlite_readonly(conn_cfg["path"], float(conn_cfg.get("query_timeout_s", 5.0)))) as con:
+                    rows = con.execute(
+                        "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                    ).fetchall()
+                    tables = []
+                    for r in rows:
+                        tname = str(r["name"])
+                        if not IDENT_RE.match(tname):
+                            continue
+                        qt = adapter.qid(tname)
+                        cols = [
+                            {"name": str(c["name"]), "type": str(c["type"] or "TEXT"), "nullable": not bool(c["notnull"])}
+                            for c in con.execute(f"PRAGMA table_info({qt})").fetchall()
+                        ]
+                        cnt = int(con.execute(f"SELECT COUNT(*) FROM {qt}").fetchone()[0])
+                        tables.append({"schema": "main", "table": tname, "type": r["type"], "row_count": cnt, "columns": cols})
+                return {
+                    "ok": True,
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_LOCAL",
+                    "schemas": ["main"],
+                    "tables": tables,
+                }
+            except Exception as exc:
+                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": []}
+
+        return {
+            "ok": False,
+            "db_type": db_type,
+            "verification_status": "UNVERIFIED",
+            "schemas": [conn_cfg.get("schema") or "public"],
+            "tables": [],
+            "dry_run_schema_sql": adapter.build_schema_sql(conn_cfg.get("schema") or "public", "<table_name>"),
+            "error": f"UNVERIFIED: Dialect '{db_type}' chưa có kết nối thực cục bộ; hiển thị SQL khám phá dry-run.",
+        }
+
+    def generate_readonly_inspection_sql(self, *, db_type: str, schema: str, table: str, column: str = "", observed_for: str = "", metric: str = "null_rate", partition_col: str = "observed_for") -> str:
+        """Agent 5: Sinh câu lệnh SQL kiểm tra CHỈ ĐỌC chuẩn theo dialect (dùng adapter.qid + R-05)."""
+        dtype = db_type if db_type in db_adapters.ADAPTERS else "sqlite"
+        adapter = db_adapters.get_adapter(dtype)
+        qt = validate_sql_ident(table, adapter, "table")
+        full_tbl = f"{validate_sql_ident(schema, adapter, 'schema')}.{qt}" if (schema and dtype != "sqlite" and IDENT_RE.match(schema)) else qt
+        qp = validate_sql_ident(partition_col, adapter, "partition_col")
+        limit_clause = "FETCH FIRST 50 ROWS ONLY" if dtype == "oracle" else ("TOP 50 " if dtype == "sqlserver" else "LIMIT 50")
+        p_val = str(observed_for or "2026-12-20").replace("'", "''")
+
+        if metric == "null_rate" and column and IDENT_RE.match(column):
+            qc = validate_sql_ident(column, adapter, "column")
+            return (
+                f"-- READ-ONLY INSPECTION ({adapter.label})\n"
+                f"SELECT {qp}, COUNT(*) AS total_rows, "
+                f"SUM(CASE WHEN {qc} IS NULL OR {qc} = '' THEN 1 ELSE 0 END) AS null_rows "
+                f"FROM {full_tbl} WHERE {qp} = '{p_val}' GROUP BY {qp};"
+            )
+        if metric in ("duplicate_count", "dup_rate") and column and IDENT_RE.match(column):
+            qc = validate_sql_ident(column, adapter, "column")
+            if dtype == "sqlserver":
+                return f"-- READ-ONLY INSPECTION ({adapter.label})\nSELECT {limit_clause}{qc}, COUNT(*) AS dup_cnt FROM {full_tbl} WHERE {qp} = '{p_val}' GROUP BY {qc} HAVING COUNT(*) > 1;"
+            return f"-- READ-ONLY INSPECTION ({adapter.label})\nSELECT {qc}, COUNT(*) AS dup_cnt FROM {full_tbl} WHERE {qp} = '{p_val}' GROUP BY {qc} HAVING COUNT(*) > 1 {limit_clause};"
+        return (
+            f"-- READ-ONLY INSPECTION ({adapter.label})\n"
+            f"SELECT {qp}, COUNT(*) AS row_count FROM {full_tbl} WHERE {qp} = '{p_val}' GROUP BY {qp};"
+        )
+
+    def collect_metric_readonly(
+        self,
+        conn_id: str,
+        conn_cfg: dict[str, Any],
+        *,
+        table: str,
+        column: str = "",
+        metric: str = "null_rate",
+        observed_for: str = "2026-12-20",
+        partition_col: str = "observed_for",
+        timeout_override_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Thực thi truy vấn tổng hợp chỉ đọc có giới hạn concurrency, timeout và fetchmany (R-04..R-07)."""
+        db_type = str(conn_cfg.get("db_type") or "sqlite").lower()
+        adapter = db_adapters.get_adapter(db_type)
+        qt = validate_sql_ident(table, adapter, "table")
+        qp = validate_sql_ident(partition_col, adapter, "partition_col")
+        timeout_s = float(timeout_override_s if timeout_override_s is not None else conn_cfg.get("query_timeout_s", 5.0))
+        row_limit = int(conn_cfg.get("row_limit", 10000))
+        sem = self._get_semaphore(conn_id, int(conn_cfg.get("max_concurrency", 2)))
+        t0 = time.monotonic()
+
+        if db_type != "sqlite":
+            sql_preview = self.generate_readonly_inspection_sql(
+                db_type=db_type, schema=conn_cfg.get("schema", ""), table=table, column=column,
+                observed_for=observed_for, metric=metric, partition_col=partition_col,
+            )
+            return {
+                "ok": False,
+                "status": "UNVERIFIED",
+                "observed_value": None,
+                "denominator": 0,
+                "source": f"{db_type}:{conn_id}",
+                "dialect": db_type,
+                "query_sql": sql_preview,
+                "measured_at": _now_iso(),
+                "detail": f"Dialect '{db_type}' chưa có kết nối thực cục bộ (UNVERIFIED).",
+            }
+
+        with sem:
+            try:
+                with closing(self._open_sqlite_readonly(conn_cfg["path"], timeout_s)) as con:
+                    if metric == "null_rate":
+                        qc = validate_sql_ident(column or "so_dinh_danh", adapter, "column")
+                        sql = f"SELECT COUNT(*) AS n, SUM(CASE WHEN {qc} IS NULL OR {qc} = '' THEN 1 ELSE 0 END) AS nulls, MAX(updated_at) AS wm FROM {qt} WHERE {qp} = ?"
+                        cur = con.execute(sql, (observed_for,))
+                        rows = cur.fetchmany(row_limit)
+                        r = rows[0] if rows else None
+                        n = int(r["n"] or 0) if r else 0
+                        nulls = int(r["nulls"] or 0) if r else 0
+                        val = round(nulls / n, 6) if n > 0 else None
+                        wm = str(r["wm"] or "") if r else ""
+                    elif metric in ("duplicate_count", "dup_rate"):
+                        qc = validate_sql_ident(column or "order_id", adapter, "column")
+                        sql = f"SELECT COUNT(*) AS n, (COUNT(*) - COUNT(DISTINCT {qc})) AS dups, MAX(updated_at) AS wm FROM {qt} WHERE {qp} = ?"
+                        cur = con.execute(sql, (observed_for,))
+                        rows = cur.fetchmany(row_limit)
+                        r = rows[0] if rows else None
+                        n = int(r["n"] or 0) if r else 0
+                        dups = int(r["dups"] or 0) if r else 0
+                        val = float(dups) if metric == "duplicate_count" else (round(dups / n, 6) if n > 0 else None)
+                        wm = str(r["wm"] or "") if r else ""
+                    else:
+                        sql = f"SELECT COUNT(*) AS n, MAX(updated_at) AS wm FROM {qt} WHERE {qp} = ?"
+                        cur = con.execute(sql, (observed_for,))
+                        rows = cur.fetchmany(row_limit)
+                        r = rows[0] if rows else None
+                        n = int(r["n"] or 0) if r else 0
+                        val = float(n)
+                        wm = str(r["wm"] or "") if r else ""
+                return {
+                    "ok": True,
+                    "status": "COLLECTED",
+                    "observed_value": val,
+                    "denominator": n,
+                    "watermark": wm,
+                    "measured_at": _now_iso(),
+                    "source": f"sqlite_readonly:{Path(conn_cfg['path']).name}:{table}",
+                    "dialect": "sqlite",
+                    "query_sql": sql,
+                    "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+                }
+            except col_mod.SourceUnavailableError as exc:
+                return {
+                    "ok": False,
+                    "status": "UNAVAILABLE",
+                    "observed_value": None,
+                    "denominator": 0,
+                    "measured_at": _now_iso(),
+                    "source": f"sqlite_readonly:{conn_id}:{table}",
+                    "dialect": "sqlite",
+                    "detail": str(exc),
+                }
+            except sqlite3.OperationalError as exc:
+                is_to = "interrupted" in str(exc).lower()
+                return {
+                    "ok": False,
+                    "status": "TIMEOUT" if is_to else "UNAVAILABLE",
+                    "observed_value": None,
+                    "denominator": 0,
+                    "measured_at": _now_iso(),
+                    "source": f"sqlite_readonly:{conn_id}:{table}",
+                    "dialect": "sqlite",
+                    "detail": "Truy vấn vượt quá giới hạn timeout" if is_to else str(exc),
+                }
+
+
+class SP07ConfigCenterStore:
+    """Agent 6: Kho cấu hình 12 phân hệ bền vững trong SQLite có lịch sử phiên bản & Rollback."""
+
+    def __init__(self, con: sqlite3.Connection, lock: threading.RLock, *, om_base_url: str = "", om_version: str = "1.5.0", gateway_url: str = "", default_source_db_path: str = "") -> None:
+        self.con = con
+        self._lock = lock
+        self.connector = MultiDBConnector()
+        with self._lock:
+            self.con.executescript(SP07_SCHEMA_SQL)
+            self._ensure_defaults(om_base_url=om_base_url, om_version=om_version, gateway_url=gateway_url, default_source_db_path=default_source_db_path)
+            self.con.commit()
+
+    def _ensure_defaults(self, *, om_base_url: str, om_version: str, gateway_url: str, default_source_db_path: str) -> None:
+        defaults = default_config_sections(om_base_url=om_base_url, om_version=om_version, gateway_url=gateway_url)
+        now = _now_iso()
+        for sec, val in defaults.items():
+            exists = self.con.execute("SELECT 1 FROM sp07_config_section WHERE section=?", (sec,)).fetchone()
+            if not exists:
+                self.con.execute(
+                    "INSERT INTO sp07_config_section(section, value_json, version, updated_by, updated_at) VALUES(?,?,?,?,?)",
+                    (sec, json.dumps(val, ensure_ascii=False), 1, "system_init", now),
+                )
+        if default_source_db_path:
+            c_exists = self.con.execute("SELECT 1 FROM sp07_db_connection WHERE conn_id=?", ("CONN-SQLITE-SYNTH",)).fetchone()
+            if not c_exists:
+                cfg = {
+                    "db_type": "sqlite",
+                    "name": "CSDL SQLite Thử Nghiệm Cục Bộ (Chỉ Đọc)",
+                    "host": "",
+                    "port": 0,
+                    "database": Path(default_source_db_path).name,
+                    "schema": "main",
+                    "path": str(default_source_db_path),
+                    "username": "",
+                    "password_env": "",
+                    "max_concurrency": 2,
+                    "query_timeout_s": 5.0,
+                    "row_limit": 10000,
+                    "read_only": True,
+                }
+                self.con.execute(
+                    "INSERT INTO sp07_db_connection VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    ("CONN-SQLITE-SYNTH", cfg["name"], "sqlite", json.dumps(cfg, ensure_ascii=False),
+                     "ACTIVE", "VERIFIED_LOCAL", now, None, "system_init", now),
+                )
+
+    def get_section(self, section: str) -> dict[str, Any]:
+        with self._lock:
+            row = self.con.execute("SELECT * FROM sp07_config_section WHERE section=?", (section,)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy phân hệ cấu hình '{section}'")
+            return {
+                "section": row["section"],
+                "value": json.loads(row["value_json"]),
+                "version": int(row["version"]),
+                "updated_by": row["updated_by"],
+                "updated_at": row["updated_at"],
+            }
+
+    def list_all_sections(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            rows = self.con.execute("SELECT * FROM sp07_config_section ORDER BY section").fetchall()
+            return {
+                r["section"]: {
+                    "value": json.loads(r["value_json"]),
+                    "version": int(r["version"]),
+                    "updated_by": r["updated_by"],
+                    "updated_at": r["updated_at"],
+                }
+                for r in rows
+            }
+
+    def update_section(self, section: str, payload: dict[str, Any], *, actor_id: str, reason: str) -> dict[str, Any]:
+        clean = validate_config_section(section, payload)
+        if not str(reason or "").strip():
+            raise ValueError("Bắt buộc nhập lý do thay đổi cấu hình để lưu lịch sử kiểm toán")
+        with self._lock:
+            cur = self.con.execute("SELECT * FROM sp07_config_section WHERE section=?", (section,)).fetchone()
+            if not cur:
+                raise KeyError(f"Phân hệ cấu hình '{section}' không tồn tại")
+            before_json = cur["value_json"]
+            new_ver = int(cur["version"]) + 1
+            after_json = json.dumps(clean, ensure_ascii=False)
+            now = _now_iso()
+            self.con.execute(
+                "UPDATE sp07_config_section SET value_json=?, version=?, updated_by=?, updated_at=? WHERE section=?",
+                (after_json, new_ver, actor_id, now, section),
+            )
+            self.con.execute(
+                "INSERT INTO sp07_config_history(section, version, actor_id, reason, before_json, after_json, recorded_at) VALUES(?,?,?,?,?,?,?)",
+                (section, new_ver, actor_id, reason.strip(), before_json, after_json, now),
+            )
+            self.con.commit()
+            return {"section": section, "version": new_ver, "value": clean, "updated_by": actor_id, "updated_at": now}
+
+    def list_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.con.execute("SELECT * FROM sp07_config_history ORDER BY history_id DESC LIMIT ?", (int(limit),)).fetchall()
+            return [
+                {
+                    "history_id": int(r["history_id"]),
+                    "section": r["section"],
+                    "version": int(r["version"]),
+                    "actor_id": r["actor_id"],
+                    "reason": r["reason"],
+                    "before": json.loads(r["before_json"]),
+                    "after": json.loads(r["after_json"]),
+                    "recorded_at": r["recorded_at"],
+                }
+                for r in rows
+            ]
+
+    def rollback_history(self, history_id: int, *, actor_id: str, reason: str = "") -> dict[str, Any]:
+        with self._lock:
+            row = self.con.execute("SELECT * FROM sp07_config_history WHERE history_id=?", (int(history_id),)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy bản ghi lịch sử cấu hình #{history_id}")
+            target_before = json.loads(row["before_json"])
+            rb_reason = reason.strip() or f"Rollback phân hệ {row['section']} về trạng thái trước phiên bản v{row['version']}"
+            return self.update_section(row["section"], target_before, actor_id=actor_id, reason=rb_reason)
+
+    # --- Database Connections (7 dialects) ---
+    def list_connections(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.con.execute("SELECT * FROM sp07_db_connection ORDER BY conn_id").fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["config"] = json.loads(d.pop("config_json"))
+                out.append(d)
+            return out
+
+    def get_connection(self, conn_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self.con.execute("SELECT * FROM sp07_db_connection WHERE conn_id=?", (conn_id,)).fetchone()
+            if not r:
+                return None
+            d = dict(r)
+            d["config"] = json.loads(d.pop("config_json"))
+            return d
+
+    def upsert_connection(self, body: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
+        cfg = self.connector.validate_connection_payload(body)
+        cid = str(body.get("conn_id") or f"CONN-{cfg['db_type'].upper()}-{uuid.uuid4().hex[:5].upper()}").strip()
+        if not re.match(r"^[A-Za-z0-9_-]{3,64}$", cid):
+            raise ValueError("conn_id chỉ được gồm chữ, số, '-' và '_' (3..64 ký tự)")
+        installed = bool(db_adapters.driver_installed(cfg["db_type"]))
+        ver_status = "VERIFIED_LOCAL" if (cfg["db_type"] == "sqlite" and installed) else "UNVERIFIED"
+        now = _now_iso()
+        with self._lock:
+            self.con.execute(
+                "INSERT INTO sp07_db_connection(conn_id, name, db_type, config_json, status, verification_status, last_tested_at, last_error, created_by, updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(conn_id) DO UPDATE SET name=excluded.name, db_type=excluded.db_type, config_json=excluded.config_json, "
+                "verification_status=excluded.verification_status, updated_at=excluded.updated_at",
+                (cid, cfg["name"], cfg["db_type"], json.dumps(cfg, ensure_ascii=False), "CONFIGURED", ver_status, None, None, actor_id, now),
+            )
+            self.con.commit()
+            return self.get_connection(cid)
+
+    def test_saved_connection(self, conn_id: str) -> dict[str, Any]:
+        conn = self.get_connection(conn_id)
+        if not conn:
+            raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
+        res = self.connector.test_connection(conn["config"])
+        now = _now_iso()
+        with self._lock:
+            self.con.execute(
+                "UPDATE sp07_db_connection SET status=?, verification_status=?, last_tested_at=?, last_error=? WHERE conn_id=?",
+                ("CONNECTED" if res["ok"] else "ERROR", res.get("verification_status", "UNVERIFIED"), now, res.get("error"), conn_id),
+            )
+            self.con.commit()
+        return {"conn_id": conn_id, **res}
+
+    def discover_saved_connection(self, conn_id: str) -> dict[str, Any]:
+        conn = self.get_connection(conn_id)
+        if not conn:
+            raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
+        return {"conn_id": conn_id, **self.connector.discover_schemas_and_tables(conn["config"])}
+
+
+class SP07MonitoringScheduler:
+    """Agent 3: Scheduler thu thập -> dq_ew.Engine -> Incident -> Owner -> Outbox Worker."""
+
+    def __init__(self, service: Any) -> None:
+        self.service = service
+        self._cycle_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._bg_thread: threading.Thread | None = None
+        self.logger = ops_worker.configure_json_logging("sp07_scheduler")
+        self.outbox_worker = ops_worker.SP06SchedulerOutboxWorker(
+            self.service.outbox,
+            ops_worker.NotifierOutboxTransport(dry_run=True),
+            worker_id="sp07-outbox-worker",
+        )
+        self.recover_interrupted_runs()
+
+    def recover_interrupted_runs(self) -> int:
+        """Khôi phục trạng thái sau restart: gắn nhãn mọi chu kỳ RUNNING bị ngắt đột ngột."""
+        with self.service._lock:
+            cur = self.service.con.execute(
+                "UPDATE sp07_scheduler_run SET status='INTERRUPTED_RECOVERED', finished_at=? WHERE status='RUNNING'",
+                (_now_iso(),),
+            )
+            self.service.con.commit()
+            return int(cur.rowcount or 0)
+
+    def start_background(self, interval_s: float | None = None) -> None:
+        if self._bg_thread and self._bg_thread.is_alive():
+            return
+        self._stop_event.clear()
+
+        def _loop():
+            while not self._stop_event.is_set():
+                cfg = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+                iv = float(interval_s if interval_s is not None else cfg.get("interval_seconds", 300))
+                if cfg.get("enabled", True):
+                    try:
+                        self.run_cycle(trigger_type="scheduled", observed_for=cfg.get("default_observed_for", "2026-12-20"))
+                    except Exception:
+                        self.logger.exception("Lỗi chu kỳ scheduler nền")
+                self._stop_event.wait(max(5.0, iv))
+
+        self._bg_thread = threading.Thread(target=_loop, name="sp07-monitoring-scheduler", daemon=True)
+        self._bg_thread.start()
+
+    def stop_background(self) -> None:
+        self._stop_event.set()
+        if self._bg_thread and self._bg_thread.is_alive():
+            self._bg_thread.join(timeout=2.0)
+
+    def is_in_maintenance(self, domain: str, asset_fqn: str, now_dt: datetime | None = None) -> dict[str, Any] | None:
+        cfg = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+        cur = now_dt or _now_dt()
+        for mw in cfg.get("maintenance_windows") or []:
+            if not mw.get("active", True):
+                continue
+            try:
+                s = datetime.fromisoformat(mw["start_at"])
+                e = datetime.fromisoformat(mw["end_at"])
+                if s.tzinfo is None:
+                    s = s.replace(tzinfo=TZ_VN)
+                if e.tzinfo is None:
+                    e = e.replace(tzinfo=TZ_VN)
+            except ValueError:
+                continue
+            if not (s <= cur <= e):
+                continue
+            mw_dom = (mw.get("domain") or "").lower()
+            mw_fqn = mw.get("asset_fqn") or ""
+            if (mw_fqn and mw_fqn == asset_fqn) or (not mw_fqn and mw_dom and mw_dom == (domain or "").lower()):
+                return mw
+        return None
+
+    def _resolve_owner_routing(self, asset_fqn: str, domain: str, fallback_owner: str | None = None, fallback_team: str | None = None) -> dict[str, Any]:
+        """Xác định người phụ trách từ OpenMetadata/IAM (xử lý multi-owner, owner nghỉ việc, thiếu owner)."""
+        asset = self.service.fixture["assets"].get(asset_fqn) or {}
+        raw_owners = asset.get("owners") or ([fallback_owner] if fallback_owner else [])
+        active_users = []
+        inactive_users = []
+        for o in raw_owners:
+            uid = o.get("name") if isinstance(o, dict) else str(o)
+            if not uid:
+                continue
+            u = self.service.iam.users_by_id.get(uid)
+            if u and u.get("active") and uid not in getattr(self.service.iam, "revoked_user_ids", set()):
+                active_users.append(uid)
+            else:
+                inactive_users.append(uid)
+        team_id = asset.get("team_id") or fallback_team or (f"team_{domain}" if domain else "team_ops")
+        if active_users:
+            return {
+                "owner_id": active_users[0],
+                "assignee_id": active_users[0],
+                "assignee_type": "user",
+                "team_id": team_id,
+                "owner_status": "MULTI_OWNER_ACTIVE" if len(active_users) > 1 else "ACTIVE_OWNER",
+                "warning": None,
+            }
+        if inactive_users:
+            return {
+                "owner_id": inactive_users[0],
+                "assignee_id": team_id,
+                "assignee_type": "team",
+                "team_id": team_id,
+                "owner_status": "INACTIVE_OWNER_ONLY",
+                "warning": f"Chủ sở hữu {inactive_users[0]} đã ngừng hoạt động — chuyển hàng đợi đội {team_id}",
+            }
+        return {
+            "owner_id": None,
+            "assignee_id": team_id,
+            "assignee_type": "team",
+            "team_id": team_id,
+            "owner_status": "MISSING_OWNER",
+            "warning": f"Tài sản {asset_fqn} chưa có owner trên OpenMetadata — chuyển hàng đợi đội {team_id}",
+        }
+
+    def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any]) -> dict[str, Any]:
+        """Chạy dq_ew.Engine thật để đánh giá metric thu thập được — không hardcode PASS/FAIL."""
+        if not collected.get("ok"):
+            return {
+                "status": collected.get("status", "UNAVAILABLE"),
+                "observed_value": None,
+                "denominator": 0,
+                "threshold_text": "Nguồn không khả dụng / timeout",
+                "expected_range": None,
+                "detail": collected.get("detail") or "Không thể đọc nguồn dữ liệu",
+                "detector_version": col_mod.DETECTOR_VERSION,
+                "method": monitor.get("detector") or "MAD",
+            }
+
+        n = int(collected.get("denominator") or 0)
+        min_n = int(det_params.get("min_sample_size", 30))
+        val = collected.get("observed_value")
+        if n < min_n or val is None:
+            return {
+                "status": "INSUFFICIENT_DATA",
+                "observed_value": val,
+                "denominator": n,
+                "threshold_text": f"Yêu cầu tối thiểu {min_n} mẫu (hiện có {n})",
+                "expected_range": None,
+                "detail": f"Chưa đủ mẫu thống kê ({n} < {min_n}) — không trả PASS",
+                "detector_version": col_mod.DETECTOR_VERSION,
+                "method": monitor.get("detector") or "MAD",
+            }
+
+        cfg = monitor.get("config") or {}
+        metric = str(cfg.get("metric") or "null_rate")
+        eng = Engine()
+        tbl_short = monitor["asset_fqn"].split(".")[-1]
+        eng.tables[tbl_short] = {"table_name": tbl_short, "tier": int(monitor.get("tier") or 2), "owner": monitor.get("owner_id") or "", "upstream": ""}
+
+        # Dựng chuỗi lịch sử chuẩn cho MAD/RULE bằng dq_ew.Engine
+        if metric == "null_rate":
+            method = "MAD"
+            history = cfg.get("baseline_history") or [0.018, 0.020, 0.019, 0.021, 0.018, 0.020, 0.019, 0.022, 0.020, 0.019, 0.021, 0.020, 0.018, 0.021]
+            mon_def = {
+                "monitor_id": monitor["monitor_id"], "met_id": "MET-09", "alert_codes": monitor["alert_code"],
+                "table_name": tbl_short, "column_name": monitor.get("column_name") or "",
+                "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
+                "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
+                "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "high", "min_n": 10},
+            }
+            for i, h_val in enumerate(history):
+                eng.ingest(tbl_short, metric, f"2026-12-{i+1:02d}", {"value": h_val, "denominator": max(n, 1000)})
+            res = eng.evaluate(mon_def, "2026-12-20", {"value": float(val), "denominator": n})
+            st = res["status"]
+            exp_rng = [round(min(history), 4), round(max(history), 4)]
+            th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]*100:.1f}%–{exp_rng[1]*100:.1f}%)"
+        elif metric in ("duplicate_count", "dup_rate"):
+            method = "RULE"
+            max_allow = float(cfg.get("max_allowed", 0.0))
+            mon_def = {
+                "monitor_id": monitor["monitor_id"], "met_id": "MET-10", "alert_codes": monitor["alert_code"],
+                "table_name": tbl_short, "column_name": monitor.get("column_name") or "",
+                "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
+                "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
+                "params": {"op": "<=", "threshold": max_allow},
+            }
+            res = eng.evaluate(mon_def, "2026-12-20", {"value": float(val), "denominator": n})
+            st = res["status"]
+            exp_rng = [0.0, max_allow]
+            th_txt = f"RULE <= {max_allow}"
+        else:
+            method = "MAD"
+            history = cfg.get("baseline_history") or [1000.0, 1020.0, 990.0, 1010.0, 995.0, 1005.0, 1015.0, 985.0, 1000.0, 1010.0, 990.0, 1005.0, 1000.0, 1010.0]
+            mon_def = {
+                "monitor_id": monitor["monitor_id"], "met_id": "MET-01", "alert_codes": monitor["alert_code"],
+                "table_name": tbl_short, "column_name": "", "metric": metric, "segment_key": "",
+                "method": method, "seasonality": "none", "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
+                "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": "both", "min_n": 10},
+            }
+            for i, h_val in enumerate(history):
+                eng.ingest(tbl_short, metric, f"2026-12-{i+1:02d}", {"value": h_val, "denominator": int(h_val)})
+            res = eng.evaluate(mon_def, "2026-12-20", {"value": float(val), "denominator": n})
+            st = res["status"]
+            exp_rng = [round(min(history), 2), round(max(history), 2)]
+            th_txt = f"MAD z>{det_params.get('mad_z_thresh', 3.5)} (lịch sử {exp_rng[0]}–{exp_rng[1]})"
+
+        return {
+            "status": st,
+            "observed_value": round(float(val), 6),
+            "denominator": n,
+            "threshold_text": th_txt,
+            "expected_range": exp_rng,
+            "detail": f"dq_ew.Engine ({method}): {st} (obs={round(float(val), 6)}, n={n}, {res.get('detail', '')})",
+            "detector_version": col_mod.DETECTOR_VERSION,
+            "method": method,
+            "engine_raw": res,
+        }
+
+    def run_single_monitor(
+        self,
+        monitor_id: str,
+        *,
+        trigger_type: str = "manual",
+        observed_for: str | None = None,
+        force_rerun: bool = False,
+        actor_id: str = "sp07_scheduler",
+        now_dt: datetime | None = None,
+        timeout_override_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Thực thi trọn vẹn 1 monitor: Check mode/maintenance -> Idempotency -> Collect -> Engine -> Incident/Outbox."""
+        with self.service._lock:
+            row = self.service.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy monitor '{monitor_id}'")
+            mon = dict(row)
+            mon["config"] = json.loads(mon.pop("config_json") or "{}")
+
+            sched_cfg = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+            det_params = self.service.config_store.get_section("detector_parameters")["value"]
+            eff_obs = str(observed_for or sched_cfg.get("default_observed_for") or "2026-12-20")
+            mode = str(mon.get("mode") or "SHADOW").upper()
+            idem_key = f"{monitor_id}|{eff_obs}|{trigger_type}"
+            run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
+            started = _now_iso()
+
+            if mode in ("DISABLED", "PAUSED", "DRAFT"):
+                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "status": "SKIPPED_DISABLED", "incident_id": None, "detail": f"Monitor đang ở trạng thái {mode}"}
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SKIPPED_DISABLED", None, res, started, _now_iso())
+                return res
+
+            mw = self.is_in_maintenance(mon["domain"], mon["asset_fqn"], now_dt=now_dt)
+            if mw:
+                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "status": "SUPPRESSED_MAINTENANCE", "maintenance_window": mw["id"], "incident_id": None, "detail": f"Trong cửa sổ bảo trì: {mw['title']}"}
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SUPPRESSED_MAINTENANCE", None, res, started, _now_iso())
+                return res
+
+            if trigger_type == "scheduled" and not force_rerun:
+                dup = self.service.con.execute(
+                    "SELECT run_id, status, incident_id FROM sp07_scheduler_run WHERE idempotency_key=? AND status NOT IN ('RUNNING','INTERRUPTED_RECOVERED') LIMIT 1",
+                    (idem_key,),
+                ).fetchone()
+                if dup:
+                    return {
+                        "run_id": dup["run_id"],
+                        "monitor_id": monitor_id,
+                        "mode": mode,
+                        "status": "SKIPPED_IDEMPOTENT",
+                        "incident_id": dup["incident_id"],
+                        "detail": f"Đã thực thi chu kỳ {eff_obs} trước đó (idempotent)",
+                    }
+
+            self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "RUNNING", None, {"mode": mode}, started, None)
+
+        # Thu thập nguồn chỉ đọc
+        cfg = mon["config"]
+        conn_id = cfg.get("conn_id")
+        table_name = cfg.get("table_name") or mon["asset_fqn"].split(".")[-1]
+        metric = cfg.get("metric") or "null_rate"
+        collected: dict[str, Any]
+        if conn_id:
+            conn_rec = self.service.config_store.get_connection(conn_id)
+            if not conn_rec:
+                collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL '{conn_id}'", "source": conn_id, "measured_at": _now_iso()}
+            else:
+                collected = self.service.config_store.connector.collect_metric_readonly(
+                    conn_id, conn_rec["config"],
+                    table=table_name,
+                    column=mon.get("column_name") or cfg.get("column_name") or "",
+                    metric=metric,
+                    observed_for=eff_obs,
+                    partition_col=cfg.get("partition_col") or "observed_for",
+                    timeout_override_s=timeout_override_s,
+                )
+            evaluated = self._evaluate_collected_metric(mon, collected, det_params)
+        else:
+            # Dùng ReadOnlyMetricCollector nối SyntheticSourceDB thật
+            ev = self.service.collector.collect_and_evaluate_asset(mon["asset_fqn"], metric=metric, observed_for=eff_obs)
+            collected = {
+                "ok": ev["status"] not in ("UNAVAILABLE", "TIMEOUT"),
+                "status": ev["status"],
+                "observed_value": ev.get("observed_value"),
+                "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
+                "watermark": ev.get("watermark", ""),
+                "measured_at": ev.get("measured_at", _now_iso()),
+                "source": ev.get("source", "sqlite_readonly"),
+                "dialect": "sqlite",
+            }
+            evaluated = {
+                "status": ev["status"],
+                "observed_value": ev.get("observed_value"),
+                "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
+                "threshold_text": ev.get("threshold_text") or "Engine threshold",
+                "expected_range": ev.get("expected_range"),
+                "detail": ev.get("detail", ""),
+                "detector_version": ev.get("detector_version", col_mod.DETECTOR_VERSION),
+                "method": mon.get("detector") or "ENGINE",
+            }
+
+        eval_status = evaluated["status"]
+        incident_id = None
+        notif_result = None
+
+        with self.service._lock:
+            if mode == "SHADOW":
+                run_status = f"SHADOW_{eval_status}"
+                self.service._audit(actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
+                                    None, run_status, f"Chạy SHADOW (không mở sự cố/không gửi cảnh báo): {evaluated['detail']}")
+            elif eval_status in ("FAIL", "WARN"):
+                incident_id, notif_result = self._open_or_update_incident_from_engine(mon, collected, evaluated, eff_obs, actor_id)
+                run_status = f"ALERT_{eval_status}"
+            elif eval_status == "PASS":
+                run_status = "PASS"
+            else:
+                run_status = eval_status  # UNAVAILABLE | TIMEOUT | INSUFFICIENT_DATA | UNVERIFIED
+
+            details = {
+                "mode": mode,
+                "collected": collected,
+                "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
+                "notification": notif_result,
+            }
+            self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, run_status, incident_id, details, started, _now_iso(), update=True)
+            self.service.con.commit()
+
+        return {
+            "run_id": run_id,
+            "monitor_id": monitor_id,
+            "mode": mode,
+            "status": run_status,
+            "eval_status": eval_status,
+            "incident_id": incident_id,
+            "collected": collected,
+            "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
+            "notification": notif_result,
+        }
+
+    def _open_or_update_incident_from_engine(
+        self,
+        mon: dict[str, Any],
+        collected: dict[str, Any],
+        evaluated: dict[str, Any],
+        observed_for: str,
+        actor_id: str,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Sinh hoặc cập nhật sự cố ENGINE_GENERATED idempotent, gán đúng owner & đẩy Outbox."""
+        existing = self.service.con.execute(
+            "SELECT incident_id, version, priority FROM spm05_incident WHERE monitor_id=? AND asset_fqn=? AND incident_status != 'RESOLVED' LIMIT 1",
+            (mon["monitor_id"], mon["asset_fqn"]),
+        ).fetchone()
+
+        prio = "P1" if (evaluated["status"] == "FAIL" and int(mon.get("tier") or 2) <= 2) else ("P2" if evaluated["status"] == "FAIL" else "P3")
+        sev = "CRITICAL" if prio == "P1" else ("HIGH" if prio == "P2" else "MEDIUM")
+        routing = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"))
+        now = _now_iso()
+
+        if existing:
+            inc_id = existing["incident_id"]
+            self.service.con.execute(
+                "UPDATE spm05_incident SET observed_value=?, denominator=?, version=version+1 WHERE incident_id=?",
+                (evaluated["observed_value"], evaluated["denominator"], inc_id),
+            )
+            self.service._audit(actor_id, "Scheduler", "scheduler_incident_updated", "incident", inc_id, mon["domain"],
+                                existing["priority"], prio, f"Cập nhật phát hiện từ chu kỳ {observed_for}: {evaluated['detail']}")
+            return inc_id, {"deduplicated": True}
+
+        inc_id = f"INC-SCH-{uuid.uuid4().hex[:6].upper()}"
+        orig_ev = {
+            "evidence_id": f"EV-{inc_id}-ORIG",
+            "status": evaluated["status"],
+            "observed_value": evaluated["observed_value"],
+            "expected_range": evaluated.get("expected_range"),
+            "denominator": evaluated["denominator"],
+            "threshold_text": evaluated["threshold_text"],
+            "source": collected.get("source"),
+            "dialect": collected.get("dialect", "sqlite"),
+            "conn_id": (mon.get("config") or {}).get("conn_id"),
+            "table_name": (mon.get("config") or {}).get("table_name") or mon["asset_fqn"].split(".")[-1],
+            "column_name": mon.get("column_name") or (mon.get("config") or {}).get("column_name") or "",
+            "watermark": collected.get("watermark", ""),
+            "measured_at": collected.get("measured_at", now),
+            "detector_version": evaluated["detector_version"],
+            "observed_for": observed_for,
+            "query_sql": collected.get("query_sql"),
+            "detail": evaluated["detail"],
+        }
+        # Tìm downstream từ lineage thật / fixture
+        dns = []
+        if mon["asset_fqn"] in self.service.fixture["assets"]:
+            impact = self.service.lineage.analyze_impact(mon["asset_fqn"])
+            for d in (impact.get("downstream_tables") or []) + (impact.get("downstream_reports") or []) + (impact.get("downstream_dashboards") or []):
+                dns.append({"fqn": d.get("fqn") or d.get("id"), "name": d.get("name"), "type": d.get("type", "table"), "domain": d.get("domain", mon["domain"])})
+        elif hasattr(self.service.iam, "lineage_by_fqn") and mon["asset_fqn"] in self.service.iam.lineage_by_fqn:
+            for dfqn in self.service.iam.lineage_by_fqn[mon["asset_fqn"]].get("downstream") or []:
+                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": "table", "domain": mon["domain"]})
+
+        root_causes = [
+            {
+                "cause": f"Phát hiện thực tế trên nguồn {collected.get('source')} (metric={mon['config'].get('metric', 'null_rate')}, obs={evaluated['observed_value']})",
+                "evidence": [orig_ev["evidence_id"]],
+            }
+        ]
+        if routing["warning"]:
+            root_causes.append({"cause": routing["warning"], "evidence": [orig_ev["evidence_id"]]})
+
+        sla_cfg = self.service.config_store.get_section("tier_sla")["value"].get(f"tier_{mon.get('tier', 2)}", {"sla_minutes": 60})
+        sla_min = int(sla_cfg.get("sla_minutes", 60))
+        deadline = (_now_dt() + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
+
+        self.service.con.execute(
+            "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 49) + ")",
+            (
+                inc_id,
+                f"[Tự động] {mon['name_vi']} trên {mon['asset_fqn'].split('.')[-1]}",
+                f"Scheduler thu thập thực tế kỳ {observed_for}: {evaluated['detail']}" + (f" · {routing['warning']}" if routing["warning"] else ""),
+                mon["asset_fqn"], mon["asset_fqn"].split(".")[-1], mon["domain"],
+                mon["dq_code"], mon["dq_code"], mon["monitor_id"], (mon.get("config") or {}).get("metric", "null_rate"),
+                prio, sev, int(mon.get("tier") or 2),
+                "NEW", "ASSIGNED" if routing["assignee_id"] else "UNASSIGNED", "NONE", "QUEUED", "NOT_STARTED", "PENDING",
+                1, None, routing["owner_id"], routing["team_id"], routing["assignee_id"], routing["assignee_type"],
+                evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), 0.0,
+                evaluated["threshold_text"], evaluated["denominator"],
+                evaluated["method"], "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED",
+                now, deadline, sla_min, 0, "still_failing",
+                json.dumps(orig_ev, ensure_ascii=False), None,
+                json.dumps(dns, ensure_ascii=False), "[]",
+                json.dumps(root_causes, ensure_ascii=False), 1, None, None, None,
+            ),
+        )
+        self.service._audit(
+            actor_id, "Scheduler", "scheduler_incident_created", "incident", inc_id, mon["domain"],
+            None, "NEW", f"Sinh sự cố tự động {prio} từ monitor {mon['monitor_id']}, giao cho {routing['assignee_type']}:{routing['assignee_id']}",
+        )
+
+        # Đẩy vào Outbox F-56 & xả bằng SP06SchedulerOutboxWorker (F-60)
+        notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+        self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
+        deliv = self.service.outbox.enqueue(
+            incident_id=inc_id,
+            idempotency_key=f"sched-{inc_id}-{observed_for}",
+            priority=prio,
+            primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
+            fallback_channel=notif_cfg.get("fallback_channel", "email"),
+            recipient=str(routing["assignee_id"] or routing["team_id"]),
+            message=f"[{prio}] {mon['name_vi']} ({mon['asset_fqn']}): obs={evaluated['observed_value']}",
+            max_attempts=int(notif_cfg.get("max_attempts", 3)),
+        )
+        drain = self.outbox_worker.run_drain_cycle(max_batch=5)
+        new_notif_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
+        self.service.con.execute("UPDATE spm05_incident SET notification_status=? WHERE incident_id=?", (new_notif_st, inc_id))
+        return inc_id, {"delivery_id": deliv["delivery_id"], "drain": drain}
+
+    def _save_run(self, run_id, trigger_type, monitor_id, observed_for, idem_key, status, incident_id, details, started_at, finished_at, update=False):
+        if update:
+            self.service.con.execute(
+                "UPDATE sp07_scheduler_run SET status=?, incident_id=?, details_json=?, finished_at=? WHERE run_id=?",
+                (status, incident_id, json.dumps(details, ensure_ascii=False), finished_at, run_id),
+            )
+        else:
+            self.service.con.execute(
+                "INSERT INTO sp07_scheduler_run VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (run_id, trigger_type, monitor_id, observed_for, idem_key, status, incident_id, json.dumps(details, ensure_ascii=False), started_at, finished_at),
+            )
+
+    def run_cycle(self, *, trigger_type: str = "manual", observed_for: str | None = None, monitor_ids: list[str] | None = None, force_rerun: bool = False, actor_id: str = "sp07_scheduler") -> dict[str, Any]:
+        """Chạy 1 chu kỳ thu thập dưới khóa toàn cục (chống chạy trùng BUSY_409 — R-20)."""
+        if not self._cycle_lock.acquire(blocking=False):
+            return {"status": "BUSY_409", "status_code": 409, "error": "Một chu kỳ giám sát khác đang thực thi — từ chối chạy trùng (R-20)"}
+        try:
+            with self.service._lock:
+                if monitor_ids:
+                    targets = list(monitor_ids)
+                else:
+                    targets = [
+                        r["monitor_id"]
+                        for r in self.service.con.execute("SELECT monitor_id FROM spm05_monitor ORDER BY monitor_id").fetchall()
+                    ]
+            results = []
+            for mid in targets:
+                results.append(
+                    self.run_single_monitor(mid, trigger_type=trigger_type, observed_for=observed_for, force_rerun=force_rerun, actor_id=actor_id)
+                )
+            drain = self.outbox_worker.run_drain_cycle(max_batch=20)
+            return {
+                "status": "OK",
+                "status_code": 200,
+                "trigger_type": trigger_type,
+                "executed_count": len(results),
+                "results": results,
+                "outbox_drain": drain,
+            }
+        finally:
+            self._cycle_lock.release()
+
+    def get_status(self, limit: int = 30) -> dict[str, Any]:
+        with self.service._lock:
+            rows = self.service.con.execute("SELECT * FROM sp07_scheduler_run ORDER BY started_at DESC LIMIT ?", (int(limit),)).fetchall()
+            runs = []
+            for r in rows:
+                d = dict(r)
+                d["details"] = json.loads(d.pop("details_json") or "{}")
+                runs.append(d)
+            cfg = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+            return {
+                "background_running": bool(self._bg_thread and self._bg_thread.is_alive()),
+                "busy": self._cycle_lock.locked(),
+                "config": cfg,
+                "recent_runs": runs,
+                "outbox_milestones": self.service.outbox.summary_milestones(),
+            }

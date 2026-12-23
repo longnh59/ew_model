@@ -17,6 +17,7 @@ Bảo đảm:
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 import pathlib
 import random
 import sqlite3
@@ -36,8 +37,11 @@ import enterprise_lineage as el
 import delivery_reliability as dr
 import om_ai_advisor as ai_adv
 import om_spm05_iam as iam
+import om_rest_iam_catalog as rest_iam_mod
+import openmetadata_adapter as om_adapter
 import sp06_ai_gateway as gw_mod
 import sp06_data_collector as col_mod
+import sp07_config_and_scheduler as sp07_mod
 
 _SQLITE_BACKED_ASSETS = frozenset({
     "dwh.banking.raw_banking_t01",
@@ -333,8 +337,79 @@ class SPM05OperatorService:
         outbox_path = ":memory:" if self.db_path == ":memory:" else str(pathlib.Path(self.db_path).with_name("spm05_outbox.db"))
         self.outbox = dr.NotificationDeliveryOutbox(outbox_path)
         self.transport = dr.FakeDeliveryTransport()
+        self._explicit_ai_gateway = ai_gateway is not None
+        self.config_store = sp07_mod.SP07ConfigCenterStore(
+            self.con,
+            self._lock,
+            om_base_url=str(self.om_base_url or ""),
+            om_version=self.om_version,
+            gateway_url=self.ai_gateway.gateway_url,
+            default_source_db_path=str(self.source_db.db_path),
+        )
+        self._apply_live_config_to_runtime()
         if not self.production_mode:
             self._ensure_seeded()
+        self.scheduler = sp07_mod.SP07MonitoringScheduler(self)
+
+    def _apply_live_config_to_runtime(self):
+        """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
+        om_cfg = self.config_store.get_section("openmetadata_connection")["value"]
+        if om_cfg.get("base_url") and not self.om_base_url:
+            self.om_base_url = om_cfg["base_url"]
+        if om_cfg.get("om_version"):
+            self.om_version = om_cfg["om_version"]
+        if not self._explicit_ai_gateway:
+            ai_cfg = self.config_store.get_section("ai_gateway")["value"]
+            self.ai_gateway = gw_mod.InternalAIGatewayAdapter(
+                gateway_url=ai_cfg.get("gateway_url", ""),
+                token_env=ai_cfg.get("token_env", "DQ_AI_GATEWAY_TOKEN"),
+                allowed_hosts=ai_cfg.get("allowed_hosts", ""),
+                timeout_s=float(ai_cfg.get("timeout_s", 5.0)),
+                production_mode=self.production_mode,
+            )
+        if hasattr(self.iam, "role_map"):
+            rmap = self.config_store.get_section("iam_mapping")["value"].get("role_map") or {}
+            if rmap:
+                self.iam.role_map.update(rmap)
+
+    def _refresh_fixture_from_rest_catalog(self):
+        """Agent 1: Làm mới danh mục tài sản, pipeline, dashboard và lineage từ OpenMetadata REST Catalog."""
+        if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
+            return
+        assets = {}
+        for fqn, t in self.iam.tables_by_fqn.items():
+            owner_names = list(t.get("active_owners") or [o.get("name", "") for o in (t.get("owners") or []) if isinstance(o, dict)])
+            assets[fqn] = {
+                "asset_id": t.get("asset_id", fqn),
+                "fqn": fqn,
+                "name": t.get("name", fqn.split(".")[-1]),
+                "type": "table",
+                "domain": t.get("domain", ""),
+                "tier": t.get("tier", 3),
+                "owners": owner_names,
+                "owner_status": t.get("owner_status", "ACTIVE_OWNER"),
+                "team_id": f"team_{t['domain']}" if t.get("domain") else None,
+                "columns": t.get("columns", []),
+                "source": "OPENMETADATA_REST",
+            }
+        edges = []
+        for fqn, lin in self.iam.lineage_by_fqn.items():
+            for e in lin.get("edges") or []:
+                edges.append({"source": e.get("from"), "target": e.get("to")})
+        self.fixture = {
+            "assets": assets,
+            "users": {
+                uid: {"user_id": uid, "display_name": u.get("display_name", uid), "team_id": (u["teams"][0] if u.get("teams") else None), "active": u.get("active", True)}
+                for uid, u in self.iam.users_by_id.items()
+            },
+            "teams": dict(self.iam.teams_by_id),
+            "pipelines": list(self.iam.pipelines_by_fqn.values()),
+            "dashboards": list(self.iam.dashboards_by_fqn.values()),
+            "edges": edges,
+        }
+        self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
+        if self.iam.om_version and self.iam.om_version != "unknown":
+            self.om_version = self.iam.om_version
 
     def _align_fixture_owners(self):
         dom_owner = {
@@ -366,6 +441,11 @@ class SPM05OperatorService:
 
     def close(self):
         with self._lock:
+            if hasattr(self, "scheduler") and self.scheduler is not None:
+                try:
+                    self.scheduler.stop_background()
+                except Exception:
+                    pass
             try:
                 self.outbox.close()
             except Exception:
@@ -382,11 +462,12 @@ class SPM05OperatorService:
                 self._source_tmpdir = None
 
     def check_health(self):
-        """SP-06: Kiểm tra sức khỏe thực tế của DB sự cố, CSDL nguồn chỉ đọc và Outbox."""
+        """SP-06/SP-07: Kiểm tra sức khỏe thực tế của DB sự cố, CSDL nguồn chỉ đọc, Outbox và Scheduler."""
         with self._lock:
             db_ok = bool(self.con.execute("SELECT 1").fetchone())
             outbox_ok = bool(self.outbox.con.execute("SELECT 1").fetchone())
             src_ok = self.source_db.db_path.exists()
+            om_rest_active = isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog)
             return {
                 "status": "ok" if (db_ok and outbox_ok and src_ok) else "degraded",
                 "mode": "production_om" if self.production_mode else "local_demo_verified",
@@ -397,7 +478,56 @@ class SPM05OperatorService:
                     "source_db_readonly": "ok" if src_ok else "missing",
                     "outbox_db": "ok" if outbox_ok else "error",
                     "ai_gateway_configured": self.ai_gateway.is_configured(),
+                    "om_rest_catalog_connected": om_rest_active,
+                    "om_last_synced_at": getattr(self.iam, "last_synced_at", None),
+                    "scheduler_busy": bool(hasattr(self, "scheduler") and self.scheduler._cycle_lock.locked()),
+                    "db_connections_count": len(self.config_store.list_connections()),
                 },
+            }
+
+    def check_readiness(self):
+        """SP-07 (Agent 7): Readiness probe cho Docker/Kubernetes (/readyz)."""
+        h = self.check_health()
+        ready = h["status"] == "ok"
+        reasons = []
+        if not ready:
+            reasons.append("Một thành phần lưu trữ cốt lõi chưa sẵn sàng")
+        if self.production_mode and isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
+            if self.iam.last_synced_at is None:
+                ready = False
+                reasons.append("OpenMetadata REST Catalog chưa hoàn tất lần đồng bộ đầu tiên")
+        return {
+            "ready": ready,
+            "status": "ready" if ready else "not_ready",
+            "reasons": reasons,
+            "health": h,
+        }
+
+    def get_metrics(self):
+        """SP-07 (Agent 7): Thu thập chỉ số vận hành thực tế cho /metrics (JSON & Prometheus)."""
+        with self._lock:
+            inc_total = int(self.con.execute("SELECT COUNT(*) FROM spm05_incident").fetchone()[0])
+            inc_open = int(self.con.execute("SELECT COUNT(*) FROM spm05_incident WHERE incident_status != 'RESOLVED'").fetchone()[0])
+            inc_p1_open = int(self.con.execute("SELECT COUNT(*) FROM spm05_incident WHERE incident_status != 'RESOLVED' AND priority='P1'").fetchone()[0])
+            mon_total = int(self.con.execute("SELECT COUNT(*) FROM spm05_monitor").fetchone()[0])
+            mon_active = int(self.con.execute("SELECT COUNT(*) FROM spm05_monitor WHERE mode='ACTIVE'").fetchone()[0])
+            mon_shadow = int(self.con.execute("SELECT COUNT(*) FROM spm05_monitor WHERE mode='SHADOW'").fetchone()[0])
+            runs_total = int(self.con.execute("SELECT COUNT(*) FROM sp07_scheduler_run").fetchone()[0])
+            db_conns = len(self.config_store.list_connections())
+            outbox_m = self.outbox.summary_milestones()
+            return {
+                "incidents_total": inc_total,
+                "incidents_open": inc_open,
+                "incidents_p1_open": inc_p1_open,
+                "monitors_total": mon_total,
+                "monitors_active": mon_active,
+                "monitors_shadow": mon_shadow,
+                "scheduler_runs_total": runs_total,
+                "db_connections_total": db_conns,
+                "outbox_total": int(outbox_m.get("total", 0)),
+                "outbox_delivered": int(outbox_m.get("delivered", 0)),
+                "outbox_dead_letter": int(outbox_m.get("dead_letter", 0)),
+                "om_sync_count": int(getattr(self.iam, "sync_count", 0)),
             }
 
     def get_provenance_summary(self, user=None):
@@ -1296,6 +1426,67 @@ class SPM05OperatorService:
 
             scen = inc["source_scenario"]
             fqn = inc["asset_fqn"]
+            orig_ev = inc.get("original_evidence") or {}
+
+            # SP-07 (Agent 2 & 3): Đo lại trực tiếp trên kết nối DB cấu hình động (conn_id + table_name)
+            if orig_ev.get("conn_id") and orig_ev.get("table_name"):
+                conn_rec = self.config_store.get_connection(orig_ev["conn_id"])
+                det_params = self.config_store.get_section("detector_parameters")["value"]
+                if not conn_rec:
+                    collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL {orig_ev['conn_id']}", "source": orig_ev["conn_id"], "measured_at": _now_iso()}
+                else:
+                    collected = self.config_store.connector.collect_metric_readonly(
+                        orig_ev["conn_id"], conn_rec["config"],
+                        table=orig_ev["table_name"],
+                        column=orig_ev.get("column_name", ""),
+                        metric=inc["metric"],
+                        observed_for=orig_ev.get("observed_for", "2026-12-20"),
+                    )
+                mon_row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (inc["monitor_id"],)).fetchone()
+                mon_dict = dict(mon_row) if mon_row else {"monitor_id": inc["monitor_id"], "asset_fqn": fqn, "alert_code": inc["dq_code"], "tier": inc["tier"], "detector": inc["detection_method"]}
+                mon_dict["config"] = json.loads(mon_dict.get("config_json") or "{}") if "config_json" in mon_dict else {"metric": inc["metric"]}
+                ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params)
+                rem_status = ev["status"]
+                if rem_status in ("UNAVAILABLE", "TIMEOUT"):
+                    rem_ev = {**ev, "source": collected.get("source"), "measured_at": collected.get("measured_at", _now_iso()), "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}"}
+                    self.con.execute(
+                        "UPDATE spm05_incident SET remeasure_evidence_json=?, recovery_status='UNVERIFIED_OFFLINE', version=version+1 WHERE incident_id=?",
+                        (json.dumps(rem_ev, ensure_ascii=False), incident_id),
+                    )
+                    self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_failed_503", "incident", incident_id, inc["domain"],
+                                inc["recovery_status"], "UNVERIFIED_OFFLINE", rem_ev["detail"])
+                    self.con.commit()
+                    return {"status_code": 503, "error": "Nguồn dữ liệu mất kết nối hoặc timeout — không thể xác minh phục hồi", "remeasure_evidence": rem_ev}
+
+                if rem_status == "INSUFFICIENT_DATA":
+                    rec_status, new_inc_st = "INSUFFICIENT_DATA", ("IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
+                elif rem_status == "PASS":
+                    rec_status, new_inc_st = "REMEASURED_PASS", ("PENDING_RECOVERY" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
+                elif rem_status == "WARN":
+                    rec_status, new_inc_st = "PARTIAL_RECOVERY", ("IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
+                else:
+                    rec_status, new_inc_st = "FAILED", ("IN_PROGRESS" if inc["incident_status"] != "RESOLVED" else "RESOLVED")
+                rem_ev = {
+                    **{k: v for k, v in ev.items() if k != "engine_raw"},
+                    "source": collected.get("source"),
+                    "dialect": collected.get("dialect", "sqlite"),
+                    "measured_at": collected.get("measured_at", _now_iso()),
+                    "watermark": collected.get("watermark", ""),
+                    "query_sql": collected.get("query_sql"),
+                    "evidence_id": f"EV-{incident_id}-REM-{uuid.uuid4().hex[:4]}",
+                    "provenance": "REAL_COLLECTOR_ENGINE",
+                }
+                self.con.execute(
+                    "UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
+                    (new_inc_st, rec_status, json.dumps(rem_ev, ensure_ascii=False), incident_id),
+                )
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "remeasure_incident", "incident", incident_id, inc["domain"],
+                            inc["recovery_status"], rec_status, f"Đọc lại nguồn thực {rem_ev['source']}: {rem_status} (obs={rem_ev.get('observed_value')})")
+                resp = {"status_code": 200, "remeasure_evidence": rem_ev,
+                        "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
+                self._save_idempotency(idempotency_key, resp)
+                self.con.commit()
+                return resp
 
             # Luồng chính F-72: Đọc nguồn SQLite chỉ đọc & chạy lại Engine thật
             if fqn in _SQLITE_BACKED_ASSETS:
@@ -1548,11 +1739,30 @@ class SPM05OperatorService:
                     mode_banner = str(gw_res.get("fallback_reason") or "AI Gateway nội bộ không khả dụng — fallback cục bộ (chỉ đọc)")
                     gateway_meta = {"used": False, "fallback_used": True, "fallback_reason": mode_banner}
 
+            # SP-07 (Agent 5): Sinh truy vấn kiểm tra CHỈ ĐỌC chuẩn theo dialect (dùng adapter.qid + R-05, không tự chạy!)
+            orig_ev = inc.get("original_evidence") or {}
+            sql_dialect = str(orig_ev.get("dialect") or "sqlite")
+            tbl_for_sql = str(orig_ev.get("table_name") or inc["asset_name"] or "raw_table")
+            col_for_sql = str(orig_ev.get("column_name") or ("so_dinh_danh" if inc["metric"] == "null_rate" else ""))
+            try:
+                readonly_sql = self.config_store.connector.generate_readonly_inspection_sql(
+                    db_type=sql_dialect,
+                    schema=inc["domain"],
+                    table=tbl_for_sql,
+                    column=col_for_sql,
+                    observed_for=str(orig_ev.get("observed_for") or "2026-12-20"),
+                    metric=inc["metric"],
+                )
+            except ValueError:
+                readonly_sql = "-- READ-ONLY INSPECTION: định danh bảng cần xác minh trước khi truy vấn thủ công."
+
             response = {
                 "mode": mode_val,
                 "mode_banner": mode_banner,
                 "read_only": True,
                 "sql_executed": False,
+                "sql_dialect": sql_dialect,
+                "readonly_inspection_sql": readonly_sql,
                 "gateway": gateway_meta,
                 "prompt_asked": prompt_text or "Giải thích sự cố này và đề xuất phương án xử lý",
                 "sections": {
@@ -1831,7 +2041,7 @@ class SPM05OperatorService:
             return {"status_code": 400, "error": f"Không thể kích hoạt vì thiếu metric bắt buộc: {preview['missing_metrics']}"}
 
         desired_mode = str(body.get("mode") or "SHADOW").upper()
-        if desired_mode not in ("DRAFT", "SHADOW", "PENDING_APPROVAL", "ACTIVE", "PAUSED"):
+        if desired_mode not in ("DRAFT", "SHADOW", "PENDING_APPROVAL", "ACTIVE", "PAUSED", "DISABLED"):
             return {"status_code": 400, "error": f"Trạng thái monitor không hợp lệ: {desired_mode}"}
         if desired_mode == "ACTIVE" and "activate_monitor" not in auth["user"]["permissions"]:
             return {"status_code": 403, "error": "Vai trò hiện tại không có quyền kích hoạt trực tiếp ACTIVE — vui lòng lưu SHADOW hoặc Gửi duyệt"}
@@ -1845,6 +2055,12 @@ class SPM05OperatorService:
             "schedule": body.get("schedule") or tpl["evaluation_frequency"],
             "grace_period_min": body.get("grace_period_min") or 0,
             "available_metrics": body.get("available_metrics") or tpl["required_metrics"],
+            "conn_id": body.get("conn_id") or "",
+            "table_name": body.get("table_name") or asset["name"],
+            "metric": body.get("metric") or (tpl["required_metrics"][0] if tpl.get("required_metrics") else "null_rate"),
+            "partition_col": body.get("partition_col") or "observed_for",
+            "baseline_history": body.get("baseline_history"),
+            "max_allowed": body.get("max_allowed", 0.0),
         }
         with self._lock:
             existing = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (mid,)).fetchone()
@@ -1910,9 +2126,11 @@ class SPM05OperatorService:
                 self.con.commit()
                 return {"status_code": 200, "monitor_id": monitor_id, "mode": prev["mode"], "version": prev["version"]}
 
-            mode_map = {"pause": "PAUSED", "resume": "SHADOW", "shadow": "SHADOW"}
+            mode_map = {"pause": "PAUSED", "disable": "DISABLED", "resume": "SHADOW", "shadow": "SHADOW", "activate": "ACTIVE"}
             if action not in mode_map:
                 return {"status_code": 400, "error": f"Hành động monitor không hợp lệ: {action}"}
+            if action == "activate" and "activate_monitor" not in auth["user"]["permissions"]:
+                return {"status_code": 403, "error": "Chỉ Administrator được phép kích hoạt monitor lên ACTIVE"}
             nxt = mode_map[action]
             hist.append({"version": row["version"], "mode": row["mode"], "config": json.loads(row["config_json"]), "saved_at": row["updated_at"]})
             self.con.execute("UPDATE spm05_monitor SET mode=?, version=version+1, history_json=?, updated_at=? WHERE monitor_id=?",
@@ -1995,3 +2213,195 @@ class SPM05OperatorService:
             self.outbox.con.commit()
             self._seed_demo_dataset()
             return {"status_code": 200, "message": "Đã đặt lại toàn bộ dữ liệu demo về trạng thái ban đầu"}
+
+    # ==========================================================
+    # SP-07 APIs: Configuration Center (12 phân hệ), Multi-DB, OM Sync & Scheduler
+    # ==========================================================
+    def get_config_center(self, session_id):
+        """Agent 6: Trả toàn bộ 12 phân hệ cấu hình kèm quyền chỉnh sửa và lịch sử phiên bản."""
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            sections = self.config_store.list_all_sections()
+            conns = self.config_store.list_connections()
+            dialects = self.config_store.connector.list_supported_dialects()
+            history = self.config_store.list_history(limit=40)
+            sched_st = self.scheduler.get_status(limit=25)
+            assets_owner = []
+            for a in list(self.fixture["assets"].values())[:60]:
+                if not self.iam.domain_in_scope(user, a.get("domain")):
+                    continue
+                owners = a.get("owners") or []
+                active_owners = [o for o in owners if self.iam.users_by_id.get(o, {}).get("active")]
+                ost = "MISSING_OWNER" if not owners else ("INACTIVE_OWNER_ONLY" if not active_owners else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
+                assets_owner.append({
+                    "fqn": a.get("fqn"), "name": a.get("name"), "domain": a.get("domain"),
+                    "tier": a.get("tier", 3), "owners": owners, "owner_status": ost, "team_id": a.get("team_id"),
+                })
+            return {
+                "status_code": 200,
+                "sections": sections,
+                "supported_dialects": dialects,
+                "db_connections": conns,
+                "assets_ownership": assets_owner,
+                "templates_count": len(self.catalog_doc.get("templates") or []),
+                "scheduler": sched_st,
+                "history": history,
+                "om_runtime": {
+                    "connected": isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog),
+                    "om_version": self.om_version,
+                    "om_base_url": self.om_base_url or "",
+                    "last_synced_at": getattr(self.iam, "last_synced_at", None),
+                    "last_sync_mode": getattr(self.iam, "last_sync_mode", "offline_demo"),
+                    "pipelines_count": len(self.fixture.get("pipelines") or []),
+                    "dashboards_count": len(self.fixture.get("dashboards") or []),
+                },
+                "can_manage": "manage_governance" in user["permissions"],
+                "can_run_scheduler": ("manage_sync" in user["permissions"]) or ("configure_monitor" in user["permissions"]),
+            }
+
+    def update_config_section(self, session_id, section, payload, *, reason=""):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            updated = self.config_store.update_section(section, payload, actor_id=auth["user"]["user_id"], reason=reason)
+        except (ValueError, KeyError) as exc:
+            return {"status_code": 400, "error": str(exc)}
+        with self._lock:
+            self._apply_live_config_to_runtime()
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "update_config_section", "config", section, "all",
+                        f"v{updated['version'] - 1}", f"v{updated['version']}", f"Cập nhật cấu hình '{section}': {reason}")
+            self.con.commit()
+        return {"status_code": 200, **updated}
+
+    def rollback_config_history(self, session_id, history_id, *, reason=""):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            restored = self.config_store.rollback_history(history_id, actor_id=auth["user"]["user_id"], reason=reason)
+        except (ValueError, KeyError) as exc:
+            return {"status_code": 400, "error": str(exc)}
+        with self._lock:
+            self._apply_live_config_to_runtime()
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "rollback_config", "config", restored["section"], "all",
+                        f"history#{history_id}", f"v{restored['version']}", f"Rollback cấu hình '{restored['section']}'")
+            self.con.commit()
+        return {"status_code": 200, **restored}
+
+    def test_openmetadata_connection(self, session_id):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        cfg = self.config_store.get_section("openmetadata_connection")["value"]
+        url = (cfg.get("base_url") or self.om_base_url or "").strip()
+        if not url:
+            return {"status_code": 200, "ok": False, "verification_status": "UNCONFIGURED", "error": "Chưa cấu hình OM_BASE_URL (chạy chế độ offline/demo)"}
+        token = os.environ.get(cfg.get("token_env") or "OM_JWT_TOKEN", "")
+        ad = om_adapter.OpenMetadataAdapter(base_url=url, jwt_token=token, timeout=5, max_retries=int(cfg.get("max_retries", 1)))
+        try:
+            ver = ad.fetch_system_version()
+            return {"status_code": 200, "ok": True, "verification_status": "CONNECTED", "om_version": str((ver or {}).get("version") or "unknown"), "base_url": url}
+        except Exception as exc:
+            return {"status_code": 200, "ok": False, "verification_status": "UNREACHABLE", "error": str(exc), "base_url": url}
+
+    def sync_openmetadata(self, session_id, *, force=True, incremental=False):
+        """Agent 1: Kích hoạt đồng bộ OpenMetadata REST Catalog vào runtime sống."""
+        auth = self.iam.authorize(session_id, "manage_sync")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
+            return {"status_code": 400, "error": "Dịch vụ đang chạy chế độ Demo Offline — cần cấu hình OpenMetadataRestIamCatalog để đồng bộ REST"}
+        with self._lock:
+            res = self.iam.sync_if_stale(force=bool(force), incremental=bool(incremental))
+            self._refresh_fixture_from_rest_catalog()
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "sync_openmetadata", "openmetadata", self.om_base_url or "om", "all",
+                        None, res.get("sync_mode", "full"), f"Đồng bộ OM: {res.get('tables', 0)} bảng, {res.get('users', 0)} user, {res.get('pipelines', 0)} pipeline, {res.get('dashboards', 0)} dashboard")
+            self.con.commit()
+            return {"status_code": 200, "sync": res}
+
+    def upsert_db_connection(self, session_id, body):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            rec = self.config_store.upsert_connection(body, actor_id=auth["user"]["user_id"])
+        except ValueError as exc:
+            return {"status_code": 400, "error": str(exc)}
+        with self._lock:
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "upsert_db_connection", "db_connection", rec["conn_id"], "all",
+                        None, rec["db_type"], f"Lưu kết nối CSDL {rec['name']} ({rec['db_type']}, {rec['verification_status']})")
+            self.con.commit()
+        return {"status_code": 201, "connection": rec}
+
+    def test_db_connection(self, session_id, conn_id):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            res = self.config_store.test_saved_connection(conn_id)
+        except KeyError as exc:
+            return {"status_code": 404, "error": str(exc)}
+        return {"status_code": 200, **res}
+
+    def discover_db_connection(self, session_id, conn_id):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            res = self.config_store.discover_saved_connection(conn_id)
+        except KeyError as exc:
+            return {"status_code": 404, "error": str(exc)}
+        return {"status_code": 200, **res}
+
+    def get_scheduler_status(self, session_id):
+        auth = self.iam.authorize(session_id, "view_monitors")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        return {"status_code": 200, **self.scheduler.get_status(limit=30)}
+
+    def run_scheduler_cycle(self, session_id, *, observed_for=None, force_rerun=False, monitor_ids=None):
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        res = self.scheduler.run_cycle(
+            trigger_type="manual",
+            observed_for=observed_for,
+            monitor_ids=monitor_ids,
+            force_rerun=bool(force_rerun),
+            actor_id=auth["user"]["user_id"],
+        )
+        return res
+
+    def run_single_monitor(self, session_id, monitor_id, *, observed_for=None, force_rerun=True):
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            res = self.scheduler.run_single_monitor(
+                monitor_id,
+                trigger_type="rerun" if force_rerun else "manual",
+                observed_for=observed_for,
+                force_rerun=bool(force_rerun),
+                actor_id=auth["user"]["user_id"],
+            )
+            return {"status_code": 200, **res}
+        except KeyError as exc:
+            return {"status_code": 404, "error": str(exc)}
+
+    def test_ai_gateway(self, session_id):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        cfg = self.config_store.get_section("ai_gateway")["value"]
+        url = (cfg.get("gateway_url") or "").strip()
+        if not url:
+            return {"status_code": 200, "ok": True, "mode": "LOCAL_EVIDENCE_ADVISOR", "message": "Chưa cấu hình URL AI Gateway — hệ thống dùng Trợ lý bằng chứng cục bộ (fallback an toàn)."}
+        try:
+            gw_mod.validate_gateway_url(url, allowed_hosts=cfg.get("allowed_hosts") or None, production_mode=self.production_mode)
+            return {"status_code": 200, "ok": True, "mode": "INTERNAL_AI_GATEWAY_CONFIGURED", "message": f"URL AI Gateway hợp lệ ({url}), tuân thủ allowlist & chế độ chỉ đọc."}
+        except ValueError as exc:
+            return {"status_code": 200, "ok": False, "mode": "INVALID_CONFIG", "error": str(exc)}

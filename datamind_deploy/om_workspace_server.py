@@ -9,12 +9,16 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 import re
 from pathlib import Path
 import urllib.parse
 
 import om_e2e_service
+import om_rest_iam_catalog
 import om_spm05_service
+import openmetadata_adapter
+import sp06_ops_worker
 
 logger = logging.getLogger("om_workspace_server")
 HERE = Path(__file__).resolve().parent
@@ -309,6 +313,90 @@ def _v2_provenance_summary(svc, _m, _body, headers, query):
     return 200, {"status_code": 200, "provenance_summary": svc.get_provenance_summary(auth["user"])}
 
 
+# ---------------- SP-07 Configuration Center, Multi-DB, OM Sync & Scheduler handlers ----------------
+def _v2_config_center_get(svc, _m, _body, headers, query):
+    r = svc.get_config_center(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_config_section_update(svc, m, body, headers, query):
+    r = svc.update_config_section(
+        _extract_session_id(headers, query),
+        m.group("section"),
+        body.get("value") if isinstance(body.get("value"), dict) else body,
+        reason=str(body.get("reason") or ""),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_config_history_rollback(svc, m, body, headers, query):
+    r = svc.rollback_config_history(
+        _extract_session_id(headers, query),
+        int(m.group("id")),
+        reason=str(body.get("reason") or ""),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_om_test(svc, _m, _body, headers, query):
+    r = svc.test_openmetadata_connection(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_om_sync(svc, _m, body, headers, query):
+    r = svc.sync_openmetadata(
+        _extract_session_id(headers, query),
+        force=bool(body.get("force", True)),
+        incremental=bool(body.get("incremental", False)),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_db_upsert(svc, _m, body, headers, query):
+    r = svc.upsert_db_connection(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_db_test(svc, m, _body, headers, query):
+    r = svc.test_db_connection(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_db_discover(svc, m, _body, headers, query):
+    r = svc.discover_db_connection(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_scheduler_status(svc, _m, _body, headers, query):
+    r = svc.get_scheduler_status(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_scheduler_run(svc, _m, body, headers, query):
+    r = svc.run_scheduler_cycle(
+        _extract_session_id(headers, query),
+        observed_for=body.get("observed_for"),
+        force_rerun=bool(body.get("force_rerun", False)),
+        monitor_ids=body.get("monitor_ids"),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_monitor_run(svc, m, body, headers, query):
+    r = svc.run_single_monitor(
+        _extract_session_id(headers, query),
+        m.group("id"),
+        observed_for=body.get("observed_for"),
+        force_rerun=bool(body.get("force_rerun", True)),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_gateway_test(svc, _m, _body, headers, query):
+    r = svc.test_ai_gateway(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
 ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
@@ -329,11 +417,23 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/monitors/preview$"), _v2_monitors_preview),
     ("POST", re.compile(r"^/api/v2/monitors$"), _v2_monitors_save),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),
+    ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/run$"), _v2_monitor_run),
     ("GET", re.compile(r"^/api/v2/governance$"), _v2_governance),
     ("POST", re.compile(r"^/api/v2/demo/reset$"), _v2_demo_reset),
     ("GET", re.compile(r"^/api/v2/deeplink/resolve$"), _v2_deeplink_resolve),
     ("POST", re.compile(r"^/api/v2/outbox/(?P<id>[A-Za-z0-9_-]+)/replay$"), _v2_outbox_replay),
     ("GET", re.compile(r"^/api/v2/provenance-summary$"), _v2_provenance_summary),
+    ("GET", re.compile(r"^/api/v2/config/center$"), _v2_config_center_get),
+    ("POST", re.compile(r"^/api/v2/config/sections/(?P<section>[a-z_]+)$"), _v2_config_section_update),
+    ("POST", re.compile(r"^/api/v2/config/history/(?P<id>[0-9]+)/rollback$"), _v2_config_history_rollback),
+    ("POST", re.compile(r"^/api/v2/config/openmetadata/test$"), _v2_om_test),
+    ("POST", re.compile(r"^/api/v2/openmetadata/sync$"), _v2_om_sync),
+    ("POST", re.compile(r"^/api/v2/config/databases$"), _v2_db_upsert),
+    ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/test$"), _v2_db_test),
+    ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/discover$"), _v2_db_discover),
+    ("GET", re.compile(r"^/api/v2/scheduler/status$"), _v2_scheduler_status),
+    ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
+    ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),
 )
 
 
@@ -387,6 +487,24 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
                         self._send_json(200 if h.get("status") == "ok" else 503, h)
                     else:
                         self._send_json(200, {"status": "ok", "mode": mode, "offline_only": True})
+                    return
+                if path == "/readyz":
+                    if v2_svc is not None and hasattr(v2_svc, "check_readiness"):
+                        rdy = v2_svc.check_readiness()
+                        self._send_json(200 if rdy.get("ready") else 503, rdy)
+                    else:
+                        self._send_json(200, {"ready": True, "status": "ready"})
+                    return
+                if path == "/metrics":
+                    if v2_svc is not None and hasattr(v2_svc, "get_metrics"):
+                        mdata = v2_svc.get_metrics()
+                        if (query.get("format") or [""])[0] == "prometheus":
+                            lines = [f"dq_ew_{k} {v}" for k, v in mdata.items()]
+                            self._send_bytes(200, "text/plain; version=0.0.4; charset=utf-8", ("\n".join(lines) + "\n").encode("utf-8"))
+                        else:
+                            self._send_json(200, mdata)
+                    else:
+                        self._send_json(200, {})
                     return
                 if path in ("/", "/index.html"):
                     html_file = SPM05_HTML_PATH if mode == "spm05" else UI_HTML_PATH
@@ -470,13 +588,31 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
     return httpd
 
 
+def build_production_om_catalog(om_base_url=None, *, sync_on_startup=True):
+    """SP-07 (Agent 1): Khởi tạo & nối OpenMetadataRestIamCatalog + StdlibOIDCVerifier tại startup."""
+    eff_url = (om_base_url or os.environ.get("OM_BASE_URL", "")).strip()
+    if not eff_url:
+        return None
+    ad = openmetadata_adapter.OpenMetadataAdapter(base_url=eff_url, jwt_token=os.environ.get("OM_JWT_TOKEN", ""))
+    verifier = om_rest_iam_catalog.StdlibOIDCVerifier()
+    cat = om_rest_iam_catalog.OpenMetadataRestIamCatalog(ad, oidc_verifier=verifier, production_mode=True)
+    if sync_on_startup:
+        try:
+            cat.sync_all(include_lineage=True)
+        except Exception as exc:
+            logger.warning("Đồng bộ OpenMetadata lúc khởi động chưa thành công (sẽ thử lại ở runtime): %s", exc)
+    return cat
+
+
 def main():
-    parser = argparse.ArgumentParser(description="OpenMetadata-First Operator Workspace Server (SP-M05 / Legacy)")
+    sp06_ops_worker.configure_json_logging("om_workspace_server")
+    parser = argparse.ArgumentParser(description="OpenMetadata-First Operator Workspace Server (SP-M05 / SP-07 / Legacy)")
     parser.add_argument("--mode", choices=("spm05", "legacy"), default="spm05")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db-dir", default=None)
     parser.add_argument("--production-mode", action="store_true")
+    parser.add_argument("--enable-scheduler", action="store_true")
     parser.add_argument("--om-base-url", default=None)
     parser.add_argument("--om-version", default="1.5.0")
     parser.add_argument("--ew-base-url", default=None)
@@ -491,13 +627,19 @@ def main():
             db_path = str(ddir / "spm05_demo.db")
         else:
             db_path = ":memory:"
+        rest_cat = build_production_om_catalog(args.om_base_url, sync_on_startup=True) if args.production_mode else None
         v2_svc = om_spm05_service.SPM05OperatorService(
             db_path=db_path,
             production_mode=args.production_mode,
             om_base_url=args.om_base_url,
             om_version=args.om_version,
             ew_base_url=args.ew_base_url or f"http://{args.host}:{args.port}",
+            rest_iam_catalog=rest_cat,
         )
+        if rest_cat is not None and rest_cat.last_synced_at is not None:
+            v2_svc._refresh_fixture_from_rest_catalog()
+        if args.enable_scheduler:
+            v2_svc.scheduler.start_background()
     else:
         legacy_svc = om_e2e_service.OfflineWorkspaceService(db_dir=args.db_dir)
 
