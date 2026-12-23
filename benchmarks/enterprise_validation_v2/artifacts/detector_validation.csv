@@ -1,0 +1,15 @@
+component,category,tp,fp,tn,fn,precision,recall,f1,fpr,extra_metric,value_verdict
+MAD,Statistical,10,0,10,0,1.0,1.0,1.0,0.0,Robust univariate; nền tảng mặc định,HIGH_VALUE_CORE
+HOLT_WINTERS,Statistical,10,0,10,0,1.0,1.0,1.0,0.0,Mùa vụ tuần căn lịch; trùng một phần với STL,OVERLAP_WITH_STL
+STL,Statistical,10,2,8,0,0.8333,1.0,0.9091,0.2,Walk-forward OOS σ; tốt hơn HW khi có trend+mùa vụ,HIGH_VALUE_SEASONAL
+CUSUM,Statistical,10,0,10,0,1.0,1.0,1.0,0.0,Bắt drift chậm tích lũy mà MAD bỏ sót,HIGH_VALUE_DRIFT
+PSI,Statistical,10,0,10,0,1.0,1.0,1.0,0.0,Bắt dịch chuyển phân phối danh mục/phân khúc,HIGH_VALUE_DRIFT
+ETA,Predictive,30,10,10,0,0.75,1.0,0.8571,0.5,Linear/Smoothed MAE@120m=600.14m (bắt buộc cho batch 126M),HIGH_VALUE_PREDICTIVE
+DAYS_LEFT,Predictive,10,0,10,0,1.0,1.0,1.0,0.0,Dự báo cạn dung lượng nhiều ngày trước ngưỡng,HIGH_VALUE_CAPACITY
+RULE,Business Rule,10,0,10,0,1.0,1.0,1.0,0.0,Bắt buộc cho validity/consistency/dup nhỏ,ESSENTIAL_NON_STAT
+STATE_DIFF,Contract/Rule,10,0,10,0,1.0,1.0,1.0,0.0,classify_schema_diff phân biệt breaking vs additive,ESSENTIAL_CONTRACT
+DQ_EXTENDED,Extended DQ,10,0,10,0,1.0,1.0,1.0,0.0,"Bắt đối soát doanh thu, mất 1 tỉnh, silent failure",ESSENTIAL_ENTERPRISE
+AlertClassifier,ML Layer,10,0,10,0,1.0,1.0,1.0,0.0,P1 demoted=0 (0); hạ FP mức P2/P3,MODERATE_FP_REDUCER
+MultivariateDetector,ML Layer,10,0,10,0,1.0,1.0,1.0,0.0,Bắt bất thường đa chiều nhẹ <3σ trên Tier 1,NICHE_HIGH_VALUE_T1
+CrossSeriesForecaster,ML Layer,10,0,10,0,1.0,1.0,1.0,0.0,Giải quyết cold-start (<7 ngày) nhờ chuỗi peer,HIGH_VALUE_COLD_START
+MLEtaPredictor,ML Layer,30,10,10,0,0.75,1.0,0.8571,0.5,ML MAE@120m=33.47m vs Linear=600.14m (chỉ bật khi tốt hơn),CONDITIONAL_GATED
