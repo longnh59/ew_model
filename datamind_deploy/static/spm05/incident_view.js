@@ -116,8 +116,27 @@
 
       let tabBody = "";
       if (tab === "overview") {
+        const nextStepTxt = inc.incident_status === "RESOLVED"
+          ? "Sự cố đã đóng và xác minh phục hồi."
+          : (inc.recovery_status === "REMEASURED_PASS"
+            ? "Xác nhận đủ tài sản downstream rồi đóng sự cố thủ công."
+            : (inc.assignment_status === "UNASSIGNED"
+              ? "Nhận xử lý sự cố, dùng Trợ lý AI điều tra và đề xuất phương án HITL."
+              : "Hoàn tất phê duyệt HITL, sửa nguồn có kiểm soát và chạy Đo lại độc lập."));
+        const recoveryTxt = inc.recovery_status === "VERIFIED"
+          ? "Đã phục hồi và đóng xác minh"
+          : (inc.recovery_status === "REMEASURED_PASS" ? "Đã đo lại PASS — chờ xác nhận downstream" : "Chưa phục hồi (" + inc.recovery_status + ")");
         tabBody = `
-          <div class="grid-2">
+          <div class="stack-md">
+            <section class="card stack-sm">
+              <h2 class="card-title">Tóm tắt nhanh 5 câu hỏi vận hành</h2>
+              <div class="kv-row"><span>1. Đang có vấn đề gì?</span><strong>${UI.esc(inc.title)} (${UI.esc(inc.priority)})</strong></div>
+              <div class="kv-row"><span>2. Ảnh hưởng đến đâu?</span><strong>${inc.downstreams.length} tài sản downstream · Domain ${UI.esc(inc.domain)}</strong></div>
+              <div class="kv-row"><span>3. Ai chịu trách nhiệm?</span><strong>${UI.esc(inc.assignee_id || inc.owner_id || inc.team_id || "Hàng đợi chưa có owner")}</strong></div>
+              <div class="kv-row"><span>4. Cần làm gì tiếp theo?</span><strong>${UI.esc(nextStepTxt)}</strong></div>
+              <div class="kv-row"><span>5. Đã phục hồi chưa?</span>${UI.statusBadge(inc.recovery_status === "VERIFIED" || inc.recovery_status === "REMEASURED_PASS" ? "PASS" : "WARN", recoveryTxt)}</div>
+            </section>
+            <div class="grid-2">
             <section class="card stack-sm">
               <h2 class="card-title">Chuyện gì đã xảy ra? (Ngôn ngữ nghiệp vụ)</h2>
               <p>${UI.esc(inc.description_vi)}</p>
@@ -144,6 +163,7 @@
                 <button type="button" class="btn btn-sm btn-primary" data-open-ai-now="1">Phân tích với AI</button>
               </div>
             </section>
+            </div>
           </div>`;
       } else if (tab === "evidence") {
         const expHi = Array.isArray(inc.expected_range) ? inc.expected_range[1] : null;

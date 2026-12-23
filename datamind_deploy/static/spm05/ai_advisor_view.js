@@ -46,6 +46,11 @@
         </div>
         <div class="small"><strong>6. Phạm vi ảnh hưởng:</strong> ${UI.esc(impacts.join(" · "))}</div>
         <div class="small"><strong>7. Các bước kiểm tra đề xuất:</strong><ol>${steps.map(function (x) { return `<li>${UI.esc(x)}</li>`; }).join("")}</ol></div>
+        ${advice.readonly_inspection_sql ? `
+        <div class="card stack-sm">
+          <div class="row-wrap"><strong class="small">Truy vấn kiểm tra chỉ đọc (${UI.esc(advice.sql_dialect || "sqlite")})</strong><span class="badge badge-pass">Không tự thực thi</span></div>
+          <pre class="mono xs">${UI.esc(advice.readonly_inspection_sql)}</pre>
+        </div>` : ""}
         <div class="small"><strong>8. Phương án xử lý:</strong><ul>${remeds.map(function (r) { return `<li><span class="badge badge-info">${UI.esc(r.label)}</span> ${UI.esc(r.option)}</li>`; }).join("")}</ul></div>
         <div class="small"><strong>9. Rủi ro:</strong><ul>${risks.map(function (x) { return `<li>${UI.esc(x)}</li>`; }).join("")}</ul></div>
         <div class="small"><strong>10. Điều kiện xác nhận phục hồi:</strong><ul>${recovs.map(function (x) { return `<li>${UI.esc(x)}</li>`; }).join("")}</ul></div>

@@ -56,9 +56,10 @@
                     <td class="tabular">v${m.version} (${(m.history || []).length} bản cũ)</td>
                     <td class="row-wrap">
                       ${data.can_configure ? `
+                        <button type="button" class="btn btn-sm btn-primary" data-mon-run="${UI.esc(m.monitor_id)}">Chạy ngay</button>
                         <button type="button" class="btn btn-sm" data-mon-act="clone" data-mon-id="${UI.esc(m.monitor_id)}">Sao chép</button>
-                        <button type="button" class="btn btn-sm" data-mon-act="${m.mode === "PAUSED" ? "resume" : "pause"}" data-mon-id="${UI.esc(m.monitor_id)}">${m.mode === "PAUSED" ? "Tiếp tục" : "Tạm dừng"}</button>
-                        <button type="button" class="btn btn-sm" data-mon-act="shadow" data-mon-id="${UI.esc(m.monitor_id)}">Shadow</button>
+                        <button type="button" class="btn btn-sm" data-mon-act="${m.mode === "PAUSED" || m.mode === "DISABLED" ? "resume" : "disable"}" data-mon-id="${UI.esc(m.monitor_id)}">${m.mode === "PAUSED" || m.mode === "DISABLED" ? "Bật Shadow" : "Tắt"}</button>
+                        ${data.can_activate && m.mode !== "ACTIVE" ? `<button type="button" class="btn btn-sm" data-mon-act="activate" data-mon-id="${UI.esc(m.monitor_id)}">Bật ACTIVE</button>` : ""}
                         ${(m.history || []).length ? `<button type="button" class="btn btn-sm btn-danger" data-mon-act="rollback" data-mon-id="${UI.esc(m.monitor_id)}">Rollback</button>` : ""}
                       ` : "—"}
                     </td>
@@ -227,6 +228,14 @@
           renderMonitorConfig(container, state, navigate, { tab: "wizard" });
         });
       });
+      container.querySelectorAll("[data-mon-run]").forEach(function (b) {
+        b.addEventListener("click", async function () {
+          try {
+            const r = await API.post(`/api/v2/monitors/${encodeURIComponent(b.dataset.monRun)}/run`, { force_rerun: true });
+            UI.showToast(`Monitor ${b.dataset.monRun}: ${r.status}${r.incident_id ? " (" + r.incident_id + ")" : ""}`, "info");
+          } catch (err) { UI.showToast(err.message, "error"); }
+        });
+      });
       container.querySelectorAll("[data-mon-act]").forEach(function (b) {
         b.addEventListener("click", function () {
           const runAct = async function () {
@@ -236,7 +245,7 @@
               renderMonitorConfig(container, state, navigate, { tab: "list" });
             } catch (err) { UI.showToast(err.message, "error"); }
           };
-          if (b.dataset.monAct === "rollback") UI.confirmDialog("Xác nhận Rollback Monitor", `Khôi phục phiên bản trước của ${b.dataset.monId}?`, runAct, "Rollback");
+          if (b.dataset.monAct === "rollback" || b.dataset.monAct === "activate") UI.confirmDialog("Xác nhận thay đổi Monitor", `Thực hiện '${b.dataset.monAct}' trên ${b.dataset.monId}?`, runAct, "Xác nhận");
           else runAct();
         });
       });

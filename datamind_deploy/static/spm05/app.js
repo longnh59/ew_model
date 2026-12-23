@@ -147,8 +147,9 @@
       renderBreadcrumb(["Cấu hình giám sát"]);
       MonitorGovView.renderMonitors(main, state, navigate, params);
     } else if (view === "governance") {
-      renderBreadcrumb(["Quản trị vận hành"]);
-      MonitorGovView.renderGovernance(main, state, navigate, params);
+      renderBreadcrumb(["Quản trị hệ thống"]);
+      if (window.ConfigCenterView) ConfigCenterView.render(main, state, navigate, params);
+      else MonitorGovView.renderGovernance(main, state, navigate, params);
     } else {
       navigate("my_workspace");
     }
