@@ -1,0 +1,548 @@
+"""SP-06 (Vai trò 1): Adapter REST OpenMetadata cho IAM/Catalog & Xác thực OIDC/JWT bằng thư viện chuẩn.
+
+Nguyên tắc bắt buộc (AGENTS.md R-01, R-14, R-24, R-27 & SP-06):
+- Chỉ dùng thư viện chuẩn Python 3.11+ (base64, hmac, hashlib, json, time).
+- Không dùng header X-DQ-Actor; mọi request xác thực Bearer token / OIDC JWT ánh xạ server-side.
+- Ngoài chế độ demo (production_mode=True): tắt chuyển danh tính demo, KHÔNG fallback về fixture offline.
+- Thiếu quyền, thiếu ánh xạ role/domain, user ngừng hoạt động hoặc token/user bị thu hồi -> TỪ CHỐI (401/403).
+- Hỗ trợ phân trang đầy đủ (paging.after), multi-owner (owners[] + legacy owner), domain, bảng và lineage 2 chiều.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+from typing import Any
+
+import om_spm05_iam as spm05_iam
+import openmetadata_adapter as om_adapter
+
+
+# Ánh xạ tên Role OpenMetadata -> vai trò EW (Q-26 vẫn chờ phê duyệt chính thức; không tự nâng quyền).
+OM_TO_EW_ROLE_MAP: dict[str, str] = {
+    "DataEngineer": "Data Engineer",
+    "Data Engineer": "Data Engineer",
+    "DataSteward": "Data Steward",
+    "Data Steward": "Data Steward",
+    "DataOwner": "Data Owner",
+    "Data Owner": "Data Owner",
+    "DataConsumer": "Manager",
+    "Manager": "Manager",
+    "DataPlatformOps": "Data Platform Ops",
+    "Data Platform Ops": "Data Platform Ops",
+    "Admin": "Administrator",
+    "Administrator": "Administrator",
+}
+
+# Thứ tự ưu tiên chọn vai trò khi 1 user có nhiều role trong OM (từ thấp đến cao, chỉ trong danh sách được ánh xạ).
+_ROLE_RANK = {
+    "NoAccess": 0,
+    "Manager": 1,
+    "Data Steward": 2,
+    "Data Engineer": 3,
+    "Data Owner": 4,
+    "Data Platform Ops": 5,
+    "Administrator": 6,
+}
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(segment: str) -> bytes:
+    if not isinstance(segment, str) or not segment:
+        raise ValueError("Đoạn base64url rỗng")
+    pad = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + pad)
+
+
+def issue_hs256_jwt(payload: dict[str, Any], secret: str, *, headers: dict[str, Any] | None = None) -> str:
+    """Tạo JWT HS256 chuẩn RFC 7519 bằng thư viện chuẩn (phục vụ kiểm thử OIDC cục bộ)."""
+    if not secret:
+        raise ValueError("Thiếu khóa ký HS256")
+    hdr = {"alg": "HS256", "typ": "JWT", **(headers or {})}
+    h_seg = _b64url_encode(json.dumps(hdr, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    p_seg = _b64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    signing_input = f"{h_seg}.{p_seg}".encode("ascii")
+    sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    return f"{h_seg}.{p_seg}.{_b64url_encode(sig)}"
+
+
+class StdlibOIDCVerifier:
+    """Kiểm tra OIDC/JWT bằng thư viện chuẩn Python (chặn alg=none, kiểm tra chữ ký, exp/nbf/iss/aud, thu hồi jti).
+
+    # ponytail: Chỉ kiểm chứng chữ ký đối xứng HS256 bằng stdlib (R-01); chữ ký bất đối xứng RS256/ES256
+    # với JWKS trên DEV thực cần reverse proxy OIDC (Envoy/OAuth2-Proxy) hoặc gói PyJWT+cryptography ở tầng deploy.
+    """
+
+    def __init__(
+        self,
+        *,
+        shared_secret: str | None = None,
+        secret_env: str = "DQ_OIDC_HS256_SECRET",
+        issuer: str | None = None,
+        audience: str | None = None,
+        allowed_algs: tuple[str, ...] = ("HS256",),
+        clock_skew_s: int = 30,
+        now_fn=None,
+    ) -> None:
+        self._shared_secret = shared_secret
+        self.secret_env = secret_env
+        self.issuer = issuer if issuer is not None else os.environ.get("DQ_OIDC_ISSUER", "").strip()
+        self.audience = audience if audience is not None else os.environ.get("DQ_OIDC_AUDIENCE", "").strip()
+        self.allowed_algs = tuple(allowed_algs)
+        self.clock_skew_s = max(0, int(clock_skew_s))
+        self._now_fn = now_fn or time.time
+        self.revoked_jtis: set[str] = set()
+        self.revoked_subjects: set[str] = set()
+
+    def _get_secret(self) -> str:
+        if self._shared_secret is not None:
+            return self._shared_secret
+        return os.environ.get(self.secret_env, "")
+
+    def revoke_jti(self, jti: str) -> None:
+        if jti:
+            self.revoked_jtis.add(str(jti).strip())
+
+    def revoke_subject(self, subject: str) -> None:
+        if subject:
+            self.revoked_subjects.add(str(subject).strip().lower())
+
+    def verify(self, token: str) -> dict[str, Any]:
+        """Xác minh JWT trả về claims hợp lệ hoặc raise ValueError nếu không hợp lệ/hết hạn/thu hồi."""
+        raw = str(token or "").strip()
+        if raw.startswith("Bearer "):
+            raw = raw[len("Bearer "):].strip()
+        parts = raw.split(".")
+        if len(parts) != 3 or any(not p for p in parts):
+            raise ValueError("Token OIDC/JWT không đúng định dạng 3 phần")
+
+        try:
+            header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+            claims = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+            sig_bytes = _b64url_decode(parts[2])
+        except Exception as exc:
+            raise ValueError(f"Không thể giải mã JWT: {exc}") from exc
+
+        if not isinstance(header, dict) or not isinstance(claims, dict):
+            raise ValueError("Header hoặc payload JWT không hợp lệ")
+
+        alg = str(header.get("alg") or "").strip()
+        if not alg or alg.lower() == "none" or alg not in self.allowed_algs:
+            raise ValueError(f"Thuật toán JWT '{alg}' không được phép (chỉ chấp nhận {self.allowed_algs})")
+
+        secret = self._get_secret()
+        if not secret:
+            raise ValueError(f"Chưa cấu hình khóa xác minh OIDC ({self.secret_env})")
+
+        signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+        expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        if not hmac.compare_digest(sig_bytes, expected_sig):
+            raise ValueError("Chữ ký JWT không hợp lệ")
+
+        now = float(self._now_fn())
+        exp = claims.get("exp")
+        if exp is None or not isinstance(exp, (int, float)):
+            raise ValueError("JWT thiếu trường exp bắt buộc")
+        if now > float(exp) + self.clock_skew_s:
+            raise ValueError("Phiên OIDC/JWT đã hết hạn (exp)")
+
+        nbf = claims.get("nbf")
+        if nbf is not None:
+            if not isinstance(nbf, (int, float)) or now + self.clock_skew_s < float(nbf):
+                raise ValueError("JWT chưa đến thời điểm hiệu lực (nbf)")
+
+        if self.issuer and str(claims.get("iss") or "") != self.issuer:
+            raise ValueError("Issuer (iss) của JWT không khớp cấu hình")
+
+        if self.audience:
+            aud = claims.get("aud")
+            aud_list = aud if isinstance(aud, list) else ([aud] if aud is not None else [])
+            if self.audience not in [str(a) for a in aud_list]:
+                raise ValueError("Audience (aud) của JWT không khớp cấu hình")
+
+        jti = str(claims.get("jti") or "").strip()
+        if jti and jti in self.revoked_jtis:
+            raise ValueError("Token OIDC đã bị thu hồi (revoked jti)")
+
+        sub = str(claims.get("sub") or claims.get("preferred_username") or claims.get("email") or "").strip()
+        if not sub:
+            raise ValueError("JWT thiếu định danh người dùng (sub/preferred_username/email)")
+        if sub.lower() in self.revoked_subjects:
+            raise ValueError("Người dùng đã bị thu hồi quyền truy cập")
+
+        return claims
+
+
+def _normalize_owners(item: dict[str, Any]) -> list[dict[str, str]]:
+    """Chuẩn hóa multi-owner (OM 1.5+ owners[]) và legacy single owner (OM <=1.4 owner)."""
+    raw_list = item.get("owners")
+    if isinstance(raw_list, list) and raw_list:
+        refs = raw_list
+    elif isinstance(item.get("owner"), dict) and item["owner"]:
+        refs = [item["owner"]]
+    else:
+        refs = []
+    out = []
+    seen = set()
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        oid = str(ref.get("id") or ref.get("name") or "").strip()
+        name = str(ref.get("name") or ref.get("fullyQualifiedName") or oid).strip()
+        if not name or (oid, name) in seen:
+            continue
+        seen.add((oid, name))
+        out.append({
+            "id": oid or name,
+            "name": name,
+            "type": str(ref.get("type") or "user"),
+            "fullyQualifiedName": str(ref.get("fullyQualifiedName") or name),
+        })
+    return out
+
+
+class OpenMetadataRestIamCatalog:
+    """Đồng bộ User/Team/Role/Owner/Domain/Table/Lineage từ OpenMetadata REST API & kiểm quyền phía server.
+
+    - production_mode=True: cấm tuyệt đối demo switch và cấm fallback fixture offline.
+    - Hỗ trợ thu hồi quyền tức thời (revoke_token / revoke_user / sync lại từ OM khi user bị deactivate/đổi role).
+    """
+
+    def __init__(
+        self,
+        adapter: om_adapter.OpenMetadataAdapter | None = None,
+        *,
+        oidc_verifier: StdlibOIDCVerifier | None = None,
+        production_mode: bool = True,
+        role_map: dict[str, str] | None = None,
+    ) -> None:
+        self.adapter = adapter
+        self.oidc_verifier = oidc_verifier
+        self.production_mode = bool(production_mode)
+        self.role_map = dict(OM_TO_EW_ROLE_MAP)
+        if role_map:
+            self.role_map.update(role_map)
+
+        self.om_version: str = ""
+        self.users_by_id: dict[str, dict[str, Any]] = {}
+        self.users_by_lookup: dict[str, str] = {}  # email/name/sub lowercase -> user_id
+        self.teams_by_id: dict[str, dict[str, Any]] = {}
+        self.roles_by_name: dict[str, dict[str, Any]] = {}
+        self.domains_by_id: dict[str, dict[str, Any]] = {}
+        self.tables_by_fqn: dict[str, dict[str, Any]] = {}
+        self.lineage_by_fqn: dict[str, dict[str, Any]] = {}
+        self.revoked_user_ids: set[str] = set()
+        self.last_synced_at: float | None = None
+
+    def _map_ew_role(self, om_user: dict[str, Any]) -> str:
+        if om_user.get("isAdmin") is True:
+            return "Administrator"
+        best = "NoAccess"
+        best_rank = 0
+        for r in om_user.get("roles") or []:
+            rname = str((r.get("name") if isinstance(r, dict) else r) or "").strip()
+            mapped = self.role_map.get(rname)
+            if mapped and _ROLE_RANK.get(mapped, 0) > best_rank:
+                best = mapped
+                best_rank = _ROLE_RANK[mapped]
+        return best
+
+    def sync_all(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
+        """Đồng bộ toàn bộ thực thể IAM & Catalog từ OpenMetadata REST API (không fallback fixture khi production_mode=True)."""
+        if self.adapter is None:
+            raise RuntimeError("Thiếu OpenMetadataAdapter — không cho phép fallback fixture ngoài chế độ demo")
+
+        try:
+            ver_obj = self.adapter.fetch_system_version()
+            self.om_version = str((ver_obj or {}).get("version") or "unknown")
+        except Exception:
+            self.om_version = "unknown"
+
+        raw_domains = self.adapter.fetch_domains(page_size=page_size)
+        raw_roles = self.adapter.fetch_roles(page_size=page_size)
+        raw_teams = self.adapter.fetch_teams(page_size=page_size)
+        raw_users = self.adapter.fetch_users(page_size=page_size)
+        raw_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size)
+
+        new_domains: dict[str, dict[str, Any]] = {}
+        for d in raw_domains:
+            did = str(d.get("name") or d.get("id") or "").strip().lower()
+            if not did:
+                continue
+            new_domains[did] = {
+                "id": did,
+                "om_id": str(d.get("id") or did),
+                "name": str(d.get("displayName") or d.get("name") or did),
+                "fqn": str(d.get("fullyQualifiedName") or did),
+                "owners": _normalize_owners(d),
+            }
+
+        new_roles: dict[str, dict[str, Any]] = {}
+        for r in raw_roles:
+            rname = str(r.get("name") or "").strip()
+            if not rname:
+                continue
+            new_roles[rname] = {
+                "id": str(r.get("id") or rname),
+                "name": rname,
+                "ew_role": self.role_map.get(rname, "NoAccess"),
+                "policies": [p.get("name", "") for p in (r.get("policies") or []) if isinstance(p, dict)],
+            }
+
+        new_teams: dict[str, dict[str, Any]] = {}
+        team_domain_by_name: dict[str, str] = {}
+        for t in raw_teams:
+            tid = str(t.get("name") or t.get("id") or "").strip()
+            if not tid:
+                continue
+            dom_obj = t.get("domain") or {}
+            dom_name = str(dom_obj.get("name") or "").strip().lower()
+            if not dom_name and t.get("domains"):
+                dom_name = str((t["domains"][0] or {}).get("name") or "").strip().lower()
+            new_teams[tid] = {
+                "team_id": tid,
+                "om_id": str(t.get("id") or tid),
+                "name": str(t.get("displayName") or tid),
+                "domain": dom_name,
+                "users": [u.get("name", "") for u in (t.get("users") or []) if isinstance(u, dict)],
+                "om_managed": True,
+            }
+            if dom_name:
+                team_domain_by_name[tid] = dom_name
+
+        new_users: dict[str, dict[str, Any]] = {}
+        new_lookup: dict[str, str] = {}
+        for u in raw_users:
+            uid = str(u.get("name") or u.get("id") or "").strip()
+            if not uid:
+                continue
+            deleted = bool(u.get("deleted", False))
+            active = (not deleted) and (u.get("isActive", True) is not False)
+            teams = [t.get("name", "") for t in (u.get("teams") or []) if isinstance(t, dict) and t.get("name")]
+            ew_role = self._map_ew_role(u)
+            doms = []
+            for dref in u.get("domains") or []:
+                if isinstance(dref, dict) and dref.get("name"):
+                    doms.append(str(dref["name"]).strip().lower())
+            if isinstance(u.get("domain"), dict) and u["domain"].get("name"):
+                doms.append(str(u["domain"]["name"]).strip().lower())
+            for tname in teams:
+                if tname in team_domain_by_name:
+                    doms.append(team_domain_by_name[tname])
+            if ew_role in ("Administrator", "Data Platform Ops", "Manager") and not doms:
+                # Chỉ các vai trò quản trị/điều phối toàn cục có thể nhận phạm vi "*" khi OM không khóa domain riêng
+                doms = ["*"] if u.get("isAdmin") or ew_role == "Administrator" else sorted(set(doms))
+            else:
+                doms = sorted(set(doms))
+
+            perms = sorted(spm05_iam.ROLE_PERMISSIONS.get(ew_role, frozenset())) if active else []
+            rec = {
+                "user_id": uid,
+                "om_id": str(u.get("id") or uid),
+                "email": str(u.get("email") or "").strip().lower(),
+                "display_name": str(u.get("displayName") or uid),
+                "role": ew_role,
+                "om_roles": [r.get("name", "") for r in (u.get("roles") or []) if isinstance(r, dict)],
+                "teams": teams,
+                "domains": doms,
+                "active": active,
+                "permissions": perms,
+                "source": "OPENMETADATA_REST",
+            }
+            new_users[uid] = rec
+            for key in (uid, rec["om_id"], rec["email"]):
+                if key:
+                    new_lookup[key.lower()] = uid
+
+        new_tables: dict[str, dict[str, Any]] = {}
+        new_lineage: dict[str, dict[str, Any]] = {}
+        for tbl in raw_tables:
+            fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
+            if not fqn:
+                continue
+            owners = _normalize_owners(tbl)
+            dom_ref = tbl.get("domain") or {}
+            dom_name = str(dom_ref.get("name") or "").strip().lower()
+            if not dom_name and tbl.get("domains"):
+                dom_name = str((tbl["domains"][0] or {}).get("name") or "").strip().lower()
+            tier = self.adapter._extract_tier(tbl.get("tags"))
+            active_owners = []
+            inactive_owners = []
+            for o in owners:
+                if o["type"].lower() == "team":
+                    if o["name"] in new_teams:
+                        active_owners.append(o["name"])
+                else:
+                    matched_uid = new_lookup.get(o["name"].lower()) or new_lookup.get(o["id"].lower())
+                    if matched_uid and new_users[matched_uid]["active"]:
+                        active_owners.append(matched_uid)
+                    else:
+                        inactive_owners.append(o["name"])
+            owner_status = (
+                "MISSING_OWNER" if not owners
+                else ("INACTIVE_OWNER_ONLY" if not active_owners
+                      else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
+            )
+            new_tables[fqn] = {
+                "asset_id": str(tbl.get("id") or fqn),
+                "fqn": fqn,
+                "name": str(tbl.get("name") or fqn.split(".")[-1]),
+                "domain": dom_name,
+                "tier": tier if tier is not None else 3,
+                "owners": owners,
+                "active_owners": active_owners,
+                "inactive_owners": inactive_owners,
+                "owner_status": owner_status,
+                "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
+                "source": "OPENMETADATA_REST",
+            }
+            if include_lineage:
+                try:
+                    new_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
+                except Exception:
+                    new_lineage[fqn] = {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
+
+        self.domains_by_id = new_domains
+        self.roles_by_name = new_roles
+        self.teams_by_id = new_teams
+        self.users_by_id = new_users
+        self.users_by_lookup = new_lookup
+        self.tables_by_fqn = new_tables
+        self.lineage_by_fqn = new_lineage
+        self.last_synced_at = time.time()
+
+        return {
+            "om_version": self.om_version,
+            "domains": len(self.domains_by_id),
+            "roles": len(self.roles_by_name),
+            "teams": len(self.teams_by_id),
+            "users": len(self.users_by_id),
+            "tables": len(self.tables_by_fqn),
+            "lineage_entries": len(self.lineage_by_fqn),
+        }
+
+    def list_demo_identities(self) -> dict[str, Any]:
+        """Ngoài chế độ demo luôn tắt chuyển danh tính và trả danh sách rỗng."""
+        return {
+            "allow_demo_switch": False,
+            "banner": "Chế độ tích hợp OpenMetadata (OIDC/JWT) — tắt chuyển đổi danh tính demo, không dùng fixture",
+            "identities": [],
+        }
+
+    def revoke_user(self, user_id: str) -> None:
+        if user_id:
+            self.revoked_user_ids.add(str(user_id).strip())
+
+    def revoke_token(self, jti: str) -> None:
+        if self.oidc_verifier is not None:
+            self.oidc_verifier.revoke_jti(jti)
+
+    def resolve_user_from_token(self, bearer_token: str) -> tuple[dict[str, Any] | None, int, str]:
+        """Xác thực OIDC JWT và ánh xạ sang người dùng OpenMetadata thật (không fallback fixture)."""
+        if not bearer_token or not str(bearer_token).strip():
+            return None, 401, "Thiếu token xác thực OIDC/JWT"
+        if self.oidc_verifier is None:
+            return None, 401, "Chưa cấu hình OIDC verifier phía server — từ chối xác thực"
+        try:
+            claims = self.oidc_verifier.verify(bearer_token)
+        except ValueError as exc:
+            return None, 401, f"Xác thực OIDC thất bại: {exc}"
+
+        candidates = [
+            str(claims.get("sub") or "").strip().lower(),
+            str(claims.get("preferred_username") or "").strip().lower(),
+            str(claims.get("email") or "").strip().lower(),
+        ]
+        matched_uid = None
+        for cand in candidates:
+            if cand and cand in self.users_by_lookup:
+                matched_uid = self.users_by_lookup[cand]
+                break
+        if not matched_uid:
+            return None, 403, "Tài khoản OIDC chưa được ánh xạ với người dùng trong OpenMetadata (từ chối mặc định)"
+
+        user = self.users_by_id.get(matched_uid)
+        if not user:
+            return None, 403, "Không tìm thấy hồ sơ người dùng trong danh mục OpenMetadata"
+        if matched_uid in self.revoked_user_ids or not user.get("active"):
+            return None, 403, f"Tài khoản {matched_uid} đã bị thu hồi quyền hoặc ngừng hoạt động"
+        if user.get("role") == "NoAccess" or not user.get("permissions"):
+            return None, 403, f"Tài khoản {matched_uid} chưa được ánh xạ vai trò EW hợp lệ"
+
+        return {**user, "oidc_jti": claims.get("jti"), "oidc_sub": claims.get("sub")}, 200, "OK"
+
+    def domain_in_scope(self, user: dict[str, Any] | None, domain: str | None) -> bool:
+        if not user or not user.get("active"):
+            return False
+        doms = user.get("domains") or []
+        if "*" in doms:
+            return True
+        if not domain:
+            return bool(doms)
+        return str(domain).strip().lower() in {str(d).strip().lower() for d in doms}
+
+    def authorize(
+        self,
+        bearer_token: str,
+        action: str,
+        *,
+        domain: str | None = None,
+        asset_fqn: str | None = None,
+    ) -> dict[str, Any]:
+        """Kiểm tra quyền chặt chẽ phía server (default-deny khi thiếu quyền, thiếu mapping hoặc ngoài domain)."""
+        user, code, msg = self.resolve_user_from_token(bearer_token)
+        if not user:
+            return {"allowed": False, "status_code": code, "reason": msg, "user": None}
+
+        if action not in set(user.get("permissions") or []):
+            return {
+                "allowed": False,
+                "status_code": 403,
+                "reason": f"Vai trò {user['role']} không có quyền '{action}'",
+                "user": user,
+            }
+
+        eff_domain = domain
+        if asset_fqn:
+            tbl = self.tables_by_fqn.get(asset_fqn)
+            if tbl is None:
+                return {
+                    "allowed": False,
+                    "status_code": 403,
+                    "reason": f"Tài sản '{asset_fqn}' chưa có trong catalog OpenMetadata — từ chối truy cập",
+                    "user": user,
+                }
+            eff_domain = eff_domain or tbl.get("domain") or ""
+            if not eff_domain and "*" not in (user.get("domains") or []):
+                return {
+                    "allowed": False,
+                    "status_code": 403,
+                    "reason": f"Tài sản '{asset_fqn}' chưa được gán domain trong OpenMetadata — từ chối mặc định",
+                    "user": user,
+                }
+
+        if eff_domain is not None and not self.domain_in_scope(user, eff_domain):
+            return {
+                "allowed": False,
+                "status_code": 403,
+                "reason": f"Người dùng {user['user_id']} không thuộc phạm vi domain '{eff_domain}'",
+                "user": user,
+            }
+
+        return {"allowed": True, "status_code": 200, "reason": "OK", "user": user}
+
+    def get_navigation_for_user(self, user: dict[str, Any] | None) -> list[dict[str, Any]]:
+        if not user or not user.get("active"):
+            return []
+        perms = set(user.get("permissions") or [])
+        return [
+            {k: v for k, v in item.items() if k != "required_perm"}
+            for item in spm05_iam.NAV_GROUPS
+            if item["required_perm"] in perms
+        ]

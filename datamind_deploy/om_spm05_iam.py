@@ -93,10 +93,29 @@ class SPM05IamDirectory:
 
     def __init__(self, *, production_mode=False):
         self.production_mode = bool(production_mode)
-        self.users_by_session = {u["session_id"]: dict(u) for u in USERS}
-        self.users_by_id = {u["user_id"]: dict(u) for u in USERS}
-        self.teams_by_id = {t["team_id"]: dict(t) for t in TEAMS}
-        self.domains_by_id = {d["id"]: dict(d) for d in DOMAINS}
+        self.revoked_sessions = set()
+        self.revoked_users = set()
+        # SP-06: Ngoài chế độ demo không tải danh tính fixture offline (từ chối mặc định nếu không nối OM/OIDC)
+        if self.production_mode:
+            self.users_by_session = {}
+            self.users_by_id = {}
+            self.teams_by_id = {}
+            self.domains_by_id = {}
+        else:
+            self.users_by_session = {u["session_id"]: dict(u) for u in USERS}
+            self.users_by_id = {u["user_id"]: dict(u) for u in USERS}
+            self.teams_by_id = {t["team_id"]: dict(t) for t in TEAMS}
+            self.domains_by_id = {d["id"]: dict(d) for d in DOMAINS}
+
+    def revoke_session(self, session_id):
+        """Thu hồi tức thời 1 phiên làm việc."""
+        if session_id:
+            self.revoked_sessions.add(str(session_id).strip())
+
+    def revoke_user(self, user_id):
+        """Thu hồi quyền tức thời theo user_id."""
+        if user_id:
+            self.revoked_users.add(str(user_id).strip())
 
     def list_demo_identities(self):
         """Trả danh sách danh tính demo (bị chặn khi production_mode=True)."""
@@ -124,9 +143,14 @@ class SPM05IamDirectory:
     def resolve_session(self, session_id):
         if not session_id:
             return None
-        u = self.users_by_session.get(str(session_id).strip())
+        sid = str(session_id).strip()
+        if sid in self.revoked_sessions:
+            return None
+        u = self.users_by_session.get(sid)
         if not u:
             return None
+        if u["user_id"] in self.revoked_users:
+            return {**u, "active": False, "permissions": []}
         perms = sorted(ROLE_PERMISSIONS.get(u["role"], frozenset())) if u["active"] else []
         return {**u, "permissions": perms}
 

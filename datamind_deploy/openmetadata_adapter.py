@@ -22,9 +22,15 @@ import catalog
 
 # Tập trung toàn bộ đường dẫn OpenMetadata API v1 tại một chỗ để dễ chỉnh theo phiên bản OpenMetadata.
 OM_API_PATHS = {
+    "system_version": "/system/version",
     "tables_list": "/tables",
     "table_by_name": "/tables/name/{fqn}",
     "lineage_by_table_name": "/lineage/table/name/{fqn}",
+    "users_list": "/users",
+    "user_by_name": "/users/name/{name}",
+    "teams_list": "/teams",
+    "roles_list": "/roles",
+    "domains_list": "/domains",
     "test_result": "/dataQuality/testCases/testCaseResults/{fqn}",
     "test_cases_list": "/dataQuality/testCases",
     "test_cases_upsert": "/dataQuality/testCases",
@@ -167,6 +173,72 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
                 if not any(tg.startswith("PII.") for tg in tags):
                     untagged += 1
         return untagged
+
+    def fetch_system_version(self):
+        """SP-06 (DEV-01): Đọc phiên bản OpenMetadata qua GET /api/v1/system/version (chỉ đọc)."""
+        return self._req("GET", api_path("system_version"))
+
+    def fetch_users(self, page_size=100, fields="teams,roles,domains"):
+        """SP-06: Lấy danh sách user từ OpenMetadata có phân trang paging.after."""
+        return self._paginate(api_path("users_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
+
+    def fetch_user_by_name(self, name, fields="teams,roles,domains"):
+        """SP-06: Tra cứu 1 user cụ thể theo tên/định danh OpenMetadata."""
+        qs = urllib.parse.urlencode({"fields": fields})
+        return self._req("GET", f"{api_path('user_by_name', name=name)}?{qs}")
+
+    def fetch_teams(self, page_size=100, fields="users,defaultRoles,owns,parents"):
+        """SP-06: Lấy danh sách team từ OpenMetadata có phân trang đầy đủ."""
+        return self._paginate(api_path("teams_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
+
+    def fetch_roles(self, page_size=100, fields="policies"):
+        """SP-06: Lấy danh sách role từ OpenMetadata có phân trang đầy đủ."""
+        return self._paginate(api_path("roles_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
+
+    def fetch_domains(self, page_size=100, fields="owners,experts"):
+        """SP-06: Lấy danh sách domain từ OpenMetadata có phân trang đầy đủ."""
+        return self._paginate(api_path("domains_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
+
+    def fetch_lineage(self, table_fqn, upstream_depth=3, downstream_depth=3):
+        """SP-06: Lấy đầy đủ lineage hai chiều (upstream + downstream + nodes/edges) từ OpenMetadata."""
+        res = self._req(
+            "GET",
+            f"{api_path('lineage_by_table_name', fqn=table_fqn)}"
+            f"?upstreamDepth={int(upstream_depth)}&downstreamDepth={int(downstream_depth)}",
+        )
+        nodes_by_id = {n["id"]: n for n in res.get("nodes", []) if "id" in n}
+        entity = res.get("entity") or {}
+        if "id" in entity:
+            nodes_by_id.setdefault(entity["id"], entity)
+        entity_id = entity.get("id")
+
+        ups, downs, edges = [], [], []
+        for edge in res.get("upstreamEdges", []):
+            from_n = nodes_by_id.get(edge.get("fromEntity"), {})
+            to_n = nodes_by_id.get(edge.get("toEntity"), {})
+            from_fqn = from_n.get("fullyQualifiedName") or from_n.get("name") or ""
+            to_fqn = to_n.get("fullyQualifiedName") or to_n.get("name") or ""
+            if from_fqn and to_fqn:
+                edges.append({"from": from_fqn, "to": to_fqn, "direction": "upstream"})
+            if edge.get("toEntity") == entity_id and from_fqn and (from_n.get("entityType") or "").lower() != "pipeline":
+                ups.append(from_fqn)
+        for edge in res.get("downstreamEdges", []):
+            from_n = nodes_by_id.get(edge.get("fromEntity"), {})
+            to_n = nodes_by_id.get(edge.get("toEntity"), {})
+            from_fqn = from_n.get("fullyQualifiedName") or from_n.get("name") or ""
+            to_fqn = to_n.get("fullyQualifiedName") or to_n.get("name") or ""
+            if from_fqn and to_fqn:
+                edges.append({"from": from_fqn, "to": to_fqn, "direction": "downstream"})
+            if edge.get("fromEntity") == entity_id and to_fqn:
+                downs.append(to_fqn)
+
+        return {
+            "entity_fqn": entity.get("fullyQualifiedName") or table_fqn,
+            "upstream": sorted(set(ups)),
+            "downstream": sorted(set(downs)),
+            "edges": edges,
+            "nodes": list(nodes_by_id.values()),
+        }
 
     def fetch_tables_raw(self, database_schema=None, page_size=100, fields="owners,tags,columns,extension,tableConstraints,database,service"):
         qs = {"fields": fields, "limit": str(page_size)}
