@@ -1,0 +1,5345 @@
+{
+  "benchmark_version": "enterprise_dq_v1",
+  "total_dimensions": 16,
+  "total_templates": 128,
+  "domains_covered": [
+    "BANKING",
+    "ECOMMERCE",
+    "CUSTOMER",
+    "TELECOM",
+    "FINANCE"
+  ],
+  "stochastic_template_count": 16,
+  "stochastic_holdout_runs": 480,
+  "runtime_sec": 8.5585,
+  "peak_memory_mb": 2.501,
+  "overall_128_templates": {
+    "counts": {
+      "total": 128,
+      "tp": 82,
+      "fp": 0,
+      "tn": 45,
+      "fn": 1
+    },
+    "precision": {
+      "value": 1.0,
+      "numerator": 82,
+      "denominator": 82,
+      "sample_size": 128,
+      "eligible_population": 82,
+      "missing_cases": 16,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.9552,
+        1.0
+      ]
+    },
+    "recall": {
+      "value": 0.988,
+      "numerator": 82,
+      "denominator": 83,
+      "sample_size": 128,
+      "eligible_population": 83,
+      "missing_cases": 16,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.9349,
+        0.9979
+      ]
+    },
+    "f1": 0.994,
+    "fpr": {
+      "value": 0.0,
+      "numerator": 0,
+      "denominator": 45,
+      "sample_size": 128,
+      "eligible_population": 45,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.0,
+        0.0787
+      ]
+    },
+    "fnr": {
+      "value": 0.012,
+      "numerator": 1,
+      "denominator": 83,
+      "sample_size": 128,
+      "eligible_population": 83,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.0021,
+        0.0651
+      ]
+    },
+    "p1_missed_rate": {
+      "value": 0.0,
+      "numerator": 0,
+      "denominator": 71,
+      "sample_size": 128,
+      "eligible_population": 71,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.0,
+        0.0513
+      ]
+    },
+    "early_warning_recall": {
+      "value": 0.9706,
+      "numerator": 33,
+      "denominator": 34,
+      "sample_size": 128,
+      "eligible_population": 34,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.8508,
+        0.9948
+      ]
+    },
+    "lead_time_min": {
+      "p10": 80.0,
+      "p50": 105.0,
+      "p90": 120.0,
+      "eligible_count": 33
+    },
+    "time_to_detect_min": {
+      "p50": 15.0,
+      "p90": 15.0,
+      "eligible_count": 33
+    },
+    "root_cause_top1_accuracy": {
+      "value": 1.0,
+      "numerator": 5,
+      "denominator": 5,
+      "sample_size": 128,
+      "eligible_population": 5,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.5655,
+        1.0
+      ]
+    },
+    "root_cause_top3_accuracy": {
+      "value": 1.0,
+      "numerator": 5,
+      "denominator": 5,
+      "sample_size": 128,
+      "eligible_population": 5,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.5655,
+        1.0
+      ]
+    },
+    "impact_precision": {
+      "value": 1.0,
+      "numerator": 25,
+      "denominator": 25,
+      "sample_size": 5,
+      "eligible_population": 25,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.8668,
+        1.0
+      ]
+    },
+    "impact_recall": {
+      "value": 1.0,
+      "numerator": 25,
+      "denominator": 25,
+      "sample_size": 5,
+      "eligible_population": 25,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.8668,
+        1.0
+      ]
+    },
+    "owner_routing_accuracy": {
+      "value": 1.0,
+      "numerator": 82,
+      "denominator": 82,
+      "sample_size": 128,
+      "eligible_population": 82,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.9552,
+        1.0
+      ]
+    },
+    "incident_deduplication_ratio": {
+      "value": 0.3333,
+      "numerator": 3,
+      "denominator": 9,
+      "sample_size": 128,
+      "eligible_population": 9,
+      "missing_cases": 0,
+      "excluded_cases": 0
+    },
+    "false_notifications_per_operator_day": {
+      "value": 0.0,
+      "numerator": 0,
+      "denominator": 5,
+      "distinct_operator_days": 5
+    },
+    "delivery_confirmation_rate": {
+      "value": 1.0,
+      "numerator": 82,
+      "denominator": 82,
+      "sample_size": 128,
+      "eligible_population": 82,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.9552,
+        1.0
+      ]
+    },
+    "recovery_verification_accuracy": {
+      "value": 1.0,
+      "numerator": 16,
+      "denominator": 16,
+      "sample_size": 128,
+      "eligible_population": 16,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.8064,
+        1.0
+      ]
+    },
+    "insufficient_data_handling_rate": {
+      "value": 1.0,
+      "numerator": 16,
+      "denominator": 16,
+      "sample_size": 128,
+      "eligible_population": 16,
+      "missing_cases": 0,
+      "excluded_cases": 0,
+      "ci_95": [
+        0.8064,
+        1.0
+      ]
+    }
+  },
+  "per_dimension_128_templates": {
+    "DQ-01": {
+      "dq_code": "DQ-01",
+      "dimension": "FRESHNESS",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4899
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 62.0,
+        "p50": 105.0,
+        "p90": 120.0,
+        "eligible_count": 4
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 4
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-02": {
+      "dq_code": "DQ-02",
+      "dimension": "VOLUME",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 4,
+        "fp": 0,
+        "tn": 3,
+        "fn": 1
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 0.8,
+        "numerator": 4,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3755,
+          0.9638
+        ]
+      },
+      "f1": 0.8889,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.2,
+        "numerator": 1,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0362,
+          0.6245
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4899
+        ]
+      },
+      "early_warning_recall": {
+        "value": 0.75,
+        "numerator": 3,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3006,
+          0.9544
+        ]
+      },
+      "lead_time_min": {
+        "p10": 102.0,
+        "p50": 110.0,
+        "p90": 118.0,
+        "eligible_count": 3
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 3
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "distinct_operator_days": 3
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-03": {
+      "dq_code": "DQ-03",
+      "dimension": "COMPLETENESS",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 6,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 2,
+        "sample_size": 8,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 3,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.4385,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 82.0,
+        "p50": 90.0,
+        "p90": 98.0,
+        "eligible_count": 3
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 3
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-04": {
+      "dq_code": "DQ-04",
+      "dimension": "UNIQUENESS",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "lead_time_min": {
+        "p10": null,
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "time_to_detect_min": {
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-05": {
+      "dq_code": "DQ-05",
+      "dimension": "VALIDITY",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 6,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 2,
+        "sample_size": 8,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "early_warning_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "lead_time_min": {
+        "p10": null,
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "time_to_detect_min": {
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-06": {
+      "dq_code": "DQ-06",
+      "dimension": "CONSISTENCY",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4899
+        ]
+      },
+      "early_warning_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "lead_time_min": {
+        "p10": null,
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "time_to_detect_min": {
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-07": {
+      "dq_code": "DQ-07",
+      "dimension": "REFERENTIAL_INTEGRITY",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 6,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 2,
+        "sample_size": 8,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4899
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 60.0,
+        "p50": 60.0,
+        "p90": 60.0,
+        "eligible_count": 1
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 1
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 6,
+        "denominator": 6,
+        "sample_size": 8,
+        "eligible_population": 6,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6097,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-08": {
+      "dq_code": "DQ-08",
+      "dimension": "DISTRIBUTION_DRIFT",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 76.0,
+        "p50": 95.0,
+        "p90": 107.0,
+        "eligible_count": 4
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 4
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-09": {
+      "dq_code": "DQ-09",
+      "dimension": "SCHEMA_DRIFT",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "lead_time_min": {
+        "p10": null,
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "time_to_detect_min": {
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-10": {
+      "dq_code": "DQ-10",
+      "dimension": "PIPELINE_HEALTH",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 113.0,
+        "p50": 135.0,
+        "p90": 171.0,
+        "eligible_count": 4
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 4
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-11": {
+      "dq_code": "DQ-11",
+      "dimension": "BUSINESS_RECONCILIATION",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "lead_time_min": {
+        "p10": null,
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "time_to_detect_min": {
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "distinct_operator_days": 3
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-12": {
+      "dq_code": "DQ-12",
+      "dimension": "LINEAGE_IMPACT",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 94.5,
+        "p50": 110.0,
+        "p90": 118.5,
+        "eligible_count": 4
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 4
+      },
+      "root_cause_top1_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "impact_precision": {
+        "value": 1.0,
+        "numerator": 25,
+        "denominator": 25,
+        "sample_size": 5,
+        "eligible_population": 25,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8668,
+          1.0
+        ]
+      },
+      "impact_recall": {
+        "value": 1.0,
+        "numerator": 25,
+        "denominator": 25,
+        "sample_size": 5,
+        "eligible_population": 25,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8668,
+          1.0
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": 0.3333,
+        "numerator": 3,
+        "denominator": 9,
+        "sample_size": 8,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "distinct_operator_days": 3
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-13": {
+      "dq_code": "DQ-13",
+      "dimension": "DATA_TIMELINESS",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4899
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 8,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 83.0,
+        "p50": 95.0,
+        "p90": 107.0,
+        "eligible_count": 2
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 2
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-14": {
+      "dq_code": "DQ-14",
+      "dimension": "DATA_COVERAGE",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 91.5,
+        "p50": 100.0,
+        "p90": 108.5,
+        "eligible_count": 4
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 4
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-15": {
+      "dq_code": "DQ-15",
+      "dimension": "CROSS_METRIC_ANOMALY",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 4,
+        "denominator": 4,
+        "sample_size": 8,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5101,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 88.0,
+        "p50": 100.0,
+        "p90": 108.5,
+        "eligible_count": 4
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 4
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    },
+    "DQ-16": {
+      "dq_code": "DQ-16",
+      "dimension": "DATA_CONTRACT",
+      "template_count": 8,
+      "counts": {
+        "total": 8,
+        "tp": 5,
+        "fp": 0,
+        "tn": 3,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 1,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 3,
+        "sample_size": 8,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "early_warning_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "lead_time_min": {
+        "p10": null,
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "time_to_detect_min": {
+        "p50": null,
+        "p90": null,
+        "eligible_count": 0
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 8,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 8,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 8,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      }
+    }
+  },
+  "splits": {
+    "development_templates": {
+      "counts": {
+        "total": 48,
+        "tp": 31,
+        "fp": 0,
+        "tn": 16,
+        "fn": 1
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 31,
+        "denominator": 31,
+        "sample_size": 48,
+        "eligible_population": 31,
+        "missing_cases": 11,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8897,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 0.9688,
+        "numerator": 31,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 11,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8426,
+          0.9945
+        ]
+      },
+      "f1": 0.9842,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 16,
+        "sample_size": 48,
+        "eligible_population": 16,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.1936
+        ]
+      },
+      "fnr": {
+        "value": 0.0312,
+        "numerator": 1,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0055,
+          0.1574
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 24,
+        "sample_size": 48,
+        "eligible_population": 24,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.138
+        ]
+      },
+      "early_warning_recall": {
+        "value": 0.9375,
+        "numerator": 15,
+        "denominator": 16,
+        "sample_size": 48,
+        "eligible_population": 16,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7167,
+          0.9889
+        ]
+      },
+      "lead_time_min": {
+        "p10": 74.0,
+        "p50": 100.0,
+        "p90": 120.0,
+        "eligible_count": 15
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 15
+      },
+      "root_cause_top1_accuracy": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 48,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 48,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "impact_precision": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 2,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "impact_recall": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 2,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 31,
+        "denominator": 31,
+        "sample_size": 48,
+        "eligible_population": 31,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8897,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": 0.5,
+        "numerator": 2,
+        "denominator": 4,
+        "sample_size": 48,
+        "eligible_population": 4,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 31,
+        "denominator": 31,
+        "sample_size": 48,
+        "eligible_population": 31,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8897,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 48,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 11,
+        "denominator": 11,
+        "sample_size": 48,
+        "eligible_population": 11,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7412,
+          1.0
+        ]
+      }
+    },
+    "validation_templates": {
+      "counts": {
+        "total": 32,
+        "tp": 19,
+        "fp": 0,
+        "tn": 13,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 19,
+        "denominator": 19,
+        "sample_size": 32,
+        "eligible_population": 19,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8318,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 19,
+        "denominator": 19,
+        "sample_size": 32,
+        "eligible_population": 19,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8318,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 13,
+        "sample_size": 32,
+        "eligible_population": 13,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.2281
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 19,
+        "sample_size": 32,
+        "eligible_population": 19,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.1682
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 17,
+        "sample_size": 32,
+        "eligible_population": 17,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.1843
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 32,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 84.0,
+        "p50": 110.0,
+        "p90": 126.0,
+        "eligible_count": 9
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 9
+      },
+      "root_cause_top1_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 32,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": 1.0,
+        "numerator": 1,
+        "denominator": 1,
+        "sample_size": 32,
+        "eligible_population": 1,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.2065,
+          1.0
+        ]
+      },
+      "impact_precision": {
+        "value": 1.0,
+        "numerator": 7,
+        "denominator": 7,
+        "sample_size": 1,
+        "eligible_population": 7,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6457,
+          1.0
+        ]
+      },
+      "impact_recall": {
+        "value": 1.0,
+        "numerator": 7,
+        "denominator": 7,
+        "sample_size": 1,
+        "eligible_population": 7,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.6457,
+          1.0
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 19,
+        "denominator": 19,
+        "sample_size": 32,
+        "eligible_population": 19,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8318,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": 0.3333,
+        "numerator": 1,
+        "denominator": 3,
+        "sample_size": 32,
+        "eligible_population": 3,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 19,
+        "denominator": 19,
+        "sample_size": 32,
+        "eligible_population": 19,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8318,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 32,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 32,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      }
+    },
+    "holdout_templates": {
+      "counts": {
+        "total": 48,
+        "tp": 32,
+        "fp": 0,
+        "tn": 16,
+        "fn": 0
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 32,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 5,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8928,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 1.0,
+        "numerator": 32,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 5,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8928,
+          1.0
+        ]
+      },
+      "f1": 1.0,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 16,
+        "sample_size": 48,
+        "eligible_population": 16,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.1936
+        ]
+      },
+      "fnr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.1072
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 30,
+        "sample_size": 48,
+        "eligible_population": 30,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.1135
+        ]
+      },
+      "early_warning_recall": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 48,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "lead_time_min": {
+        "p10": 88.0,
+        "p50": 95.0,
+        "p90": 112.0,
+        "eligible_count": 9
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 9
+      },
+      "root_cause_top1_accuracy": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 48,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 48,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "impact_precision": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 2,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "impact_recall": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 2,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 32,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8928,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 2,
+        "sample_size": 48,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 32,
+        "denominator": 32,
+        "sample_size": 48,
+        "eligible_population": 32,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8928,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 16,
+        "denominator": 16,
+        "sample_size": 48,
+        "eligible_population": 16,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8064,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 48,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      }
+    },
+    "stochastic_dev_10seeds": {
+      "counts": {
+        "total": 160,
+        "tp": 100,
+        "fp": 0,
+        "tn": 50,
+        "fn": 10
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 100,
+        "denominator": 100,
+        "sample_size": 160,
+        "eligible_population": 100,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.963,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 0.9091,
+        "numerator": 100,
+        "denominator": 110,
+        "sample_size": 160,
+        "eligible_population": 110,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8407,
+          0.9499
+        ]
+      },
+      "f1": 0.9524,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 50,
+        "sample_size": 160,
+        "eligible_population": 50,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.0714
+        ]
+      },
+      "fnr": {
+        "value": 0.0909,
+        "numerator": 10,
+        "denominator": 110,
+        "sample_size": 160,
+        "eligible_population": 110,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0501,
+          0.1593
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 90,
+        "sample_size": 160,
+        "eligible_population": 90,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.0409
+        ]
+      },
+      "early_warning_recall": {
+        "value": 0.9091,
+        "numerator": 100,
+        "denominator": 110,
+        "sample_size": 160,
+        "eligible_population": 110,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8407,
+          0.9499
+        ]
+      },
+      "lead_time_min": {
+        "p10": 89.5,
+        "p50": 100.0,
+        "p90": 111.0,
+        "eligible_count": 100
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 100
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 100,
+        "denominator": 100,
+        "sample_size": 160,
+        "eligible_population": 100,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.963,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 100,
+        "denominator": 100,
+        "sample_size": 160,
+        "eligible_population": 100,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.963,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      }
+    },
+    "stochastic_val_10seeds": {
+      "counts": {
+        "total": 160,
+        "tp": 100,
+        "fp": 0,
+        "tn": 50,
+        "fn": 10
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 100,
+        "denominator": 100,
+        "sample_size": 160,
+        "eligible_population": 100,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.963,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 0.9091,
+        "numerator": 100,
+        "denominator": 110,
+        "sample_size": 160,
+        "eligible_population": 110,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8407,
+          0.9499
+        ]
+      },
+      "f1": 0.9524,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 50,
+        "sample_size": 160,
+        "eligible_population": 50,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.0714
+        ]
+      },
+      "fnr": {
+        "value": 0.0909,
+        "numerator": 10,
+        "denominator": 110,
+        "sample_size": 160,
+        "eligible_population": 110,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0501,
+          0.1593
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 90,
+        "sample_size": 160,
+        "eligible_population": 90,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.0409
+        ]
+      },
+      "early_warning_recall": {
+        "value": 0.9091,
+        "numerator": 100,
+        "denominator": 110,
+        "sample_size": 160,
+        "eligible_population": 110,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8407,
+          0.9499
+        ]
+      },
+      "lead_time_min": {
+        "p10": 89.5,
+        "p50": 100.0,
+        "p90": 111.0,
+        "eligible_count": 100
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 100
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 100,
+        "denominator": 100,
+        "sample_size": 160,
+        "eligible_population": 100,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.963,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 100,
+        "denominator": 100,
+        "sample_size": 160,
+        "eligible_population": 100,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.963,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 160,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      }
+    },
+    "stochastic_holdout_30seeds": {
+      "counts": {
+        "total": 480,
+        "tp": 300,
+        "fp": 0,
+        "tn": 150,
+        "fn": 30
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 300,
+        "denominator": 300,
+        "sample_size": 480,
+        "eligible_population": 300,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.9874,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 0.9091,
+        "numerator": 300,
+        "denominator": 330,
+        "sample_size": 480,
+        "eligible_population": 330,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8732,
+          0.9356
+        ]
+      },
+      "f1": 0.9524,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 150,
+        "sample_size": 480,
+        "eligible_population": 150,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.025
+        ]
+      },
+      "fnr": {
+        "value": 0.0909,
+        "numerator": 30,
+        "denominator": 330,
+        "sample_size": 480,
+        "eligible_population": 330,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0644,
+          0.1268
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 270,
+        "sample_size": 480,
+        "eligible_population": 270,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.014
+        ]
+      },
+      "early_warning_recall": {
+        "value": 0.9091,
+        "numerator": 300,
+        "denominator": 330,
+        "sample_size": 480,
+        "eligible_population": 330,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8732,
+          0.9356
+        ]
+      },
+      "lead_time_min": {
+        "p10": 89.5,
+        "p50": 100.0,
+        "p90": 111.0,
+        "eligible_count": 300
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 300
+      },
+      "root_cause_top1_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 480,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 480,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_precision": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "impact_recall": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 0,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 300,
+        "denominator": 300,
+        "sample_size": 480,
+        "eligible_population": 300,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.9874,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 480,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 4,
+        "distinct_operator_days": 4
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 300,
+        "denominator": 300,
+        "sample_size": 480,
+        "eligible_population": 300,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.9874,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 480,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": null,
+        "numerator": 0,
+        "denominator": 0,
+        "sample_size": 480,
+        "eligible_population": 0,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          null,
+          null
+        ]
+      }
+    },
+    "sealed_holdout_combined": {
+      "counts": {
+        "total": 528,
+        "tp": 332,
+        "fp": 0,
+        "tn": 166,
+        "fn": 30
+      },
+      "precision": {
+        "value": 1.0,
+        "numerator": 332,
+        "denominator": 332,
+        "sample_size": 528,
+        "eligible_population": 332,
+        "missing_cases": 5,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.9886,
+          1.0
+        ]
+      },
+      "recall": {
+        "value": 0.9171,
+        "numerator": 332,
+        "denominator": 362,
+        "sample_size": 528,
+        "eligible_population": 362,
+        "missing_cases": 5,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8842,
+          0.9413
+        ]
+      },
+      "f1": 0.9568,
+      "fpr": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 166,
+        "sample_size": 528,
+        "eligible_population": 166,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.0226
+        ]
+      },
+      "fnr": {
+        "value": 0.0829,
+        "numerator": 30,
+        "denominator": 362,
+        "sample_size": 528,
+        "eligible_population": 362,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0587,
+          0.1158
+        ]
+      },
+      "p1_missed_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 300,
+        "sample_size": 528,
+        "eligible_population": 300,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.0,
+          0.0126
+        ]
+      },
+      "early_warning_recall": {
+        "value": 0.9115,
+        "numerator": 309,
+        "denominator": 339,
+        "sample_size": 528,
+        "eligible_population": 339,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8765,
+          0.9373
+        ]
+      },
+      "lead_time_min": {
+        "p10": 89.0,
+        "p50": 100.0,
+        "p90": 112.0,
+        "eligible_count": 309
+      },
+      "time_to_detect_min": {
+        "p50": 15.0,
+        "p90": 15.0,
+        "eligible_count": 309
+      },
+      "root_cause_top1_accuracy": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 528,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "root_cause_top3_accuracy": {
+        "value": 1.0,
+        "numerator": 2,
+        "denominator": 2,
+        "sample_size": 528,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.3424,
+          1.0
+        ]
+      },
+      "impact_precision": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 2,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "impact_recall": {
+        "value": 1.0,
+        "numerator": 9,
+        "denominator": 9,
+        "sample_size": 2,
+        "eligible_population": 9,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.7008,
+          1.0
+        ]
+      },
+      "owner_routing_accuracy": {
+        "value": 1.0,
+        "numerator": 332,
+        "denominator": 332,
+        "sample_size": 528,
+        "eligible_population": 332,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.9886,
+          1.0
+        ]
+      },
+      "incident_deduplication_ratio": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 2,
+        "sample_size": 528,
+        "eligible_population": 2,
+        "missing_cases": 0,
+        "excluded_cases": 0
+      },
+      "false_notifications_per_operator_day": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 5,
+        "distinct_operator_days": 5
+      },
+      "delivery_confirmation_rate": {
+        "value": 1.0,
+        "numerator": 332,
+        "denominator": 332,
+        "sample_size": 528,
+        "eligible_population": 332,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.9886,
+          1.0
+        ]
+      },
+      "recovery_verification_accuracy": {
+        "value": 1.0,
+        "numerator": 16,
+        "denominator": 16,
+        "sample_size": 528,
+        "eligible_population": 16,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.8064,
+          1.0
+        ]
+      },
+      "insufficient_data_handling_rate": {
+        "value": 1.0,
+        "numerator": 5,
+        "denominator": 5,
+        "sample_size": 528,
+        "eligible_population": 5,
+        "missing_cases": 0,
+        "excluded_cases": 0,
+        "ci_95": [
+          0.5655,
+          1.0
+        ]
+      }
+    }
+  },
+  "scale_benchmark": [
+    {
+      "assets": 100,
+      "total_catalog_entities": 115,
+      "lineage_edges": 112,
+      "monitors_evaluated": 200,
+      "simultaneous_incidents_analyzed": 5,
+      "root_incidents_found": 5,
+      "runtime_sec": 0.1015,
+      "peak_memory_mb": 0.427,
+      "throughput_evals_per_sec": 1969.72,
+      "note": "Offline synthetic SQLite in-memory measurement; NOT extrapolated to Production cluster."
+    },
+    {
+      "assets": 1000,
+      "total_catalog_entities": 1015,
+      "lineage_edges": 1012,
+      "monitors_evaluated": 2000,
+      "simultaneous_incidents_analyzed": 5,
+      "root_incidents_found": 4,
+      "runtime_sec": 0.9474,
+      "peak_memory_mb": 2.935,
+      "throughput_evals_per_sec": 2111.01,
+      "note": "Offline synthetic SQLite in-memory measurement; NOT extrapolated to Production cluster."
+    },
+    {
+      "assets": 5000,
+      "total_catalog_entities": 5015,
+      "lineage_edges": 5012,
+      "monitors_evaluated": 10000,
+      "simultaneous_incidents_analyzed": 5,
+      "root_incidents_found": 4,
+      "runtime_sec": 4.9098,
+      "peak_memory_mb": 14.14,
+      "throughput_evals_per_sec": 2036.72,
+      "note": "Offline synthetic SQLite in-memory measurement; NOT extrapolated to Production cluster."
+    }
+  ],
+  "manifest_sha256": {
+    "generator_py": "5dc9fbcca35e7ded216abc963108b783b0609b43d9b9038a0abeba06e9eb5dc3",
+    "scoring_metrics_py": "861c5ec5b10c1551954f7787d0ec00b21bafe33cc7ea93e6f0b7f6fdd389ef00",
+    "candidate_config": "757cd422648d9afe7e962753c07ad4f3e5fb5a0c0fe52944d711b594028dddac",
+    "scenario_catalog": "7a2c924ae67bb70eff2b7511aeb0bdd6100b7b3a6a90d3e9a419076ad6fe2c55",
+    "ground_truth": "93a318ac1f542673f68820a8127cc11623fcd72a68888849a5f4adae4f856695"
+  }
+}

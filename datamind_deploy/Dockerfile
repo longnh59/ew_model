@@ -2,7 +2,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    TZ=Asia/Ho_Chi_Minh
+    TZ=Asia/Ho_Chi_Minh \
+    DQ_LAB_MODE=0
 
 WORKDIR /app
 
@@ -18,7 +19,8 @@ USER dqew
 
 EXPOSE 8765
 
+# BUG-10: dùng /healthz nhẹ thay vì /api/overview quét toàn bộ kho
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/overview', timeout=3)"
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"
 
 CMD ["python", "/app/live_lab/web_app.py", "--host", "0.0.0.0", "--port", "8765"]

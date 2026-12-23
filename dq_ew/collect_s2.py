@@ -13,53 +13,13 @@ import json
 import os
 from datetime import datetime
 
+import db_adapters
 import engine
 
 
 def queries(table, spec):
-    """Trả [(tên, sql)]; mọi sql nhận đúng 1 tham số %s = kỳ dữ liệu (trừ schema)."""
-    t = f"{spec['schema']}.{table}"
-    part = spec["partition_column"]
-    sel = ["COUNT(*) AS n"]
-    for c in spec.get("null_columns", []):
-        sel.append(f"SUM(CASE WHEN {c} IS NULL OR {c} = '' THEN 1 ELSE 0 END) AS null__{c}")
-    for c in spec.get("distinct_columns", []):
-        sel.append(f"APPROX_COUNT_DISTINCT({c}) AS distinct__{c}")
-    for c in spec.get("numeric_columns", []):
-        sel += [f"AVG({c}) AS mean__{c}", f"APPROX_PERCENTILE({c}, 0.95) AS p95__{c}", f"MAX({c}) AS max__{c}", f"SUM({c}) AS sum__{c}"]
-    if spec.get("key_column"):
-        sel.append(f"COUNT(*) - APPROX_COUNT_DISTINCT({spec['key_column']}) AS dup_approx")
-    q = [("agg", f"SELECT {', '.join(sel)} FROM {t} WHERE {part} = %s")]
-    for c in list(spec.get("segment_columns", {})) + spec.get("category_columns", []):
-        q.append((f"group__{c}", f"SELECT {c}, COUNT(*) FROM {t} WHERE {part} = %s GROUP BY {c}"))
-    if spec.get("key_column"):  # chỉ chạy khi dup_approx > 0
-        k = spec["key_column"]
-        q.append(("dup_exact", f"SELECT COUNT(*) FROM (SELECT {k} FROM {t} WHERE {part} = %s GROUP BY {k} HAVING COUNT(*) > 1) x"))
-    for rid, r in spec.get("rules", {}).items():
-        q.append((f"rule__{rid}", r["sql"]))
-    sync = spec.get("sync_fields")
-    if sync:
-        id_c = sync.get("id_col", "id_banghi")
-        ev_c = sync.get("event_col", "sukien")
-        ver_c = sync.get("version_col", "phienban")
-        ts_c = sync.get("ts_col", "thoigian_capnhat")
-        dt_c = sync.get("date_col", "ngay_capnhat")
-        q.append(("sync_rules", (
-            f"SELECT COUNT(*) AS total, "
-            f"SUM(CASE WHEN {id_c} IS NULL OR {id_c} = '' THEN 1 ELSE 0 END) AS fail_id, "
-            f"SUM(CASE WHEN {ev_c} NOT IN ('NEW','UPDATE','CANCEL') OR {ev_c} IS NULL THEN 1 ELSE 0 END) AS fail_event, "
-            f"SUM(CASE WHEN {ver_c} IS NULL OR {ver_c} = 0 THEN 1 ELSE 0 END) AS fail_ver, "
-            f"SUM(CASE WHEN {ts_c} IS NULL OR {ts_c} NOT RLIKE '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}$' THEN 1 ELSE 0 END) AS fail_ts, "
-            f"SUM(CASE WHEN {dt_c} IS NULL THEN 1 ELSE 0 END) AS fail_date "
-            f"FROM {t} WHERE {part} = %s"
-        )))
-    q.append(("schema", "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS "
-                        "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s"))
-    q.append(("table_stats", "SELECT COALESCE(TABLE_ROWS, 0), COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) "
-                             "FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s"))
-    q.append(("grants", "SELECT GRANTEE, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES "
-                        "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s"))
-    return q
+    """SIM-03: Ủy quyền sinh SQL push-down SingleStore/MySQL cho db_adapters.build_queries."""
+    return list(db_adapters.build_queries("mysql_singlestore", table, spec).items())
 
 
 def collect(eng, cur, table, spec, day, now):
@@ -142,19 +102,55 @@ def main():
             for name, sql in queries(table, spec):
                 print(f"-- {table}.{name}\n{sql};\n")
         return
-    import singlestoredb as s2
-    conn = s2.connect(host=os.environ["S2_HOST"], port=int(os.environ.get("S2_PORT", 3306)), user=os.environ["S2_USER"],
-                      password=os.environ["S2_PASSWORD"], database=os.environ["S2_DB"])
-    cur = conn.cursor()
-    if os.environ.get("S2_RESOURCE_POOL"):  # chạy trong resource pool riêng, có giới hạn
-        cur.execute(f"SET resource_pool = {os.environ['S2_RESOURCE_POOL']}")
+    try:
+        import singlestoredb as s2
+    except ImportError as exc:
+        raise RuntimeError(
+            "Thiếu driver 'singlestoredb'. Cài đặt bằng: pip install singlestoredb"
+        ) from exc
     eng = engine.Engine(a.db)
-    now = datetime.now().astimezone().isoformat(timespec="seconds")
-    total = sum(collect(eng, cur, t, spec, a.date, now) for t, spec in sources.items())
-    eng.ingest({"table_name": "_engine", "metric": "heartbeat", "segment_key": "collector",
-                "observed_for": a.date, "collected_at": now, "value": total})
-    eng.con.commit()
-    print(f"Đã thu {total} điểm cho kỳ {a.date}")
+    limits = db_adapters.resolve_source_limits(eng.d.get("source_limits"), os.environ.get("S2_SOURCE_NAME", "default"))
+    timeout_s = max(1, int(limits["statement_timeout_s"]))
+    adp = db_adapters.get_adapter("mysql_singlestore")
+    conn = s2.connect(host=os.environ["S2_HOST"], port=int(os.environ.get("S2_PORT", 3306)), user=os.environ["S2_USER"],
+                      password=os.environ["S2_PASSWORD"], database=os.environ["S2_DB"],
+                      **adp.driver_timeout_kwargs(timeout_s))
+    try:
+        cur = conn.cursor()
+        pool = (os.environ.get("S2_RESOURCE_POOL") or "").strip()
+        if pool:  # chạy trong resource pool riêng, có giới hạn (R-05, R-06, UC-17.O1)
+            import re
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", pool):
+                raise ValueError(f"S2_RESOURCE_POOL không hợp lệ: {pool!r}")
+            cur.execute(f"SET resource_pool = {adp.qid(pool)}")
+        tsql = adp.statement_timeout_sql(timeout_s)
+        if tsql:
+            cur.execute(tsql)
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        source_name = os.environ.get("S2_SOURCE_NAME", "default")
+        constrained = os.environ.get("DQ_RESOURCE_CONSTRAINED", "0").strip() in ("1", "true", "yes")
+        tasks = [
+            {
+                "table_name": t,
+                "tier": int((eng.tables.get(t) or {}).get("tier", 4)),
+                "fn": (lambda _ts, _t=t, _s=spec: collect(eng, cur, _t, _s, a.date, now)),
+            }
+            for t, spec in sources.items()
+        ]
+        # Một cursor SingleStore không thread-safe -> chạy tuần tự theo thứ tự Tier nhưng vẫn tôn trọng timeout & skip Tier 4
+        single_limits = {"default": {**limits, "max_concurrent": 1}}
+        run_res = db_adapters.run_with_source_limits(
+            tasks, single_limits, source_name="default", resource_constrained=constrained,
+            error_sink=lambda rec: eng.log_collection_error(source_name, rec["table_name"], a.date, rec["reason"], rec["detail"], at=now),
+        )
+        total = sum(int(r["result"] or 0) for r in run_res["results"])
+        eng.ingest({"table_name": "_engine", "metric": "heartbeat", "segment_key": "collector",
+                    "observed_for": a.date, "collected_at": now, "value": total})
+        eng.con.commit()
+        print(f"Đã thu {total} điểm cho kỳ {a.date}")
+    finally:
+        eng.con.close()
+        conn.close()
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ Nguồn giá trị và mô tả từng khóa: `dq_ew/README.md` mục 4.6. Giá 
 | `tier_thresholds`, `tier_force_tier1_flags`, `tier_upstream_of_tier1_max` | Đã áp dụng (`engine.tier`, `config_store.list_tables`) |
 | `priority`, `severity_order`, `channels` | Đã áp dụng (`engine._handle`) |
 | `ack_sla_minutes`, `resolve_sla_minutes`, `sla_calendar` | Đã áp dụng (`engine.refresh_incident_flags`) |
-| Các khóa còn lại | Chưa có mã đọc: POL-01 đến POL-10 |
+| POL-01 đến POL-10 (`p1_label_downstream`, `notify_retry`, `notify_schedule`, `notify_content`, `notify_recipients_by_tier`, `escalation`, `source_limits`, `tier_override`, `tier_review`, `tier_rubric`) | Đã áp dụng đầy đủ kèm test `unittest` đối chiếu từng đầu ra UC; các mục "Chưa xác định" (`escalation.to`, `fallback_channel`, `downstream_owner`, danh sách nhận, tài khoản DBA) giữ nguyên `null`/chờ xác nhận |
 
 ## 3. DANH SÁCH VIỆC
 

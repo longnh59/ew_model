@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "dq_ew"))
 
+import db_adapters
 import rules_validator
 
 TZ = "+07:00"
@@ -258,6 +259,41 @@ def collect_k05_access(wh, eng, day_s):
         })
         pts += 1
     return pts
+
+
+def collect_tables_with_limits(wh_path, eng, day_s, table_specs, collected_at=None, source_name="default", resource_constrained=False):
+    """POL-07 (UC-17.O3–O5, R-19): Đọc song song tối đa max_concurrent trên kết nối SQLite riêng; ghi Engine hoàn toàn trên main thread."""
+    if collected_at is None:
+        d = date.fromisoformat(day_s)
+        collected_at = f"{d + timedelta(days=1)}T05:05:00{TZ}"
+    seg_sets = dict(eng.d.get("segment_sets") or {})
+
+    tasks = [
+        {
+            "table_name": tbl,
+            "tier": int((eng.tables.get(tbl) or {}).get("tier", 4)),
+            "fn": (
+                lambda ts, _t=tbl, _s=spec: db_adapters.fetch_day_sqlite_points(
+                    wh_path, _t, _s, day_s, collected_at, segment_sets=seg_sets, timeout_s=ts,
+                )
+            ),
+        }
+        for tbl, spec in table_specs.items()
+    ]
+
+    run_res = db_adapters.run_with_source_limits(
+        tasks,
+        eng.d.get("source_limits"),
+        source_name=source_name,
+        resource_constrained=resource_constrained,
+        error_sink=lambda rec: eng.log_collection_error(source_name, rec["table_name"], day_s, rec["reason"], rec["detail"], at=collected_at),
+    )
+    total_pts = 0
+    for item in run_res["results"]:
+        pts_list, seg_batches = item["result"]
+        total_pts += db_adapters.ingest_fetched_points(eng, pts_list, seg_batches)
+    run_res["points_ingested"] = total_pts
+    return run_res
 
 
 def collect_all_for_day(wh, eng, day_s, collected_at=None, include_hourly=True):

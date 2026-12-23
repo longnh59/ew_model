@@ -1,0 +1,25 @@
+{
+  "asset_fqn": "ngan_hang.dbo.nh_doisoat_nhnn",
+  "table_name": "nh_doisoat_nhnn",
+  "schema": "dbo",
+  "connection_id": "conn_sqlserver_nganhang",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "sqlserver",
+  "owner": "owner_nh",
+  "deadline": "04:15",
+  "upstream": [
+    "nh_giaodich_vi"
+  ],
+  "key_columns": [
+    "ma_gd"
+  ],
+  "numeric_columns": [
+    "so_tien_gd"
+  ]
+}

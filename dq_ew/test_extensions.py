@@ -314,6 +314,147 @@ class Extensions(unittest.TestCase):
             self.assertEqual(r["status"], "SKIP")
             self.assertIn("bảo trì", r["detail"])
 
+    def test_POL06_UC55_overdue_and_escalation(self):
+        """POL-06 (UC-55.O1–O6, SM-04.T7–T9): Kiểm tra chính xác từng mốc phút quá hạn tiếp nhận, chuyển cấp và quá hạn xử lý xong."""
+        e = engine.Engine()
+        try:
+            # Sự cố P1 mở lúc 05:52; P4 mở cùng lúc để kiểm chứng UC-55.O6
+            e.con.execute(
+                "INSERT INTO incident(table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for) "
+                "VALUES('raw_giao_dich', '[\"LP01.raw.job_status\"]', NULL, 'Rất cao', 'P1', 'mới', '2026-12-01T05:52:00+07:00', '2026-12-01T05:52:00+07:00', '2026-11-30')"
+            )
+            p1_id = e.con.execute("SELECT last_insert_rowid()").fetchone()[0]
+            e.con.execute(
+                "INSERT INTO incident(table_name, monitor_ids, parent_id, severity, priority, status, opened_at, first_anomaly_at, last_anomaly_for) "
+                "VALUES('sandbox_phan_tich', '[\"M.p4\"]', NULL, 'Thấp', 'P4', 'mới', '2026-12-01T05:52:00+07:00', '2026-12-01T05:52:00+07:00', '2026-11-30')"
+            )
+            p4_id = e.con.execute("SELECT last_insert_rowid()").fetchone()[0]
+            e.con.commit()
+
+            # Bước 1 (UC-55.O1): 06:22 chưa quá hạn (đúng 30 phút); 06:23 có cờ quá hạn (31 phút)
+            e.refresh_incident_flags(now="2026-12-01T06:22:00+07:00")
+            r1 = e.con.execute("SELECT overdue, escalated, status FROM incident WHERE id=?", (p1_id,)).fetchone()
+            self.assertEqual((r1["overdue"], r1["escalated"], r1["status"]), (0, 0, "mới"))
+
+            e.refresh_incident_flags(now="2026-12-01T06:23:00+07:00")
+            r2 = e.con.execute("SELECT overdue, escalated, status FROM incident WHERE id=?", (p1_id,)).fetchone()
+            self.assertEqual((r2["overdue"], r2["escalated"], r2["status"]), (1, 0, "mới"))
+
+            # Bước 2 (UC-55.O2, SM-04.T9): 06:53 chuyển cấp; to=null nên chỉ đánh dấu & ghi lịch sử, KHÔNG gửi thông báo
+            notif_before = e.con.execute("SELECT COUNT(*) FROM notification").fetchone()[0]
+            e.refresh_incident_flags(now="2026-12-01T06:53:00+07:00")
+            r3 = e.con.execute("SELECT overdue, escalated, escalated_to, status FROM incident WHERE id=?", (p1_id,)).fetchone()
+            self.assertEqual((r3["overdue"], r3["escalated"], r3["escalated_to"], r3["status"]), (1, 1, None, "mới"))
+            esc_evts = e.con.execute("SELECT * FROM incident_event WHERE incident_id=? AND action='escalate'", (p1_id,)).fetchall()
+            self.assertEqual(len(esc_evts), 1)
+            self.assertEqual(e.con.execute("SELECT COUNT(*) FROM notification").fetchone()[0], notif_before)
+
+            # Bước 3 (UC-55.O3): tiếp nhận lúc 07:00; kiểm tra lúc 07:05 cờ quá hạn được gỡ
+            e.ack(p1_id, actor="ops", at="2026-12-01T07:00:00+07:00")
+            e.refresh_incident_flags(now="2026-12-01T07:05:00+07:00")
+            r4 = e.con.execute("SELECT overdue, status FROM incident WHERE id=?", (p1_id,)).fetchone()
+            self.assertEqual((r4["overdue"], r4["status"]), (0, "đã tiếp nhận"))
+
+            # Bước 4 (UC-55.O4, UC-55.O5): 09:52 (240p) chưa quá hạn; 09:53 (241p) bật cờ quá hạn dù đã tiếp nhận, không tự đóng
+            e.refresh_incident_flags(now="2026-12-01T09:52:00+07:00")
+            self.assertEqual(e.con.execute("SELECT overdue FROM incident WHERE id=?", (p1_id,)).fetchone()[0], 0)
+            e.refresh_incident_flags(now="2026-12-01T09:53:00+07:00")
+            r5 = e.con.execute("SELECT overdue, status FROM incident WHERE id=?", (p1_id,)).fetchone()
+            self.assertEqual((r5["overdue"], r5["status"]), (1, "đã tiếp nhận"))
+
+            # UC-55.O6: P4 không bao giờ mang cờ quá hạn hay chuyển cấp
+            p4 = e.con.execute("SELECT overdue, escalated FROM incident WHERE id=?", (p4_id,)).fetchone()
+            self.assertEqual((p4["overdue"], p4["escalated"]), (0, 0))
+        finally:
+            e.con.close()
+
+    def test_POL07_UC17_source_limits(self):
+        """POL-07 (UC-17.O3–O5): Tối đa 2 truy vấn đồng thời, ưu tiên Tier 1, hủy truy vấn quá timeout kèm log, bỏ Tier 4 khi thiếu tài nguyên."""
+        import threading
+        import time
+        import db_adapters
+
+        e = engine.Engine()
+        try:
+            pol_limits = e.d["source_limits"]
+            self.assertEqual(pol_limits["default"]["statement_timeout_s"], 300)
+            self.assertEqual(pol_limits["default"]["max_concurrent"], 2)
+
+            # Dialect timeout SQL & driver-level timeout kwargs (đúng cú pháp từng loại CSDL)
+            self.assertEqual(db_adapters.get_adapter("postgresql").statement_timeout_sql(300), "SET statement_timeout = 300000")
+            self.assertEqual(db_adapters.get_adapter("clickhouse").statement_timeout_sql(300), "SET max_execution_time = 300")
+            self.assertIsNone(db_adapters.get_adapter("mysql_singlestore").statement_timeout_sql(300))
+            self.assertEqual(db_adapters.get_adapter("mysql_singlestore").driver_timeout_kwargs(300)["read_timeout"], 300)
+            self.assertIsNone(db_adapters.get_adapter("oracle").statement_timeout_sql(300))
+            self.assertEqual(db_adapters.get_adapter("oracle").driver_timeout_kwargs(300)["call_timeout"], 300000)
+            self.assertIsNone(db_adapters.get_adapter("sqlserver").statement_timeout_sql(300))
+            self.assertEqual(db_adapters.get_adapter("sqlserver").driver_timeout_kwargs(300)["timeout"], 300)
+
+            # UC-17.O3: kiểm chứng thứ tự ưu tiên Tier 1 -> Tier 2 -> Tier 4 tất định (max_concurrent=1)
+            # và trần tối đa 2 truy vấn đồng thời (max_concurrent=2)
+            barrier_log = []
+            lock = threading.Lock()
+
+            def make_fn(name):
+                def _fn(timeout_s):
+                    time.sleep(0.03)
+                    with lock:
+                        barrier_log.append((name, timeout_s))
+                    return 1
+                return _fn
+
+            tasks = [
+                {"table_name": "tbl_t4", "tier": 4, "fn": make_fn("tbl_t4")},
+                {"table_name": "tbl_t2", "tier": 2, "fn": make_fn("tbl_t2")},
+                {"table_name": "tbl_t1", "tier": 1, "fn": make_fn("tbl_t1")},
+            ]
+            serial_limits = {**pol_limits, "default": {**pol_limits["default"], "max_concurrent": 1}}
+            res_order = db_adapters.run_with_source_limits(tasks, serial_limits, source_name="src_a", resource_constrained=False)
+            self.assertEqual(res_order["start_order"], ["tbl_t1", "tbl_t2", "tbl_t4"], "Thứ tự ưu tiên phải là Tier 1 -> Tier 2 -> Tier 4")
+
+            res = db_adapters.run_with_source_limits(tasks, pol_limits, source_name="src_a", resource_constrained=False)
+            self.assertLessEqual(res["max_observed_concurrent"], 2)
+            self.assertIn("tbl_t1", res["start_order"][:2], "Tier 1 phải nằm trong nhóm chạy đầu tiên")
+            self.assertEqual(res["start_order"][-1], "tbl_t4", "Tier 4 phải chờ sau Tier 1 và Tier 2")
+
+            # UC-17.O4: truy vấn quá hạn (gồm cả TimeoutError lẫn ngoại lệ từ driver CSDL) bị hủy, ghi collection_error và không sinh điểm
+            class _FakePgTimeout(Exception):
+                pass
+
+            def slow_fail(timeout_s):
+                raise TimeoutError(f"Quá {int(timeout_s)}s")
+
+            def driver_timeout_fail(timeout_s):
+                raise _FakePgTimeout("canceling statement due to statement timeout")
+
+            res_to = db_adapters.run_with_source_limits(
+                [
+                    {"table_name": "raw_giao_dich", "tier": 1, "fn": slow_fail},
+                    {"table_name": "stg_giao_dich", "tier": 1, "fn": driver_timeout_fail},
+                ],
+                pol_limits,
+                source_name="src_a",
+                error_sink=lambda rec: e.log_collection_error("src_a", rec["table_name"], "2026-12-01", rec["reason"], rec["detail"]),
+            )
+            self.assertEqual(len(res_to["errors"]), 2)
+            self.assertTrue(all(err["reason"] == "statement_timeout" for err in res_to["errors"]))
+            err_rows = e.con.execute("SELECT * FROM collection_error WHERE table_name IN ('raw_giao_dich','stg_giao_dich')").fetchall()
+            self.assertEqual(len(err_rows), 2)
+            self.assertEqual(e.con.execute("SELECT COUNT(*) FROM metric_point WHERE table_name='raw_giao_dich'").fetchone()[0], 0)
+
+            # UC-17.O5: khi thiếu tài nguyên, bỏ qua Tier 4 kèm bản ghi lý do
+            res_c = db_adapters.run_with_source_limits(
+                tasks, pol_limits, source_name="src_a", resource_constrained=True,
+                error_sink=lambda rec: e.log_collection_error("src_a", rec["table_name"], "2026-12-01", rec["reason"], rec["detail"]),
+            )
+            self.assertEqual([s["table_name"] for s in res_c["skipped"]], ["tbl_t4"])
+            self.assertEqual(res_c["skipped"][0]["reason"], "skip_tier4_when_constrained")
+            self.assertNotIn("tbl_t4", res_c["start_order"])
+            skip_rows = e.con.execute("SELECT * FROM collection_error WHERE table_name='tbl_t4' AND reason='skip_tier4_when_constrained'").fetchall()
+            self.assertEqual(len(skip_rows), 1)
+        finally:
+            e.con.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -8,13 +8,74 @@ Nguyên tắc an toàn & bảo mật (bám sát tài liệu 32 trang):
 """
 import hashlib
 import json
+import logging
 import os
+import re
 import secrets
 import sqlite3
 import sys
+import time
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+_LOGGER = logging.getLogger(__name__)
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SQL_FORBIDDEN_RE = re.compile(r"\b(insert|update|delete|drop|alter|create|attach|detach|replace|vacuum|reindex)\b", re.I)
+# ponytail: Q-36 chưa chốt ngưỡng thời gian chạy tối đa cho SQL kiểm chứng
+_SQL_VERIFY_TIMEOUT_SEC = float(os.environ.get("DQ_SQL_VERIFY_TIMEOUT_SEC", "2.0"))
+
+
+def _sql_lit(val):
+    """Thoát chuỗi an toàn khi dựng câu SQL kiểm chứng chỉ đọc (R-04)."""
+    return "'" + str(val or "").replace("\x00", "").replace("'", "''") + "'"
+
+
+def _safe_day(raw):
+    s = str(raw or "")[:10]
+    return s if _DATE_RE.match(s) else "1970-01-01"
+
+
+@contextmanager
+def _db(path, ro=False):
+    """SIM-05 / R-18: Mở kết nối SQLite an toàn, luôn đóng khi thoát context."""
+    p = Path(path).resolve()
+    if ro:
+        con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
+        con.execute("PRAGMA query_only = 1")
+    else:
+        con = sqlite3.connect(str(p))
+    con.row_factory = sqlite3.Row
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _run_readonly_sql(wh_db, sql, max_rows=10, timeout_sec=None):
+    """BUG-03 / SIM-04 / R-07: Chạy SQL kiểm chứng do LLM/Agent sinh trên kết nối chỉ đọc, có fetchmany & timeout."""
+    cand = (sql or "").strip()
+    if cand.endswith(";"):
+        cand = cand[:-1].strip()
+    low = cand.lower()
+    allowed_prefix = low.startswith("select ") or low.startswith("with ") or bool(re.match(r"^pragma\s+table_info\(", low))
+    if not cand or not allowed_prefix or ";" in cand or _SQL_FORBIDDEN_RE.search(cand):
+        return {"status": "BLOCKED", "rows": [], "error": "Guardrail chặn: chỉ cho phép SELECT/WITH hoặc PRAGMA table_info chỉ đọc."}
+    deadline = time.monotonic() + (timeout_sec if timeout_sec is not None else _SQL_VERIFY_TIMEOUT_SEC)
+    try:
+        with _db(wh_db, ro=True) as wh:
+            wh.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+            cur = wh.execute(cand)
+            rows = [tuple(r) for r in cur.fetchmany(int(max_rows))]
+            return {"status": "VERIFIED", "rows": rows, "error": ""}
+    except sqlite3.OperationalError as exc:
+        if "interrupted" in str(exc).lower():
+            return {"status": "ERROR", "rows": [], "error": f"Vượt thời gian chạy tối đa ({timeout_sec or _SQL_VERIFY_TIMEOUT_SEC}s)"}
+        return {"status": "ERROR", "rows": [], "error": str(exc)}
+    except Exception as exc:
+        return {"status": "ERROR", "rows": [], "error": str(exc)}
 
 _LOCAL_PII_SALT = secrets.token_hex(16)
 USER_SEGMENT_METRICS = {"access_volume"}
@@ -39,6 +100,7 @@ ROOT = LAB_DIR.parent
 sys.path.insert(0, str(ROOT / "dq_ew"))
 sys.path.insert(0, str(LAB_DIR))
 
+import db_adapters
 import engine
 import ml_layer
 import scheduler
@@ -112,39 +174,41 @@ def ensure_ai_tables(con):
 def run_ml_pipeline(met_db, cfg_dir):
     """Chạy toàn bộ 4 thành phần ML trên metrics.db thật và trả báo cáo chi tiết."""
     eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
-    ensure_ai_tables(eng.con)
+    try:
+        ensure_ai_tables(eng.con)
 
-    # 1. AlertClassifier
-    clf = eng.train_ml_classifier()
-    # Chấm xác suất p_real cho các sự cố đang mở
-    sev_ord = eng.d["severity_order"]
-    open_scores = []
-    for inc in eng.con.execute("SELECT * FROM incident WHERE status != ? ORDER BY id DESC LIMIT 20", (engine.CLOSED,)).fetchall():
-        res = eng.con.execute(
-            "SELECT MAX(ABS(score)) z, MAX(status='FAIL') is_f, COUNT(*) cnt FROM result WHERE incident_id=?",
-            (inc["id"],),
-        ).fetchone()
-        is_wknd = engine.dt(inc["opened_at"]).weekday() >= 5 if inc["opened_at"] else False
-        sev_idx = sev_ord.index(inc["severity"]) if inc["severity"] in sev_ord else 1
-        x = clf.featurize(0.1, res["z"] or 0.0, bool(res["is_f"]), is_wknd, res["cnt"] or 1, sev_idx)
-        prob = clf.predict_proba(x) if clf.active else _heuristic_real_prob(res["z"], bool(res["is_f"]), res["cnt"], inc["priority"])
-        open_scores.append({
-            "incident_id": inc["id"], "table_name": inc["table_name"], "priority": inc["priority"],
-            "p_real": round(prob, 3), "source": "AlertClassifier" if clf.active else "prior_heuristic",
-            "can_demote": False if inc["priority"] == "P1" else (prob < 0.35),
-        })
+        # 1. AlertClassifier
+        clf = eng.train_ml_classifier()
+        # Chấm xác suất p_real cho các sự cố đang mở
+        sev_ord = eng.d["severity_order"]
+        open_scores = []
+        for inc in eng.con.execute("SELECT * FROM incident WHERE status != ? ORDER BY id DESC LIMIT 20", (engine.CLOSED,)).fetchall():
+            res = eng.con.execute(
+                "SELECT MAX(ABS(score)) z, MAX(status='FAIL') is_f, COUNT(*) cnt FROM result WHERE incident_id=?",
+                (inc["id"],),
+            ).fetchone()
+            is_wknd = engine.dt(inc["opened_at"]).weekday() >= 5 if inc["opened_at"] else False
+            sev_idx = sev_ord.index(inc["severity"]) if inc["severity"] in sev_ord else 1
+            x = clf.featurize(0.1, res["z"] or 0.0, bool(res["is_f"]), is_wknd, res["cnt"] or 1, sev_idx)
+            prob = clf.predict_proba(x) if clf.active else _heuristic_real_prob(res["z"], bool(res["is_f"]), res["cnt"], inc["priority"])
+            open_scores.append({
+                "incident_id": inc["id"], "table_name": inc["table_name"], "priority": inc["priority"],
+                "p_real": round(prob, 3), "source": "AlertClassifier" if clf.active else "prior_heuristic",
+                "can_demote": False if inc["priority"] == "P1" else (prob < 0.35),
+            })
 
-    # 2. MultivariateDetector trên toàn bộ bảng Tier 1
-    max_d = eng.con.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
-    mv_results = eng.run_multivariate_sweep(max_d) if max_d else {}
-    eng.con.commit()
+        # 2. MultivariateDetector trên toàn bộ bảng Tier 1
+        max_d = eng.con.execute("SELECT MAX(substr(observed_for,1,10)) FROM result").fetchone()[0] or ""
+        mv_results = eng.run_multivariate_sweep(max_d) if max_d else {}
+        eng.con.commit()
 
-    # 3. CrossSeriesForecaster coverage
-    cs_mons = [m["monitor_id"] for m in eng.monitors if m["params"].get("cross_series")]
+        # 3. CrossSeriesForecaster coverage
+        cs_mons = [m["monitor_id"] for m in eng.monitors if m["params"].get("cross_series")]
 
-    # 4. MLEtaPredictor
-    eta_pred = eng.train_ml_eta("raw_giaodich_trogiup")
-    eng.con.close()
+        # 4. MLEtaPredictor
+        eta_pred = eng.train_ml_eta("raw_giaodich_trogiup")
+    finally:
+        eng.con.close()
 
     return {
         "evaluated_at": _now(),
@@ -180,49 +244,54 @@ def _heuristic_real_prob(z, is_fail, cnt, priority):
 def build_incident_context(met_db, wh_db, cfg_dir, incident_id):
     """Đóng gói ngữ cảnh tổng hợp (KHÔNG PII) của 1 sự cố để gửi LLM hoặc bộ suy luận."""
     eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
-    ensure_ai_tables(eng.con)
-    inc = eng.con.execute("SELECT * FROM incident WHERE id=?", (int(incident_id),)).fetchone()
-    if not inc:
+    try:
+        ensure_ai_tables(eng.con)
+        inc = eng.con.execute("SELECT * FROM incident WHERE id=?", (int(incident_id),)).fetchone()
+        if not inc:
+            raise ValueError(f"Không tìm thấy sự cố #{incident_id}")
+        inc = dict(inc)
+        root_id = inc["parent_id"] or inc["id"]
+        children = [dict(r) for r in eng.con.execute("SELECT id, table_name, priority, status, monitor_ids, last_anomaly_for FROM incident WHERE parent_id=? ORDER BY id", (root_id,))]
+        all_ids = [root_id] + [c["id"] for c in children]
+        ph = ",".join("?" * len(all_ids))
+        anomalies = [dict(r) for r in eng.con.execute(
+            f"SELECT monitor_id, table_name, column_name, metric, segment_key, observed_for, status, value, lo, hi, score, detail "
+            f"FROM result WHERE incident_id IN ({ph}) AND status IN ('WARN','FAIL') ORDER BY observed_for DESC, score DESC LIMIT 25",
+            all_ids,
+        )]
+        # CFG-08: Băm segment_key thuộc monitor phân đoạn người dùng (VD: GV04 / access_volume) bằng SHA-256 có muối cục bộ
+        for a in anomalies:
+            raw_seg = a.get("segment_key") or ""
+            if raw_seg and _is_user_segment_anomaly(a):
+                hashed = hash_user_segment(raw_seg)
+                a["segment_key"] = hashed
+                if a.get("detail") and raw_seg in a["detail"]:
+                    a["detail"] = a["detail"].replace(raw_seg, hashed)
+        owner = eng.tables.get(inc["table_name"], {}).get("owner") or ""
+        tier = eng.tables.get(inc["table_name"], {}).get("tier", 1)
+    finally:
         eng.con.close()
-        raise ValueError(f"Không tìm thấy sự cố #{incident_id}")
-    inc = dict(inc)
-    root_id = inc["parent_id"] or inc["id"]
-    children = [dict(r) for r in eng.con.execute("SELECT id, table_name, priority, status, monitor_ids, last_anomaly_for FROM incident WHERE parent_id=? ORDER BY id", (root_id,))]
-    all_ids = [root_id] + [c["id"] for c in children]
-    ph = ",".join("?" * len(all_ids))
-    anomalies = [dict(r) for r in eng.con.execute(
-        f"SELECT monitor_id, table_name, column_name, metric, segment_key, observed_for, status, value, lo, hi, score, detail "
-        f"FROM result WHERE incident_id IN ({ph}) AND status IN ('WARN','FAIL') ORDER BY observed_for DESC, score DESC LIMIT 25",
-        all_ids,
-    )]
-    # CFG-08: Băm segment_key thuộc monitor phân đoạn người dùng (VD: GV04 / access_volume) bằng SHA-256 có muối cục bộ
-    for a in anomalies:
-        raw_seg = a.get("segment_key") or ""
-        if raw_seg and _is_user_segment_anomaly(a):
-            hashed = hash_user_segment(raw_seg)
-            a["segment_key"] = hashed
-            if a.get("detail") and raw_seg in a["detail"]:
-                a["detail"] = a["detail"].replace(raw_seg, hashed)
-    owner = eng.tables.get(inc["table_name"], {}).get("owner", "owner_data")
-    tier = eng.tables.get(inc["table_name"], {}).get("tier", 1)
-    eng.con.close()
 
     etl_logs = []
     table_columns = []
     if Path(wh_db).exists():
-        wh = sqlite3.connect(str(wh_db))
-        wh.row_factory = sqlite3.Row
-        day_s = (inc["last_anomaly_for"] or "")[:10]
-        if day_s:
-            etl_logs = [dict(r) for r in wh.execute(
-                "SELECT job_name, table_name, rows_in, rows_out, runtime_ms, status FROM etl_job_log WHERE ngay_du_lieu=? ORDER BY id",
-                (day_s,),
-            )]
-        try:
-            table_columns = [r[1] for r in wh.execute(f"PRAGMA table_info({inc['table_name']})")]
-        except Exception:
-            pass
-        wh.close()
+        with _db(wh_db, ro=True) as wh:
+            day_s = (inc["last_anomaly_for"] or "")[:10]
+            if day_s:
+                try:
+                    etl_logs = [dict(r) for r in wh.execute(
+                        "SELECT job_name, table_name, rows_in, rows_out, runtime_ms, status FROM etl_job_log WHERE ngay_du_lieu=? ORDER BY id",
+                        (day_s,),
+                    )]
+                except sqlite3.OperationalError as exc:
+                    _LOGGER.warning("Không đọc được etl_job_log: %s", exc)
+            tbl_name = str(inc["table_name"] or "")
+            if _IDENT_RE.match(tbl_name):
+                try:
+                    q_tbl = db_adapters.get_adapter("sqlite").qid(tbl_name)
+                    table_columns = [r[1] for r in wh.execute(f"PRAGMA table_info({q_tbl})")]
+                except sqlite3.Error as exc:
+                    _LOGGER.warning("Không đọc được table_info cho %s: %s", tbl_name, exc)
 
     return {
         "incident": inc, "root_id": root_id, "owner": owner, "tier": tier,
@@ -233,7 +302,6 @@ def build_incident_context(met_db, wh_db, cfg_dir, incident_id):
 
 def _extract_json(text):
     """Bóc tách JSON an toàn ngay cả khi LLM trả kèm <think>...</think> hoặc ```json ... ```."""
-    import re
     cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL).strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
@@ -325,6 +393,10 @@ def _hybrid_rule_diagnose(ctx):
     joined = " ".join(mids)
     segs = sorted({a["segment_key"] for a in anoms if a.get("segment_key")})
     chain = [tbl] + sorted({c["table_name"] for c in ctx["child_incidents"]})
+    # R-04, R-05, R-06: Kiểm tra định danh bảng qua _IDENT_RE + Adapter.qid và thoát giá trị chuỗi an toàn
+    sq_adp = db_adapters.get_adapter("sqlite")
+    tbl_q = sq_adp.qid(tbl) if _IDENT_RE.match(str(tbl)) else sq_adp.qid("etl_job_log")
+    day_lit = _sql_lit(_safe_day(day_s))
 
     # Xác định mẫu nguyên nhân gốc theo 8 loại sự cố trong tài liệu (trang 6, 29-30)
     if any("segment_tinh" in m for m in mids):
@@ -332,7 +404,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Mất dữ liệu cục bộ tại phân đoạn tỉnh/đơn vị '{prov}' trên bảng {tbl} kỳ {day_s} (giá trị tụt về 0 hoặc giảm sâu ngoài dải MAD), lan truyền xuống {len(ctx['child_incidents'])} bảng downstream."
         cat = "Dữ liệu về thiếu một phần (LW-02)"
         impact = f"Báo cáo tổng hợp ({', '.join(chain[-2:])}) bị thiếu số liệu của {prov} dù tổng số dòng toàn bảng chỉ giảm ~1,6%."
-        sql = f"SELECT ma_tinh, COUNT(*) AS rows FROM {tbl} WHERE ngay_du_lieu='{day_s}' AND ma_tinh='{prov}' GROUP BY ma_tinh;"
+        sql = f"SELECT ma_tinh, COUNT(*) AS rows FROM {tbl_q} WHERE ngay_du_lieu={day_lit} AND ma_tinh={_sql_lit(prov)} GROUP BY ma_tinh;"
         actions = [
             {"tool": "verify_source_sql", "title": f"Kiểm chứng số bản ghi '{prov}' trên {tbl}", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Tiếp nhận & giao sự cố cho {ctx['owner']}", "detail": f"Chuyển trạng thái sang 'đã giao' cho {ctx['owner']}", "safe_auto": True},
@@ -344,7 +416,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Nhân dòng dữ liệu (Join Fan-out) tại bước staging {tbl} kỳ {day_s} — tỷ lệ rows_out/rows_in > 1.0 do bảng danh mục tham chiếu bị trùng khóa."
         cat = "Logic biến đổi sai (LW-10 / LP-03)"
         impact = f"Số bản ghi & tổng tiền bị nhân đôi/nhân ba ở các tầng sau ({', '.join(chain)}), gây lệch đối soát DQ-06."
-        sql = f"SELECT job_name, rows_in, rows_out, ROUND(1.0*rows_out/rows_in, 3) AS ratio FROM etl_job_log WHERE ngay_du_lieu='{day_s}' AND job_name='etl_stg';"
+        sql = f"SELECT job_name, rows_in, rows_out, ROUND(1.0*rows_out/rows_in, 3) AS ratio FROM etl_job_log WHERE ngay_du_lieu={day_lit} AND job_name='etl_stg';"
         actions = [
             {"tool": "verify_source_sql", "title": "Kiểm chứng tỷ lệ rows_out/rows_in trong etl_job_log", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Giao sự cố cho {ctx['owner']}", "detail": "Kiểm tra trùng khóa bảng dm_loai_giaodich / dm_dvhc", "safe_auto": True},
@@ -355,7 +427,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Thay đổi cấu trúc bảng (DDL Schema Drift) trên {tbl} kỳ {day_s}. Engine đã tự động đặt lại mốc học (reset baseline) cho các cột chịu ảnh hưởng."
         cat = "Thay đổi cấu trúc ở nguồn (SC-01 / SC-02)"
         impact = "Có nguy cơ gây null hóa cột hoặc lỗi mapping ở pipeline downstream nếu chưa cập nhật Data Contract."
-        sql = f"PRAGMA table_info({tbl});"
+        sql = f"PRAGMA table_info({tbl_q});"
         actions = [
             {"tool": "verify_source_sql", "title": f"Kiểm tra cấu trúc cột hiện tại của {tbl}", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Giao xác nhận thay đổi cấu trúc cho {ctx['owner']}", "detail": "Xác nhận đổi schema là có chủ đích hay ngoài dự kiến", "safe_auto": True},
@@ -365,7 +437,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Phát hiện bản ghi trùng khóa định danh id_banghi trên {tbl} kỳ {day_s} (vi phạm DQ-03 & RULE-48)."
         cat = "Nạp trùng / Vi phạm khóa đồng bộ (DQ-03 / RULE-48)"
         impact = "Gây đội số lượng hồ sơ và sai lệch tổng số tiền chi trả ở các tầng Fact/Báo cáo."
-        sql = f"SELECT COUNT(*) - COUNT(DISTINCT id_banghi) AS dup_cnt FROM {tbl} WHERE ngay_du_lieu='{day_s}';"
+        sql = f"SELECT COUNT(*) - COUNT(DISTINCT id_banghi) AS dup_cnt FROM {tbl_q} WHERE ngay_du_lieu={day_lit};"
         actions = [
             {"tool": "verify_source_sql", "title": "Đếm chính xác số khóa id_banghi bị trùng", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Tiếp nhận & giao xử lý cho {ctx['owner']}", "detail": "Khử trùng theo (id_banghi, MAX(phienban))", "safe_auto": True},
@@ -376,7 +448,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Vi phạm Bộ quy tắc trường quản trị đồng bộ (RULE-49 sukien / RULE-50 phienban / RULE-51 thoigian_capnhat) trên {tbl} kỳ {day_s}."
         cat = "Vi phạm quy tắc đồng bộ BNĐP–TTDLQG (RULE-48..52)"
         impact = "TTDLQG có thể từ chối hoặc xử lý sai thứ tự cập nhật bản ghi đồng bộ."
-        sql = f"SELECT sukien, COUNT(*) FROM {tbl} WHERE ngay_du_lieu='{day_s}' GROUP BY sukien;"
+        sql = f"SELECT sukien, COUNT(*) FROM {tbl_q} WHERE ngay_du_lieu={day_lit} GROUP BY sukien;"
         actions = [
             {"tool": "verify_source_sql", "title": "Kiểm kê phân bố giá trị sukien/phienban sai chuẩn", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Giao phản hồi đơn vị cung cấp nguồn ({ctx['owner']})", "detail": "Ghi nhận Pain Point theo RULE-04, không tự sửa giá trị nguồn", "safe_auto": True},
@@ -386,7 +458,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Xuất hiện mã ĐVHC cũ đã hết hiệu lực (con_hieu_luc=0) trên {tbl} kỳ {day_s}, gây tỷ lệ bản ghi mồ côi vượt ngưỡng."
         cat = "Giá trị sai đặc thù Việt Nam (VN-DVHC / DQ-04)"
         impact = "Báo cáo tổng hợp theo xã/phường bị thiếu hoặc rơi vào nhóm không xác định địa bàn."
-        sql = f"SELECT s.ma_dvhc, COUNT(*) FROM {tbl} s LEFT JOIN dm_dvhc d ON d.ma_dvhc=s.ma_dvhc AND d.con_hieu_luc=1 WHERE s.ngay_du_lieu='{day_s}' AND d.ma_dvhc IS NULL GROUP BY s.ma_dvhc;"
+        sql = f"SELECT s.ma_dvhc, COUNT(*) FROM {tbl_q} s LEFT JOIN dm_dvhc d ON d.ma_dvhc=s.ma_dvhc AND d.con_hieu_luc=1 WHERE s.ngay_du_lieu={day_lit} AND d.ma_dvhc IS NULL GROUP BY s.ma_dvhc;"
         actions = [
             {"tool": "verify_source_sql", "title": "Liệt kê các mã ĐVHC hết hiệu lực đang phát sinh", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Giao đối chiếu bảng ánh xạ ĐVHC cho {ctx['owner']}", "detail": "Cập nhật danh mục ánh xạ ĐVHC mới sau sáp nhập", "safe_auto": True},
@@ -396,7 +468,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Phát hiện dịch chuyển phân phối / suy giảm chất lượng dần (CUSUM / PSI) trên {tbl} kỳ {day_s} ({', '.join(mids)})."
         cat = "Phân phối thay đổi dần / đột ngột (LW-07 / LW-09)"
         impact = "Dữ liệu vẫn hợp lệ về mặt kỹ thuật nhưng phân phối bị lệch dần, ảnh hưởng trực tiếp mô hình phân tích/ML."
-        sql = f"SELECT loai_giao_dich, COUNT(*) FROM {tbl} WHERE ngay_du_lieu='{day_s}' GROUP BY loai_giao_dich;"
+        sql = f"SELECT loai_giao_dich, COUNT(*) FROM {tbl_q} WHERE ngay_du_lieu={day_lit} GROUP BY loai_giao_dich;"
         actions = [
             {"tool": "verify_source_sql", "title": "Kiểm tra phân bố giá trị thực tế trên bảng nguồn", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Giao phân tích nghiệp vụ cho {ctx['owner']}", "detail": "Xác định do lỗi thu thập hay biến động nghiệp vụ thực tế", "safe_auto": True},
@@ -406,7 +478,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Tỷ lệ null/rỗng tăng đột biến vượt dải MAD trên {tbl} kỳ {day_s} ({', '.join(mids)})."
         cat = "Tỷ lệ null tăng đột ngột (LW-06)"
         impact = "Thiếu khóa định danh công dân, làm mất liên kết sang bảng core_congdan_huong và báo cáo."
-        sql = f"SELECT COUNT(*) total, SUM(CASE WHEN so_dinh_danh IS NULL OR so_dinh_danh='' THEN 1 ELSE 0 END) nulls FROM {tbl} WHERE ngay_du_lieu='{day_s}';"
+        sql = f"SELECT COUNT(*) total, SUM(CASE WHEN so_dinh_danh IS NULL OR so_dinh_danh='' THEN 1 ELSE 0 END) nulls FROM {tbl_q} WHERE ngay_du_lieu={day_lit};"
         actions = [
             {"tool": "verify_source_sql", "title": "Đếm chính xác tỷ lệ null trên bảng nguồn", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Tiếp nhận & giao xử lý cho {ctx['owner']}", "detail": "Kiểm tra pipeline trích xuất từ nguồn", "safe_auto": True},
@@ -417,7 +489,7 @@ def _hybrid_rule_diagnose(ctx):
         root_cause = f"Bất thường trên bảng {tbl} kỳ {day_s} kích hoạt bởi {', '.join(mids)}."
         cat = "Cảnh báo chất lượng / vận hành dữ liệu"
         impact = f"Ảnh hưởng trực tiếp bảng Tier {ctx['tier']} ({tbl}) và {len(ctx['child_incidents'])} bảng downstream."
-        sql = f"SELECT COUNT(*) FROM {tbl} WHERE ngay_du_lieu='{day_s}';" if tbl != "_engine" else "SELECT COUNT(*) FROM etl_job_log;"
+        sql = f"SELECT COUNT(*) FROM {tbl_q} WHERE ngay_du_lieu={day_lit};" if tbl != "_engine" else "SELECT COUNT(*) FROM etl_job_log;"
         actions = [
             {"tool": "verify_source_sql", "title": f"Kiểm tra nhanh số dòng của {tbl}", "detail": sql, "safe_auto": True},
             {"tool": "auto_ack_assign", "title": f"Giao xử lý cho {ctx['owner']}", "detail": "Kiểm tra chi tiết chỉ số và đóng sự cố kèm nhãn", "safe_auto": True},
@@ -465,21 +537,20 @@ def diagnose_incident(met_db, wh_db, cfg_dir, incident_id, llm_cfg=None):
             out["parsed"]["evidence"].append(f"(Fallback cục bộ do lỗi gọi LLM API: {llm_err})")
 
     p = out["parsed"]
-    con = sqlite3.connect(str(met_db))
-    ensure_ai_tables(con)
-    cur = con.execute(
-        "INSERT INTO ai_diagnosis(incident_id,created_at,engine_mode,model_name,root_cause,confidence,category,"
-        "business_impact,evidence_json,recommended_actions_json,sql_verify,suggested_close_reason,raw_response) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (int(incident_id), _now(), out["mode"], out["model"], p["root_cause"], float(p.get("confidence", 0.85)),
-         p.get("category", ""), p.get("business_impact", ""),
-         json.dumps(p.get("evidence", []), ensure_ascii=False),
-         json.dumps(p.get("recommended_actions", []), ensure_ascii=False),
-         p.get("sql_verify", ""), p.get("suggested_close_reason", "đã sửa"), out.get("raw", "")),
-    )
-    diag_id = cur.lastrowid
-    con.commit()
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        cur = con.execute(
+            "INSERT INTO ai_diagnosis(incident_id,created_at,engine_mode,model_name,root_cause,confidence,category,"
+            "business_impact,evidence_json,recommended_actions_json,sql_verify,suggested_close_reason,raw_response) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (int(incident_id), _now(), out["mode"], out["model"], p["root_cause"], float(p.get("confidence", 0.85)),
+             p.get("category", ""), p.get("business_impact", ""),
+             json.dumps(p.get("evidence", []), ensure_ascii=False),
+             json.dumps(p.get("recommended_actions", []), ensure_ascii=False),
+             p.get("sql_verify", ""), p.get("suggested_close_reason", "đã sửa"), out.get("raw", "")),
+        )
+        diag_id = cur.lastrowid
+        con.commit()
     return {"diagnosis_id": diag_id, "incident_id": int(incident_id), "engine_mode": out["mode"], "model_name": out["model"], **p}
 
 
@@ -492,8 +563,7 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
     FIX-04: Mọi thao tác thay đổi trạng thái sự cố hoặc dữ liệu kho chỉ được chạy qua
     execute_approved_plan() sau khi người dùng phê duyệt (status='APPROVED').
     """
-    import time as _time
-    t_start = _time.perf_counter()
+    t_start = time.perf_counter()
     requested_mutate = bool(execute or allow_backfill)
     trace = [f"[{_now()[11:19]}] Khởi chạy Agent (DRY-RUN) cho sự cố #{incident_id}"]
     if requested_mutate:
@@ -520,27 +590,21 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
 
         if tool == "verify_source_sql":
             cand = (act.get("detail") or "").strip()
-            if not (cand.lower().startswith("select") or cand.lower().startswith("pragma")):
+            if not (cand.lower().startswith("select") or cand.lower().startswith("with") or cand.lower().startswith("pragma table_info")):
                 cand = (diag.get("sql_verify") or "").strip()
-            sql = cand
-            low = sql.lower()
-            if (low.startswith("select") or low.startswith("pragma")) and ";" not in low[:-1]:
-                try:
-                    wh = sqlite3.connect(str(wh_db))
-                    rows = wh.execute(sql).fetchall()[:10]
-                    wh.close()
-                    sql_rows_returned += len(rows)
-                    step_rec["status"] = "VERIFIED"
-                    step_rec["output"] = f"SQL chạy thật thành công ({len(rows)} dòng): {rows}"
-                    trace.append(f"[{step_at}] [VERIFIED] verify_source_sql -> {len(rows)} dòng kết quả")
-                except Exception as exc:
-                    step_rec["status"] = "ERROR"
-                    step_rec["output"] = f"Lỗi SQL verify: {exc}"
-                    trace.append(f"[{step_at}] [ERROR] verify_source_sql -> {exc}")
+            sql_res = _run_readonly_sql(wh_db, cand, max_rows=10)
+            step_rec["status"] = sql_res["status"]
+            if sql_res["status"] == "VERIFIED":
+                rows = sql_res["rows"]
+                sql_rows_returned += len(rows)
+                step_rec["output"] = f"SQL chạy thật thành công ({len(rows)} dòng): {rows}"
+                trace.append(f"[{step_at}] [VERIFIED] verify_source_sql -> {len(rows)} dòng kết quả")
+            elif sql_res["status"] == "BLOCKED":
+                step_rec["output"] = sql_res["error"]
+                trace.append(f"[{step_at}] [BLOCKED] verify_source_sql")
             else:
-                step_rec["status"] = "BLOCKED"
-                step_rec["output"] = "Bị chặn bởi Guardrail: chỉ cho phép SELECT/PRAGMA đọc dữ liệu."
-                trace.append(f"[{step_at}] [BLOCKED] verify_source_sql (không phải SELECT/PRAGMA)")
+                step_rec["output"] = f"Lỗi SQL verify: {sql_res['error']}"
+                trace.append(f"[{step_at}] [ERROR] verify_source_sql -> {sql_res['error']}")
 
         elif tool == "auto_ack_assign":
             step_rec["output"] = f"(Dry-Run) Đề xuất giao sự cố #{incident_id} cho {ctx['owner']} (cần lập & duyệt kế hoạch qua /api/ai/plan/*)"
@@ -557,40 +621,38 @@ def run_remediation_agent(met_db, wh_db, cfg_dir, incident_id, execute=False, al
         steps.append(step_rec)
 
     # Đọc trạng thái hiện tại của sự cố (không thay đổi)
-    con = sqlite3.connect(str(met_db))
-    con.row_factory = sqlite3.Row
-    ensure_ai_tables(con)
-    cur_inc = con.execute("SELECT status, assignee, close_reason FROM incident WHERE id=?", (int(incident_id),)).fetchone()
-    new_status = cur_inc["status"] if cur_inc else inc["status"]
-    elapsed_s = round(_time.perf_counter() - t_start, 2)
-    done_steps = sum(1 for s in steps if s["status"] in ("VERIFIED", "EXECUTED"))
-    stats = {
-        "elapsed_s": elapsed_s,
-        "total_steps": len(steps),
-        "done_steps": done_steps,
-        "planned_steps": sum(1 for s in steps if s["status"] == "PLANNED"),
-        "error_steps": sum(1 for s in steps if s["status"] in ("ERROR", "BLOCKED")),
-        "sql_rows_returned": sql_rows_returned,
-        "incidents_updated": incidents_updated,
-        "child_incidents_count": len(ctx["child_incidents"]),
-        "rows_backfilled": rows_backfilled,
-        "new_status": new_status,
-        "assignee": cur_inc["assignee"] if cur_inc else None,
-        "dry_run_only": True,
-    }
-    trace.append(f"[{_now()[11:19]}] Hoàn tất sau {elapsed_s}s: {done_steps}/{len(steps)} bước đọc kiểm chứng | 0 sự cố thay đổi | trạng thái hiện tại: {new_status}")
-    summary = (
-        f"Agent [DRY-RUN] #{incident_id} ({diag['category']}): "
-        f"{done_steps}/{len(steps)} bước kiểm chứng · 0 sự cố thay đổi · trạng thái={new_status} ({elapsed_s}s)"
-    )
-    cur = con.execute(
-        "INSERT INTO agent_run_log(incident_id,created_at,mode,status,steps_json,summary) VALUES(?,?,?,?,?,?)",
-        (int(incident_id), _now(), "dry_run", "DONE",
-         json.dumps({"steps": steps, "stats": stats, "trace": trace}, ensure_ascii=False), summary),
-    )
-    run_id = cur.lastrowid
-    con.commit()
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        cur_inc = con.execute("SELECT status, assignee, close_reason FROM incident WHERE id=?", (int(incident_id),)).fetchone()
+        new_status = cur_inc["status"] if cur_inc else inc["status"]
+        elapsed_s = round(time.perf_counter() - t_start, 2)
+        done_steps = sum(1 for s in steps if s["status"] in ("VERIFIED", "EXECUTED"))
+        stats = {
+            "elapsed_s": elapsed_s,
+            "total_steps": len(steps),
+            "done_steps": done_steps,
+            "planned_steps": sum(1 for s in steps if s["status"] == "PLANNED"),
+            "error_steps": sum(1 for s in steps if s["status"] in ("ERROR", "BLOCKED")),
+            "sql_rows_returned": sql_rows_returned,
+            "incidents_updated": incidents_updated,
+            "child_incidents_count": len(ctx["child_incidents"]),
+            "rows_backfilled": rows_backfilled,
+            "new_status": new_status,
+            "assignee": cur_inc["assignee"] if cur_inc else None,
+            "dry_run_only": True,
+        }
+        trace.append(f"[{_now()[11:19]}] Hoàn tất sau {elapsed_s}s: {done_steps}/{len(steps)} bước đọc kiểm chứng | 0 sự cố thay đổi | trạng thái hiện tại: {new_status}")
+        summary = (
+            f"Agent [DRY-RUN] #{incident_id} ({diag['category']}): "
+            f"{done_steps}/{len(steps)} bước kiểm chứng · 0 sự cố thay đổi · trạng thái={new_status} ({elapsed_s}s)"
+        )
+        cur = con.execute(
+            "INSERT INTO agent_run_log(incident_id,created_at,mode,status,steps_json,summary) VALUES(?,?,?,?,?,?)",
+            (int(incident_id), _now(), "dry_run", "DONE",
+             json.dumps({"steps": steps, "stats": stats, "trace": trace}, ensure_ascii=False), summary),
+        )
+        run_id = cur.lastrowid
+        con.commit()
     return {
         "agent_run_id": run_id, "incident_id": int(incident_id), "mode": "dry_run",
         "dry_run_only": True,
@@ -612,30 +674,27 @@ def create_action_plan(met_db, wh_db, cfg_dir, incident_id, llm_cfg=None):
             "detail": act.get("detail", ""),
             "enabled": bool(act.get("safe_auto", True)),  # Bước an toàn bật sẵn; bước ghi/nạp bù mặc định tắt chờ user tích!
         })
-    con = sqlite3.connect(str(met_db))
-    ensure_ai_tables(con)
-    cur = con.execute(
-        "INSERT INTO ai_action_plan(incident_id,diagnosis_id,created_at,status,engine_mode,model_name,category,"
-        "confidence,root_cause,business_impact,evidence_json,assignee,close_reason,sql_verify,steps_json) "
-        "VALUES(?,?,?,'DRAFT',?,?,?,?,?,?,?,?,?,?,?)",
-        (int(incident_id), diag["diagnosis_id"], _now(), diag["engine_mode"], diag["model_name"],
-         diag.get("category", ""), float(diag.get("confidence", 0.85)), diag["root_cause"],
-         diag.get("business_impact", ""), json.dumps(diag.get("evidence", []), ensure_ascii=False),
-         ctx["owner"], diag.get("suggested_close_reason", "đã sửa"), diag.get("sql_verify", ""),
-         json.dumps(steps, ensure_ascii=False)),
-    )
-    pid = cur.lastrowid
-    con.commit()
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        cur = con.execute(
+            "INSERT INTO ai_action_plan(incident_id,diagnosis_id,created_at,status,engine_mode,model_name,category,"
+            "confidence,root_cause,business_impact,evidence_json,assignee,close_reason,sql_verify,steps_json) "
+            "VALUES(?,?,?,'DRAFT',?,?,?,?,?,?,?,?,?,?,?)",
+            (int(incident_id), diag["diagnosis_id"], _now(), diag["engine_mode"], diag["model_name"],
+             diag.get("category", ""), float(diag.get("confidence", 0.85)), diag["root_cause"],
+             diag.get("business_impact", ""), json.dumps(diag.get("evidence", []), ensure_ascii=False),
+             ctx["owner"], diag.get("suggested_close_reason", "đã sửa"), diag.get("sql_verify", ""),
+             json.dumps(steps, ensure_ascii=False)),
+        )
+        pid = cur.lastrowid
+        con.commit()
     return get_action_plan(met_db, pid)
 
 
 def get_action_plan(met_db, plan_id):
-    con = sqlite3.connect(str(met_db))
-    con.row_factory = sqlite3.Row
-    ensure_ai_tables(con)
-    r = con.execute("SELECT * FROM ai_action_plan WHERE id=?", (int(plan_id),)).fetchone()
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        r = con.execute("SELECT * FROM ai_action_plan WHERE id=?", (int(plan_id),)).fetchone()
     if not r:
         raise ValueError(f"Không tìm thấy kế hoạch #{plan_id}")
     d = dict(r)
@@ -644,10 +703,13 @@ def get_action_plan(met_db, plan_id):
     return d
 
 
-def review_action_plan(met_db, plan_id, decision, edits=None, reviewer="user_ops", review_note=""):
+def review_action_plan(met_db, plan_id, decision, edits=None, reviewer="", review_note=""):
     """Bước 2 (HITL): Người dùng chỉnh sửa và Phê duyệt (APPROVED) hoặc Từ chối (REJECTED) kế hoạch."""
     if decision not in ("APPROVED", "REJECTED", "DRAFT"):
         raise ValueError("decision phải thuộc {'APPROVED', 'REJECTED', 'DRAFT'}")
+    rev_clean = str(reviewer or "").strip()
+    if not rev_clean or rev_clean.lower() == "unknown":
+        raise ValueError("Thiếu tên người duyệt hợp lệ (reviewer)")
     plan = get_action_plan(met_db, plan_id)
     if plan["status"] == "EXECUTED":
         raise ValueError(f"Kế hoạch #{plan_id} đã được thực thi, không thể chỉnh sửa lại.")
@@ -658,27 +720,25 @@ def review_action_plan(met_db, plan_id, decision, edits=None, reviewer="user_ops
     sql_verify = edits.get("sql_verify", plan["sql_verify"])
     steps = edits.get("steps", plan["steps"])
 
-    con = sqlite3.connect(str(met_db))
-    ensure_ai_tables(con)
-    con.execute(
-        "UPDATE ai_action_plan SET status=?, root_cause=?, assignee=?, close_reason=?, sql_verify=?, "
-        "steps_json=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
-        (decision, root_cause, assignee, close_reason, sql_verify,
-         json.dumps(steps, ensure_ascii=False), reviewer or "user_ops", _now(), review_note, int(plan_id)),
-    )
-    con.commit()
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        con.execute(
+            "UPDATE ai_action_plan SET status=?, root_cause=?, assignee=?, close_reason=?, sql_verify=?, "
+            "steps_json=?, reviewed_by=?, reviewed_at=?, review_note=? WHERE id=?",
+            (decision, root_cause, assignee, close_reason, sql_verify,
+             json.dumps(steps, ensure_ascii=False), rev_clean, _now(), review_note, int(plan_id)),
+        )
+        con.commit()
     return get_action_plan(met_db, plan_id)
 
 
 def execute_approved_plan(met_db, wh_db, cfg_dir, plan_id):
     """Bước 3 (HITL): Agent CHỈ thực thi kế hoạch đã ở trạng thái APPROVED và đúng các bước user đã tích chọn."""
-    import time as _time
     plan = get_action_plan(met_db, plan_id)
     if plan["status"] != "APPROVED":
         raise ValueError(f"BỊ CHẶN GUARDRAIL: Kế hoạch #{plan_id} đang ở trạng thái '{plan['status']}'. Cần người dùng Phê duyệt (APPROVED) trước khi Agent thực thi!")
 
-    t_start = _time.perf_counter()
+    t_start = time.perf_counter()
     incident_id = int(plan["incident_id"])
     ctx = build_incident_context(met_db, wh_db, cfg_dir, incident_id)
     inc = ctx["incident"]
@@ -705,37 +765,37 @@ def execute_approved_plan(met_db, wh_db, cfg_dir, plan_id):
 
         if tool == "verify_source_sql":
             cand = (st_item.get("detail") or "").strip()
-            if not (cand.lower().startswith("select") or cand.lower().startswith("pragma")):
+            if not (cand.lower().startswith("select") or cand.lower().startswith("with") or cand.lower().startswith("pragma table_info")):
                 cand = (plan.get("sql_verify") or "").strip()
-            low = cand.lower()
-            if (low.startswith("select") or low.startswith("pragma")) and ";" not in low[:-1]:
-                try:
-                    wh = sqlite3.connect(str(wh_db))
-                    rows = wh.execute(cand).fetchall()[:10]
-                    wh.close()
-                    sql_rows_returned += len(rows)
-                    rec["status"] = "VERIFIED"
-                    rec["output"] = f"SQL chạy thật thành công ({len(rows)} dòng): {rows}"
-                    trace.append(f"[{step_at}] [VERIFIED] verify_source_sql -> {len(rows)} dòng")
-                except Exception as exc:
-                    rec["status"] = "ERROR"
-                    rec["output"] = f"Lỗi SQL verify: {exc}"
-                    trace.append(f"[{step_at}] [ERROR] verify_source_sql -> {exc}")
-            else:
-                rec["status"] = "BLOCKED"
-                rec["output"] = "Guardrail chặn: chỉ cho phép SELECT/PRAGMA đọc dữ liệu."
+            sql_res = _run_readonly_sql(wh_db, cand, max_rows=10)
+            rec["status"] = sql_res["status"]
+            if sql_res["status"] == "VERIFIED":
+                rows = sql_res["rows"]
+                sql_rows_returned += len(rows)
+                rec["output"] = f"SQL chạy thật thành công ({len(rows)} dòng): {rows}"
+                trace.append(f"[{step_at}] [VERIFIED] verify_source_sql -> {len(rows)} dòng")
+            elif sql_res["status"] == "BLOCKED":
+                rec["output"] = sql_res["error"]
                 trace.append(f"[{step_at}] [BLOCKED] verify_source_sql")
+            else:
+                rec["output"] = f"Lỗi SQL verify: {sql_res['error']}"
+                trace.append(f"[{step_at}] [ERROR] verify_source_sql -> {sql_res['error']}")
 
         elif tool == "auto_ack_assign":
+            assignee_clean = str(plan.get("assignee") or "").strip()
+            if not assignee_clean:
+                raise ValueError(f"Kế hoạch #{plan_id} thiếu người xử lý (assignee) cho bước auto_ack_assign")
             eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
-            eng.ack(incident_id, actor=f"agent(approved:{plan['reviewed_by']})", note=plan.get("review_note") or plan["category"])
-            eng.assign(incident_id, plan["assignee"], actor=f"agent(approved:{plan['reviewed_by']})", note=plan["root_cause"][:140])
-            eng.con.commit()
-            eng.con.close()
+            try:
+                eng.ack(incident_id, actor=f"agent(approved:{plan['reviewed_by']})", note=plan.get("review_note") or plan["category"])
+                eng.assign(incident_id, assignee_clean, actor=f"agent(approved:{plan['reviewed_by']})", note=plan["root_cause"][:140])
+                eng.con.commit()
+            finally:
+                eng.con.close()
             incidents_updated += 1
             rec["status"] = "EXECUTED"
-            rec["output"] = f"Đã chuyển sự cố #{incident_id} -> đã tiếp nhận -> đã giao cho {plan['assignee']}"
-            trace.append(f"[{step_at}] [EXECUTED] auto_ack_assign -> {plan['assignee']}")
+            rec["output"] = f"Đã chuyển sự cố #{incident_id} -> đã tiếp nhận -> đã giao cho {assignee_clean}"
+            trace.append(f"[{step_at}] [EXECUTED] auto_ack_assign -> {assignee_clean}")
 
         elif tool == "gate_downstream_p1":
             rec["status"] = "EXECUTED"
@@ -745,17 +805,21 @@ def execute_approved_plan(met_db, wh_db, cfg_dir, plan_id):
         elif tool == "remediate_backfill_day":
             close_rsn = plan["close_reason"] if plan["close_reason"] in engine.CLOSE_REASONS else "đã sửa"
             if close_rsn == "đã sửa" and day_s:
+                if os.environ.get("DQ_LAB_MODE", "1").strip().lower() in ("0", "false", "no"):
+                    raise PermissionError("Bước nạp bù giả lập (remediate_backfill_day) bị tắt ở chế độ production (DQ_LAB_MODE=0)")
                 res = scheduler.run_daily(day_s=day_s, fault=None, advance_if_exists=False)
                 etl_c = res.get("etl_counts") or res.get("last_etl_counts") or {}
                 rows_backfilled = sum(int(v) for v in etl_c.values())
             eng = engine.Engine(str(met_db), cfg_dir=cfg_dir)
-            eng.close(incident_id, close_rsn, root_cause=f"[Approved plan #{plan_id}] {plan['root_cause'][:120]}", actor=f"agent({plan['reviewed_by']})")
-            closed_cnt = 1
-            for ch in ctx["child_incidents"]:
-                eng.close(int(ch["id"]), close_rsn, root_cause=f"[Closed with parent #{incident_id}]", actor=f"agent({plan['reviewed_by']})")
-                closed_cnt += 1
-            eng.con.commit()
-            eng.con.close()
+            try:
+                eng.close(incident_id, close_rsn, root_cause=f"[Approved plan #{plan_id}] {plan['root_cause'][:120]}", actor=f"agent({plan['reviewed_by']})")
+                closed_cnt = 1
+                for ch in ctx["child_incidents"]:
+                    eng.close(int(ch["id"]), close_rsn, root_cause=f"[Closed with parent #{incident_id}]", actor=f"agent({plan['reviewed_by']})")
+                    closed_cnt += 1
+                eng.con.commit()
+            finally:
+                eng.con.close()
             incidents_updated = max(incidents_updated, closed_cnt)
             rec["status"] = "EXECUTED"
             rec["output"] = (
@@ -766,42 +830,40 @@ def execute_approved_plan(met_db, wh_db, cfg_dir, plan_id):
 
         exec_steps.append(rec)
 
-    con = sqlite3.connect(str(met_db))
-    con.row_factory = sqlite3.Row
-    ensure_ai_tables(con)
-    cur_inc = con.execute("SELECT status, assignee FROM incident WHERE id=?", (incident_id,)).fetchone()
-    new_status = cur_inc["status"] if cur_inc else inc["status"]
-    elapsed_s = round(_time.perf_counter() - t_start, 2)
-    done_steps = sum(1 for s in exec_steps if s["status"] in ("VERIFIED", "EXECUTED"))
-    stats = {
-        "elapsed_s": elapsed_s,
-        "total_steps": len(exec_steps),
-        "done_steps": done_steps,
-        "planned_steps": sum(1 for s in exec_steps if s["status"] == "SKIPPED"),
-        "error_steps": sum(1 for s in exec_steps if s["status"] in ("ERROR", "BLOCKED")),
-        "sql_rows_returned": sql_rows_returned,
-        "incidents_updated": incidents_updated,
-        "child_incidents_count": len(ctx["child_incidents"]),
-        "rows_backfilled": rows_backfilled,
-        "new_status": new_status,
-        "assignee": cur_inc["assignee"] if cur_inc else plan["assignee"],
-    }
-    summary = (
-        f"Thực thi Kế hoạch ĐÃ DUYỆT #{plan_id} (sự cố #{incident_id}): "
-        f"{done_steps}/{len(exec_steps)} bước xong · {incidents_updated} sự cố cập nhật · "
-        f"{rows_backfilled:,} bản ghi nạp bù · trạng thái={new_status} ({elapsed_s}s)"
-    )
-    trace.append(f"[{_now()[11:19]}] {summary}")
-    cur = con.execute(
-        "INSERT INTO agent_run_log(incident_id,created_at,mode,status,steps_json,summary) VALUES(?,?,?,?,?,?)",
-        (incident_id, _now(), f"approved_plan#{plan_id}", "DONE",
-         json.dumps({"steps": exec_steps, "stats": stats, "trace": trace}, ensure_ascii=False), summary),
-    )
-    run_id = cur.lastrowid
-    con.execute("UPDATE ai_action_plan SET status='EXECUTED', executed_at=?, agent_run_id=? WHERE id=?",
-                (_now(), run_id, int(plan_id)))
-    con.commit()
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        cur_inc = con.execute("SELECT status, assignee FROM incident WHERE id=?", (incident_id,)).fetchone()
+        new_status = cur_inc["status"] if cur_inc else inc["status"]
+        elapsed_s = round(time.perf_counter() - t_start, 2)
+        done_steps = sum(1 for s in exec_steps if s["status"] in ("VERIFIED", "EXECUTED"))
+        stats = {
+            "elapsed_s": elapsed_s,
+            "total_steps": len(exec_steps),
+            "done_steps": done_steps,
+            "planned_steps": sum(1 for s in exec_steps if s["status"] == "SKIPPED"),
+            "error_steps": sum(1 for s in exec_steps if s["status"] in ("ERROR", "BLOCKED")),
+            "sql_rows_returned": sql_rows_returned,
+            "incidents_updated": incidents_updated,
+            "child_incidents_count": len(ctx["child_incidents"]),
+            "rows_backfilled": rows_backfilled,
+            "new_status": new_status,
+            "assignee": cur_inc["assignee"] if cur_inc else plan["assignee"],
+        }
+        summary = (
+            f"Thực thi Kế hoạch ĐÃ DUYỆT #{plan_id} (sự cố #{incident_id}): "
+            f"{done_steps}/{len(exec_steps)} bước xong · {incidents_updated} sự cố cập nhật · "
+            f"{rows_backfilled:,} bản ghi nạp bù · trạng thái={new_status} ({elapsed_s}s)"
+        )
+        trace.append(f"[{_now()[11:19]}] {summary}")
+        cur = con.execute(
+            "INSERT INTO agent_run_log(incident_id,created_at,mode,status,steps_json,summary) VALUES(?,?,?,?,?,?)",
+            (incident_id, _now(), f"approved_plan#{plan_id}", "DONE",
+             json.dumps({"steps": exec_steps, "stats": stats, "trace": trace}, ensure_ascii=False), summary),
+        )
+        run_id = cur.lastrowid
+        con.execute("UPDATE ai_action_plan SET status='EXECUTED', executed_at=?, agent_run_id=? WHERE id=?",
+                    (_now(), run_id, int(plan_id)))
+        con.commit()
     return {
         "plan": get_action_plan(met_db, plan_id),
         "agent_run_id": run_id, "incident_id": incident_id,
@@ -810,16 +872,14 @@ def execute_approved_plan(met_db, wh_db, cfg_dir, plan_id):
 
 
 def list_ai_history(met_db, limit=25):
-    con = sqlite3.connect(str(met_db))
-    con.row_factory = sqlite3.Row
-    ensure_ai_tables(con)
-    plans = []
-    for r in con.execute("SELECT * FROM ai_action_plan ORDER BY id DESC LIMIT ?", (limit,)):
-        d = dict(r)
-        d["evidence"] = json.loads(d["evidence_json"] or "[]")
-        d["steps"] = json.loads(d["steps_json"] or "[]")
-        plans.append(d)
-    diags = [dict(r) for r in con.execute("SELECT * FROM ai_diagnosis ORDER BY id DESC LIMIT ?", (limit,))]
-    runs = [dict(r) for r in con.execute("SELECT * FROM agent_run_log ORDER BY id DESC LIMIT ?", (limit,))]
-    con.close()
+    with _db(met_db) as con:
+        ensure_ai_tables(con)
+        plans = []
+        for r in con.execute("SELECT * FROM ai_action_plan ORDER BY id DESC LIMIT ?", (limit,)):
+            d = dict(r)
+            d["evidence"] = json.loads(d["evidence_json"] or "[]")
+            d["steps"] = json.loads(d["steps_json"] or "[]")
+            plans.append(d)
+        diags = [dict(r) for r in con.execute("SELECT * FROM ai_diagnosis ORDER BY id DESC LIMIT ?", (limit,))]
+        runs = [dict(r) for r in con.execute("SELECT * FROM agent_run_log ORDER BY id DESC LIMIT ?", (limit,))]
     return {"plans": plans, "diagnoses": diags, "agent_runs": runs}

@@ -1,0 +1,2190 @@
+{
+  "benchmark_version": "SP-M01.1-v2",
+  "seeds_predeclared": [
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130
+  ],
+  "seeds_count": 30,
+  "independent_templates_count": 48,
+  "required_groups": [
+    "Freshness",
+    "Completeness",
+    "Accuracy",
+    "Consistency",
+    "Uniqueness",
+    "Validity",
+    "Referential integrity",
+    "Volume",
+    "Distribution drift",
+    "Schema drift",
+    "Pipeline performance",
+    "SLA prediction",
+    "Storage capacity",
+    "Lineage propagation",
+    "Data reconciliation"
+  ],
+  "note_on_independence": "48 independent scenario templates x 30 deterministic seeds = 1,440 runs. Seed replications are NOT independent business scenarios; Wilson 95% CIs are computed over independent templates.",
+  "v1_audit_reproductions": {
+    "s28_fixed_240m_sla_audit": {
+      "fixed_sla_minutes": 240.0,
+      "seeds_audited": [
+        7,
+        19,
+        42
+      ],
+      "breaches_under_fixed_240m_sla": 0,
+      "per_seed": [
+        {
+          "seed": 7,
+          "v1_test_batch_id": "2026-08-21",
+          "actual_finish_min": 210.0,
+          "fixed_sla_min": 240.0,
+          "breached_fixed_240m_sla": false,
+          "v1_leaked_deadline_min": 175.0
+        },
+        {
+          "seed": 19,
+          "v1_test_batch_id": "2026-08-21",
+          "actual_finish_min": 240.0,
+          "fixed_sla_min": 240.0,
+          "breached_fixed_240m_sla": false,
+          "v1_leaked_deadline_min": 205.0
+        },
+        {
+          "seed": 42,
+          "v1_test_batch_id": "2026-08-21",
+          "actual_finish_min": 210.0,
+          "fixed_sla_min": 240.0,
+          "breached_fixed_240m_sla": false,
+          "v1_leaked_deadline_min": 175.0
+        }
+      ]
+    },
+    "s20_four_events_audit": {
+      "seed": 7,
+      "total_measurements": 9,
+      "total_alert_events": 4,
+      "pre_anomaly_fp_count": 3,
+      "tp_count": 1,
+      "alert_events": [
+        {
+          "day": "2026-08-06",
+          "status": "WARN",
+          "score": 2.9259,
+          "classification": "PRE_ANOMALY_FP"
+        },
+        {
+          "day": "2026-08-07",
+          "status": "FAIL",
+          "score": 3.5088,
+          "classification": "PRE_ANOMALY_FP"
+        },
+        {
+          "day": "2026-08-09",
+          "status": "WARN",
+          "score": 3.1753,
+          "classification": "PRE_ANOMALY_FP"
+        },
+        {
+          "day": "2026-08-11",
+          "status": "FAIL",
+          "score": 18.1176,
+          "classification": "TP"
+        }
+      ]
+    }
+  },
+  "ew_engine_five_level_metrics": {
+    "model": "ew_engine",
+    "level_1_scenario": {
+      "total_runs": 1440,
+      "independent_templates": 48,
+      "seeds_count": 30,
+      "counts": {
+        "tp": 863,
+        "fp": 188,
+        "tn": 342,
+        "fn": 47
+      },
+      "precision": 0.8211,
+      "recall": 0.9484,
+      "f1_score": 0.8802,
+      "false_positive_rate": 0.3547,
+      "false_negative_rate": 0.0516,
+      "p1_total_runs": 520,
+      "p1_missed_runs": 47,
+      "p1_missed_rate": 0.0904,
+      "seed_variability": {
+        "recall_std_across_seeds": 0.0166,
+        "precision_std_across_seeds": 0.0182,
+        "fpr_std_across_seeds": 0.0355
+      },
+      "confidence_intervals_over_independent_templates": {
+        "recall_ci95": {
+          "n_independent": 31,
+          "point": 0.9482,
+          "ci95_low": 0.8102,
+          "ci95_high": 0.9874
+        },
+        "fpr_ci95": {
+          "n_independent": 19,
+          "point": 0.377,
+          "ci95_low": 0.1978,
+          "ci95_high": 0.5975
+        },
+        "p1_missed_rate_ci95": {
+          "n_independent": 18,
+          "point": 0.0892,
+          "ci95_low": 0.0218,
+          "ci95_high": 0.3011
+        }
+      },
+      "lead_time_min_by_domain": {
+        "sla_batch": {
+          "n": 83,
+          "p10": 30.0,
+          "p50": 150.0,
+          "p90": 180.0,
+          "mean": 127.59
+        },
+        "storage_capacity": {
+          "n": 60,
+          "p10": 15840.0,
+          "p50": 18000.0,
+          "p90": 21600.0,
+          "mean": 18312.0
+        },
+        "gradual_drift": {
+          "n": 120,
+          "p10": 15696.0,
+          "p50": 21600.0,
+          "p90": 38880.0,
+          "mean": 24264.0
+        },
+        "reactive_anomalies": {
+          "n": 600,
+          "p10": 0.0,
+          "p50": 0.0,
+          "p90": 0.0,
+          "mean": 0.0
+        }
+      },
+      "detection_delay_min_by_domain": {
+        "sla_batch": {
+          "n": 83,
+          "p10": 60.0,
+          "p50": 90.0,
+          "p90": 210.0,
+          "mean": 112.41
+        },
+        "storage_capacity": {
+          "n": 60,
+          "p10": 27360.0,
+          "p50": 36720.0,
+          "p90": 46080.0,
+          "mean": 36888.0
+        },
+        "gradual_drift": {
+          "n": 120,
+          "p10": 1440.0,
+          "p50": 4320.0,
+          "p90": 14544.0,
+          "mean": 6636.0
+        },
+        "reactive_anomalies": {
+          "n": 600,
+          "p10": 0.0,
+          "p50": 0.0,
+          "p90": 0.0,
+          "mean": 4.5
+        }
+      },
+      "actionable_early_warning_rate_by_domain": {
+        "gradual_drift": {
+          "n": 120,
+          "actionable_count": 119,
+          "rate": 0.9917
+        },
+        "sla_batch": {
+          "n": 100,
+          "actionable_count": 83,
+          "rate": 0.83
+        },
+        "storage_capacity": {
+          "n": 60,
+          "actionable_count": 60,
+          "rate": 1.0
+        }
+      }
+    },
+    "level_2_measurement": {
+      "total_measurements": 19086,
+      "insufficient_data_count": 90,
+      "insufficient_data_rate": 0.0047,
+      "classification_counts": {
+        "EARLY_DETECTION": 1663,
+        "FN": 2621,
+        "FP": 1361,
+        "LATE_DETECTION": 1217,
+        "PREDICTIVE_WARNING": 1109,
+        "PRE_ANOMALY_FP": 67,
+        "SKIPPED": 90,
+        "TN": 10358,
+        "TP": 600,
+        "UNKNOWN": 0
+      },
+      "pr_auc": 0.7782,
+      "pr_auc_scored_n": 18996
+    },
+    "level_3_alert_event": {
+      "total_alert_events": 6017,
+      "tp_events": 4589,
+      "fp_events": 1428,
+      "pre_anomaly_fp_events": 67,
+      "fn_events": 2621,
+      "tn_events": 10358,
+      "precision": 0.7627,
+      "recall": 0.6365,
+      "f1_score": 0.6939,
+      "false_alerts_per_day": 0.1212,
+      "clean_days_observed": 11786
+    },
+    "level_4_incident": {
+      "measured_scenarios": 1110,
+      "unmeasured_scenarios": 330,
+      "total_incidents": 2869,
+      "alerts_per_incident": 1.857
+    },
+    "level_5_notification": {
+      "measured_scenarios": 1110,
+      "unmeasured_scenarios": 330,
+      "total_notifications": 2809,
+      "duplicate_notifications": 0,
+      "duplicate_notification_rate": 0.0,
+      "suppressed_notifications": 0
+    }
+  },
+  "shared_univariate_five_level_comparison": {
+    "shared_templates_count": 33,
+    "models": {
+      "fixed_threshold": {
+        "model": "fixed_threshold",
+        "level_1_scenario": {
+          "total_runs": 990,
+          "independent_templates": 33,
+          "seeds_count": 30,
+          "counts": {
+            "tp": 495,
+            "fp": 132,
+            "tn": 228,
+            "fn": 135
+          },
+          "precision": 0.7895,
+          "recall": 0.7857,
+          "f1_score": 0.7876,
+          "false_positive_rate": 0.3667,
+          "false_negative_rate": 0.2143,
+          "p1_total_runs": 300,
+          "p1_missed_runs": 25,
+          "p1_missed_rate": 0.0833,
+          "seed_variability": {
+            "recall_std_across_seeds": 0.0342,
+            "precision_std_across_seeds": 0.0203,
+            "fpr_std_across_seeds": 0.0461
+          },
+          "confidence_intervals_over_independent_templates": {
+            "recall_ci95": {
+              "n_independent": 21,
+              "point": 0.7857,
+              "ci95_low": 0.5742,
+              "ci95_high": 0.9088
+            },
+            "fpr_ci95": {
+              "n_independent": 12,
+              "point": 0.3667,
+              "ci95_low": 0.1595,
+              "ci95_high": 0.6385
+            },
+            "p1_missed_rate_ci95": {
+              "n_independent": 10,
+              "point": 0.0833,
+              "ci95_low": 0.013,
+              "ci95_high": 0.3849
+            }
+          },
+          "lead_time_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 60,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 0.0
+            },
+            "gradual_drift": {
+              "n": 62,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": -278.71
+            },
+            "reactive_anomalies": {
+              "n": 373,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 0.0
+            }
+          },
+          "detection_delay_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 60,
+              "p10": 43200.0,
+              "p50": 54720.0,
+              "p90": 66240.0,
+              "mean": 55200.0
+            },
+            "gradual_drift": {
+              "n": 62,
+              "p10": 21600.0,
+              "p50": 27360.0,
+              "p90": 30240.0,
+              "mean": 27569.03
+            },
+            "reactive_anomalies": {
+              "n": 373,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 7.24
+            }
+          },
+          "actionable_early_warning_rate_by_domain": {
+            "gradual_drift": {
+              "n": 120,
+              "actionable_count": 0,
+              "rate": 0.0
+            },
+            "storage_capacity": {
+              "n": 60,
+              "actionable_count": 0,
+              "rate": 0.0
+            }
+          }
+        },
+        "level_2_measurement": {
+          "total_measurements": 16770,
+          "insufficient_data_count": 0,
+          "insufficient_data_rate": 0.0,
+          "classification_counts": {
+            "EARLY_DETECTION": 0,
+            "FN": 4960,
+            "FP": 283,
+            "LATE_DETECTION": 1027,
+            "PREDICTIVE_WARNING": 0,
+            "PRE_ANOMALY_FP": 0,
+            "SKIPPED": 0,
+            "TN": 10157,
+            "TP": 343,
+            "UNKNOWN": 0
+          },
+          "pr_auc": 0.6175,
+          "pr_auc_scored_n": 16770
+        },
+        "level_3_alert_event": {
+          "total_alert_events": 1653,
+          "tp_events": 1370,
+          "fp_events": 283,
+          "pre_anomaly_fp_events": 0,
+          "fn_events": 4960,
+          "tn_events": 10157,
+          "precision": 0.8288,
+          "recall": 0.2164,
+          "f1_score": 0.3432,
+          "false_alerts_per_day": 0.0271,
+          "clean_days_observed": 10440
+        },
+        "level_4_incident": {
+          "measured_scenarios": 0,
+          "unmeasured_scenarios": 990,
+          "total_incidents": null,
+          "alerts_per_incident": null,
+          "note": "Model has no incident correlation subsystem"
+        },
+        "level_5_notification": {
+          "measured_scenarios": 0,
+          "unmeasured_scenarios": 990,
+          "total_notifications": null,
+          "duplicate_notifications": null,
+          "duplicate_notification_rate": null,
+          "suppressed_notifications": null,
+          "note": "Model has no notification subsystem (not defaulted to 0)"
+        }
+      },
+      "moving_average": {
+        "model": "moving_average",
+        "level_1_scenario": {
+          "total_runs": 990,
+          "independent_templates": 33,
+          "seeds_count": 30,
+          "counts": {
+            "tp": 441,
+            "fp": 94,
+            "tn": 266,
+            "fn": 189
+          },
+          "precision": 0.8243,
+          "recall": 0.7,
+          "f1_score": 0.7571,
+          "false_positive_rate": 0.2611,
+          "false_negative_rate": 0.3,
+          "p1_total_runs": 300,
+          "p1_missed_runs": 31,
+          "p1_missed_rate": 0.1033,
+          "seed_variability": {
+            "recall_std_across_seeds": 0.0446,
+            "precision_std_across_seeds": 0.0177,
+            "fpr_std_across_seeds": 0.0283
+          },
+          "confidence_intervals_over_independent_templates": {
+            "recall_ci95": {
+              "n_independent": 21,
+              "point": 0.7,
+              "ci95_low": 0.4862,
+              "ci95_high": 0.8519
+            },
+            "fpr_ci95": {
+              "n_independent": 12,
+              "point": 0.2611,
+              "ci95_low": 0.0951,
+              "ci95_high": 0.543
+            },
+            "p1_missed_rate_ci95": {
+              "n_independent": 10,
+              "point": 0.1033,
+              "ci95_low": 0.0189,
+              "ci95_high": 0.4079
+            }
+          },
+          "lead_time_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "gradual_drift": {
+              "n": 67,
+              "p10": 15840.0,
+              "p50": 18720.0,
+              "p90": 27360.0,
+              "mean": 21191.64
+            },
+            "reactive_anomalies": {
+              "n": 374,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 0.0
+            }
+          },
+          "detection_delay_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "gradual_drift": {
+              "n": 67,
+              "p10": 1440.0,
+              "p50": 2880.0,
+              "p90": 5760.0,
+              "mean": 3309.85
+            },
+            "reactive_anomalies": {
+              "n": 374,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 7.22
+            }
+          },
+          "actionable_early_warning_rate_by_domain": {
+            "gradual_drift": {
+              "n": 120,
+              "actionable_count": 67,
+              "rate": 0.5583
+            },
+            "storage_capacity": {
+              "n": 60,
+              "actionable_count": 0,
+              "rate": 0.0
+            }
+          }
+        },
+        "level_2_measurement": {
+          "total_measurements": 16770,
+          "insufficient_data_count": 0,
+          "insufficient_data_rate": 0.0,
+          "classification_counts": {
+            "EARLY_DETECTION": 108,
+            "FN": 5848,
+            "FP": 94,
+            "LATE_DETECTION": 30,
+            "PREDICTIVE_WARNING": 0,
+            "PRE_ANOMALY_FP": 4,
+            "SKIPPED": 0,
+            "TN": 10342,
+            "TP": 344,
+            "UNKNOWN": 0
+          },
+          "pr_auc": 0.713,
+          "pr_auc_scored_n": 16770
+        },
+        "level_3_alert_event": {
+          "total_alert_events": 580,
+          "tp_events": 482,
+          "fp_events": 98,
+          "pre_anomaly_fp_events": 4,
+          "fn_events": 5848,
+          "tn_events": 10342,
+          "precision": 0.831,
+          "recall": 0.0761,
+          "f1_score": 0.1395,
+          "false_alerts_per_day": 0.0094,
+          "clean_days_observed": 10440
+        },
+        "level_4_incident": {
+          "measured_scenarios": 0,
+          "unmeasured_scenarios": 990,
+          "total_incidents": null,
+          "alerts_per_incident": null,
+          "note": "Model has no incident correlation subsystem"
+        },
+        "level_5_notification": {
+          "measured_scenarios": 0,
+          "unmeasured_scenarios": 990,
+          "total_notifications": null,
+          "duplicate_notifications": null,
+          "duplicate_notification_rate": null,
+          "suppressed_notifications": null,
+          "note": "Model has no notification subsystem (not defaulted to 0)"
+        }
+      },
+      "seasonal_naive": {
+        "model": "seasonal_naive",
+        "level_1_scenario": {
+          "total_runs": 990,
+          "independent_templates": 33,
+          "seeds_count": 30,
+          "counts": {
+            "tp": 567,
+            "fp": 164,
+            "tn": 196,
+            "fn": 63
+          },
+          "precision": 0.7756,
+          "recall": 0.9,
+          "f1_score": 0.8332,
+          "false_positive_rate": 0.4556,
+          "false_negative_rate": 0.1,
+          "p1_total_runs": 300,
+          "p1_missed_runs": 0,
+          "p1_missed_rate": 0.0,
+          "seed_variability": {
+            "recall_std_across_seeds": 0.0284,
+            "precision_std_across_seeds": 0.0184,
+            "fpr_std_across_seeds": 0.0468
+          },
+          "confidence_intervals_over_independent_templates": {
+            "recall_ci95": {
+              "n_independent": 21,
+              "point": 0.9,
+              "ci95_low": 0.7049,
+              "ci95_high": 0.9713
+            },
+            "fpr_ci95": {
+              "n_independent": 12,
+              "point": 0.4556,
+              "ci95_low": 0.2209,
+              "ci95_high": 0.7118
+            },
+            "p1_missed_rate_ci95": {
+              "n_independent": 10,
+              "point": 0.0,
+              "ci95_low": 0.0,
+              "ci95_high": 0.2775
+            }
+          },
+          "lead_time_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 30,
+              "p10": 23040.0,
+              "p50": 24480.0,
+              "p90": 24480.0,
+              "mean": 23904.0
+            },
+            "gradual_drift": {
+              "n": 96,
+              "p10": 12960.0,
+              "p50": 18720.0,
+              "p90": 25920.0,
+              "mean": 18120.0
+            },
+            "reactive_anomalies": {
+              "n": 441,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 0.0
+            }
+          },
+          "detection_delay_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 30,
+              "p10": 20160.0,
+              "p50": 20160.0,
+              "p90": 20160.0,
+              "mean": 20160.0
+            },
+            "gradual_drift": {
+              "n": 96,
+              "p10": 2880.0,
+              "p50": 4320.0,
+              "p90": 8640.0,
+              "mean": 7905.0
+            },
+            "reactive_anomalies": {
+              "n": 441,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 6.12
+            }
+          },
+          "actionable_early_warning_rate_by_domain": {
+            "gradual_drift": {
+              "n": 120,
+              "actionable_count": 92,
+              "rate": 0.7667
+            },
+            "storage_capacity": {
+              "n": 60,
+              "actionable_count": 30,
+              "rate": 0.5
+            }
+          }
+        },
+        "level_2_measurement": {
+          "total_measurements": 16770,
+          "insufficient_data_count": 540,
+          "insufficient_data_rate": 0.0322,
+          "classification_counts": {
+            "EARLY_DETECTION": 282,
+            "FN": 4178,
+            "FP": 391,
+            "LATE_DETECTION": 421,
+            "PREDICTIVE_WARNING": 498,
+            "PRE_ANOMALY_FP": 2,
+            "SKIPPED": 540,
+            "TN": 10047,
+            "TP": 411,
+            "UNKNOWN": 0
+          },
+          "pr_auc": 0.7872,
+          "pr_auc_scored_n": 16230
+        },
+        "level_3_alert_event": {
+          "total_alert_events": 2005,
+          "tp_events": 1612,
+          "fp_events": 393,
+          "pre_anomaly_fp_events": 2,
+          "fn_events": 4178,
+          "tn_events": 10047,
+          "precision": 0.804,
+          "recall": 0.2784,
+          "f1_score": 0.4136,
+          "false_alerts_per_day": 0.0376,
+          "clean_days_observed": 10440
+        },
+        "level_4_incident": {
+          "measured_scenarios": 0,
+          "unmeasured_scenarios": 990,
+          "total_incidents": null,
+          "alerts_per_incident": null,
+          "note": "Model has no incident correlation subsystem"
+        },
+        "level_5_notification": {
+          "measured_scenarios": 0,
+          "unmeasured_scenarios": 990,
+          "total_notifications": null,
+          "duplicate_notifications": null,
+          "duplicate_notification_rate": null,
+          "suppressed_notifications": null,
+          "note": "Model has no notification subsystem (not defaulted to 0)"
+        }
+      },
+      "ew_engine": {
+        "model": "ew_engine",
+        "level_1_scenario": {
+          "total_runs": 990,
+          "independent_templates": 33,
+          "seeds_count": 30,
+          "counts": {
+            "tp": 600,
+            "fp": 123,
+            "tn": 237,
+            "fn": 30
+          },
+          "precision": 0.8299,
+          "recall": 0.9524,
+          "f1_score": 0.8869,
+          "false_positive_rate": 0.3417,
+          "false_negative_rate": 0.0476,
+          "p1_total_runs": 300,
+          "p1_missed_runs": 30,
+          "p1_missed_rate": 0.1,
+          "seed_variability": {
+            "recall_std_across_seeds": 0.0,
+            "precision_std_across_seeds": 0.0243,
+            "fpr_std_across_seeds": 0.0583
+          },
+          "confidence_intervals_over_independent_templates": {
+            "recall_ci95": {
+              "n_independent": 21,
+              "point": 0.9524,
+              "ci95_low": 0.7733,
+              "ci95_high": 0.9915
+            },
+            "fpr_ci95": {
+              "n_independent": 12,
+              "point": 0.3417,
+              "ci95_low": 0.1434,
+              "ci95_high": 0.6167
+            },
+            "p1_missed_rate_ci95": {
+              "n_independent": 10,
+              "point": 0.1,
+              "ci95_low": 0.0179,
+              "ci95_high": 0.4042
+            }
+          },
+          "lead_time_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 60,
+              "p10": 15840.0,
+              "p50": 18000.0,
+              "p90": 21600.0,
+              "mean": 18312.0
+            },
+            "gradual_drift": {
+              "n": 120,
+              "p10": 15696.0,
+              "p50": 21600.0,
+              "p90": 38880.0,
+              "mean": 24264.0
+            },
+            "reactive_anomalies": {
+              "n": 420,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 0.0
+            }
+          },
+          "detection_delay_min_by_domain": {
+            "sla_batch": {
+              "n": 0,
+              "p10": null,
+              "p50": null,
+              "p90": null,
+              "mean": null
+            },
+            "storage_capacity": {
+              "n": 60,
+              "p10": 27360.0,
+              "p50": 36720.0,
+              "p90": 46080.0,
+              "mean": 36888.0
+            },
+            "gradual_drift": {
+              "n": 120,
+              "p10": 1440.0,
+              "p50": 4320.0,
+              "p90": 14544.0,
+              "mean": 6636.0
+            },
+            "reactive_anomalies": {
+              "n": 420,
+              "p10": 0.0,
+              "p50": 0.0,
+              "p90": 0.0,
+              "mean": 6.43
+            }
+          },
+          "actionable_early_warning_rate_by_domain": {
+            "gradual_drift": {
+              "n": 120,
+              "actionable_count": 119,
+              "rate": 0.9917
+            },
+            "storage_capacity": {
+              "n": 60,
+              "actionable_count": 60,
+              "rate": 1.0
+            }
+          }
+        },
+        "level_2_measurement": {
+          "total_measurements": 16770,
+          "insufficient_data_count": 90,
+          "insufficient_data_rate": 0.0054,
+          "classification_counts": {
+            "EARLY_DETECTION": 1663,
+            "FN": 2267,
+            "FP": 1195,
+            "LATE_DETECTION": 1217,
+            "PREDICTIVE_WARNING": 763,
+            "PRE_ANOMALY_FP": 63,
+            "SKIPPED": 90,
+            "TN": 9122,
+            "TP": 390,
+            "UNKNOWN": 0
+          },
+          "pr_auc": 0.8397,
+          "pr_auc_scored_n": 16680
+        },
+        "level_3_alert_event": {
+          "total_alert_events": 5291,
+          "tp_events": 4033,
+          "fp_events": 1258,
+          "pre_anomaly_fp_events": 63,
+          "fn_events": 2267,
+          "tn_events": 9122,
+          "precision": 0.7622,
+          "recall": 0.6402,
+          "f1_score": 0.6959,
+          "false_alerts_per_day": 0.1212,
+          "clean_days_observed": 10380
+        },
+        "level_4_incident": {
+          "measured_scenarios": 930,
+          "unmeasured_scenarios": 60,
+          "total_incidents": 2652,
+          "alerts_per_incident": 1.94
+        },
+        "level_5_notification": {
+          "measured_scenarios": 930,
+          "unmeasured_scenarios": 60,
+          "total_notifications": 2652,
+          "duplicate_notifications": 0,
+          "duplicate_notification_rate": 0.0,
+          "suppressed_notifications": 0
+        }
+      }
+    }
+  },
+  "multi_horizon_eta_validation": {
+    "fixed_sla_minutes": 240.0,
+    "seeds_count": 30,
+    "note": "Regression MAE/RMSE and SLA breach classification are evaluated separately; lower MAE does NOT guarantee lower P1 missed rate.",
+    "by_horizon": {
+      "120m_before_sla": {
+        "horizon_min_before_sla": 120,
+        "observation_elapsed_min": 120.0,
+        "task_1_completion_time_regression": {
+          "linear_eta": {
+            "n": 393,
+            "mae": 816.3714,
+            "rmse": 2138.2637
+          },
+          "ml_eta": {
+            "n": 393,
+            "mae": 50.5996,
+            "rmse": 57.648
+          }
+        },
+        "task_2_sla_breach_classification": {
+          "linear_eta": {
+            "n_active_batches": 393,
+            "breaches_actual": 196,
+            "tp": 193,
+            "fp": 69,
+            "tn": 128,
+            "fn": 3,
+            "precision": 0.7366,
+            "recall": 0.9847,
+            "f1_score": 0.8428,
+            "p1_missed_rate": 0.0153,
+            "brier_score": 0.1899
+          },
+          "ml_eta": {
+            "n_active_batches": 393,
+            "breaches_actual": 196,
+            "tp": 159,
+            "fp": 91,
+            "tn": 106,
+            "fn": 37,
+            "precision": 0.636,
+            "recall": 0.8112,
+            "f1_score": 0.713,
+            "p1_missed_rate": 0.1888,
+            "brier_score": 0.2363
+          }
+        }
+      },
+      "90m_before_sla": {
+        "horizon_min_before_sla": 90,
+        "observation_elapsed_min": 150.0,
+        "task_1_completion_time_regression": {
+          "linear_eta": {
+            "n": 323,
+            "mae": 943.1747,
+            "rmse": 2276.6993
+          },
+          "ml_eta": {
+            "n": 323,
+            "mae": 43.1688,
+            "rmse": 50.6181
+          }
+        },
+        "task_2_sla_breach_classification": {
+          "linear_eta": {
+            "n_active_batches": 323,
+            "breaches_actual": 196,
+            "tp": 193,
+            "fp": 6,
+            "tn": 121,
+            "fn": 3,
+            "precision": 0.9698,
+            "recall": 0.9847,
+            "f1_score": 0.9772,
+            "p1_missed_rate": 0.0153,
+            "brier_score": 0.0506
+          },
+          "ml_eta": {
+            "n_active_batches": 323,
+            "breaches_actual": 196,
+            "tp": 177,
+            "fp": 87,
+            "tn": 40,
+            "fn": 19,
+            "precision": 0.6705,
+            "recall": 0.9031,
+            "f1_score": 0.7696,
+            "p1_missed_rate": 0.0969,
+            "brier_score": 0.2108
+          }
+        }
+      },
+      "60m_before_sla": {
+        "horizon_min_before_sla": 60,
+        "observation_elapsed_min": 180.0,
+        "task_1_completion_time_regression": {
+          "linear_eta": {
+            "n": 300,
+            "mae": 2.4935,
+            "rmse": 3.3815
+          },
+          "ml_eta": {
+            "n": 300,
+            "mae": 28.6998,
+            "rmse": 33.3505
+          }
+        },
+        "task_2_sla_breach_classification": {
+          "linear_eta": {
+            "n_active_batches": 300,
+            "breaches_actual": 196,
+            "tp": 193,
+            "fp": 6,
+            "tn": 98,
+            "fn": 3,
+            "precision": 0.9698,
+            "recall": 0.9847,
+            "f1_score": 0.9772,
+            "p1_missed_rate": 0.0153,
+            "brier_score": 0.0665
+          },
+          "ml_eta": {
+            "n_active_batches": 300,
+            "breaches_actual": 196,
+            "tp": 193,
+            "fp": 63,
+            "tn": 41,
+            "fn": 3,
+            "precision": 0.7539,
+            "recall": 0.9847,
+            "f1_score": 0.854,
+            "p1_missed_rate": 0.0153,
+            "brier_score": 0.129
+          }
+        }
+      },
+      "30m_before_sla": {
+        "horizon_min_before_sla": 30,
+        "observation_elapsed_min": 210.0,
+        "task_1_completion_time_regression": {
+          "linear_eta": {
+            "n": 247,
+            "mae": 2.046,
+            "rmse": 2.8165
+          },
+          "ml_eta": {
+            "n": 247,
+            "mae": 20.5278,
+            "rmse": 24.4157
+          }
+        },
+        "task_2_sla_breach_classification": {
+          "linear_eta": {
+            "n_active_batches": 247,
+            "breaches_actual": 196,
+            "tp": 194,
+            "fp": 3,
+            "tn": 48,
+            "fn": 2,
+            "precision": 0.9848,
+            "recall": 0.9898,
+            "f1_score": 0.9873,
+            "p1_missed_rate": 0.0102,
+            "brier_score": 0.0785
+          },
+          "ml_eta": {
+            "n_active_batches": 247,
+            "breaches_actual": 196,
+            "tp": 188,
+            "fp": 35,
+            "tn": 16,
+            "fn": 8,
+            "precision": 0.843,
+            "recall": 0.9592,
+            "f1_score": 0.8974,
+            "p1_missed_rate": 0.0408,
+            "brier_score": 0.1088
+          }
+        }
+      },
+      "15m_before_sla": {
+        "horizon_min_before_sla": 15,
+        "observation_elapsed_min": 225.0,
+        "task_1_completion_time_regression": {
+          "linear_eta": {
+            "n": 231,
+            "mae": 1.7429,
+            "rmse": 2.455
+          },
+          "ml_eta": {
+            "n": 231,
+            "mae": 17.9671,
+            "rmse": 21.5248
+          }
+        },
+        "task_2_sla_breach_classification": {
+          "linear_eta": {
+            "n_active_batches": 231,
+            "breaches_actual": 196,
+            "tp": 195,
+            "fp": 0,
+            "tn": 35,
+            "fn": 1,
+            "precision": 1.0,
+            "recall": 0.9949,
+            "f1_score": 0.9974,
+            "p1_missed_rate": 0.0051,
+            "brier_score": 0.0797
+          },
+          "ml_eta": {
+            "n_active_batches": 231,
+            "breaches_actual": 196,
+            "tp": 185,
+            "fp": 29,
+            "tn": 6,
+            "fn": 11,
+            "precision": 0.8645,
+            "recall": 0.9439,
+            "f1_score": 0.9024,
+            "p1_missed_rate": 0.0561,
+            "brier_score": 0.104
+          }
+        }
+      }
+    }
+  },
+  "multi_horizon_timeseries_forecasting": {
+    "horizon_1d": {
+      "moving_average": {
+        "n": 1410,
+        "mae": 3704.269,
+        "rmse": 4048.7957
+      },
+      "seasonal_naive": {
+        "n": 1410,
+        "mae": 1257.6735,
+        "rmse": 1568.3212
+      },
+      "ew_mad_dow": {
+        "n": 1410,
+        "mae": 3272.3319,
+        "rmse": 3563.2414
+      },
+      "ew_holt_winters": {
+        "n": 1410,
+        "mae": 1038.8479,
+        "rmse": 1289.6152
+      },
+      "ew_stl": {
+        "n": 1410,
+        "mae": 949.025,
+        "rmse": 1177.9767
+      }
+    },
+    "horizon_3d": {
+      "moving_average": {
+        "n": 1350,
+        "mae": 3805.4108,
+        "rmse": 4116.1663
+      },
+      "seasonal_naive": {
+        "n": 1350,
+        "mae": 1253.6477,
+        "rmse": 1566.4375
+      },
+      "ew_mad_dow": {
+        "n": 1350,
+        "mae": 3304.7421,
+        "rmse": 3596.1177
+      },
+      "ew_holt_winters": {
+        "n": 1350,
+        "mae": 1179.7495,
+        "rmse": 1451.3521
+      },
+      "ew_stl": {
+        "n": 1350,
+        "mae": 988.4306,
+        "rmse": 1232.2584
+      }
+    },
+    "horizon_7d": {
+      "moving_average": {
+        "n": 1230,
+        "mae": 4081.3194,
+        "rmse": 4342.1707
+      },
+      "seasonal_naive": {
+        "n": 1230,
+        "mae": 1262.8814,
+        "rmse": 1577.2082
+      },
+      "ew_mad_dow": {
+        "n": 1230,
+        "mae": 3417.3588,
+        "rmse": 3693.815
+      },
+      "ew_holt_winters": {
+        "n": 1230,
+        "mae": 1094.6284,
+        "rmse": 1380.206
+      },
+      "ew_stl": {
+        "n": 1230,
+        "mae": 986.4634,
+        "rmse": 1244.199
+      }
+    }
+  },
+  "per_template_summary": [
+    {
+      "template_id": "V2-S01",
+      "v1_id": "S01",
+      "group": "Freshness",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S02",
+      "v1_id": "S02",
+      "group": "Freshness",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S03",
+      "v1_id": "S03",
+      "group": "Completeness",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 4,
+      "total_fp_events": 5,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S04",
+      "v1_id": "S04",
+      "group": "Completeness",
+      "kind": "v1_migrated",
+      "method_used": "CUSUM",
+      "capability_class": "Trend detection",
+      "lead_time_domain": "gradual_drift",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 832
+    },
+    {
+      "template_id": "V2-S05",
+      "v1_id": "S05",
+      "group": "Completeness",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 5,
+      "fn_runs": 0,
+      "tn_runs": 25,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 5,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S06",
+      "v1_id": "S06",
+      "group": "Accuracy",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 1,
+      "total_fp_events": 1,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S07",
+      "v1_id": "S07",
+      "group": "Accuracy",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 3,
+      "fn_runs": 0,
+      "tn_runs": 27,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 3,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S08",
+      "v1_id": "S08",
+      "group": "Consistency",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S09",
+      "v1_id": "S09",
+      "group": "Consistency",
+      "kind": "v1_migrated",
+      "method_used": "MultivariateDetector",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S10",
+      "v1_id": "S10",
+      "group": "Uniqueness",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S11",
+      "v1_id": "S11",
+      "group": "Uniqueness",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S12",
+      "v1_id": "S12",
+      "group": "Validity",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S13",
+      "v1_id": "S13",
+      "group": "Validity",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S14",
+      "v1_id": "S14",
+      "group": "Referential integrity",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S15",
+      "v1_id": "S15",
+      "group": "Referential integrity",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S16",
+      "v1_id": "S16",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 6,
+      "total_fp_events": 7,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S17",
+      "v1_id": "S17",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 1,
+      "total_fp_events": 1,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S18",
+      "v1_id": "S18",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "HOLT_WINTERS",
+      "capability_class": "Forecasting",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 30,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 66,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S19",
+      "v1_id": "S19",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "CrossSeriesForecaster",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S20",
+      "v1_id": "S20",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "STL",
+      "capability_class": "Forecasting",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 25,
+      "total_fp_events": 51,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S21",
+      "v1_id": "S21",
+      "group": "Distribution drift",
+      "kind": "v1_migrated",
+      "method_used": "PSI",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S22",
+      "v1_id": "S22",
+      "group": "Distribution drift",
+      "kind": "v1_migrated",
+      "method_used": "PSI",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S23",
+      "v1_id": "S23",
+      "group": "Schema drift",
+      "kind": "v1_migrated",
+      "method_used": "STATE_DIFF",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S24",
+      "v1_id": "S24",
+      "group": "Schema drift",
+      "kind": "v1_migrated",
+      "method_used": "STATE_DIFF",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 30,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 30,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S25",
+      "v1_id": "S25",
+      "group": "Pipeline performance",
+      "kind": "v1_migrated",
+      "method_used": "CUSUM",
+      "capability_class": "Trend detection",
+      "lead_time_domain": "gradual_drift",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 14,
+      "total_fp_events": 14,
+      "total_tp_events": 765
+    },
+    {
+      "template_id": "V2-S26",
+      "v1_id": "S26",
+      "group": "Pipeline performance",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S27",
+      "v1_id": "S27",
+      "group": "SLA prediction",
+      "kind": "v1_migrated",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 180
+    },
+    {
+      "template_id": "V2-S28",
+      "v1_id": "S28",
+      "group": "SLA prediction",
+      "kind": "v1_fixed_f32",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 14,
+      "fp_runs": 0,
+      "fn_runs": 16,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 14
+    },
+    {
+      "template_id": "V2-S29",
+      "v1_id": "S29",
+      "group": "SLA prediction",
+      "kind": "v1_migrated",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S30",
+      "v1_id": "S30",
+      "group": "Storage capacity",
+      "kind": "v1_migrated",
+      "method_used": "DAYS_LEFT",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "storage_capacity",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 485
+    },
+    {
+      "template_id": "V2-S31",
+      "v1_id": "S31",
+      "group": "Storage capacity",
+      "kind": "v1_migrated",
+      "method_used": "DAYS_LEFT",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "storage_capacity",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 618
+    },
+    {
+      "template_id": "V2-S32",
+      "v1_id": "S32",
+      "group": "Lineage propagation",
+      "kind": "v1_migrated",
+      "method_used": "RULE+LINEAGE",
+      "capability_class": "Root cause analysis",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S33",
+      "v1_id": "S33",
+      "group": "Lineage propagation",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S34",
+      "v1_id": "S34",
+      "group": "Data reconciliation",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S35",
+      "v1_id": "S35",
+      "group": "Data reconciliation",
+      "kind": "v1_migrated",
+      "method_used": "RULE",
+      "capability_class": "Validation",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S36",
+      "v1_id": "S36",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 30,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S37",
+      "v1_id": "S37",
+      "group": "Volume",
+      "kind": "v1_migrated",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "gradual_drift",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 2,
+      "total_fp_events": 2,
+      "total_tp_events": 520
+    },
+    {
+      "template_id": "V2-S38",
+      "v1_id": "",
+      "group": "SLA prediction",
+      "kind": "v2_extended",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 14,
+      "normal_runs": 16,
+      "tp_runs": 13,
+      "fp_runs": 1,
+      "fn_runs": 1,
+      "tn_runs": 15,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 1,
+      "total_tp_events": 69
+    },
+    {
+      "template_id": "V2-S39",
+      "v1_id": "",
+      "group": "SLA prediction",
+      "kind": "v2_extended",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 30,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 122,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S40",
+      "v1_id": "",
+      "group": "SLA prediction",
+      "kind": "v2_extended",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 26,
+      "normal_runs": 4,
+      "tp_runs": 26,
+      "fp_runs": 4,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 12,
+      "total_tp_events": 83
+    },
+    {
+      "template_id": "V2-S41",
+      "v1_id": "",
+      "group": "Volume",
+      "kind": "v2_extended",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 21,
+      "fn_runs": 0,
+      "tn_runs": 9,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 49,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S42",
+      "v1_id": "",
+      "group": "Volume",
+      "kind": "v2_extended",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 30,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 64,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S43",
+      "v1_id": "",
+      "group": "Volume",
+      "kind": "v2_extended",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 4,
+      "fn_runs": 0,
+      "tn_runs": 26,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 6,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S44",
+      "v1_id": "",
+      "group": "Volume",
+      "kind": "v2_extended",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 1,
+      "total_fp_events": 5,
+      "total_tp_events": 30
+    },
+    {
+      "template_id": "V2-S45",
+      "v1_id": "",
+      "group": "Completeness",
+      "kind": "v2_extended",
+      "method_used": "CUSUM",
+      "capability_class": "Trend detection",
+      "lead_time_domain": "gradual_drift",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 9,
+      "total_fp_events": 399,
+      "total_tp_events": 393
+    },
+    {
+      "template_id": "V2-S46",
+      "v1_id": "",
+      "group": "Completeness",
+      "kind": "v2_extended",
+      "method_used": "MAD+CORRELATION",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 30,
+      "normal_runs": 0,
+      "tp_runs": 30,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 4,
+      "total_fp_events": 5,
+      "total_tp_events": 60
+    },
+    {
+      "template_id": "V2-S47",
+      "v1_id": "",
+      "group": "Volume",
+      "kind": "v2_extended",
+      "method_used": "MAD",
+      "capability_class": "Anomaly detection",
+      "lead_time_domain": "reactive_anomalies",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 30,
+      "fn_runs": 0,
+      "tn_runs": 0,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 580,
+      "total_tp_events": 0
+    },
+    {
+      "template_id": "V2-S48",
+      "v1_id": "",
+      "group": "SLA prediction",
+      "kind": "v2_extended",
+      "method_used": "ETA",
+      "capability_class": "Predictive risk",
+      "lead_time_domain": "sla_batch",
+      "seeds_run": 30,
+      "anomaly_runs": 0,
+      "normal_runs": 30,
+      "tp_runs": 0,
+      "fp_runs": 0,
+      "fn_runs": 0,
+      "tn_runs": 30,
+      "total_pre_anomaly_fp_events": 0,
+      "total_fp_events": 0,
+      "total_tp_events": 0
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "asset_fqn": "dan_cu.DC_CORE.dc_biendong_nhankhau",
+  "table_name": "dc_biendong_nhankhau",
+  "schema": "DC_CORE",
+  "connection_id": "conn_oracle_dancu",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "oracle",
+  "owner": "owner_dancu",
+  "deadline": "04:40",
+  "upstream": [
+    "dc_hokhau_src"
+  ],
+  "key_columns": [
+    "id_biendong"
+  ],
+  "required_columns": [
+    "so_cccd"
+  ]
+}

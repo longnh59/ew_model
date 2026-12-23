@@ -28,6 +28,87 @@
   "big_deviation_factor": 2,
   "shadow_back": {"false_alarms": 3, "window": 8},
   "fp_tolerance": 0.01,
+  "spm02": {
+    "holiday_calendar_safety": false,
+    "hybrid_eta_stall": false,
+    "calendar_aware_seasonality": false,
+    "cusum_recovery_and_regime": false,
+    "schema_contract_classification": false
+  },
+  "spm02_1": {
+    "eta_classification_fix": false,
+    "engine_parity_contract": false,
+    "recovery_aware_eta": false,
+    "historical_profile_eta": false
+  },
+  "spm03": {
+    "strict_batch_completion": false,
+    "expected_total_estimator": false,
+    "uncertainty_aware_eta": false,
+    "adaptive_total_estimation": false,
+    "delivery_confirmation": false
+  },
+  "spm04": {
+    "dq_core_dimensions": false,
+    "dq_statistical": false,
+    "dq_pipeline_contract": false,
+    "dq_reconciliation": false,
+    "enterprise_lineage_impact": false,
+    "operator_summary": false
+  },
+  "spm03_eta": {
+    "default_estimator_method": "adaptive_weighted",
+    "conflict_rel_threshold": 0.04,
+    "conflict_z_threshold": 2.0,
+    "max_metadata_stale_min": 180.0,
+    "min_history_for_interval": 3,
+    "interval_z_factor": 1.64,
+    "min_valid_dq_ratio": 0.20,
+    "min_checkpoints_near_sla": 2,
+    "near_sla_window_min": 45.0,
+    "uncertainty_policy_mode": "shadow"
+  },
+  "spm02_1_eta": {
+    "default_batch_start_hm": "01:00",
+    "expected_step_min": 30.0,
+    "immediate_trigger_on_stall": true,
+    "immediate_trigger_on_deceleration": true,
+    "immediate_trigger_final_window_min": 35.0,
+    "recovery_policy_mode": "shadow",
+    "warmup_max_elapsed_ratio": 0.55,
+    "warmup_min_time_left_min": 100.0,
+    "warmup_max_progress_pct": 0.42,
+    "recovery_peak_rate_factor": 2.6,
+    "upstream_delay_threshold_min": 40.0
+  },
+  "holiday_safety": {
+    "critical_drop_ratio": 0.50,
+    "critical_spike_factor": 3.0,
+    "min_holiday_history": 3,
+    "eom_eoq_min_history": 2,
+    "eom_eoq_enabled": true,
+    "tier_critical_max": 1
+  },
+  "hybrid_eta": {
+    "stall_rate_threshold": 5.0,
+    "stall_min_duration_min": 25.0,
+    "slow_tail_progress_trigger": 0.45,
+    "deceleration_ratio_trigger": 0.55,
+    "early_warmup_progress_max": 0.35,
+    "recovery_accel_ratio": 1.35,
+    "rolling_window": 3,
+    "ml_oos_cv_min_batches": 12
+  },
+  "cusum_recovery": {
+    "recovery_reset_n": 3,
+    "decay_factor": 0.5,
+    "regime_shift_persist_days": 10
+  },
+  "schema_contract": {
+    "contract_mode": "backward_compatible",
+    "allow_additive_nullable": true,
+    "strict_tables": []
+  },
   "segment_sets": {
     "tinh": ["Hà Nội", "Huế", "Lai Châu", "Điện Biên", "Sơn La", "Lạng Sơn", "Quảng Ninh", "Thanh Hóa",
              "Nghệ An", "Hà Tĩnh", "Cao Bằng", "Tuyên Quang", "Lào Cai", "Thái Nguyên", "Phú Thọ", "Bắc Ninh",

@@ -1,0 +1,35 @@
+{
+  "asset_fqn": "y_te.yte.yte_kcb_raw",
+  "table_name": "yte_kcb_raw",
+  "schema": "yte",
+  "connection_id": "conn_pg_yte",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "postgresql",
+  "owner": "owner_yte",
+  "deadline": "04:15",
+  "key_columns": [
+    "ma_lk"
+  ],
+  "required_columns": [
+    "ma_the_bhyt"
+  ],
+  "segment_columns": [
+    {
+      "column": "tuyen_bv",
+      "segment_set": "tuyen_bv",
+      "expected": {
+        "type": "history",
+        "lookback_days": 30
+      }
+    }
+  ],
+  "numeric_columns": [
+    "chi_phi_bhyt"
+  ]
+}

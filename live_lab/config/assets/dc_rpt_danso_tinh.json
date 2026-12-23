@@ -1,0 +1,26 @@
+{
+  "asset_fqn": "dan_cu.DC_CORE.dc_rpt_danso_tinh",
+  "table_name": "dc_rpt_danso_tinh",
+  "schema": "DC_CORE",
+  "connection_id": "conn_oracle_dancu",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "oracle",
+  "owner": "owner_dancu_bi",
+  "deadline": "05:15",
+  "upstream": [
+    "dc_biendong_nhankhau"
+  ],
+  "sync_fields": {
+    "id_col": "id_biendong",
+    "event_col": "sukien",
+    "version_col": "phienban",
+    "ts_col": "thoigian_capnhat",
+    "date_col": "ngay_du_lieu"
+  }
+}

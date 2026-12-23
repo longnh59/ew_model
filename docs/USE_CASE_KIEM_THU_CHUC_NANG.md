@@ -898,9 +898,9 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 
 | UC | Nhóm | Mã trong Báo cáo | Chuyển trạng thái | Thành phần mã | Kết quả |
 |---|---|---|---|---|---|
-| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_thresholds` (policy.json). O3: chưa có mã | |
-| UC-02 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_force_tier1_flags`, `tier_upstream_of_tier1_max` | |
-| UC-03 | F-01 | Xếp Tier | SM-06.T2 | `config_store.upsert_table` (cột `tier_override`). O3: chưa có mã (khóa `tier_override`) | |
+| UC-01 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `engine.score_downstream_count`, `config_store.list_tables`; khóa `tier_thresholds`, `tier_rubric` (POL-10) | Đạt |
+| UC-02 | F-01 | Xếp Tier | SM-06.T1 | `engine.tier`, `config_store.list_tables`; khóa `tier_force_tier1_flags`, `tier_upstream_of_tier1_max` | Đạt |
+| UC-03 | F-01 | Xếp Tier | SM-06.T2, T4 | `config_store.upsert_table`, `config_store.confirm_tier`, `config_store.list_tables`; khóa `tier_override`, `tier_review` (POL-08, POL-09) | Đạt O1, O3 (O2 chưa chặn sinh monitor trước xác nhận) |
 | UC-04 | F-02 | Monitor × Tier | SM-01.T1, T2 | | |
 | UC-05 | F-02 | Monitor × Tier | SM-01.T7, SM-06.T3 | | |
 | UC-06 | F-02 | Ví dụ 2 | SM-01.T4 | | |
@@ -914,7 +914,7 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 | UC-14 | F-04 | Khối thu metric | — | | |
 | UC-15 | F-04 | K-05, MET-18, MET-28, MET-31 | — | | |
 | UC-16 | F-04 | K-06 | SM-01.T1, T3 | | |
-| UC-17 | F-04 | Mục 10 | — | `collect_s2.py` (`S2_RESOURCE_POOL`, chỉ SingleStore). O3–O5: chưa có mã (khóa `source_limits`) | |
+| UC-17 | F-04 | Mục 10 | — | `db_adapters.run_with_source_limits`, `BaseAdapter.statement_timeout_sql`, `collect_s2.py`, `collect_local.collect_tables_with_limits`; khóa `source_limits` (POL-07) | Đạt O2–O5 (O1 bộ nhớ chờ Q-55.4) |
 | UC-18 | F-05 | Lưu theo khóa | SM-02.T1–T3 | | |
 | UC-19 | F-05 | Cờ loại trừ | SM-02.T4–T6 | | |
 | UC-20 | F-05 | Settle window | SM-02.T1, T3 | | |
@@ -937,11 +937,11 @@ Cột "Thành phần mã" do đơn vị phát triển điền khi ánh xạ; cá
 | UC-37 | F-08 | Gom cảnh báo | SM-04.T1 | | |
 | UC-38 | F-08 | Hình 4 | SM-04.T2 | | |
 | UC-39 | F-08 | Quy tắc 2 kỳ đo | SM-04.T3 | | |
-| UC-40 | F-08 | Ma trận ưu tiên | — | `engine._handle`; khóa `priority`, `severity_order`, `big_deviation_factor` | |
-| UC-41 | F-08 | Bốn trạng thái | SM-04.T4–T6 | `engine.ack`, `engine.assign`, `engine.close`; `engine.CLOSE_REASONS` | |
-| UC-55 | F-08 | Mức ưu tiên và xử lý sự cố | SM-04.T7–T9 | `engine.refresh_incident_flags`; khóa `ack_sla_minutes`, `resolve_sla_minutes`, `sla_calendar`. O2: chưa có mã (khóa `escalation`) | |
-| UC-42 | F-09 | Hành động theo ưu tiên | — | `scheduler.dispatch_outbox`, `datamind_deploy/notifiers.py`, `cfg_channels`; khóa `channels`. O5–O7: chưa có mã (khóa `notify_schedule`, `notify_retry`, `notify_content`) | |
-| UC-43 | F-09 | Gắn nhãn khi có P1 | SM-05.T5 | `notifiers.check_table_blocked` (đang chặn, cần đổi sang gắn nhãn theo Q-57); khóa `p1_label_downstream` | |
+| UC-40 | F-08 | Ma trận ưu tiên | — | `engine._handle`; khóa `priority`, `severity_order`, `big_deviation_factor` | Đạt |
+| UC-41 | F-08 | Bốn trạng thái | SM-04.T4–T6 | `engine.ack`, `engine.assign`, `engine.close`; `engine.CLOSE_REASONS` | Đạt |
+| UC-55 | F-08 | Mức ưu tiên và xử lý sự cố | SM-04.T7–T9 | `engine.refresh_incident_flags`; khóa `ack_sla_minutes`, `resolve_sla_minutes`, `sla_calendar`, `escalation` (POL-06; `to=null` chỉ đánh dấu theo Q-44.6) | Đạt |
+| UC-42 | F-09 | Hành động theo ưu tiên | — | `engine.resolve_notification_recipients`, `engine.sanitize_notification_*`, `scheduler.dispatch_outbox`, `scheduler.run_scheduled_digests`, `datamind_deploy/notifiers.py`, `cfg_channels`; khóa `channels`, `notify_retry`, `notify_schedule`, `notify_content`, `notify_recipients_by_tier` (POL-02..POL-05) | Đạt O1, O3–O7 (O2 downstream_owner chờ Q-58.5; O5/O6 danh sách nhận & kênh dự phòng chờ Q-58.4/7) |
+| UC-43 | F-09 | Gắn nhãn khi có P1 | SM-05.T5 | `notifiers.get_downstream_label_status`, `scheduler.run_gate`, `web_app._get_downstream_label`; khóa `p1_label_downstream`, `channels.P1` (POL-01 / Q-57) | Đạt |
 | UC-44 | F-10 | Nhãn phản hồi | SM-02.T5, T6 | | |
 | UC-45 | F-10 | Lịch nghiệp vụ | SM-02.T4 | | |
 | UC-46 | F-11 | Phân loại cảnh báo | — | | |

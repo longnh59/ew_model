@@ -10,19 +10,39 @@ Bảng trong config.db:
 - cfg_audit_log : lịch sử mọi thay đổi cấu hình (ai sửa, lúc nào, trước/sau)
 """
 import csv
+import functools
 import json
+import logging
+import os
+import re
 import sqlite3
 import sys
+import threading
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+# BUG-01 / R-05: Định danh bảng/cột/kết nối chỉ chấp nhận ký tự an toàn đúng chuẩn R-05
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+
+
+def _locked(fn):
+    """BUG-05 / R-19: Bảo vệ kết nối SQLite dùng chung giữa các thread bằng RLock."""
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 _DQ_EW_DIR = Path(__file__).resolve().parent.parent / "dq_ew"
 if str(_DQ_EW_DIR) not in sys.path:
     sys.path.insert(0, str(_DQ_EW_DIR))
 
+import asset_spec
 import db_adapters
 
 TZ_VN = timezone(timedelta(hours=7))
+_LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -53,7 +73,8 @@ CREATE TABLE IF NOT EXISTS cfg_tables (
   owner TEXT DEFAULT '',
   deadline TEXT DEFAULT '',
   updated_at TEXT NOT NULL,
-  domain TEXT DEFAULT 'an_sinh'
+  domain TEXT DEFAULT 'an_sinh',
+  connection_id TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS cfg_monitors (
@@ -125,6 +146,19 @@ CREATE TABLE IF NOT EXISTS cfg_connections (
   enabled INTEGER DEFAULT 1,
   description TEXT DEFAULT '',
   updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cfg_assets (
+  asset_fqn TEXT PRIMARY KEY,
+  table_name TEXT DEFAULT '',
+  spec_json TEXT NOT NULL,
+  provenance_json TEXT NOT NULL DEFAULT '{}',
+  source TEXT NOT NULL DEFAULT 'file',
+  source_version TEXT DEFAULT '',
+  synced_at TEXT NOT NULL,
+  valid INTEGER NOT NULL DEFAULT 1,
+  errors_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active'
 );
 
 CREATE TABLE IF NOT EXISTS cfg_audit_log (
@@ -352,18 +386,48 @@ class ConfigStore:
     def __init__(self, db_path, cfg_dir):
         self.db_path = Path(db_path)
         self.cfg_dir = Path(cfg_dir)
+        self._lock = threading.RLock()
         self.con = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.con.row_factory = sqlite3.Row
-        self.con.executescript(CONFIG_SCHEMA)
-        self._migrate_schema()
-        self._seed_if_empty()
-        self._strip_llm_api_key()
+        with self._lock:
+            self.con.executescript(CONFIG_SCHEMA)
+            self._migrate_schema()
+            self._seed_if_empty()
+            self._strip_llm_api_key()
+            self._seed_assets_if_empty()
 
     def _migrate_schema(self):
         t_cols = {r[1] for r in self.con.execute("PRAGMA table_info(cfg_tables)")}
         if "domain" not in t_cols:
             self.con.execute("ALTER TABLE cfg_tables ADD COLUMN domain TEXT DEFAULT 'an_sinh'")
-            self.con.commit()
+        if "connection_id" not in t_cols:
+            self.con.execute("ALTER TABLE cfg_tables ADD COLUMN connection_id TEXT DEFAULT ''")
+        # POL-08 & POL-09: Cột lưu lý do ghi đè Tier, xác nhận Tier và đánh giá lại Tier
+        for col, ddl in (
+            ("tier_override_reason", "TEXT DEFAULT ''"),
+            ("tier_override_by", "TEXT DEFAULT ''"),
+            ("tier_override_at", "TEXT DEFAULT ''"),
+            ("tier_confirmed_by", "TEXT DEFAULT ''"),
+            ("tier_confirmed_at", "TEXT DEFAULT ''"),
+            ("tier_review_due", "INTEGER DEFAULT 0"),
+            ("tier_review_reason", "TEXT DEFAULT ''"),
+        ):
+            if col not in t_cols:
+                self.con.execute(f"ALTER TABLE cfg_tables ADD COLUMN {col} {ddl}")
+        # POL-01 (Q-57): Chuyển đổi loại kênh cũ block_downstream sang label_downstream
+        self.con.execute(
+            "UPDATE cfg_channels SET channel_type='label_downstream' WHERE channel_type='block_downstream'"
+        )
+        self.con.commit()
+
+    def _seed_assets_if_empty(self):
+        assets_dir = self.cfg_dir / "assets"
+        if not assets_dir.is_dir():
+            return
+        cnt = self.con.execute("SELECT COUNT(*) FROM cfg_assets").fetchone()[0]
+        if cnt == 0:
+            src = asset_spec.FileAssetSpecSource(assets_dir)
+            self.sync_assets_from_source(src, actor="seed")
 
     def _strip_llm_api_key(self):
         """CFG-08: Đảm bảo config.db không bao giờ lưu api_key của LLM."""
@@ -393,7 +457,10 @@ class ConfigStore:
             for k, v in d.items():
                 self.con.execute("INSERT INTO cfg_defaults VALUES(?,?,?)", (k, json.dumps(v, ensure_ascii=False), now))
         if self.con.execute("SELECT COUNT(*) FROM cfg_policy").fetchone()[0] == 0:
-            pol = json.loads((self.cfg_dir / "policy.json").read_text("utf-8"))
+            pol_path = self.cfg_dir / "policy.json"
+            if not pol_path.exists():
+                pol_path = Path(__file__).resolve().parent / "config" / "policy.json"
+            pol = json.loads(pol_path.read_text("utf-8"))
             for k, v in pol.items():
                 # config.db cũ còn khóa chính sách trong cfg_defaults: giữ giá trị đã chỉnh rồi chuyển sang cfg_policy
                 old = self.con.execute("SELECT value_json FROM cfg_defaults WHERE key=?", (k,)).fetchone()
@@ -427,17 +494,22 @@ class ConfigStore:
                 for r in csv.DictReader(f):
                     self.con.execute("INSERT INTO cfg_holidays VALUES(?,?,?)", (r["date"], r["label"], now))
         if self.con.execute("SELECT COUNT(*) FROM cfg_schedules").fetchone()[0] == 0:
+            pol_sched = self.get_policy()["notify_schedule"]
+            daily_dig_at = str(pol_sched["daily_digest_at"])
+            weekly_rep_at = str(pol_sched["weekly_report_at"])
             defaults_sched = [
                 ("DQ_EW_Daily_Batch_K01_K02", "daily", "DAILY", "05:00", 24, 1, "ETL 6 tầng + thu metric K-01/K-02 sau batch"),
                 ("DQ_EW_Metadata_K03", "k03", "HOURLY", "00:05", 1, 1, "Thu metadata & heartbeat collector định kỳ mỗi giờ"),
                 ("DQ_EW_Governance_K04", "k04", "DAILY", "06:00", 24, 1, "Kiểm tra quản trị & tuân thủ Bộ quy tắc hằng ngày"),
+                ("DQ_EW_Daily_Digest_P3", "digest", "DAILY", daily_dig_at, 24, 1, "Gom bản tin tổng hợp P3 hằng ngày (notify_schedule)"),
+                ("DQ_EW_Weekly_Report_T4", "digest", "WEEKLY", weekly_rep_at, 168, 1, "Báo cáo tổng hợp bảng Tier 4 hằng tuần (notify_schedule)"),
             ]
             for s in defaults_sched:
                 self.con.execute("INSERT INTO cfg_schedules VALUES(?,?,?,?,?,?,?,?)", (*s, now))
         if self.con.execute("SELECT COUNT(*) FROM cfg_channels").fetchone()[0] == 0:
             for pri, ctype, target, dedup in (
                 ("P1", "local_outbox", "live_lab/outbox", 60),
-                ("P1", "block_downstream", "airflow_gate", 0),
+                ("P1", "label_downstream", "downstream_label", 0),
                 ("P2", "local_outbox", "live_lab/outbox", 120),
                 ("P3", "local_outbox", "live_lab/outbox", 1440),
             ):
@@ -464,6 +536,7 @@ class ConfigStore:
                 )
         self.con.commit()
 
+    @_locked
     def export_to_cfg_dir(self):
         """Đồng bộ toàn bộ cấu hình đang bật từ config.db ra thư mục config/ cho Engine và Scheduler."""
         self.cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -562,9 +635,11 @@ class ConfigStore:
                 })
         return diffs
 
+    @_locked
     def get_defaults(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_defaults ORDER BY rowid")}
 
+    @_locked
     def set_default(self, key, value, actor="unknown"):
         if key == "llm_config" and isinstance(value, dict):
             # CFG-08: api_key chỉ đọc từ biến môi trường DQ_LLM_API_KEY, không lưu trong config.db
@@ -580,12 +655,14 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def get_policy(self):
         return {r["key"]: json.loads(r["value_json"]) for r in self.con.execute("SELECT key, value_json FROM cfg_policy ORDER BY rowid")}
 
     def get_policy_meta(self):
         return _load_dec_meta(self.cfg_dir, "policy_meta.json")
 
+    @_locked
     def set_policy(self, key, value, actor="unknown", action=None):
         """Sửa một khóa chính sách vận hành (Q-43/44/55/58); chỉ nhận khóa đã khai báo trong policy_meta.json."""
         meta = self.get_policy_meta()
@@ -600,13 +677,39 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return aid
 
-    def list_tables(self):
-        """CFG-01: Tính đủ 4 nhánh luật Tier theo dq_ew/README.md §4.3 và trả tổng điểm + lý do."""
+    @_locked
+    def list_tables(self, now=None):
+        """CFG-01, POL-09 & POL-10: Tính đủ 4 nhánh luật Tier, tự chấm c_downstream_count từ lineage và đánh dấu hạn đánh giá lại Tier."""
+        import engine as _eng
         rows = [dict(r) for r in self.con.execute("SELECT * FROM cfg_tables ORDER BY rowid")]
         by_name = {r["table_name"]: r for r in rows}
         pol = self.get_policy()
         th, force, up_max = pol["tier_thresholds"], pol["tier_force_tier1_flags"], pol["tier_upstream_of_tier1_max"]
+        rubric = pol.get("tier_rubric")
+        rev_cfg = pol["tier_review"]
+        rev_days = int(rev_cfg["interval_days"])
         criteria = ("c_downstream_user", "c_data_type", "c_deadline", "c_downstream_count", "c_usage")
+
+        # Xây đồ thị ngược để đếm số bảng hạ nguồn (POL-10 / UC-01.O3)
+        rev_edges = {}
+        for r in rows:
+            for u in (r.get("upstream") or "").split("|"):
+                u = u.strip()
+                if u:
+                    rev_edges.setdefault(u, []).append(r["table_name"])
+
+        def downstream_count(tbl_name):
+            seen, todo = set(), list(rev_edges.get(tbl_name, []))
+            while todo:
+                d = todo.pop()
+                if d not in seen and d != tbl_name:
+                    seen.add(d)
+                    todo.extend(rev_edges.get(d, []))
+            return len(seen)
+
+        ref_now = datetime.fromisoformat(now) if now else datetime.now(TZ_VN)
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=TZ_VN)
 
         memo = {}
         def calc_tier(name, visiting=None):
@@ -614,7 +717,9 @@ class ConfigStore:
                 return memo[name]
             visiting = set() if visiting is None else set(visiting)
             r = by_name[name]
-            sc = sum(int(r[c] or 0) for c in criteria)
+            ds_cnt = downstream_count(name)
+            ds_pts = _eng.score_downstream_count(ds_cnt, rubric)
+            sc = sum(ds_pts if c == "c_downstream_count" else int(r[c] or 0) for c in criteria)
             if any(r.get(f) == 1 for f in force):
                 auto_t = 1
                 reason = "/".join(force)
@@ -637,44 +742,142 @@ class ConfigStore:
                     reason = f"kế thừa từ bảng hạ nguồn T1 ({', '.join(sorted(t1_downstream))})"
             if str(r["tier_override"] or "").strip():
                 eff_t = int(str(r["tier_override"]).strip())
-                eff_reason = f"override (tự tính T{auto_t}: {reason})"
+                ovr_rsn = str(r.get("tier_override_reason") or "").strip()
+                eff_reason = f"override (tự tính T{auto_t}: {reason})" + (f" · lý do: {ovr_rsn}" if ovr_rsn else "")
             else:
                 eff_t = auto_t
                 eff_reason = reason
-            memo[name] = (auto_t, eff_t, sc, eff_reason)
+            memo[name] = (auto_t, eff_t, sc, eff_reason, ds_cnt, ds_pts)
             return memo[name]
 
         for r in rows:
-            auto_t, eff_t, sc, reason = calc_tier(r["table_name"])
+            auto_t, eff_t, sc, reason, ds_cnt, ds_pts = calc_tier(r["table_name"])
+            r["downstream_tables_count"] = ds_cnt
+            r["c_downstream_count"] = ds_pts
             r["tier_score"] = sc
             r["auto_tier"] = auto_t
             r["effective_tier"] = eff_t
             r["computed_tier"] = eff_t
             r["tier_reason"] = reason
+            # POL-09 (SM-06.T4): Đánh dấu đến hạn đánh giá lại Tier sau interval_days kể từ lần xác nhận
+            review_due = int(r.get("tier_review_due") or 0)
+            review_reason = str(r.get("tier_review_reason") or "")
+            conf_at = str(r.get("tier_confirmed_at") or "").strip()
+            if conf_at and not review_due:
+                try:
+                    cdt = datetime.fromisoformat(conf_at)
+                    if cdt.tzinfo is None:
+                        cdt = cdt.replace(tzinfo=TZ_VN)
+                    if (ref_now - cdt).days >= rev_days:
+                        review_due = 1
+                        review_reason = f"interval_elapsed ({rev_days} ngày)"
+                except ValueError as exc:
+                    _LOGGER.warning("Bỏ qua tier_confirmed_at không hợp lệ cho bảng %s (%s): %s", r.get("table_name"), conf_at, exc)
+            r["tier_review_due"] = review_due
+            r["tier_review_reason"] = review_reason
         return rows
 
+    @_locked
     def upsert_table(self, data, actor="unknown"):
-        name = data["table_name"].strip()
+        name = str(data["table_name"]).strip()
+        if not IDENT_RE.match(name):
+            raise ValueError(f"BUG-01: Tên bảng '{name}' không hợp lệ (chỉ gồm A-Z, a-z, 0-9, _ và bắt đầu bằng chữ cái hoặc _)")
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         before = dict(old) if old else None
+        pol = self.get_policy()
+        ovr_cfg = pol.get("tier_override") if isinstance(pol.get("tier_override"), dict) else {}
+        rev_cfg = pol.get("tier_review") if isinstance(pol.get("tier_review"), dict) else {}
+        now = _now()
+
+        ovr_val = str(data.get("tier_override", "") or "").strip()
+        ovr_reason = str(data.get("tier_override_reason", "") or "").strip()
+        ovr_by = old["tier_override_by"] if old and "tier_override_by" in old.keys() else ""
+        ovr_at = old["tier_override_at"] if old and "tier_override_at" in old.keys() else ""
+        if ovr_val:
+            if ovr_val not in ("1", "2", "3", "4"):
+                raise ValueError(f"tier_override phải thuộc 1..4 hoặc để trống, nhận '{ovr_val}'")
+            if ovr_cfg.get("allowed") is False:
+                raise ValueError("Chính sách tier_override hiện không cho phép ghi đè Tier")
+            if not ovr_reason and old and str(old["tier_override"] or "").strip() == ovr_val:
+                ovr_reason = str(old["tier_override_reason"] or "").strip()
+            if ovr_cfg.get("requires_reason", True) and not ovr_reason:
+                raise ValueError("Ghi đè Tier (tier_override) bắt buộc phải nêu lý do (tier_override_reason)")
+            if not old or str(old["tier_override"] or "").strip() != ovr_val or str(old["tier_override_reason"] or "").strip() != ovr_reason:
+                ovr_by = (actor or "").strip() or "unknown"
+                ovr_at = now
+        else:
+            ovr_reason, ovr_by, ovr_at = "", "", ""
+
         domain = str(data.get("domain") or (old["domain"] if old and "domain" in old.keys() else "an_sinh")).strip() or "an_sinh"
+        conn_id = str(data.get("connection_id") if "connection_id" in data else (old["connection_id"] if old and "connection_id" in old.keys() else "") or "").strip()
+        new_up = str(data.get("upstream", "") or "")
+
+        # POL-09 (SM-06.T4): đánh dấu đánh giá lại Tier ngay khi lineage thay đổi
+        conf_by = old["tier_confirmed_by"] if old and "tier_confirmed_by" in old.keys() else ""
+        conf_at = old["tier_confirmed_at"] if old and "tier_confirmed_at" in old.keys() else ""
+        rev_due = int(old["tier_review_due"] or 0) if old and "tier_review_due" in old.keys() else 0
+        rev_reason = str(old["tier_review_reason"] or "") if old and "tier_review_reason" in old.keys() else ""
+        affected_upstreams = set()
+        if rev_cfg.get("on_lineage_change", True):
+            old_ups = sorted(u.strip() for u in (old["upstream"] or "").split("|") if u.strip()) if old else []
+            new_ups = sorted(u.strip() for u in new_up.split("|") if u.strip())
+            if old and old_ups != new_ups:
+                rev_due = 1
+                rev_reason = "lineage_changed"
+                affected_upstreams = set(old_ups) ^ set(new_ups)
+            elif not old and new_ups:
+                affected_upstreams = set(new_ups)
+
         vals = (
-            name, str(data.get("tier_override", "")),
+            name, ovr_val,
             int(data.get("c_downstream_user", 0) or 0), int(data.get("c_data_type", 0) or 0),
             int(data.get("c_deadline", 0) or 0), int(data.get("c_downstream_count", 0) or 0),
             int(data.get("c_usage", 0) or 0), int(data.get("regulator", 0) or 0),
-            int(data.get("core", 0) or 0), str(data.get("upstream", "")),
-            str(data.get("owner", "")), str(data.get("deadline", "")), _now(), domain,
+            int(data.get("core", 0) or 0), new_up,
+            str(data.get("owner", "")), str(data.get("deadline", "")), now, domain, conn_id,
+            ovr_reason, ovr_by, ovr_at, conf_by, conf_at, rev_due, rev_reason,
         )
         self.con.execute(
             "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
-            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
+            "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain,connection_id,"
+            "tier_override_reason,tier_override_by,tier_override_at,tier_confirmed_by,tier_confirmed_at,"
+            "tier_review_due,tier_review_reason) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", vals
         )
-        self._audit("table", name, "update" if old else "create", before, {**data, "domain": domain}, actor)
+        for up_tbl in sorted(affected_upstreams):
+            self.con.execute(
+                "UPDATE cfg_tables SET tier_review_due=1, tier_review_reason=? WHERE table_name=?",
+                ("lineage_changed", up_tbl),
+            )
+        self._audit(
+            "table", name, "update" if old else "create", before,
+            {**data, "domain": domain, "connection_id": conn_id, "tier_override_reason": ovr_reason,
+             "tier_override_by": ovr_by, "tier_override_at": ovr_at},
+            actor,
+        )
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
+    def confirm_tier(self, table_name, actor="unknown", at=None):
+        """POL-08 & POL-09 (UC-03.O1, SM-06.T2/T4): Chủ sở hữu xác nhận Tier kèm người & thời điểm; xóa cờ đến hạn đánh giá lại."""
+        name = str(table_name or "").strip()
+        old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
+        if not old:
+            raise ValueError(f"Không tìm thấy bảng '{name}'")
+        before = dict(old)
+        ts = str(at).strip() if at else _now()
+        act = (actor or "").strip() or "unknown"
+        self.con.execute(
+            "UPDATE cfg_tables SET tier_confirmed_by=?, tier_confirmed_at=?, tier_review_due=0, tier_review_reason='', updated_at=? WHERE table_name=?",
+            (act, ts, ts, name),
+        )
+        after = dict(self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone())
+        self._audit("table", name, "confirm_tier", before, after, act)
+        self.con.commit()
+        return next(r for r in self.list_tables(now=ts) if r["table_name"] == name)
+
+    @_locked
     def delete_table(self, name, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (name,)).fetchone()
         if not old:
@@ -685,11 +888,16 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return True
 
+    @_locked
     def list_monitors(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_monitors ORDER BY table_name, monitor_id")]
 
+    @_locked
     def upsert_monitor(self, data, actor="unknown"):
-        mid = data["monitor_id"].strip()
+        mid = str(data["monitor_id"]).strip()
+        tbl_name = str(data["table_name"]).strip()
+        if not IDENT_RE.match(tbl_name):
+            raise ValueError(f"BUG-01: Tên bảng '{tbl_name}' không hợp lệ")
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         before = dict(old) if old else None
         method = str(data["method"]).strip()
@@ -715,6 +923,7 @@ class ConfigStore:
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def delete_monitor(self, mid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_monitors WHERE monitor_id=?", (mid,)).fetchone()
         if not old:
@@ -725,24 +934,29 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return True
 
+    @_locked
     def list_holidays(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_holidays ORDER BY date")]
 
+    @_locked
     def upsert_holiday(self, day, label, actor="unknown"):
         self.con.execute("INSERT OR REPLACE INTO cfg_holidays VALUES(?,?,?)", (day, label, _now()))
         self._audit("holiday", day, "upsert", None, {"date": day, "label": label}, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def delete_holiday(self, day, actor="unknown"):
         self.con.execute("DELETE FROM cfg_holidays WHERE date=?", (day,))
         self._audit("holiday", day, "delete", {"date": day}, None, actor)
         self.con.commit()
         self.export_to_cfg_dir()
 
+    @_locked
     def list_schedules(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_schedules ORDER BY job_name")]
 
+    @_locked
     def upsert_schedule(self, data, actor="unknown"):
         name = data["job_name"]
         old = self.con.execute("SELECT * FROM cfg_schedules WHERE job_name=?", (name,)).fetchone()
@@ -755,9 +969,11 @@ class ConfigStore:
         self._audit("schedule", name, "update" if old else "create", dict(old) if old else None, data, actor)
         self.con.commit()
 
+    @_locked
     def list_maintenance(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_maintenance_windows ORDER BY start_date DESC")]
 
+    @_locked
     def add_maintenance(self, start_date, end_date, table_name, reason, actor="unknown"):
         cur = self.con.execute(
             "INSERT INTO cfg_maintenance_windows(start_date,end_date,table_name,reason,updated_at) VALUES(?,?,?,?,?)",
@@ -769,6 +985,7 @@ class ConfigStore:
         self.export_to_cfg_dir()
         return cur.lastrowid
 
+    @_locked
     def delete_maintenance(self, mid, actor="unknown"):
         self.con.execute("DELETE FROM cfg_maintenance_windows WHERE id=?", (int(mid),))
         self._audit("maintenance", mid, "delete", {"id": mid}, None, actor)
@@ -776,12 +993,14 @@ class ConfigStore:
         self.export_to_cfg_dir()
 
     # ---------- CFG-05: Kênh thông báo & chống gửi trùng ----------
-    VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "block_downstream")
+    VALID_CHANNEL_TYPES = ("local_outbox", "webhook", "email", "ticket", "label_downstream")
     FORBIDDEN_SECRET_KEYS = ("password", "smtp_password", "token", "webhook_token", "api_key", "secret")
 
+    @_locked
     def list_channels(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_channels ORDER BY priority, id")]
 
+    @_locked
     def upsert_channel(self, data, actor="unknown"):
         for fk in self.FORBIDDEN_SECRET_KEYS:
             if data.get(fk):
@@ -795,6 +1014,20 @@ class ConfigStore:
         target = str(data.get("target", "")).strip()
         if not target:
             raise ValueError("target không được để trống")
+        if ctype == "webhook":
+            # BUG-02 / Q-38: Chống SSRF cho URL webhook — bắt buộc http(s), allowlist khi có DQ_WEBHOOK_ALLOWED_HOSTS hoặc ở production
+            parsed = urllib.parse.urlparse(target)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme not in ("http", "https") or not host:
+                raise ValueError("URL webhook phải dùng giao thức http:// hoặc https:// và có hostname hợp lệ")
+            allow_env = (os.environ.get("DQ_WEBHOOK_ALLOWED_HOSTS") or "").strip()
+            is_prod = os.environ.get("DQ_LAB_MODE", "1").strip().lower() in ("0", "false", "no")
+            if is_prod and not allow_env:
+                raise ValueError("Ở chế độ production (DQ_LAB_MODE=0) bắt buộc cấu hình DQ_WEBHOOK_ALLOWED_HOSTS cho webhook")
+            if allow_env:
+                allowed = {h.strip().lower() for h in allow_env.split(",") if h.strip()}
+                if host not in allowed:
+                    raise ValueError(f"Host webhook '{host}' không nằm trong danh sách cho phép DQ_WEBHOOK_ALLOWED_HOSTS")
         dedup = int(data.get("dedup_minutes", 60) or 0)
         if dedup < 0:
             raise ValueError("dedup_minutes phải >= 0")
@@ -829,6 +1062,7 @@ class ConfigStore:
         self.con.commit()
         return after
 
+    @_locked
     def delete_channel(self, cid, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_channels WHERE id=?", (int(cid),)).fetchone()
         if not old:
@@ -863,9 +1097,11 @@ class ConfigStore:
             matched.append((ch, key))
         return matched
 
+    @_locked
     def list_audit(self, limit=50):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_audit_log ORDER BY id DESC LIMIT ?", (limit,))]
 
+    @_locked
     def restore_audit(self, audit_id, actor="unknown", sources_path=None):
         """CFG-07: Khôi phục giá trị before_json của 1 bản ghi audit và ghi lại thao tác khôi phục vào audit."""
         row = self.con.execute("SELECT * FROM cfg_audit_log WHERE id=?", (int(audit_id),)).fetchone()
@@ -900,17 +1136,33 @@ class ConfigStore:
         elif entity == "table":
             cur_row = self.con.execute("SELECT * FROM cfg_tables WHERE table_name=?", (eid,)).fetchone()
             cur_before = dict(cur_row) if cur_row else None
+            def _pick(col, default=""):
+                if col in before_val:
+                    return before_val[col]
+                if cur_before and col in cur_before:
+                    return cur_before[col]
+                return default
             self.con.execute(
                 "INSERT OR REPLACE INTO cfg_tables(table_name,tier_override,c_downstream_user,c_data_type,c_deadline,"
-                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (eid, str(before_val.get("tier_override", "")),
+                "c_downstream_count,c_usage,regulator,core,upstream,owner,deadline,updated_at,domain,connection_id,"
+                "tier_override_reason,tier_override_by,tier_override_at,tier_confirmed_by,tier_confirmed_at,"
+                "tier_review_due,tier_review_reason) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (eid, str(before_val.get("tier_override", "") or ""),
                  int(before_val.get("c_downstream_user", 0) or 0), int(before_val.get("c_data_type", 0) or 0),
                  int(before_val.get("c_deadline", 0) or 0), int(before_val.get("c_downstream_count", 0) or 0),
                  int(before_val.get("c_usage", 0) or 0), int(before_val.get("regulator", 0) or 0),
-                 int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "")),
-                 str(before_val.get("owner", "")), str(before_val.get("deadline", "")), now,
-                 str(before_val.get("domain", "an_sinh") or "an_sinh")),
+                 int(before_val.get("core", 0) or 0), str(before_val.get("upstream", "") or ""),
+                 str(before_val.get("owner", "") or ""), str(before_val.get("deadline", "") or ""), now,
+                 str(_pick("domain", "an_sinh") or "an_sinh"),
+                 str(_pick("connection_id", "") or ""),
+                 str(_pick("tier_override_reason", "") or ""),
+                 str(_pick("tier_override_by", "") or ""),
+                 str(_pick("tier_override_at", "") or ""),
+                 str(_pick("tier_confirmed_by", "") or ""),
+                 str(_pick("tier_confirmed_at", "") or ""),
+                 int(_pick("tier_review_due", 0) or 0),
+                 str(_pick("tier_review_reason", "") or "")),
             )
             new_aid = self._audit("table", eid, f"restore#{audit_id}", cur_before, before_val, actor)
             self.con.commit()
@@ -983,6 +1235,7 @@ class ConfigStore:
             return {}
         return json.loads(sp.read_text("utf-8"))
 
+    @_locked
     def save_sources(self, data, sources_path=None, actor="unknown"):
         if not isinstance(data, dict):
             raise ValueError("sources.json phải là đối tượng JSON")
@@ -990,13 +1243,33 @@ class ConfigStore:
         for tbl, spec in data.items():
             if tbl.startswith("_"):
                 continue
+            if not IDENT_RE.match(str(tbl)):
+                raise ValueError(f"sources.{tbl}: tên bảng không hợp lệ theo chuẩn định danh R-05")
             if not isinstance(spec, dict):
                 raise ValueError(f"sources.{tbl}: phải là object khai báo bảng")
+            for scalar_k in ("schema", "partition_column", "key_column"):
+                if scalar_k in spec and spec[scalar_k]:
+                    if not isinstance(spec[scalar_k], str) or not IDENT_RE.match(spec[scalar_k]):
+                        raise ValueError(f"sources.{tbl}.{scalar_k}: định danh '{spec[scalar_k]}' không hợp lệ")
             for list_k in ("null_columns", "distinct_columns", "numeric_columns", "category_columns"):
-                if list_k in spec and (not isinstance(spec[list_k], list) or any(not isinstance(x, str) for x in spec[list_k])):
-                    raise ValueError(f"sources.{tbl}.{list_k}: phải là danh sách tên cột (chuỗi)")
-            if "sync_fields" in spec and (not isinstance(spec["sync_fields"], dict) or any(not isinstance(v, str) for v in spec["sync_fields"].values())):
-                raise ValueError(f"sources.{tbl}.sync_fields: phải là object ánh xạ chuỗi")
+                if list_k in spec:
+                    if not isinstance(spec[list_k], list) or any(not isinstance(x, str) or not IDENT_RE.match(x) for x in spec[list_k]):
+                        raise ValueError(f"sources.{tbl}.{list_k}: phải là danh sách định danh cột hợp lệ")
+            if "segment_columns" in spec:
+                sc = spec["segment_columns"]
+                if not isinstance(sc, dict) or any(not isinstance(k, str) or not IDENT_RE.match(k) or not isinstance(v, str) or not IDENT_RE.match(v) for k, v in sc.items()):
+                    raise ValueError(f"sources.{tbl}.segment_columns: định danh cột/tập phân đoạn không hợp lệ")
+            if "sync_fields" in spec:
+                sf = spec["sync_fields"]
+                if not isinstance(sf, dict) or any(not isinstance(v, str) or not IDENT_RE.match(v) for v in sf.values()):
+                    raise ValueError(f"sources.{tbl}.sync_fields: phải là object ánh xạ tên cột hợp lệ")
+            if "rules" in spec:
+                rl = spec["rules"]
+                if not isinstance(rl, dict):
+                    raise ValueError(f"sources.{tbl}.rules: phải là object")
+                for rk, rv in rl.items():
+                    if isinstance(rv, dict) and rv.get("column") and (not isinstance(rv["column"], str) or not IDENT_RE.match(rv["column"])):
+                        raise ValueError(f"sources.{tbl}.rules.{rk}.column: định danh cột không hợp lệ")
         sp = Path(sources_path) if sources_path else (Path(__file__).resolve().parent.parent / "dq_ew" / "sources.json")
         before = json.loads(sp.read_text("utf-8")) if sp.exists() else None
         sp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", "utf-8")
@@ -1005,16 +1278,18 @@ class ConfigStore:
         return data
 
     # ---------- Kết nối đa CSDL (cfg_connections) ----------
+    @_locked
     def list_connections(self):
         return [dict(r) for r in self.con.execute("SELECT * FROM cfg_connections ORDER BY domain, conn_id")]
 
+    @_locked
     def upsert_connection(self, data, actor="unknown"):
-        for fk in self.FORBIDDEN_SECRET_KEYS:
+        for fk in set(self.FORBIDDEN_SECRET_KEYS) | set(self.FORBIDDEN_CRED_KEYS):
             if data.get(fk):
                 raise ValueError(f"Không được lưu bí mật '{fk}' trong config.db; chỉ khai báo tên biến môi trường ở auth_env_var")
         cid = str(data.get("conn_id", "")).strip()
-        if not cid:
-            raise ValueError("conn_id không được để trống")
+        if not cid or not IDENT_RE.match(cid):
+            raise ValueError("conn_id không hợp lệ (chỉ gồm A-Z, a-z, 0-9, _, . và bắt đầu bằng chữ cái hoặc _)")
         db_type = str(data.get("db_type", "")).strip().lower()
         db_adapters.get_adapter(db_type)  # validate dialect
         env_var = str(data.get("auth_env_var", "") or "").strip()
@@ -1047,6 +1322,7 @@ class ConfigStore:
         self.con.commit()
         return rec
 
+    @_locked
     def delete_connection(self, conn_id, actor="unknown"):
         old = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (conn_id,)).fetchone()
         if not old:
@@ -1055,3 +1331,120 @@ class ConfigStore:
         self._audit("connection", conn_id, "delete", dict(old), None, actor)
         self.con.commit()
         return True
+
+    @_locked
+    def resolve_connection_for_table(self, table_name):
+        """SPEC-G3: Ưu tiên connection_id gắn trực tiếp ở cfg_tables (hoặc cfg_assets), dự phòng theo domain."""
+        tbl = self.con.execute("SELECT connection_id, domain FROM cfg_tables WHERE table_name=?", (table_name,)).fetchone()
+        cid = (tbl["connection_id"] or "").strip() if tbl and "connection_id" in tbl.keys() else ""
+        if not cid:
+            ast_row = self.con.execute("SELECT spec_json FROM cfg_assets WHERE table_name=? LIMIT 1", (table_name,)).fetchone()
+            if ast_row:
+                cid = str(json.loads(ast_row["spec_json"]).get("connection_id") or "").strip()
+        if cid:
+            c = self.con.execute("SELECT * FROM cfg_connections WHERE conn_id=?", (cid,)).fetchone()
+            if c:
+                return dict(c)
+        dom = (tbl["domain"] if tbl and "domain" in tbl.keys() else "an_sinh") or "an_sinh"
+        c = self.con.execute("SELECT * FROM cfg_connections WHERE domain=? ORDER BY conn_id LIMIT 1", (dom,)).fetchone()
+        return dict(c) if c else None
+
+    # ---------- Đặc tả tài sản chỉ đọc (cfg_assets — SP-1 / DEC-SPEC-01) ----------
+    @staticmethod
+    def _decode_asset_row(r):
+        if not r:
+            return None
+        return {
+            "asset_fqn": r["asset_fqn"],
+            "table_name": r["table_name"],
+            "spec": json.loads(r["spec_json"]),
+            "provenance": json.loads(r["provenance_json"] or "{}"),
+            "source": r["source"],
+            "source_version": r["source_version"],
+            "synced_at": r["synced_at"],
+            "valid": bool(r["valid"]),
+            "errors": json.loads(r["errors_json"] or "[]"),
+            "status": r["status"],
+        }
+
+    @_locked
+    def list_assets(self, include_missing=True):
+        q = "SELECT * FROM cfg_assets" + ("" if include_missing else " WHERE status='active'") + " ORDER BY asset_fqn"
+        return [self._decode_asset_row(r) for r in self.con.execute(q)]
+
+    @_locked
+    def get_asset(self, asset_fqn):
+        r = self.con.execute("SELECT * FROM cfg_assets WHERE asset_fqn=? OR table_name=? LIMIT 1", (asset_fqn, asset_fqn)).fetchone()
+        return self._decode_asset_row(r)
+
+    @_locked
+    def sync_upsert_asset(self, rec, actor="asset_sync"):
+        """Chỉ job đồng bộ gọi; ghi đặc tả tài sản vào bảng chỉ đọc cfg_assets."""
+        if isinstance(rec, asset_spec.AssetSpecRecord):
+            fqn = rec.asset_fqn
+            tname = rec.table_name
+            spec = rec.spec
+            prov = rec.provenance
+            src = rec.source
+            ver = rec.source_version
+            synced_at = rec.synced_at
+            valid = bool(rec.valid)
+            errs = list(rec.errors)
+            status = rec.status or "active"
+        else:
+            spec = dict(rec["spec"])
+            errs = list(rec.get("errors") if rec.get("errors") is not None else asset_spec.validate_asset_spec(spec))
+            fqn = str(rec.get("asset_fqn") or spec.get("asset_fqn") or "")
+            tname = str(rec.get("table_name") or asset_spec.infer_table_name(spec))
+            prov = dict(rec.get("provenance") or {})
+            src = str(rec.get("source") or "file")
+            ver = str(rec.get("source_version") or "")
+            synced_at = str(rec.get("synced_at") or asset_spec.now_iso())
+            valid = bool(rec.get("valid", len(errs) == 0))
+            status = str(rec.get("status") or "active")
+
+        old = self.con.execute("SELECT asset_fqn, source_version, valid, status FROM cfg_assets WHERE asset_fqn=?", (fqn,)).fetchone()
+        self.con.execute(
+            "INSERT OR REPLACE INTO cfg_assets(asset_fqn,table_name,spec_json,provenance_json,source,source_version,"
+            "synced_at,valid,errors_json,status) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                fqn, tname, json.dumps(spec, ensure_ascii=False), json.dumps(prov, ensure_ascii=False),
+                src, ver, synced_at, 1 if valid else 0, json.dumps(errs, ensure_ascii=False), status,
+            ),
+        )
+        self._audit(
+            "asset", fqn, "update" if old else "create",
+            dict(old) if old else None,
+            {"asset_fqn": fqn, "source": src, "source_version": ver, "valid": valid, "status": status},
+            actor,
+        )
+        self.con.commit()
+        return self.get_asset(fqn)
+
+    @_locked
+    def mark_asset_missing(self, asset_fqn, synced_at=None, actor="asset_sync"):
+        old = self.con.execute("SELECT * FROM cfg_assets WHERE asset_fqn=?", (asset_fqn,)).fetchone()
+        if not old:
+            return False
+        ts = synced_at or asset_spec.now_iso()
+        self.con.execute("UPDATE cfg_assets SET status='missing', synced_at=? WHERE asset_fqn=?", (ts, asset_fqn))
+        self._audit("asset", asset_fqn, "mark_missing", {"status": old["status"]}, {"status": "missing"}, actor)
+        self.con.commit()
+        return True
+
+    @_locked
+    def sync_assets_from_source(self, spec_source, source_name=None, actor="asset_sync"):
+        """Đồng bộ danh sách AssetSpecRecord từ nguồn vào cfg_assets; đánh dấu missing nếu biến mất khỏi nguồn đó."""
+        records = spec_source.list_specs()
+        seen_fqns = set()
+        inferred_src = source_name or (records[0].source if records else None)
+        for rec in records:
+            self.sync_upsert_asset(rec, actor=actor)
+            seen_fqns.add(rec.asset_fqn)
+        missing_count = 0
+        if inferred_src:
+            for row in self.con.execute("SELECT asset_fqn FROM cfg_assets WHERE source=? AND status='active'", (inferred_src,)).fetchall():
+                if row["asset_fqn"] not in seen_fqns:
+                    if self.mark_asset_missing(row["asset_fqn"], actor=actor):
+                        missing_count += 1
+        return {"synced": len(records), "marked_missing": missing_count}

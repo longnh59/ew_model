@@ -207,28 +207,34 @@ class CrossSeriesForecaster:
         self.min_own = min_own
         self.min_peer_residuals = min_peer_residuals
 
-    def forecast_band(self, own_values, peer_series, value, k_fail, k_warn, target_season_ratio=1.0):
+    def forecast_band(self, own_values, peer_series, value, k_fail, k_warn, target_season_ratio=1.0, min_rel_sigma=0.03):
         """own_values: các điểm gần nhất của chính chuỗi mới (>= min_own).
         peer_series: list[list[float]] các chuỗi tương tự cùng loại (ví dụ các tỉnh khác).
         Trả (status, m_est, sigma_est, lo, hi, z) hoặc None nếu không đủ dữ liệu.
         """
-        if len(own_values) < self.min_own:
+        # Loại bỏ khoảng 0-padding đầu chuỗi (trước lần xuất hiện dương đầu tiên), giữ nguyên số 0 ở cuối
+        first_pos = next((i for i, v in enumerate(own_values) if v > 0), None)
+        trimmed = own_values[first_pos:] if first_pos is not None else list(own_values)
+        if len(trimmed) < self.min_own:
             return None
-        own_med = st.median(own_values)
-        if own_med == 0:
+        own_med = st.median(trimmed)
+        if own_med <= 0:
             return None
         rel_res = []
         for s in peer_series:
-            if len(s) < 5:
+            s_first = next((i for i, v in enumerate(s) if v > 0), None)
+            s_trim = s[s_first:] if s_first is not None else list(s)
+            if len(s_trim) < 5:
                 continue
-            pm = st.median(s)
+            pm = st.median(s_trim)
             if pm > 0:
-                rel_res.extend((x - pm) / pm for x in s)
+                rel_res.extend((x - pm) / pm for x in s_trim)
         if len(rel_res) < self.min_peer_residuals:
             return None
         med_r = st.median(rel_res)
         mad = st.median(abs(r - med_r) for r in rel_res)
         rel_sigma = 1.4826 * mad if mad > 0 else 1.2533 * st.fmean(abs(r - med_r) for r in rel_res)
+        rel_sigma = max(rel_sigma, min_rel_sigma)
         m_est = own_med * target_season_ratio
         sigma_est = max(rel_sigma * abs(m_est), 1e-9)
         z = (value - m_est) / sigma_est

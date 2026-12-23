@@ -1,0 +1,22 @@
+{
+  "asset_fqn": "y_te.yte.yte_rpt_tuyen_ngay",
+  "table_name": "yte_rpt_tuyen_ngay",
+  "schema": "yte",
+  "connection_id": "conn_pg_yte",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "postgresql",
+  "owner": "owner_yte_bi",
+  "deadline": "05:30",
+  "upstream": [
+    "yte_thanhtoan_bhyt"
+  ],
+  "numeric_columns": [
+    "chi_phi_bhyt"
+  ]
+}

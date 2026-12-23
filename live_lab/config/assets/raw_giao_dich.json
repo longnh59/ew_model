@@ -1,0 +1,61 @@
+{
+  "asset_fqn": "an_sinh.dwh.raw_giao_dich",
+  "table_name": "raw_giao_dich",
+  "schema": "dwh",
+  "connection_id": "conn_singlestore_ansinh",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "mysql_singlestore",
+  "key_columns": [
+    "khoa"
+  ],
+  "required_columns": [
+    "so_dinh_danh",
+    "so_dien_thoai"
+  ],
+  "segment_columns": [
+    {
+      "column": "ma_tinh",
+      "segment_set": "tinh",
+      "expected": {
+        "type": "history",
+        "lookback_days": 30
+      }
+    }
+  ],
+  "numeric_columns": [
+    "so_tien"
+  ],
+  "category_columns": [
+    "loai_giao_dich"
+  ],
+  "distinct_columns": [
+    "so_dinh_danh"
+  ],
+  "rules": [
+    {
+      "rule_id": "VN-CCCD",
+      "column": "so_dinh_danh",
+      "kind": "expression",
+      "sql": "SELECT SUM(CASE WHEN so_dinh_danh NOT RLIKE '^[0-9]{12}$' THEN 1 ELSE 0 END), COUNT(*) FROM dwh.raw_giao_dich WHERE ngay_du_lieu = %s"
+    },
+    {
+      "rule_id": "VN-DVHC",
+      "column": "ma_dvhc",
+      "kind": "expression",
+      "sql": "SELECT SUM(CASE WHEN d.ma_dvhc IS NULL THEN 1 ELSE 0 END), COUNT(*) FROM dwh.raw_giao_dich r LEFT JOIN dwh.dim_dvhc d ON d.ma_dvhc = r.ma_dvhc AND d.con_hieu_luc = 1 WHERE r.ngay_du_lieu = %s"
+    }
+  ],
+  "sync_fields": {
+    "id_col": "id_banghi",
+    "event_col": "sukien",
+    "version_col": "phienban",
+    "ts_col": "thoigian_capnhat",
+    "date_col": "ngay_capnhat"
+  }
+}

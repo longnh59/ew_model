@@ -1,0 +1,22 @@
+{
+  "asset_fqn": "thue.thue.thue_rpt_thu_ngay",
+  "table_name": "thue_rpt_thu_ngay",
+  "schema": "thue",
+  "connection_id": "conn_clickhouse_thue",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "clickhouse",
+  "owner": "owner_thue_bi",
+  "deadline": "05:45",
+  "upstream": [
+    "thue_tokhai_stg"
+  ],
+  "numeric_columns": [
+    "tien_thue"
+  ]
+}

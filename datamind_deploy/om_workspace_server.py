@@ -1,0 +1,487 @@
+"""SP-05B, SP-05C & SP-M05 (Offline): HTTP API & Máy chủ giao diện OpenMetadata-First Operator Workspace.
+
+Tuân thủ AGENTS.md:
+- R-14: Không dùng header X-DQ-Actor; xác thực qua session_id ánh xạ phía server (Authorization: Bearer <session_id>).
+- R-15: Dùng bảng route khai báo (ROUTES & ROUTES_V2), không nối dài if/elif.
+- R-16: Lỗi đầu vào/chính sách trả 400, thiếu phiên 401, thiếu quyền 403, không thấy 404, xung đột 409, mất nguồn 503, 500 có log.
+"""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import re
+from pathlib import Path
+import urllib.parse
+
+import om_e2e_service
+import om_spm05_service
+
+logger = logging.getLogger("om_workspace_server")
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent
+UI_HTML_PATH = HERE / "om_workspace_ui.html"
+SPM05_HTML_PATH = HERE / "spm05_workspace.html"
+SPM05_STATIC_DIR = HERE / "static" / "spm05"
+FONTS_STATIC_DIR = REPO_ROOT / "live_lab" / "static" / "fonts"
+
+MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".woff2": "font/woff2",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _extract_session_id(headers, query):
+    auth = headers.get("Authorization") or ""
+    if auth.startswith("Bearer "):
+        return auth[len("Bearer "):].strip()
+    return (query.get("session_id") or [""])[0].strip()
+
+
+# ---------------- Legacy SP-05B / SP-05C /api/v1 handlers (preserved 100%) ----------------
+def _h_sessions(svc, _m, _body, _headers, _query):
+    return 200, {"sessions": svc.list_sessions()}
+
+
+def _h_workspace(svc, _m, _body, headers, query):
+    sid = _extract_session_id(headers, query)
+    res = svc.get_workspace_snapshot(sid)
+    return res.get("status_code", 200), res
+
+
+def _h_incident_detail(svc, m, _body, headers, query):
+    sid = _extract_session_id(headers, query)
+    direct = (query.get("direct") or ["0"])[0] in ("1", "true", "yes")
+    res = svc.get_incident_detail(sid, m.group("key"), direct_url=direct)
+    return res.get("status_code", 200), res
+
+
+def _h_incident_assign(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    aid = body.get("assignee_id")
+    atype = body.get("assignee_type")
+    if not aid or not atype:
+        return 400, {"error": "Thiếu assignee_id hoặc assignee_type bắt buộc (R-17)"}
+    res = svc.assign_incident(sid, m.group("key"), aid, atype)
+    return res.get("status_code", 200), res
+
+
+def _h_incident_diagnose(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    outage = bool(body.get("simulate_llm_outage", False))
+    res = svc.diagnose_incident(sid, m.group("key"), simulate_llm_outage=outage)
+    return res.get("status_code", 200), res
+
+
+def _h_incident_remeasure(svc, m, _body, headers, query):
+    sid = _extract_session_id(headers, query)
+    res = svc.remeasure_incident(sid, m.group("key"))
+    return res.get("status_code", 200), res
+
+
+def _h_incident_close(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    note = body.get("verification_note", "")
+    verified_ids = body.get("verified_downstream_ids") or []
+    reason = body.get("close_reason") or "đã sửa"
+    res = svc.close_incident(sid, m.group("key"), note, verified_ids, close_reason=reason)
+    return res.get("status_code", 200), res
+
+
+def _h_source_scenario(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    pid = svc.resolve_session(sid)
+    if not pid:
+        return 401, {"error": "Chưa xác thực phiên đăng nhập"}
+    meta = svc.incident_meta.get(m.group("key"))
+    if not meta:
+        return 404, {"error": f"Không tìm thấy sự cố {m.group('key')}"}
+    asset = svc.catalog.get_by_id(meta["asset_id"])
+    auth = svc.authorizer.authorize(pid, "trigger_remeasure", asset)
+    if not auth["allowed"]:
+        return 403, {"error": "Từ chối thay đổi trạng thái nguồn giả lập", "authz": auth}
+    scenario = str(body.get("scenario") or "").strip()
+    custom_val = body.get("custom_value")
+    updated = svc.set_source_scenario(meta["asset_id"], meta["metric"], meta["period"], scenario, custom_value=custom_val)
+    return 200, {"source_state": updated}
+
+
+def _h_audit(svc, _m, _body, headers, query):
+    sid = _extract_session_id(headers, query)
+    limit = int((query.get("limit") or ["50"])[0])
+    res = svc.get_audit_timeline(sid, limit=limit)
+    return res.get("status_code", 200), res
+
+
+def _h_monitoring(svc, _m, _body, headers, query):
+    sid = _extract_session_id(headers, query)
+    res = svc.get_integration_monitoring(sid)
+    return res.get("status_code", 200), res
+
+
+ROUTES = (
+    ("GET", re.compile(r"^/api/v1/sessions$"), _h_sessions),
+    ("GET", re.compile(r"^/api/v1/workspace$"), _h_workspace),
+    ("GET", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)$"), _h_incident_detail),
+    ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/assign$"), _h_incident_assign),
+    ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/ai-diagnose$"), _h_incident_diagnose),
+    ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/remeasure$"), _h_incident_remeasure),
+    ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/close$"), _h_incident_close),
+    ("POST", re.compile(r"^/api/v1/incidents/(?P<key>[A-Za-z0-9_-]+)/source-scenario$"), _h_source_scenario),
+    ("GET", re.compile(r"^/api/v1/audit$"), _h_audit),
+    ("GET", re.compile(r"^/api/v1/monitoring$"), _h_monitoring),
+)
+
+
+# ---------------- SP-M05 /api/v2 handlers ----------------
+def _v2_bootstrap(svc, _m, _body, headers, query):
+    r = svc.get_bootstrap(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_my_workspace(svc, _m, _body, headers, query):
+    r = svc.get_my_workspace(
+        _extract_session_id(headers, query),
+        scope=(query.get("scope") or ["all"])[0],
+        search=(query.get("search") or [""])[0],
+        priority=(query.get("priority") or [""])[0],
+        status=(query.get("status") or [""])[0],
+        page=int((query.get("page") or ["1"])[0]),
+        page_size=int((query.get("page_size") or ["10"])[0]),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_data_health(svc, _m, _body, headers, query):
+    r = svc.get_data_health(_extract_session_id(headers, query), domain_filter=(query.get("domain") or [""])[0])
+    return r.get("status_code", 200), r
+
+
+def _v2_asset_detail(svc, m, _body, headers, query):
+    fqn = urllib.parse.unquote(m.group("fqn"))
+    r = svc.get_asset_detail(_extract_session_id(headers, query), fqn)
+    return r.get("status_code", 200), r
+
+
+def _v2_incidents_list(svc, _m, _body, headers, query):
+    r = svc.list_incidents(
+        _extract_session_id(headers, query),
+        bucket=(query.get("bucket") or ["all"])[0],
+        search=(query.get("search") or [""])[0],
+        priority=(query.get("priority") or [""])[0],
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_detail(svc, m, _body, headers, query):
+    r = svc.get_incident_detail(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_assign(svc, m, body, headers, query):
+    aid = body.get("assignee_id")
+    atype = body.get("assignee_type", "user")
+    if not aid:
+        return 400, {"error": "Thiếu assignee_id bắt buộc (R-17)"}
+    r = svc.claim_or_assign_incident(
+        _extract_session_id(headers, query), m.group("id"),
+        assignee_id=aid, assignee_type=atype,
+        expected_version=body.get("expected_version"),
+        idempotency_key=body.get("idempotency_key"),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_source_state(svc, m, body, headers, query):
+    r = svc.set_demo_source_state(_extract_session_id(headers, query), m.group("id"), str(body.get("scenario") or ""))
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_remeasure(svc, m, body, headers, query):
+    r = svc.remeasure_incident(_extract_session_id(headers, query), m.group("id"), idempotency_key=body.get("idempotency_key"))
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_close(svc, m, body, headers, query):
+    r = svc.close_incident(
+        _extract_session_id(headers, query), m.group("id"),
+        close_reason=str(body.get("close_reason") or ""),
+        verification_note=str(body.get("verification_note") or ""),
+        verified_downstreams=body.get("verified_downstreams") or [],
+        expected_version=body.get("expected_version"),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_ai(svc, m, body, headers, query):
+    r = svc.diagnose_with_ai(
+        _extract_session_id(headers, query), m.group("id"),
+        prompt_text=str(body.get("prompt_text") or ""),
+        simulate_unavailable=bool(body.get("simulate_unavailable", False)),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_create_plan(svc, m, body, headers, query):
+    r = svc.create_action_plan(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_transition(svc, m, body, headers, query):
+    r = svc.transition_action_plan(
+        _extract_session_id(headers, query), m.group("id"),
+        str(body.get("action") or ""), reason=str(body.get("reason") or ""),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_hub(svc, _m, _body, headers, query):
+    r = svc.get_ai_hub(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_feedback(svc, m, body, headers, query):
+    r = svc.submit_ai_feedback(
+        _extract_session_id(headers, query), m.group("id"),
+        rating=str(body.get("rating") or ""), note=str(body.get("note") or ""),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_monitors_list(svc, _m, _body, headers, query):
+    r = svc.get_monitor_config_data(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_monitors_preview(svc, _m, body, headers, query):
+    r = svc.preview_monitor_wizard(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_monitors_save(svc, _m, body, headers, query):
+    r = svc.save_monitor(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_monitor_action(svc, m, body, headers, query):
+    r = svc.mutate_monitor_state(_extract_session_id(headers, query), m.group("id"), str(body.get("action") or ""))
+    return r.get("status_code", 200), r
+
+
+def _v2_governance(svc, _m, _body, headers, query):
+    r = svc.get_governance_overview(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_demo_reset(svc, _m, body, headers, query):
+    r = svc.reset_demo(_extract_session_id(headers, query), confirmed=bool(body.get("confirmed", False)))
+    return r.get("status_code", 200), r
+
+
+ROUTES_V2 = (
+    ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
+    ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
+    ("GET", re.compile(r"^/api/v2/data-health$"), _v2_data_health),
+    ("GET", re.compile(r"^/api/v2/assets/(?P<fqn>.+)$"), _v2_asset_detail),
+    ("GET", re.compile(r"^/api/v2/incidents$"), _v2_incidents_list),
+    ("GET", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)$"), _v2_incident_detail),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/assign$"), _v2_incident_assign),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/source-state$"), _v2_incident_source_state),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/remeasure$"), _v2_incident_remeasure),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/close$"), _v2_incident_close),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-diagnose$"), _v2_incident_ai),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/plans$"), _v2_incident_create_plan),
+    ("POST", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/transition$"), _v2_plan_transition),
+    ("GET", re.compile(r"^/api/v2/ai/hub$"), _v2_ai_hub),
+    ("POST", re.compile(r"^/api/v2/ai/sessions/(?P<id>[A-Za-z0-9_-]+)/feedback$"), _v2_ai_feedback),
+    ("GET", re.compile(r"^/api/v2/monitors$"), _v2_monitors_list),
+    ("POST", re.compile(r"^/api/v2/monitors/preview$"), _v2_monitors_preview),
+    ("POST", re.compile(r"^/api/v2/monitors$"), _v2_monitors_save),
+    ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),
+    ("GET", re.compile(r"^/api/v2/governance$"), _v2_governance),
+    ("POST", re.compile(r"^/api/v2/demo/reset$"), _v2_demo_reset),
+)
+
+
+def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05_service=None):
+    # Bảo toàn 100% tương thích ngược cho các test SP-05B/SP-05C gọi create_server(service=OfflineWorkspaceService())
+    mode = ui_mode or ("legacy" if (service is not None and spm05_service is None) else "spm05")
+    legacy_svc = service
+    v2_svc = spm05_service
+    if mode == "legacy" and legacy_svc is None:
+        legacy_svc = om_e2e_service.OfflineWorkspaceService()
+    if mode == "spm05" and v2_svc is None:
+        v2_svc = om_spm05_service.SPM05OperatorService()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send_bytes(self, code, content_type, data):
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_json(self, code, payload):
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(code, "application/json; charset=utf-8", raw)
+
+        def _serve_static(self, base_dir, rel_name):
+            # Chống path traversal
+            if ".." in rel_name or "/" in rel_name or "\\" in rel_name:
+                self._send_json(400, {"error": "Đường dẫn tệp tĩnh không hợp lệ"})
+                return
+            target = (base_dir / rel_name).resolve()
+            if not target.exists() or target.parent != base_dir.resolve():
+                self._send_json(404, {"error": f"Không tìm thấy tệp tĩnh {rel_name}"})
+                return
+            ctype = MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
+            self._send_bytes(200, ctype, target.read_bytes())
+
+        def _dispatch(self, method):
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            query = urllib.parse.parse_qs(parsed.query)
+
+            if method == "GET":
+                if path == "/health":
+                    self._send_json(200, {"status": "ok", "mode": mode, "offline_only": True})
+                    return
+                if path in ("/", "/index.html"):
+                    html_file = SPM05_HTML_PATH if mode == "spm05" else UI_HTML_PATH
+                    if not html_file.exists():
+                        self._send_json(404, {"error": f"Không tìm thấy {html_file.name}"})
+                        return
+                    self._send_bytes(200, "text/html; charset=utf-8", html_file.read_bytes())
+                    return
+                if path == "/legacy":
+                    self._send_bytes(200, "text/html; charset=utf-8", UI_HTML_PATH.read_bytes())
+                    return
+                if path == "/showcase":
+                    self._serve_static(SPM05_STATIC_DIR, "showcase.html")
+                    return
+                if path.startswith("/static/spm05/"):
+                    self._serve_static(SPM05_STATIC_DIR, path[len("/static/spm05/"):])
+                    return
+                if path.startswith("/static/fonts/"):
+                    self._serve_static(FONTS_STATIC_DIR, path[len("/static/fonts/"):])
+                    return
+
+            body = {}
+            if method == "POST":
+                length = int(self.headers.get("Content-Length") or "0")
+                if length > 0:
+                    try:
+                        body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except ValueError:
+                        self._send_json(400, {"error": "Payload JSON không hợp lệ"})
+                        return
+
+            if path.startswith("/api/v2/"):
+                svc_target = v2_svc
+                if svc_target is None:
+                    self._send_json(503, {"error": "Dịch vụ SP-M05 chưa được khởi tạo"})
+                    return
+                for r_method, pattern, handler_fn in ROUTES_V2:
+                    if r_method == method:
+                        m = pattern.match(path)
+                        if m:
+                            try:
+                                code, payload = handler_fn(svc_target, m, body, self.headers, query)
+                                self._send_json(code, payload)
+                            except (ValueError, KeyError) as exc:
+                                self._send_json(400, {"error": str(exc)})
+                            except Exception as exc:
+                                logger.exception("Lỗi route v2 %s %s", method, path)
+                                self._send_json(500, {"error": f"Lỗi hệ thống nội bộ: {exc}"})
+                            return
+
+            if path.startswith("/api/v1/"):
+                svc_target = legacy_svc
+                if svc_target is None:
+                    self._send_json(404, {"error": "API v1 chỉ bật ở chế độ legacy"})
+                    return
+                for r_method, pattern, handler_fn in ROUTES:
+                    if r_method == method:
+                        m = pattern.match(path)
+                        if m:
+                            try:
+                                code, payload = handler_fn(svc_target, m, body, self.headers, query)
+                                self._send_json(code, payload)
+                            except (ValueError, KeyError) as exc:
+                                self._send_json(400, {"error": str(exc)})
+                            except Exception as exc:
+                                logger.exception("Lỗi route v1 %s %s", method, path)
+                                self._send_json(500, {"error": f"Lỗi hệ thống nội bộ: {exc}"})
+                            return
+
+            self._send_json(404, {"error": f"Không tìm thấy đường dẫn {method} {path}"})
+
+        def do_GET(self):
+            self._dispatch("GET")
+
+        def do_POST(self):
+            self._dispatch("POST")
+
+    httpd = ThreadingHTTPServer((host, int(port)), Handler)
+    httpd.workspace_service = legacy_svc
+    httpd.spm05_service = v2_svc
+    return httpd
+
+
+def main():
+    parser = argparse.ArgumentParser(description="OpenMetadata-First Operator Workspace Server (SP-M05 / Legacy)")
+    parser.add_argument("--mode", choices=("spm05", "legacy"), default="spm05")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--db-dir", default=None)
+    parser.add_argument("--production-mode", action="store_true")
+    args = parser.parse_args()
+
+    legacy_svc = None
+    v2_svc = None
+    if args.mode == "spm05":
+        if args.db_dir:
+            ddir = Path(args.db_dir)
+            ddir.mkdir(parents=True, exist_ok=True)
+            db_path = str(ddir / "spm05_demo.db")
+        else:
+            db_path = ":memory:"
+        v2_svc = om_spm05_service.SPM05OperatorService(db_path=db_path, production_mode=args.production_mode)
+    else:
+        legacy_svc = om_e2e_service.OfflineWorkspaceService(db_dir=args.db_dir)
+
+    try:
+        httpd = create_server(host=args.host, port=args.port, service=legacy_svc, ui_mode=args.mode, spm05_service=v2_svc)
+    except OSError as exc:
+        print(f"[LỖI] Không thể mở cổng {args.port} ({exc}). Hãy thử cổng khác bằng --port 8767.", flush=True)
+        if v2_svc:
+            v2_svc.close()
+        if legacy_svc:
+            legacy_svc.close()
+        raise SystemExit(1)
+
+    actual_port = httpd.server_address[1]
+    print(f"SP-M05 OpenMetadata-First Operator Workspace ({args.mode}) running at http://{args.host}:{actual_port}/", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+        if v2_svc:
+            v2_svc.close()
+        if legacy_svc:
+            legacy_svc.close()
+
+
+if __name__ == "__main__":
+    main()

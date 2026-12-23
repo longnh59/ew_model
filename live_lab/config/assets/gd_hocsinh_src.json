@@ -1,0 +1,32 @@
+{
+  "asset_fqn": "giao_duc.main.gd_hocsinh_src",
+  "table_name": "gd_hocsinh_src",
+  "schema": "main",
+  "connection_id": "conn_duckdb_giaoduc",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "duckdb",
+  "owner": "owner_gd",
+  "deadline": "06:00",
+  "key_columns": [
+    "id_ketqua"
+  ],
+  "required_columns": [
+    "diem_tb"
+  ],
+  "segment_columns": [
+    {
+      "column": "cap_hoc",
+      "segment_set": "cap_hoc",
+      "expected": {
+        "type": "history",
+        "lookback_days": 30
+      }
+    }
+  ]
+}

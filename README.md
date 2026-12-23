@@ -25,6 +25,16 @@ PoC hoàn chỉnh cho **Engine cảnh báo sớm chất lượng dữ liệu** k
 
 ## Chạy nhanh
 
+### 0. Trải nghiệm SP-M05 OpenMetadata-First Operator Workspace trong 5 phút (http://127.0.0.1:8766/)
+```powershell
+# Windows (PowerShell hoặc nhấp đúp start_operator_demo.bat):
+.\start_operator_demo.ps1
+# Hoặc chỉ định cổng khác nếu 8766 đang bận:
+.\start_operator_demo.ps1 -Port 8767
+# Mở trình duyệt: http://127.0.0.1:8766/ (Health check: http://127.0.0.1:8766/health)
+# Dừng ứng dụng: nhấn Ctrl+C. Chi tiết 6 vai trò xem docs/SPM05_LOCAL_DEMO_GUIDE.md
+```
+
 ### 1. Chạy bộ kiểm thử lõi (21 test: T1–T21)
 ```bash
 cd dq_ew

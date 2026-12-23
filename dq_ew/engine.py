@@ -1,9 +1,13 @@
 """Engine cảnh báo sớm: kho chỉ số (SQLite), cấu hình, Tier, đánh giá monitor, sự cố, báo cáo."""
 import csv
 import difflib
+import hashlib
 import json
 import logging
 import math
+import os
+import re
+import secrets
 import shutil
 import sqlite3
 import statistics as st
@@ -11,8 +15,11 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import batch_lifecycle
 import detect
 import dashboard
+import eta_strategy
+import eta_uncertainty
 import ml_layer
 
 logger = logging.getLogger("dq_ew")
@@ -59,11 +66,15 @@ CREATE TABLE IF NOT EXISTS incident(
   id INTEGER PRIMARY KEY, table_name TEXT, monitor_ids TEXT, parent_id INTEGER, severity TEXT, priority TEXT,
   status TEXT, opened_at TEXT, first_anomaly_at TEXT, last_anomaly_for TEXT,
   closed_at TEXT, close_reason TEXT, root_cause TEXT, assignee TEXT, acked_at TEXT,
-  suggest_close INTEGER DEFAULT 0, overdue INTEGER DEFAULT 0);
+  suggest_close INTEGER DEFAULT 0, overdue INTEGER DEFAULT 0,
+  overdue_at TEXT, escalated INTEGER DEFAULT 0, escalated_at TEXT, escalated_to TEXT);
 CREATE TABLE IF NOT EXISTS incident_event(
   incident_id INTEGER, at TEXT, action TEXT, actor TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS notification(incident_id INTEGER, at TEXT, priority TEXT, channel TEXT, owner TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS ground_truth(episode INTEGER PRIMARY KEY, label TEXT, start TEXT, end TEXT);
+CREATE TABLE IF NOT EXISTS collection_error(
+  id INTEGER PRIMARY KEY, at TEXT, source_name TEXT, table_name TEXT,
+  observed_for TEXT, reason TEXT, detail TEXT);
 """
 
 
@@ -76,8 +87,92 @@ def dt(s):
     return datetime.fromisoformat(s)
 
 
+_NOTIFY_ALLOWED_META_KEYS = frozenset({
+    "notification_rowid", "incident_id", "at", "dispatched_at", "priority", "channel",
+    "owner", "message", "transport", "table_name", "column_name", "monitor_id",
+    "metric", "value", "lo", "hi", "score", "tier", "recipients", "digest_date",
+    "report_week", "count", "items", "roles", "owners", "route", "pending_roles",
+    "status", "observed_for",
+})
+_PII_CONTEXT_CCCD_RE = re.compile(r"(?i)(\b(?:cccd|cmnd|so_dinh_danh|id_congdan|ma_dinh_danh)\s*[:=#]?\s*)\d{12}\b")
+_PII_PHONE_RE = re.compile(r"(?i)(\b(?:sdt|so_dien_thoai|phone|tel)\s*[:=#]?\s*)?(\b0(?:3|5|7|8|9)\d{8}\b)")
+_PII_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PII_ROW_KV_RE = re.compile(r"(?i)\b(?:ho_ten|dia_chi|raw_rows|sample_rows|records)\s*[:=]\s*[^,;|\n]+")
+_LOCAL_NOTIF_SALT = secrets.token_hex(16)
+
+
+def _hash_user_id(raw_uid):
+    salt = os.environ.get("DQ_PII_SALT") or _LOCAL_NOTIF_SALT
+    return "usr_" + hashlib.sha256(f"{salt}:{raw_uid}".encode("utf-8")).hexdigest()[:16]
+
+
+def sanitize_notification_message(message, mode="aggregate_only"):
+    """POL-04 (UC-42.O7, R-25): Lược bỏ PII/dữ liệu dòng khỏi chuỗi thông báo mà không làm hỏng số liệu tổng hợp 12 chữ số."""
+    text = str(message or "")
+    if str(mode or "aggregate_only").strip() != "aggregate_only":
+        return text
+    text = _PII_CONTEXT_CCCD_RE.sub(r"\1[REDACTED_ID]", text)
+    text = _PII_PHONE_RE.sub(lambda m: (m.group(1) or "") + "[REDACTED_PHONE]", text)
+    text = _PII_EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    text = _PII_ROW_KV_RE.sub("[REDACTED_FIELD]", text)
+    return text
+
+
+def sanitize_notification_metadata(metadata, mode="aggregate_only"):
+    """POL-04 (UC-42.O7, R-25): Duyệt đệ quy mọi dict/list lồng, chỉ giữ khóa tổng hợp được phép; loại bỏ dữ liệu dòng thô."""
+    if not isinstance(metadata, dict):
+        return {}
+    if str(mode or "aggregate_only").strip() != "aggregate_only":
+        return dict(metadata)
+
+    def _clean_val(val):
+        if isinstance(val, str):
+            return sanitize_notification_message(val, mode)
+        if isinstance(val, dict):
+            return {k: _clean_val(v) for k, v in val.items() if k in _NOTIFY_ALLOWED_META_KEYS}
+        if isinstance(val, list):
+            return [_clean_val(it) for it in val]
+        return val
+
+    return {k: _clean_val(v) for k, v in metadata.items() if k in _NOTIFY_ALLOWED_META_KEYS}
+
+
+def score_downstream_count(count, rubric=None):
+    """POL-10 (UC-01.O3, Q-43.2): Quy đổi số bảng phía sau theo lineage thành điểm 0..3 theo thang tier_rubric."""
+    n = max(0, int(count or 0))
+    if isinstance(rubric, dict):
+        dc = rubric.get("c_downstream_count")
+        if isinstance(dc, dict) and dc:
+            parsed = []
+            for k_str, desc in dc.items():
+                try:
+                    pts = int(k_str)
+                except ValueError:
+                    continue
+                nums = [int(x) for x in re.findall(r"\d+", str(desc))]
+                if pts == 0 or not nums:
+                    parsed.append((0, 0, pts))
+                elif len(nums) >= 2:
+                    parsed.append((nums[0], nums[1], pts))
+                else:
+                    parsed.append((nums[0], None, pts))
+            if parsed:
+                parsed.sort(key=lambda x: x[2], reverse=True)
+                for lo, hi, pts in parsed:
+                    if n >= lo and (hi is None or n <= hi):
+                        return pts
+    # Fallback đọc từ dq_ew/policy.json nếu chưa truyền rubric (R-28)
+    if rubric is None:
+        pol_p = HERE / "policy.json"
+        if pol_p.exists():
+            default_rub = json.loads(pol_p.read_text("utf-8")).get("tier_rubric")
+            if isinstance(default_rub, dict) and default_rub.get("c_downstream_count"):
+                return score_downstream_count(n, default_rub)
+    return 0 if n <= 0 else 1 if n <= 2 else 2 if n <= 5 else 3
+
+
 class Engine:
-    def __init__(self, db=":memory:", cfg_dir=HERE):
+    def __init__(self, db=":memory:", cfg_dir=HERE, feature_flags=None, eta_cfg_overrides=None):
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
@@ -85,7 +180,27 @@ class Engine:
         self.cfg_dir = Path(cfg_dir)
         self.d = json.loads((self.cfg_dir / "defaults.json").read_text("utf-8"))
         # Chính sách vận hành (Tier, ưu tiên, SLA, thông báo) tách ở policy.json; khóa trùng thì policy.json thắng
-        self.d.update(json.loads((self.cfg_dir / "policy.json").read_text("utf-8")))
+        pol_path = self.cfg_dir / "policy.json"
+        if not pol_path.exists():
+            pol_path = HERE / "policy.json"
+        self.d.update(json.loads(pol_path.read_text("utf-8")))
+        if isinstance(feature_flags, dict):
+            spm02_1_keys = set((self.d.get("spm02_1") or {}).keys())
+            spm03_keys = set((self.d.get("spm03") or {}).keys())
+            for k, v in feature_flags.items():
+                if k in spm03_keys:
+                    self.d.setdefault("spm03", {})[k] = bool(v)
+                elif k in spm02_1_keys:
+                    self.d.setdefault("spm02_1", {})[k] = bool(v)
+                else:
+                    self.d.setdefault("spm02", {})[k] = bool(v)
+        if isinstance(eta_cfg_overrides, dict):
+            s3_keys = set((self.d.get("spm03_eta") or {}).keys())
+            for k, v in eta_cfg_overrides.items():
+                if k in s3_keys:
+                    self.d.setdefault("spm03_eta", {})[k] = v
+                else:
+                    self.d.setdefault("spm02_1_eta", {})[k] = v
         extra_def_path = self.cfg_dir / "extra_defaults.json"
         if extra_def_path.exists():
             extra_def = json.loads(extra_def_path.read_text("utf-8"))
@@ -140,11 +255,31 @@ class Engine:
         for col, ddl in (
             ("suggest_close", "INTEGER DEFAULT 0"),
             ("overdue", "INTEGER DEFAULT 0"),
+            ("overdue_at", "TEXT"),
+            ("escalated", "INTEGER DEFAULT 0"),
+            ("escalated_at", "TEXT"),
+            ("escalated_to", "TEXT"),
         ):
             if col not in inc_cols:
                 self.con.execute(f"ALTER TABLE incident ADD COLUMN {col} {ddl}")
 
-    # ---------- Tier (DEC-16) ----------
+    # ---------- Tier (DEC-16, POL-10) ----------
+    def downstream(self, name):
+        """POL-10 (UC-01.O3): Tập tất cả bảng nằm phía sau `name` theo quan hệ lineage (bắc cầu)."""
+        rev = defaultdict(list)
+        for tbl, row in self.tables.items():
+            for u in (row.get("upstream") or "").split("|"):
+                u = u.strip()
+                if u:
+                    rev[u].append(tbl)
+        seen, todo = [], list(rev.get(name, []))
+        while todo:
+            d = todo.pop()
+            if d not in seen and d != name:
+                seen.append(d)
+                todo.extend(rev.get(d, []))
+        return seen
+
     def tier(self, name):
         r = self.tables[name]
         if r["tier_override"]:
@@ -152,13 +287,41 @@ class Engine:
         if any(r.get(f) == "1" for f in self.d["tier_force_tier1_flags"]):
             t = 1
         else:
-            score = sum(int(r[c] or 0) for c in CRITERIA)
+            # POL-10 (UC-01.O3): tự tính điểm tiêu chí c_downstream_count từ lineage theo tier_rubric
+            ds_pts = score_downstream_count(len(self.downstream(name)), self.d.get("tier_rubric"))
+            score = sum(ds_pts if c == "c_downstream_count" else int(r[c] or 0) for c in CRITERIA)
             th = self.d["tier_thresholds"]
             t = 1 if score >= th["1"] else 2 if score >= th["2"] else 3 if score >= th["3"] else 4
         for other, row in self.tables.items():  # bảng upstream của bảng Tier 1 không thấp hơn Tier 2
             if name in row["upstream"].split("|") and self.tier(other) == 1:
                 t = min(t, self.d["tier_upstream_of_tier1_max"])
         return t
+
+    def resolve_notification_recipients(self, table_name):
+        """POL-05 (UC-42.O2): Định tuyến người nhận theo Tier từ notify_recipients_by_tier; downstream_owner chờ Q-58.5."""
+        tbl = self.tables.get(table_name) or {}
+        tier = int(tbl.get("tier") or (self.tier(table_name) if table_name in self.tables else 4))
+        by_tier = self.d.get("notify_recipients_by_tier") if isinstance(self.d.get("notify_recipients_by_tier"), dict) else {}
+        roles = list(by_tier.get(str(tier)) or [])
+        owners = []
+        pending_roles = []
+        route = "direct"
+        if "owner" in roles and tbl.get("owner"):
+            owners.append(str(tbl["owner"]).strip())
+        if "downstream_owner" in roles:
+            # Q-58.5 chưa xác định nguồn xác định người dùng phía sau -> đánh dấu chờ, không tự đặt danh tính
+            pending_roles.append("downstream_owner")
+        if "daily_digest" in roles and not owners:
+            route = "daily_digest"
+        elif "weekly_report" in roles and not owners:
+            route = "weekly_report"
+        return {
+            "tier": tier,
+            "roles": roles,
+            "owners": owners,
+            "route": route,
+            "pending_roles": pending_roles,
+        }
 
     def upstream(self, name):
         seen, todo = [], [u for u in self.tables[name]["upstream"].split("|") if u]
@@ -168,6 +331,247 @@ class Engine:
                 seen.append(u)
                 todo += [x for x in self.tables[u]["upstream"].split("|") if x]
         return seen
+
+    def flag(self, name):
+        """Đọc trạng thái feature flag SP-M02 / SP-M02.1 / SP-M03 / SP-M04 (mặc định False để rollback tức thì)."""
+        if name in (self.d.get("spm04") or {}):
+            return bool(self.d["spm04"][name])
+        if name in (self.d.get("spm03") or {}):
+            return bool(self.d["spm03"][name])
+        if name in (self.d.get("spm02_1") or {}):
+            return bool(self.d["spm02_1"][name])
+        return bool((self.d.get("spm02") or {}).get(name, False))
+
+    def _historical_completed_batches(
+        self,
+        table_name,
+        metric,
+        before_observed_for,
+        before_collected_at,
+        *,
+        deadline_hm,
+        deadline_day_offset=1,
+        default_batch_start_hm="01:00",
+        max_batches=40,
+    ):
+        """SP-M02.1 (Agent 1 & 4): Truy vấn lịch sử các batch ĐÃ HOÀN TẤT hoàn toàn trước thời điểm dự báo.
+
+        Bảo đảm nhân quả tuyệt đối:
+          - Chỉ lấy điểm có observed_for < before_observed_for VÀ collected_at < before_collected_at.
+          - Chỉ coi batch đã hoàn tất khi thời điểm checkpoint cuối < before_collected_at.
+          - Không bao giờ lọc theo archetype hay thông tin tương lai.
+        """
+        rows = self.con.execute(
+            "SELECT observed_for, collected_at, value, payload, segment_key, excluded FROM metric_point "
+            "WHERE table_name=? AND metric=? AND excluded=0 AND observed_for<? AND collected_at<? "
+            "ORDER BY observed_for, collected_at",
+            (table_name, metric, before_observed_for, before_collected_at),
+        ).fetchall()
+        if not rows:
+            return []
+        if self.flag("strict_batch_completion"):
+            raw_list = [
+                {
+                    "observed_for": x["observed_for"],
+                    "collected_at": x["collected_at"],
+                    "value": x["value"],
+                    "segment_key": x["segment_key"],
+                    "excluded": x["excluded"],
+                    "payload_dict": json.loads(x["payload"] or "{}"),
+                }
+                for x in rows
+            ]
+            eligible, _ = batch_lifecycle.extract_eligible_historical_batches(
+                raw_list,
+                table_name=table_name,
+                before_collected_at=before_collected_at,
+                deadline_hm=deadline_hm,
+                deadline_day_offset=deadline_day_offset,
+                default_batch_start_hm=default_batch_start_hm,
+                max_batches=max_batches,
+            )
+            return eligible
+        by_day = defaultdict(list)
+        for x in rows:
+            by_day[x["observed_for"]].append({
+                "observed_for": x["observed_for"],
+                "collected_at": x["collected_at"],
+                "value": x["value"],
+                "payload_dict": json.loads(x["payload"] or "{}"),
+            })
+        out = []
+        for obs_day in sorted(by_day.keys())[-max_batches:]:
+            day_rows = by_day[obs_day]
+            if len(day_rows) < 2:
+                continue
+            # Chỉ giữ batch đã hoàn tất (có cờ completed hoặc đạt >=98% expected_total hoặc đã có mốc kết thúc riêng)
+            last_pl = day_rows[-1]["payload_dict"]
+            exp_tot = last_pl.get("expected_total")
+            if exp_tot is None:
+                # Ước lượng tổng số dòng thực tế của batch lịch sử từ mốc cuối đã hoàn tất
+                exp_tot = float(day_rows[-1]["value"] or 0.0)
+            else:
+                exp_tot = float(exp_tot)
+            if exp_tot <= 0:
+                continue
+            last_val = float(day_rows[-1]["value"] or 0.0)
+            is_done = bool(last_pl.get("completed")) or (last_val >= 0.98 * exp_tot)
+            if not is_done:
+                continue
+            clk = eta_strategy.resolve_batch_clock_and_checkpoints(
+                day_rows,
+                observed_for=obs_day,
+                deadline_hm=deadline_hm,
+                deadline_day_offset=deadline_day_offset,
+                default_batch_start_hm=default_batch_start_hm,
+                expected_total=exp_tot,
+            )
+            if not clk.get("valid"):
+                continue
+            fin_min = float(clk["checkpoints"][-1]["elapsed_min"])
+            cps_hist = []
+            for cp in clk["checkpoints"]:
+                cps_hist.append({
+                    **cp,
+                    "actual_remaining_min": max(0.0, fin_min - float(cp["elapsed_min"])),
+                })
+            out.append({
+                "batch_id": f"{table_name}:{obs_day}",
+                "observed_for": obs_day,
+                "completed_at": day_rows[-1]["collected_at"],
+                "actual_finish_min": fin_min,
+                "expected_total": exp_tot,
+                "checkpoints": cps_hist,
+            })
+        return out
+
+    def classify_calendar_regime(self, table_name, day_str):
+        """SP-M02 Agent 2: Phân loại chế độ lịch độc lập với exclude_from_training/detection."""
+        d10 = str(day_str or "")[:10]
+        if self.is_in_maintenance(table_name, d10):
+            return "maintenance"
+        if d10 in self.holidays:
+            return "holiday"
+        d_obj = dt(d10).date()
+        if (d_obj + timedelta(days=1)).isoformat() in self.holidays:
+            return "pre_holiday"
+        if (d_obj - timedelta(days=1)).isoformat() in self.holidays:
+            return "post_holiday"
+        is_eom = (d_obj + timedelta(days=1)).month != d_obj.month
+        if is_eom and d_obj.month in (3, 6, 9, 12):
+            return "end_of_quarter"
+        if is_eom:
+            return "end_of_month"
+        if d_obj.weekday() >= 5:
+            return "weekend"
+        return "weekday"
+
+    def _eval_holiday_safety(self, mon, p, r, regime):
+        """SP-M02 Agent 2: Tách exclude_from_training vs exclude_from_detection + critical_safety_check cho ngày lễ."""
+        cfg = self.d.get("holiday_safety") or {}
+        table = p["table_name"]
+        tier = self.tables.get(table, {}).get("tier", 4)
+        min_hol = int(cfg.get("min_holiday_history", 3))
+        tier_max = int(cfg.get("tier_critical_max", 1))
+        val = p.get("value")
+
+        # 1. Kiểm tra lịch sử ngày lễ quá khứ (chỉ dùng các kỳ ngày lễ trước observed_for)
+        hol_rows = [
+            float(x["value"])
+            for x in self.con.execute(
+                "SELECT observed_for, value FROM metric_point "
+                "WHERE table_name=? AND column_name=? AND metric=? AND segment_key=? "
+                "AND is_final=1 AND observed_for<? ORDER BY observed_for",
+                (table, p["column_name"], p["metric"], p["segment_key"], p["observed_for"]),
+            ).fetchall()
+            if x["value"] is not None and str(x["observed_for"])[:10] in self.holidays
+        ][-self.d["max_points"]:]
+
+        if len(hol_rows) >= min_hol and val is not None:
+            kf = self.k_fail(mon)
+            status, m, s, lo, hi, z = detect.mad_band(
+                hol_rows, float(val), kf, kf - self.d["k_warn_offset"], small_sample_t=True, min_rel_sigma=0.10
+            )
+            return {
+                **r,
+                "status": status,
+                "value": float(val),
+                "lo": lo,
+                "hi": hi,
+                "score": abs(z),
+                "detail": f"[regime={regime}] holiday_baseline n={len(hol_rows)} m={m:.6g} σ={s:.4g} z={z:.2f}",
+                "bump": abs(z) >= self.d["big_deviation_factor"] * kf,
+            }
+
+        # 2. Thiếu lịch sử ngày lễ: KHÔNG tự bịa ngưỡng học; chạy critical_safety_check cho bảng Tier quan trọng!
+        if tier <= tier_max:
+            norm_hist, _ = self.history_all(mon, p)
+            metric = p["metric"]
+            drop_ratio = float(cfg.get("critical_drop_ratio", 0.50))
+            spike_factor = float(cfg.get("critical_spike_factor", 3.0))
+            if val is None:
+                return {
+                    **r,
+                    "status": "FAIL",
+                    "score": 99.0,
+                    "detail": f"[regime={regime}] critical_safety_check: thiếu dữ liệu / nguồn không phản hồi ngày lễ",
+                    "bump": True,
+                }
+            fval = float(val)
+            is_vol_metric = metric in ("rows_inserted", "segment_row_count", "rows_changed", "row_count")
+            is_rate_metric = metric in ("null_rate", "orphan_rate", "rule_fail_rate")
+            if is_vol_metric:
+                if fval <= 0.0:
+                    return {
+                        **r,
+                        "status": "FAIL",
+                        "value": fval,
+                        "score": 99.0,
+                        "detail": f"[regime={regime}] critical_safety_check: mất toàn bộ dữ liệu ngày lễ (val={fval})",
+                        "bump": True,
+                    }
+                if norm_hist:
+                    norm_med = st.median(norm_hist)
+                    floor_safe = norm_med * (1.0 - drop_ratio)
+                    if norm_med > 0 and fval < floor_safe:
+                        z_like = abs(norm_med - fval) / max(norm_med * 0.1, 1e-6)
+                        return {
+                            **r,
+                            "status": "FAIL",
+                            "value": fval,
+                            "lo": floor_safe,
+                            "score": z_like,
+                            "detail": f"[regime={regime}] critical_safety_check: giảm >{int(drop_ratio*100)}% ngày lễ ({fval:.0f} < {floor_safe:.0f})",
+                            "bump": True,
+                        }
+            elif is_rate_metric and norm_hist:
+                norm_med = max(st.median(norm_hist), 0.005)
+                ceil_safe = max(0.05, norm_med * spike_factor)
+                if fval > ceil_safe:
+                    return {
+                        **r,
+                        "status": "FAIL",
+                        "value": fval,
+                        "hi": ceil_safe,
+                        "score": fval / max(norm_med, 1e-6),
+                        "detail": f"[regime={regime}] critical_safety_check: đột biến tỷ lệ lỗi ngày lễ ({fval:.4f} > {ceil_safe:.4f})",
+                        "bump": True,
+                    }
+
+        return {
+            **r,
+            "status": "SKIP",
+            "detail": f"[regime={regime}] thiếu lịch sử ngày lễ (n={len(hol_rows)}<{min_hol}); đạt critical_safety_check",
+        }
+
+    def _calendar_regime_history(self, mon, p, regime):
+        """Lấy lịch sử cùng chế độ lịch (end_of_month / end_of_quarter) strictly < observed_for."""
+        rows, _ = self.learn_rows(mon, p)
+        if regime == "end_of_quarter":
+            same = [v for o, v in rows if self.classify_calendar_regime(p["table_name"], o) in ("end_of_quarter", "end_of_month")]
+        else:
+            same = [v for o, v in rows if self.classify_calendar_regime(p["table_name"], o) == regime]
+        return same[-self.d["max_points"]:]
 
     def is_in_maintenance(self, table_name, day_str):
         """Kiểm tra kỳ dữ liệu có nằm trong cửa sổ bảo trì / nạp bù chủ động (14,2% nguyên nhân theo tài liệu)."""
@@ -192,6 +596,14 @@ class Engine:
             logger.warning("FIX-02: clamped future timestamp %s -> %s (%s)", ts_str, clamped, context)
             return clamped
         return ts_str
+
+    def log_collection_error(self, source_name, table_name, observed_for, reason, detail="", at=None):
+        """POL-07 (UC-17.O4–O5): Ghi nhận lỗi/bỏ qua khi truy vấn đo vượt giới hạn tài nguyên nguồn."""
+        ts = at or now_vn_iso()
+        self.con.execute(
+            "INSERT INTO collection_error(at, source_name, table_name, observed_for, reason, detail) VALUES(?,?,?,?,?,?)",
+            (ts, str(source_name or "default"), str(table_name or ""), str(observed_for or ""), str(reason or ""), str(detail or "")),
+        )
 
     def ingest(self, p):
         p = {"column_name": "", "segment_key": "", "numerator": None, "denominator": None,
@@ -376,6 +788,18 @@ class Engine:
         rows, cur = self.learn_rows(mon, p, **kw)
         return [v for o, v in rows if self.same_season(o, p["observed_for"], season)][-self.d["max_points"]:], cur
 
+    def history_all(self, mon, p, **kw):
+        """Lịch sử gộp mọi mùa vụ (cold-start fallback khi cùng mùa vụ chưa đủ min_points)."""
+        rows, cur = self.learn_rows(mon, p, **kw)
+        limit = int(self.d["max_points"]) * 7
+        return [v for _, v in rows][-limit:], cur
+
+    def history_same_hour(self, mon, p, **kw):
+        """Lịch sử cùng giờ trong ngày across mọi thứ (fallback cấp 1 cho seasonality='how')."""
+        rows, cur = self.learn_rows(mon, p, **kw)
+        h = dt(p["observed_for"]).hour
+        return [v for o, v in rows if dt(o).hour == h][-self.d["max_points"]:], cur
+
     def pooled_sigma(self, mon, p):
         """DEC-21: σ từ MAD của phần dư leave-one-out (mỗi điểm trừ trung vị các điểm khác cùng mùa vụ), gộp mọi mùa vụ
         trong cửa sổ max_points tuần. Ổn định hơn σ tính từ 5–12 điểm cùng thứ. None nếu không đủ phần dư."""
@@ -415,55 +839,117 @@ class Engine:
         method, prm, d = mon["method"], mon["params"], self.d
         r = {"status": "PASS", "value": p["value"], "lo": None, "hi": None, "score": None, "detail": "", "bump": False}
         if method in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") and p["excluded"]:
-            return {**r, "status": "SKIP", "detail": "ngày lễ / bảo trì chủ động / điểm loại trừ"}
+            if not self.flag("holiday_calendar_safety"):
+                return {**r, "status": "SKIP", "detail": "ngày lễ / bảo trì chủ động / điểm loại trừ"}
+            regime = self.classify_calendar_regime(p["table_name"], p["observed_for"])
+            if regime == "maintenance" or str(p["observed_for"])[:10] not in self.holidays:
+                return {**r, "status": "SKIP", "detail": f"[regime={regime}] bảo trì được phê duyệt / điểm loại trừ"}
+            return self._eval_holiday_safety(mon, p, r, regime)
         if method in ("MAD", "CUSUM", "PSI", "HOLT_WINTERS", "STL") and p.get("is_final") == 0 and p.get("_enforce_settle"):
             return {**r, "status": "SKIP", "detail": "kỳ chưa đóng (chưa qua settle window), chỉ chạy quy tắc tĩnh"}
         if p["denominator"] is not None and p["denominator"] < prm.get("min_denominator", d["min_denominator"]):
             return {**r, "status": "SKIP", "detail": f"mẫu số {p['denominator']:.0f} < tối thiểu"}
 
         if method == "MAD":
+            # SP-M02 Agent 2: Calendar-aware EOM / EOQ baseline (tránh báo động giả mùa chốt sổ cuối tháng/quý)
+            if self.flag("holiday_calendar_safety") and (d.get("holiday_safety") or {}).get("eom_eoq_enabled", True):
+                cal_reg = self.classify_calendar_regime(p["table_name"], p["observed_for"])
+                if cal_reg in ("end_of_month", "end_of_quarter") and p["value"] is not None:
+                    eom_min = int((d.get("holiday_safety") or {}).get("eom_eoq_min_history", 2))
+                    eom_hist = self._calendar_regime_history(mon, p, cal_reg)
+                    if len(eom_hist) >= eom_min:
+                        kf = self.k_fail(mon)
+                        status, m, s, lo, hi, z = detect.mad_band(
+                            eom_hist, float(p["value"]), kf, kf - d["k_warn_offset"],
+                            small_sample_t=True, min_rel_sigma=0.12,
+                        )
+                        return {
+                            **r,
+                            "status": status,
+                            "value": float(p["value"]),
+                            "lo": lo,
+                            "hi": hi,
+                            "score": abs(z),
+                            "detail": f"[regime={cal_reg}] m={m:.6g} σ={s:.4g} z={z:.2f} (n={len(eom_hist)})",
+                            "bump": abs(z) >= d["big_deviation_factor"] * kf,
+                        }
             hist, cur = self.history(mon, p)
             kf = self.k_fail(mon)
-            if cur is None or len(hist) < prm.get("min_points", d["min_points"]):
+            min_pts = prm.get("min_points", d["min_points"])
+            is_cs_seg = bool(prm.get("cross_series") and p["segment_key"])
+            if is_cs_seg and len(hist) >= min_pts and sum(1 for x in hist if x > 0) < min_pts:
+                # Chuỗi cross_series bị 0-padding phần lớn lịch sử → chuyển sang CrossSeriesForecaster
+                hist = []
+            used_cold_pooled = False
+            if cur is not None and len(hist) < min_pts and mon.get("seasonality", "none") != "none":
+                if mon.get("seasonality") == "how":
+                    hour_hist, _ = self.history_same_hour(mon, p)
+                    if len(hour_hist) >= min_pts:
+                        hist = hour_hist
+                        used_cold_pooled = True
+                else:
+                    all_hist, _ = self.history_all(mon, p)
+                    if len(all_hist) >= min_pts and (not is_cs_seg or sum(1 for x in all_hist if x > 0) >= min_pts):
+                        hist = all_hist
+                        used_cold_pooled = True
+            if cur is None or len(hist) < min_pts:
                 # ML thành phần 3: dự báo chung nhiều chuỗi (cold-start) nếu bật
-                if cur is not None and prm.get("cross_series") and p["segment_key"]:
+                if cur is not None and is_cs_seg:
                     own_rows, _ = self.learn_rows(mon, p)
-                    own_vals = [v for _, v in own_rows][-d["max_points"]:]
+                    own_vals = [v for _, v in own_rows]
                     peers = self._peer_series(mon, p)
+                    ratio = self._peer_season_ratio(mon, p) if mon.get("seasonality", "none") != "none" else 1.0
                     cs = ml_layer.CrossSeriesForecaster(
                         min_own=d.get("ml", {}).get("cross_series_min_own", 2)
                     )
-                    band = cs.forecast_band(own_vals, peers, cur, kf, kf - d["k_warn_offset"])
+                    band = cs.forecast_band(own_vals, peers, cur, kf, kf - d["k_warn_offset"], target_season_ratio=ratio)
                     if band:
                         status, m, s, lo, hi, z = band
                         return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
                                 "detail": f"cross_series m={m:.6g} σ={s:.4g} z={z:.2f}",
                                 "bump": abs(z) >= d["big_deviation_factor"] * kf}
                 return {**r, "status": "SKIP", "detail": f"chưa đủ lịch sử ({len(hist)} điểm)"}
-            pooled = self.pooled_sigma(mon, p) if prm.get("sigma_mode", d["sigma_mode"]) == "pooled" else None
+            pooled = self.pooled_sigma(mon, p) if (not used_cold_pooled and prm.get("sigma_mode", d["sigma_mode"]) == "pooled") else None
             sigma = None
             if pooled:
                 sigma = pooled[1] * abs(st.median(hist)) if pooled[0] == "rel" else pooled[1]
-            status, m, s, lo, hi, z = detect.mad_band(hist, cur, kf, kf - d["k_warn_offset"], sigma)
+            small_t = sigma is None and len(hist) < 10
+            min_rel = 0.145 if used_cold_pooled else (0.015 if small_t else 0.0)
+            status, m, s, lo, hi, z = detect.mad_band(
+                hist, cur, kf, kf - d["k_warn_offset"], sigma,
+                small_sample_t=small_t, min_rel_sigma=min_rel,
+            )
+            if p["metric"] == "segment_row_count" and m >= 0 and s < math.sqrt(max(m, 1.0)):
+                # Sàn nhiễu Poisson cho số đếm nhỏ (phân đoạn ít bản ghi): σ ≥ √m
+                status, m, s, lo, hi, z = detect.mad_band(hist, cur, kf, kf - d["k_warn_offset"], math.sqrt(max(m, 1.0)))
+            tag = " [cold-start-pooled]" if used_cold_pooled else ""
             return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
-                    "detail": f"m={m:.6g} σ={s:.4g} z={z:.2f}", "bump": abs(z) >= d["big_deviation_factor"] * kf}
+                    "detail": f"m={m:.6g} σ={s:.4g} z={z:.2f}{tag}", "bump": abs(z) >= d["big_deviation_factor"] * kf}
 
         if method in ("HOLT_WINTERS", "STL"):
             cfg = {**d.get("holt_winters" if method == "HOLT_WINTERS" else "stl", {}), **prm}
             mlen = int(cfg.get("season_len", 7))
             rows, cur = self.learn_rows(mon, p)
-            series = [v for _, v in rows][-(d["max_points"] * mlen):]
-            if cur is None or len(series) < 2 * mlen:
-                return {**r, "status": "SKIP", "detail": f"{method} chưa đủ {2 * mlen} điểm ({len(series)})"}
+            tail_rows = rows[-(d["max_points"] * mlen):]
+            series = [v for _, v in tail_rows]
+            dates_hist = [o for o, _ in tail_rows] if self.flag("calendar_aware_seasonality") else None
+            target_d = p["observed_for"] if self.flag("calendar_aware_seasonality") else None
+            min_req = mlen if method == "HOLT_WINTERS" else 2 * mlen
+            if cur is None or len(series) < min_req:
+                return {**r, "status": "SKIP", "detail": f"{method} chưa đủ {min_req} điểm ({len(series)})"}
             kf = self.k_fail(mon)
             if method == "HOLT_WINTERS":
                 status, m, s, lo, hi, z = detect.holt_winters_band(
                     series, cur, kf, kf - d["k_warn_offset"],
                     season_len=mlen, alpha=cfg.get("alpha", 0.3), beta=cfg.get("beta", 0.1),
                     gamma=cfg.get("gamma", 0.2), seasonal=cfg.get("seasonal", "add"),
+                    dates=dates_hist, target_date=target_d,
                 )
             else:
-                status, m, s, lo, hi, z = detect.stl_band(series, cur, kf, kf - d["k_warn_offset"], season_len=mlen)
+                status, m, s, lo, hi, z = detect.stl_band(
+                    series, cur, kf, kf - d["k_warn_offset"], season_len=mlen,
+                    dates=dates_hist, target_date=target_d, oos_sigma=self.flag("calendar_aware_seasonality"),
+                )
             return {**r, "status": status, "value": cur, "lo": lo, "hi": hi, "score": abs(z),
                     "detail": f"{method} m={m:.6g} σ={s:.4g} z={z:.2f}",
                     "bump": abs(z) >= d["big_deviation_factor"] * kf}
@@ -475,24 +961,56 @@ class Engine:
                     self._final_series(p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"])
                     if not reset or x["observed_for"] >= reset] + [(p["observed_for"], p["value"], 0)]
             start = (dt(p["observed_for"][:10]) - timedelta(days=c["window_days"])).date().isoformat()
+            min_pts = prm.get("min_points", d["min_points"])
             res = []
+            first_base = None
+            used_fallback = False
             for i, (o, v, ex) in enumerate(rows):
                 if o < start or ex:
                     continue
                 prev = [pv for po, pv, pe in rows[:i] if not pe and self.same_season(po, o, mon["seasonality"])][-d["max_points"]:]
-                if len(prev) >= d["min_points"]:
+                if len(prev) < min_pts and mon["seasonality"] != "none":
+                    prev_all = [pv for _, pv, pe in rows[:i] if not pe][-d["max_points"]:]
+                    if len(prev_all) >= min_pts:
+                        prev = prev_all
+                        used_fallback = True
+                if len(prev) >= min_pts:
+                    if first_base is None:
+                        first_base = list(prev)
                     res.append(v - st.median(prev))
-            if len(res) < d["min_points"]:
+            if len(res) < 2:
                 return {**r, "status": "SKIP", "detail": f"chưa đủ phần dư ({len(res)})"}
-            sigma = detect.robust_sigma(res, st.median(res))
-            score, breached = detect.cusum(res, sigma, c["k"], c["h"], c["clip"])
+            n_base = max(2, len(res) // 2)
+            base_res = res[:n_base]
+            sigma = detect.robust_sigma(base_res, st.median(base_res))
+            if first_base:
+                sigma_fb = detect.robust_sigma(first_base, st.median(first_base))
+                if sigma <= 0:
+                    sigma = sigma_fb
+                elif sigma_fb > 0:
+                    sigma = max(sigma, 0.5 * sigma_fb)
+            rec_cfg = d.get("cusum_recovery") or {}
+            rec_n = int(rec_cfg.get("recovery_reset_n", 3)) if self.flag("cusum_recovery_and_regime") else 0
+            rec_dec = float(rec_cfg.get("decay_factor", 0.5)) if self.flag("cusum_recovery_and_regime") else 1.0
+            score, breached = detect.cusum(res, sigma, c["k"], c["h"], c["clip"], recovery_reset_n=rec_n, decay_factor=rec_dec)
+            tag = " [cold-start-pooled]" if used_fallback else ""
+            if self.flag("cusum_recovery_and_regime") and breached:
+                persist_n = int(rec_cfg.get("regime_shift_persist_days", 10))
+                if len(res) >= persist_n and (all(x > 0 for x in res[-persist_n:]) or all(x < 0 for x in res[-persist_n:])):
+                    tag += " [regime_shift_candidate: chờ xác nhận nghiệp vụ]"
             return {**r, "status": "WARN" if breached else "PASS", "score": score, "hi": c["h"],
-                    "detail": f"CUSUM={score:.2f} h={c['h']} n={len(res)}"}
+                    "detail": f"CUSUM={score:.2f} h={c['h']} n={len(res)}{tag}"}
 
         if method == "PSI":
             c = {**d["psi"], **prm}
             hist, cur = self.history(mon, p, value_of=lambda x: json.loads(x["payload"]))
             hist = hist[-c["ref_points"]:]
+            used_cold_pooled = False
+            if len(hist) < c["ref_points"] and mon.get("seasonality", "none") != "none":
+                all_hist, _ = self.history_all(mon, p, value_of=lambda x: json.loads(x["payload"]))
+                if len(all_hist) >= c["ref_points"]:
+                    hist = all_hist[-c["ref_points"]:]
+                    used_cold_pooled = True
             if len(hist) < c["ref_points"]:
                 return {**r, "status": "SKIP", "detail": f"chưa đủ {c['ref_points']} kỳ tham chiếu"}
             expected = defaultdict(float)
@@ -501,26 +1019,160 @@ class Engine:
                     expected[k] += v
             val = detect.psi(cur, expected, c["merge_below"])
             status = "FAIL" if val >= c["fail"] else "WARN" if val >= c["warn"] else "PASS"
-            return {**r, "status": status, "value": val, "score": val, "hi": c["fail"], "detail": f"PSI={val:.3f}"}
+            tag = " [cold-start-pooled]" if used_cold_pooled else ""
+            return {**r, "status": status, "value": val, "score": val, "hi": c["fail"], "detail": f"PSI={val:.3f}{tag}"}
 
         if method == "ETA":
             c = {**d["eta"], **prm}
             pl = json.loads(p["payload"] or "{}")
-            rates = [json.loads(x["payload"])["rate"] for x in self.con.execute(
-                "SELECT payload FROM metric_point WHERE table_name=? AND metric=? AND observed_for=? AND collected_at<? "
-                "ORDER BY collected_at", (p["table_name"], p["metric"], p["observed_for"], p["collected_at"]))] + [pl["rate"]]
+            prev_rows = self.con.execute(
+                "SELECT collected_at, value, payload FROM metric_point WHERE table_name=? AND metric=? AND observed_for=? AND collected_at<? "
+                "ORDER BY collected_at", (p["table_name"], p["metric"], p["observed_for"], p["collected_at"])
+            ).fetchall()
             expected = pl.get("expected_total")
             if expected is None:
                 vol = {"monitor_id": mon["monitor_id"], "seasonality": "dow", "params": {}}
                 hist, _ = self.history(vol, {**p, "column_name": "", "segment_key": ""}, metric=c["expected_metric"])
                 expected = st.median(hist) if hist else None
             deadline_hm = self.tables[p["table_name"]]["deadline"]
+            if self.flag("engine_parity_contract"):
+                if not deadline_hm:
+                    return {**r, "status": "UNAVAILABLE", "detail": "[PARITY:UNAVAILABLE] thiếu hạn SLA của bảng"}
+                pcfg = {**(d.get("spm02_1_eta") or {}), **prm}
+                all_rows = [
+                    {
+                        "collected_at": x["collected_at"],
+                        "value": x["value"],
+                        "payload_dict": json.loads(x["payload"] or "{}"),
+                    }
+                    for x in prev_rows
+                ] + [{
+                    "collected_at": p["collected_at"],
+                    "value": p["value"],
+                    "payload_dict": pl,
+                }]
+                hist_batches = None
+                if self.flag("historical_profile_eta"):
+                    hist_batches = self._historical_completed_batches(
+                        p["table_name"],
+                        p["metric"],
+                        p["observed_for"],
+                        p["collected_at"],
+                        deadline_hm=deadline_hm,
+                        deadline_day_offset=c["deadline_day_offset"],
+                        default_batch_start_hm=str(pcfg.get("default_batch_start_hm", "01:00")),
+                    )
+                consec_n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"]["WARN"]
+                if (
+                    self.flag("expected_total_estimator")
+                    or self.flag("uncertainty_aware_eta")
+                    or self.flag("adaptive_total_estimation")
+                ):
+                    dec = eta_uncertainty.evaluate_uncertainty_aware_eta(
+                        all_rows,
+                        observed_for=p["observed_for"],
+                        deadline_hm=deadline_hm,
+                        deadline_day_offset=c["deadline_day_offset"],
+                        fallback_expected_total=float(expected) if expected is not None else None,
+                        strategy=prm.get("strategy", "hybrid_eta"),
+                        historical_batches=hist_batches,
+                        ml_model=self._ml_eta.get(p["table_name"]),
+                        hybrid_cfg=d.get("hybrid_eta"),
+                        parity_cfg=pcfg,
+                        spm03_cfg={**(d.get("spm03_eta") or {}), **prm},
+                        consecutive_n=consec_n,
+                        recovery_aware=self.flag("recovery_aware_eta"),
+                        use_expected_total_estimator=self.flag("expected_total_estimator") or self.flag("adaptive_total_estimation"),
+                        use_uncertainty_aware_eta=self.flag("uncertainty_aware_eta"),
+                        use_adaptive_total_estimation=self.flag("adaptive_total_estimation"),
+                        holidays=self.holidays,
+                    )
+                    eff_tot = dec.get("effective_expected_total") or expected
+                    return {
+                        **r,
+                        "status": dec["status"],
+                        "score": dec["score"],
+                        "value": (float(p["value"]) / float(eff_tot)) if (p["value"] is not None and eff_tot) else None,
+                        "detail": dec["detail"],
+                        "bump": dec["bump"],
+                        "immediate_trigger": dec["immediate_trigger"],
+                        "reason_code": dec["reason_code"],
+                        "eta_decision": dec,
+                    }
+                if expected is None and hist_batches:
+                    expected = st.median([hb["expected_total"] for hb in hist_batches if hb.get("expected_total")])
+                dec = eta_strategy.evaluate_eta_decision(
+                    all_rows,
+                    observed_for=p["observed_for"],
+                    deadline_hm=deadline_hm,
+                    deadline_day_offset=c["deadline_day_offset"],
+                    expected_total=float(expected) if expected is not None else None,
+                    strategy=prm.get("strategy", "hybrid_eta"),
+                    historical_batches=hist_batches,
+                    ml_model=self._ml_eta.get(p["table_name"]),
+                    hybrid_cfg=d.get("hybrid_eta"),
+                    parity_cfg=pcfg,
+                    consecutive_n=consec_n,
+                    recovery_aware=self.flag("recovery_aware_eta"),
+                )
+                return {
+                    **r,
+                    "status": dec["status"],
+                    "score": dec["score"],
+                    "value": (float(p["value"]) / float(expected)) if (p["value"] is not None and expected) else None,
+                    "detail": dec["detail"],
+                    "bump": dec["bump"],
+                    "immediate_trigger": dec["immediate_trigger"],
+                    "eta_decision": dec,
+                }
+            rates = [json.loads(x["payload"])["rate"] for x in prev_rows] + [pl["rate"]]
             if expected is None or not deadline_hm:
                 return {**r, "status": "SKIP", "detail": "thiếu khối lượng dự kiến hoặc hạn"}
             now = dt(p["collected_at"])
             hh, mm = map(int, deadline_hm.split(":"))
             deadline = (dt(p["observed_for"][:10]) + timedelta(days=c["deadline_day_offset"])).replace(
                 hour=hh, minute=mm, tzinfo=now.tzinfo)
+            if self.flag("hybrid_eta_stall"):
+                first_ts = dt(prev_rows[0]["collected_at"]) if prev_rows else now
+                sla_min = max(1.0, (deadline - first_ts).total_seconds() / 60.0)
+                cps = []
+                for x in prev_rows:
+                    xpl = json.loads(x["payload"] or "{}")
+                    cps.append({
+                        "elapsed_min": max(0.0, (dt(x["collected_at"]) - first_ts).total_seconds() / 60.0),
+                        "loaded": float(x["value"] or 0.0),
+                        "total": float(expected),
+                        "rate_per_s": float(xpl.get("rate") or 0.0),
+                        "is_weekend": dt(p["observed_for"][:10]).weekday() >= 5,
+                    })
+                cps.append({
+                    "elapsed_min": max(0.0, (now - first_ts).total_seconds() / 60.0),
+                    "loaded": float(p["value"] or 0.0),
+                    "total": float(expected),
+                    "rate_per_s": float(pl.get("rate") or 0.0),
+                    "is_weekend": dt(p["observed_for"][:10]).weekday() >= 5,
+                })
+                hyb = eta_strategy.predict_eta_strategy(
+                    cps,
+                    expected_total=float(expected),
+                    fixed_sla_min=sla_min,
+                    strategy=prm.get("strategy", "hybrid_eta"),
+                    ml_model=self._ml_eta.get(p["table_name"]),
+                    cfg=d.get("hybrid_eta"),
+                )
+                det_msg = (
+                    f"[HYBRID:{hyb['selected_method']}] STALL detected (conf={hyb['eta_confidence']})"
+                    if hyb["stall_detected"]
+                    else f"[HYBRID:{hyb['selected_method']}] rem={hyb['eta_remaining_min']}p, margin={hyb['late_margin_min']:+.1f}p, risk_score={hyb['breach_risk_score']}"
+                )
+                return {
+                    **r,
+                    "status": hyb["status"],
+                    "score": hyb["late_margin_min"] if hyb["late_margin_min"] is not None else 999.0,
+                    "value": p["value"] / expected,
+                    "detail": det_msg,
+                    "bump": hyb["status"] == "FAIL",
+                }
             rate_eff = detect.smoothed_rate(rates, c["alpha"], c["cv_trigger"])
             # ML thành phần 4: dùng MLEtaPredictor nếu đã huấn luyện và MAE < công thức tuyến tính
             ml_pred = self._ml_eta.get(p["table_name"])
@@ -562,13 +1214,63 @@ class Engine:
                 (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["collected_at"])).fetchone()
             if prev is None:
                 return {**r, "detail": "snapshot đầu tiên"}
-            changed, diff = detect.state_diff(json.loads(prev["payload"]), json.loads(p["payload"]))
+            prev_pl = json.loads(prev["payload"])
+            cur_pl = json.loads(p["payload"])
+            if self.flag("schema_contract_classification"):
+                sc_cfg = {**(d.get("schema_contract") or {}), **prm}
+                strict_tables = set(sc_cfg.get("strict_tables") or [])
+                has_strict = (p["table_name"] in strict_tables) or bool(sc_cfg.get("strict_contract", False))
+                status, diff = detect.classify_schema_diff(
+                    prev_pl,
+                    cur_pl,
+                    metric=p["metric"],
+                    contract_mode=str(sc_cfg.get("contract_mode", "backward_compatible")),
+                    allow_additive_nullable=bool(sc_cfg.get("allow_additive_nullable", True)),
+                    has_strict_contract=has_strict,
+                )
+                if diff.get("breaking") and prm.get("reset_columns"):
+                    cols = set(diff.get("removed") or []) | set(diff.get("changed") or [])
+                    for m in self.monitors:
+                        if m["table_name"] == p["table_name"] and m["column_name"] in cols:
+                            self.set_state(m["monitor_id"], reset=p["observed_for"])
+                return {**r, "status": status, "detail": json.dumps(diff, ensure_ascii=False)}
+            changed, diff = detect.state_diff(prev_pl, cur_pl)
             if changed and prm.get("reset_columns"):  # schema đổi → học lại từ đầu cho cột bị đổi/xóa
                 cols = set(diff["removed"]) | set(diff["changed"])
                 for m in self.monitors:
                     if m["table_name"] == p["table_name"] and m["column_name"] in cols:
                         self.set_state(m["monitor_id"], reset=p["observed_for"])
             return {**r, "status": "FAIL" if changed else "PASS", "detail": json.dumps(diff, ensure_ascii=False)}
+
+        if method in ("DQ_FRESHNESS", "DQ_VOLUME", "DQ_COMPLETENESS", "DQ_UNIQUENESS",
+                      "DQ_VALIDITY", "DQ_CONSISTENCY", "DQ_REFERENTIAL"):
+            if not self.flag("dq_core_dimensions"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_core_dimensions đang tắt"}
+            import dq_core_dimensions
+            hist, _ = self.history(mon, p)
+            res_core = dq_core_dimensions.dispatch_core_dimension(method, p.get("payload") or "{}", history=hist, params=prm)
+            return {**r, **res_core}
+
+        if method in ("DQ_DRIFT", "DQ_COVERAGE", "DQ_CROSS_METRIC"):
+            if not self.flag("dq_statistical"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_statistical đang tắt"}
+            import dq_statistical
+            res_st = dq_statistical.dispatch_statistical_dq(method, p.get("payload") or "{}", params=prm)
+            return {**r, **res_st}
+
+        if method in ("DQ_SCHEMA", "DQ_PIPELINE", "DQ_TIMELINESS", "DQ_CONTRACT"):
+            if not self.flag("dq_pipeline_contract"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_pipeline_contract đang tắt"}
+            import dq_pipeline_contract
+            res_pc = dq_pipeline_contract.dispatch_pipeline_contract(method, p.get("payload") or "{}", params=prm)
+            return {**r, **res_pc}
+
+        if method == "DQ_RECONCILIATION":
+            if not self.flag("dq_reconciliation"):
+                return {**r, "status": "SKIP", "detail": "spm04.dq_reconciliation đang tắt"}
+            import dq_reconciliation
+            res_rec = dq_reconciliation.dispatch_reconciliation(p.get("payload") or "{}", params=prm)
+            return {**r, **res_rec}
 
         raise ValueError(f"method không hỗ trợ: {method}")
 
@@ -600,6 +1302,8 @@ class Engine:
             return None
         d = self.d
         n = int(mon["consecutive_n"]) if mon["consecutive_n"] else d["consecutive"][res["status"]]
+        if self.flag("engine_parity_contract") and res.get("immediate_trigger"):
+            n = 1
         recent = self.con.execute(
             "SELECT rowid, status, mode, collected_at FROM result WHERE monitor_id=? AND segment_key=? "
             "ORDER BY collected_at DESC, rowid DESC LIMIT ?", (mon["monitor_id"], p["segment_key"], n)).fetchall()
@@ -661,11 +1365,55 @@ class Engine:
                     ml_note = f" [ML p_real={prob:.2f}]"
                     if self._ml_clf.should_demote(pri, prob, d.get("ml", {}).get("demote_threshold", 0.35)):
                         channel = "daily_digest"
+                col_tag = f".{mon['column_name']}" if mon.get("column_name") else ""
+                # POL-04 / R-25: Băm định danh người dùng (GV04 / access_volume) nếu xuất hiện trong detail
+                det_txt = str(res["detail"] or "")
+                raw_seg = str(p.get("segment_key") or "")
+                if raw_seg and (mon.get("metric") == "access_volume" or str(mon.get("monitor_id") or "").startswith("GV04.")):
+                    det_txt = det_txt.replace(raw_seg, _hash_user_id(raw_seg))
+                raw_msg = f"[{pri}] {table}{col_tag}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {det_txt}{ml_note}"
+                safe_msg = sanitize_notification_message(raw_msg, d.get("notify_content", "aggregate_only"))
+                # POL-05 (UC-42.O2): Tôn trọng tuyến theo Tier (không fallback sang owner bảng khi Tier 3/4 chỉ đi digest/weekly)
+                recip = self.resolve_notification_recipients(table)
+                if recip["route"] in ("daily_digest", "weekly_report") and pri != "P1":
+                    channel = recip["route"]
+                    owner_str = recip["route"]
+                else:
+                    owner_str = recip["owners"][0] if recip["owners"] else self.tables[table]["owner"]
                 self.con.execute("INSERT INTO notification VALUES(?,?,?,?,?,?)",
-                                 (iid, p["collected_at"], pri, channel, self.tables[table]["owner"],
-                                  f"[{pri}] {table}: {mon['monitor_id']} {res['status']} kỳ {p['observed_for']} — {res['detail']}{ml_note}"))
+                                 (iid, p["collected_at"], pri, channel, owner_str, safe_msg))
         self.con.execute(f"UPDATE result SET incident_id=? WHERE rowid IN ({','.join('?' * len(ids))})", (iid, *ids))
         return iid
+
+    def _peer_season_ratio(self, mon, p):
+        """Tính tỷ số mùa vụ của kỳ hiện tại so với trung vị chung từ các chuỗi đồng cấp (peers)."""
+        season = mon.get("seasonality", "none")
+        if season == "none":
+            return 1.0
+        rows = self.con.execute(
+            "SELECT segment_key, observed_for, value FROM metric_point WHERE table_name=? AND column_name=? AND metric=? "
+            "AND segment_key!=? AND is_final=1 AND excluded=0 AND observed_for<? ORDER BY observed_for",
+            (p["table_name"], p["column_name"], p["metric"], p["segment_key"], p["observed_for"]),
+        ).fetchall()
+        all_by = defaultdict(list)
+        same_by = defaultdict(list)
+        for r in rows:
+            if r["value"] is None or float(r["value"]) <= 0:
+                continue
+            v = float(r["value"])
+            all_by[r["segment_key"]].append(v)
+            if self.same_season(r["observed_for"], p["observed_for"], season):
+                same_by[r["segment_key"]].append(v)
+        ratios = []
+        for sk, all_v in all_by.items():
+            same_v = same_by.get(sk) or []
+            if len(all_v) >= 5 and same_v:
+                med_all = st.median(all_v)
+                if med_all > 0:
+                    ratios.append(st.median(same_v) / med_all)
+        if not ratios:
+            return 1.0
+        return max(0.3, min(3.0, st.median(ratios)))
 
     def _peer_series(self, mon, p):
         """Lấy chuỗi lịch sử các segment_key tương tự cùng monitor để phục vụ CrossSeriesForecaster."""
@@ -683,14 +1431,14 @@ class Engine:
     def ack(self, iid, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã tiếp nhận' (vòng đời 4 trạng thái)."""
         ts_now = self._clamp_ts(at, "ack") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=?, overdue=0 WHERE id=? AND status!=?",
+        self.con.execute("UPDATE incident SET status='đã tiếp nhận', acked_at=?, overdue=0, overdue_at=NULL WHERE id=? AND status!=?",
                          (ts_now, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)", (iid, ts_now, "ack", actor, note))
 
     def assign(self, iid, assignee, actor="", note="", at=None):
         """Chuyển sự cố sang trạng thái 'đã giao' cho người xử lý."""
         ts_now = self._clamp_ts(at, "assign") if at else now_vn_iso()
-        self.con.execute("UPDATE incident SET status='đã giao', assignee=?, overdue=0 WHERE id=? AND status!=?",
+        self.con.execute("UPDATE incident SET status='đã giao', assignee=?, overdue=0, overdue_at=NULL WHERE id=? AND status!=?",
                          (assignee, iid, CLOSED))
         self.con.execute("INSERT INTO incident_event VALUES(?,?,?,?,?)",
                          (iid, ts_now, "assign", actor, f"assignee={assignee}" + (f"; {note}" if note else "")))
@@ -734,25 +1482,34 @@ class Engine:
                 self.close(inc["id"], "đã sửa", at=day)
 
     def refresh_incident_flags(self, now=None):
-        """FIX-03: cập nhật cờ 'đề xuất đóng' (QF-02) và 'quá hạn' (QF-03). Engine KHÔNG bao giờ tự đóng sự cố."""
+        """FIX-03 & POL-06 (UC-55, SM-04.T7–T9): cập nhật cờ 'đề xuất đóng', 'quá hạn' và 'chuyển cấp'. Engine KHÔNG tự đóng sự cố."""
         n_pass_raw = self.d.get("suggest_close_pass_n")
         n_pass = int(n_pass_raw) if (n_pass_raw is not None and str(n_pass_raw).strip() != "") else None
         sla = self.d.get("ack_sla_minutes") or {}
         rsla = self.d.get("resolve_sla_minutes") or {}  # Q-44.3: thời hạn xử lý xong, tính từ lúc mở
+        esc_cfg = self.d.get("escalation") if isinstance(self.d.get("escalation"), dict) else {}
+        esc_after = esc_cfg.get("after_overdue_minutes")
+        esc_to = esc_cfg.get("to")
         has_sla = bool(sla or rsla)
         if not n_pass and not has_sla:
             return
         ref_now = dt(now) if now else now_vn()
         if ref_now.tzinfo is None:
             ref_now = ref_now.replace(tzinfo=TZ_VN)
+        ref_iso = ref_now.isoformat(timespec="seconds")
 
         open_incs = self.con.execute(
-            "SELECT id, monitor_ids, priority, status, opened_at, acked_at, suggest_close, overdue "
+            "SELECT id, monitor_ids, priority, status, opened_at, acked_at, suggest_close, overdue, overdue_at, escalated, escalated_at, escalated_to "
             "FROM incident WHERE status != ?", (CLOSED,)
         ).fetchall()
         for inc in open_incs:
             sc_val = int(inc["suggest_close"] or 0)
             ov_val = int(inc["overdue"] or 0)
+            ov_at = inc["overdue_at"]
+            esc_val = int(inc["escalated"] or 0)
+            esc_at = inc["escalated_at"]
+            esc_target = inc["escalated_to"]
+
             if n_pass and n_pass > 0:
                 pairs = self.con.execute(
                     "SELECT DISTINCT monitor_id, segment_key FROM result WHERE incident_id=? AND status IN ('WARN','FAIL')",
@@ -775,6 +1532,7 @@ class Engine:
                     sc_val = 1 if all_ok else 0
                 else:
                     sc_val = 0
+
             if has_sla and inc["opened_at"]:
                 # ponytail: tính theo đồng hồ 24/7 (sla_calendar), giờ hành chính khi Q-44.4 chốt khác
                 op_dt = dt(inc["opened_at"])
@@ -783,18 +1541,45 @@ class Engine:
                 elapsed_min = (ref_now - op_dt).total_seconds() / 60.0
                 ack_lim = sla.get(inc["priority"]) if inc["status"] == "mới" and not inc["acked_at"] else None
                 res_lim = rsla.get(inc["priority"])
-                ov_val = int(any(lim is not None and elapsed_min > float(lim) for lim in (ack_lim, res_lim)))
+                breached_lims = [float(lim) for lim in (ack_lim, res_lim) if lim is not None and elapsed_min > float(lim)]
+                if breached_lims:
+                    ov_val = 1
+                    # Mốc bắt đầu quá hạn xác định theo hạn SLA nhỏ nhất đã bị vượt (khớp mốc phút UC-55)
+                    overdue_since = op_dt + timedelta(minutes=min(breached_lims))
+                    if not ov_at:
+                        ov_at = overdue_since.isoformat(timespec="seconds")
+                    # POL-06 (UC-55.O2, SM-04.T9): quá hạn vượt after_overdue_minutes -> đánh dấu chuyển cấp & ghi lịch sử
+                    if esc_after is not None and not esc_val:
+                        ov_elapsed = (ref_now - overdue_since).total_seconds() / 60.0
+                        if ov_elapsed > float(esc_after):
+                            esc_val = 1
+                            esc_at = ref_iso
+                            esc_target = str(esc_to).strip() if esc_to else None
+                            note_txt = (
+                                f"Chuyển cấp sau {int(esc_after)} phút quá hạn"
+                                + (f" tới {esc_target}" if esc_target else " (to=null, chỉ đánh dấu theo Q-44.6)")
+                            )
+                            self.con.execute(
+                                "INSERT INTO incident_event VALUES(?,?,?,?,?)",
+                                (inc["id"], ref_iso, "escalate", "engine", note_txt),
+                            )
+                            # Khi escalation.to là null: chỉ đánh dấu và ghi lịch sử, KHÔNG gửi thông báo
+                else:
+                    ov_val = 0
+                    ov_at = None
             elif has_sla:
                 ov_val = 0
+                ov_at = None
+
             self.con.execute(
-                "UPDATE incident SET suggest_close=?, overdue=? WHERE id=?",
-                (sc_val, ov_val, inc["id"]),
+                "UPDATE incident SET suggest_close=?, overdue=?, overdue_at=?, escalated=?, escalated_at=?, escalated_to=? WHERE id=?",
+                (sc_val, ov_val, ov_at, esc_val, esc_at, esc_target, inc["id"]),
             )
 
-    def replay(self, auto_label=False, now=None):
+    def replay(self, auto_label=False, now=None, refresh_ml=True):
         """Đánh giá mọi điểm chưa đánh giá theo thứ tự thu."""
         self.finalize(now)
-        if self.d.get("ml", {}).get("enabled", True):
+        if refresh_ml and self.d.get("ml", {}).get("enabled", True):
             self.refresh_ml_models()
         day = None
         enforce_settle = now is not None
@@ -819,14 +1604,16 @@ class Engine:
         """Cập nhật bộ phân loại cảnh báo (ML #1) và dự báo ETA (ML #4) từ lịch sử đã chốt."""
         try:
             self._ml_clf = self.train_ml_classifier()
-        except Exception:
+        except Exception as exc:
+            # BUG-11 / R-22: ghi log thay vì nuốt lỗi huấn luyện ML
+            logger.warning("BUG-11: lỗi huấn luyện AlertClassifier: %s", exc)
             self._ml_clf = None
         for tbl in self.tables:
             if self.tables[tbl].get("deadline"):
                 try:
                     self._ml_eta[tbl] = self.train_ml_eta(tbl)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("BUG-11: lỗi huấn luyện MLEta cho bảng %s: %s", tbl, exc)
 
     def run_multivariate_sweep(self, observed_for):
         """Chạy phát hiện bất thường đa chiều (ML #2) cho tất cả bảng Tier 1 tại 1 kỳ."""

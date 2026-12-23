@@ -1,0 +1,22 @@
+{
+  "asset_fqn": "ngan_hang.dbo.nh_rpt_thanhtoan_ngay",
+  "table_name": "nh_rpt_thanhtoan_ngay",
+  "schema": "dbo",
+  "connection_id": "conn_sqlserver_nganhang",
+  "scan_mode": "incremental",
+  "period": {
+    "column": "ngay_du_lieu",
+    "grain": "day",
+    "format": "YYYY-MM-DD"
+  },
+  "timezone": "+07:00",
+  "dialect": "sqlserver",
+  "owner": "owner_nh_bi",
+  "deadline": "05:00",
+  "upstream": [
+    "nh_doisoat_nhnn"
+  ],
+  "numeric_columns": [
+    "so_tien_gd"
+  ]
+}
