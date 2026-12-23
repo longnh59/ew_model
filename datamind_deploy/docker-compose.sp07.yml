@@ -1,0 +1,133 @@
+# SP-07 Bộ Docker Compose Triển Khai Máy Chủ Tách Biệt: PostgreSQL + ew-web + ew-scheduler + ew-worker
+# TUYỆT ĐỐI KHÔNG chứa bí mật thật; sao chép datamind_deploy/.env.example -> .env trên máy chủ đích.
+# Chỉ dùng làm gói chuẩn bị triển khai — KHÔNG tự kết nối DEV/PROD trong SP-07.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-dq_ew}"
+      POSTGRES_USER: "${POSTGRES_USER:-dq_ew}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}"
+      TZ: "Asia/Ho_Chi_Minh"
+    volumes:
+      - dq_ew_pgdata:/var/lib/postgresql/data
+      - ./pg_migrations/001_sp06_up.sql:/docker-entrypoint-initdb.d/001_sp06_up.sql:ro
+      - ./pg_migrations/002_sp07_up.sql:/docker-entrypoint-initdb.d/002_sp07_up.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dq_ew} -d ${POSTGRES_DB:-dq_ew}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  ew-web:
+    build:
+      context: ..
+      dockerfile: datamind_deploy/Dockerfile.sp07
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DQ_LAB_MODE: "0"
+      TZ: "Asia/Ho_Chi_Minh"
+    command:
+      [
+        "python",
+        "/app/datamind_deploy/om_workspace_server.py",
+        "--mode", "spm05",
+        "--host", "0.0.0.0",
+        "--port", "8766",
+        "--db-dir", "/var/lib/dq_ew",
+        "--production-mode"
+      ]
+    ports:
+      - "127.0.0.1:8766:8766"
+    volumes:
+      - dq_ew_state:/var/lib/dq_ew
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/readyz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  ew-scheduler:
+    build:
+      context: ..
+      dockerfile: datamind_deploy/Dockerfile.sp07
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ew-web:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      DQ_LAB_MODE: "0"
+      DQ_WORKER_INTERVAL_S: "${DQ_SCHEDULER_INTERVAL_S:-300}"
+      TZ: "Asia/Ho_Chi_Minh"
+    command:
+      [
+        "python",
+        "/app/datamind_deploy/sp07_worker_cli.py",
+        "--role", "scheduler",
+        "--db-dir", "/var/lib/dq_ew",
+        "--production-mode"
+      ]
+    volumes:
+      - dq_ew_state:/var/lib/dq_ew
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  ew-worker:
+    build:
+      context: ..
+      dockerfile: datamind_deploy/Dockerfile.sp07
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ew-web:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      DQ_LAB_MODE: "0"
+      DQ_WORKER_INTERVAL_S: "${DQ_OUTBOX_POLL_S:-15}"
+      TZ: "Asia/Ho_Chi_Minh"
+    command:
+      [
+        "python",
+        "/app/datamind_deploy/sp07_worker_cli.py",
+        "--role", "outbox-worker",
+        "--db-dir", "/var/lib/dq_ew",
+        "--production-mode"
+      ]
+    volumes:
+      - dq_ew_state:/var/lib/dq_ew
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+volumes:
+  dq_ew_pgdata:
+  dq_ew_state:
