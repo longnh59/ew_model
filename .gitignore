@@ -9,6 +9,8 @@ venv/
 *.db
 *.db-wal
 *.db-shm
+.demo_data/
+datamind_deploy/.demo_data/
 
 # Generated run outputs & logs
 runs/

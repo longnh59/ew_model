@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EW Data Quality · OpenMetadata-First Operator Workspace</title>
+  <link rel="stylesheet" href="/static/spm05/tokens.css">
+  <link rel="stylesheet" href="/static/spm05/components.css">
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" aria-label="Điều hướng chính">
+      <div class="sidebar-brand">
+        <div class="brand-title">
+          <span class="brand-mark" aria-hidden="true">EW</span>
+          <span class="brand-text">EW · OpenMetadata</span>
+        </div>
+        <button type="button" class="icon-btn" id="btnCollapseSidebar" aria-label="Thu gọn thanh điều hướng"></button>
+      </div>
+      <nav class="sidebar-nav" id="sidebarNav" aria-label="6 nhóm chức năng vận hành"></nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-footer-text">
+          <div>SP-M05 Offline Workspace</div>
+          <div class="xs muted">Không gọi API bên ngoài</div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <div class="demo-banner" id="demoBanner" role="status">
+        <span id="demoBannerText">Đang sử dụng danh tính mô phỏng OpenMetadata (Chế độ Offline Demo)</span>
+        <span class="xs" id="userContextMeta"></span>
+      </div>
+
+      <header class="topbar">
+        <div class="topbar-left">
+          <nav class="breadcrumb" id="breadcrumb" aria-label="Đường dẫn trang"></nav>
+        </div>
+        <div class="topbar-right">
+          <div class="search-box">
+            <span class="search-icon" id="globalSearchIcon"></span>
+            <input type="search" id="globalSearchInput" placeholder="Tìm nhanh sự cố, bảng..." aria-label="Tìm kiếm toàn cục">
+          </div>
+          <button type="button" class="icon-btn" id="btnNotifDrawer" aria-label="Trung tâm thông báo" title="Trung tâm thông báo &amp; Outbox"></button>
+          <button type="button" class="icon-btn" id="btnThemeToggle" aria-label="Chuyển giao diện Sáng / Tối" title="Chuyển Light / Dark Mode"></button>
+          <div class="identity-picker">
+            <label for="identitySelect" class="sr-only">Chọn danh tính mô phỏng OpenMetadata</label>
+            <select class="select" id="identitySelect" aria-label="Chọn danh tính mô phỏng OpenMetadata"></select>
+          </div>
+        </div>
+      </header>
+
+      <main class="main-content" id="mainView" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <script src="/static/spm05/api_client.js"></script>
+  <script src="/static/spm05/components.js"></script>
+  <script src="/static/spm05/workspace_view.js"></script>
+  <script src="/static/spm05/data_health_view.js"></script>
+  <script src="/static/spm05/ai_advisor_view.js"></script>
+  <script src="/static/spm05/incident_view.js"></script>
+  <script src="/static/spm05/monitor_gov_view.js"></script>
+  <script src="/static/spm05/app.js"></script>
+</body>
+</html>
