@@ -168,7 +168,7 @@ class NotificationDeliveryOutbox:
         now_fn=None,
     ) -> None:
         self.db_path = str(db_path)
-        self.con = sqlite3.connect(self.db_path)
+        self.con = sqlite3.connect(self.db_path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(DELIVERY_SCHEMA)
         self.con.commit()

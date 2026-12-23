@@ -67,10 +67,11 @@ html, body {
   align-items: center;
   gap: var(--sp-2);
   font-weight: 600;
-  font-size: var(--text-md);
+  font-size: var(--text-base);
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-mark {

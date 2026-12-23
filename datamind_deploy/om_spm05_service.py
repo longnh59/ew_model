@@ -681,7 +681,7 @@ class SPM05OperatorService:
             team_inc = [i for i in open_inc if i["team_id"] in set(user["teams"]) or "*" in user["domains"]]
             pending_plans = [
                 dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE state='PENDING_APPROVAL'").fetchall()
-                if self.iam.domain_in_scope(user, r["domain"]) and ("approve_plan" in user["permissions"] or r["proposer_id"] == user["user_id"])
+                if self.iam.domain_in_scope(user, r["domain"]) and ("approve_plan" in user["permissions"] and r["proposer_id"] != user["user_id"])
             ]
 
             base_list = my_inc if scope == "mine" else (team_inc if scope == "team" else open_inc)

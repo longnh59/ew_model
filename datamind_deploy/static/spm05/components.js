@@ -147,24 +147,29 @@
     const H = Math.max(140, rows * 44 + 24);
     const W = 680;
     const midY = H / 2;
+    const shortNode = function (raw) {
+      const s = String(raw || "");
+      const tail = s.split(".").pop() || s;
+      return tail.length > 22 ? tail.slice(0, 21) + "…" : tail;
+    };
     let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Sơ đồ ảnh hưởng lineage">`;
 
     ups.forEach(function (u, idx) {
       const y = 26 + idx * 42;
       svg += `<line x1="180" y1="${y}" x2="255" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.5"/>`;
       svg += `<rect x="10" y="${y - 14}" width="170" height="28" rx="5" fill="var(--surface-subtle)" stroke="var(--border)"/>`;
-      svg += `<text x="18" y="${y + 4}" font-size="11" fill="var(--text-primary)">${esc(String(u).slice(-24))}</text>`;
+      svg += `<text x="18" y="${y + 4}" font-size="11" fill="var(--text-primary)"><title>${esc(String(u))}</title>${esc(shortNode(u))}</text>`;
     });
 
     svg += `<rect x="255" y="${midY - 18}" width="175" height="36" rx="6" fill="var(--critical-bg)" stroke="var(--critical)" stroke-width="1.8"/>`;
-    svg += `<text x="342" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--critical)">${esc(String(rootName).slice(-24))}</text>`;
+    svg += `<text x="342" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--critical)"><title>${esc(String(rootName))}</title>${esc(shortNode(rootName))}</text>`;
 
     dns.forEach(function (d, idx) {
       const y = 26 + idx * 42;
       const label = typeof d === "string" ? d : (d.name || d.fqn || d.id || "");
       svg += `<line x1="430" y1="${midY}" x2="495" y2="${y}" stroke="var(--warning)" stroke-width="1.5"/>`;
       svg += `<rect x="495" y="${y - 14}" width="175" height="28" rx="5" fill="var(--warning-bg)" stroke="var(--warning-border)"/>`;
-      svg += `<text x="503" y="${y + 4}" font-size="11" fill="var(--warning)">${esc(String(label).slice(-24))}</text>`;
+      svg += `<text x="503" y="${y + 4}" font-size="11" fill="var(--warning)"><title>${esc(String(label))}</title>${esc(shortNode(label))}</text>`;
     });
 
     svg += "</svg>";

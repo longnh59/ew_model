@@ -182,7 +182,7 @@
               ${UI.statusBadge(pl.state)}
             </div>
             <div class="xs muted">Người đề xuất: <strong>${UI.esc(pl.proposer_id)}</strong> · Người duyệt: <strong>${UI.esc(pl.approver_id || "Chưa duyệt")}</strong> · Rủi ro: ${UI.esc(pl.risk_level)}</div>
-            <ol class="small">${(pl.steps || []).map(function (st) { return `<li>${UI.esc(st)}</li>`; }).join("")}</ol>
+            <ol class="small">${(pl.steps || []).map(function (st) { return `<li>${UI.esc(String(st).replace(/^\d+\.\s*/, ""))}</li>`; }).join("")}</ol>
             <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan)}</div>
             ${pl.decision_reason ? `<div class="small"><strong>Lý do phê duyệt / từ chối:</strong> ${UI.esc(pl.decision_reason)}</div>` : ""}
             ${pl.simulation_result ? `<div class="badge badge-pass">${UI.esc(pl.simulation_result.summary)}</div>` : ""}
