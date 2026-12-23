@@ -5,7 +5,7 @@
   "status": "REVIEW",
   "repository": "longnh59/ew_model",
   "control_branch": "control/agent-orchestration",
-  "control_commit_verified": "5e813a4d34cc2931e2404127e7e0c2b47c7e2f3d",
+  "control_commit_verified": "5e813a4172d2a45b10f7ee84fd89fd7a4693bbd2",
   "base_branch": "main",
   "base_commit": "db5d7c971cfd50446756f05455f13776613ea208",
   "target_branch": "feat/orch01-event-driven-orchestration",

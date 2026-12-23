@@ -5,7 +5,7 @@
   "source": "antigravity-event-dispatcher",
   "repository": "longnh59/ew_model",
   "control_branch": "control/agent-orchestration",
-  "control_commit": "5e813a4d34cc2931e2404127e7e0c2b47c7e2f3d",
+  "control_commit": "5e813a4172d2a45b10f7ee84fd89fd7a4693bbd2",
   "task_id": "ORCH-01",
   "execution_id": "exec-orch01-20261223-112036",
   "status": "REVIEW",
