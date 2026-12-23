@@ -1,9 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    Thiết lập thư mục cách ly cho GitHub Actions Self-hosted Runner cục bộ (ORCH-01).
+    Thiết lập thư mục cách ly cho GitHub Actions Self-hosted Runner cục bộ (ORCH-01 R02).
 .DESCRIPTION
-    Tải gói actions/runner chính thức, xác minh SHA-256, giải nén vào thư mục cô lập
-    ngoài repository Git, tuyệt đối không lưu registration token hay bí mật.
+    - Tải gói actions/runner chính thức, xác minh SHA-256, giải nén vào vùng cách ly.
+    - Nạp khóa công khai GitHub web-flow (https://github.com/web-flow.gpg) vào keyring
+      cô lập để `git verify-commit` (F01) hoạt động ngoại tuyến/fail-closed.
+    - Tuyệt đối không lưu registration token hay bí mật ra đĩa/Git.
 #>
 param(
     [string]$RunnerRoot = "C:\Users\longph\.gemini\antigravity\scratch\dq_ew_runner",
@@ -20,7 +22,8 @@ $dirs = @(
     (Join-Path $RunnerRoot "work"),
     (Join-Path $RunnerRoot "state"),
     (Join-Path $RunnerRoot "logs"),
-    (Join-Path $RunnerRoot "locks")
+    (Join-Path $RunnerRoot "locks"),
+    (Join-Path $RunnerRoot "gnupg")
 )
 foreach ($d in $dirs) {
     if (-not (Test-Path $d)) {
@@ -34,7 +37,7 @@ $url = "https://github.com/actions/runner/releases/download/v$RunnerVersion/$zip
 
 if (-not (Test-Path $zipPath)) {
     Write-Host "Đang tải $url ..."
-    & curl.exe -4 -fSL --retry 2 --connect-timeout 20 -o $zipPath $url
+    & curl.exe -4 -fSL -C - --retry 3 --connect-timeout 20 -o $zipPath $url
     if ($LASTEXITCODE -ne 0) {
         throw "Tải actions/runner thất bại (exit=$LASTEXITCODE)"
     }
@@ -60,4 +63,19 @@ $listener = Join-Path $runnerDir "bin\Runner.Listener.exe"
 if (Test-Path $listener) {
     $ver = & $listener --version
     Write-Host "Runner.Listener version: $ver"
+}
+
+# Nạp khóa công khai GitHub web-flow vào keyring cô lập cho F01 (git verify-commit)
+$gnupgDir = Join-Path $RunnerRoot "gnupg"
+$keyFile = Join-Path $gnupgDir "github-web-flow.gpg"
+if (-not (Test-Path $keyFile)) {
+    & curl.exe -4 -fsSL -o $keyFile "https://github.com/web-flow.gpg"
+}
+$gpgExe = "C:\Program Files\Git\usr\bin\gpg.exe"
+if ((Test-Path $gpgExe) -and (Test-Path $keyFile)) {
+    $posixGpgHome = "/" + $gnupgDir.Substring(0, 1).ToLower() + $gnupgDir.Substring(2).Replace("\", "/")
+    $posixKeyFile = "/" + $keyFile.Substring(0, 1).ToLower() + $keyFile.Substring(2).Replace("\", "/")
+    $env:GNUPGHOME = $posixGpgHome
+    & $gpgExe --batch --import $posixKeyFile
+    Write-Host "Đã nạp GitHub web-flow GPG key vào keyring cô lập: $gnupgDir"
 }
