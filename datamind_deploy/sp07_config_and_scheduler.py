@@ -36,6 +36,7 @@ from engine import Engine
 import om_spm05_iam as spm05_iam
 import sp06_data_collector as col_mod
 import sp06_ops_worker as ops_worker
+import sp08_runtime_core as sp08_core
 
 TZ_VN = timezone(timedelta(hours=7))
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -176,7 +177,14 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "interval_seconds": 300,
             "max_concurrent_monitors": 2,
             "query_timeout_s": 10,
-            "default_observed_for": "2026-12-20",
+            "default_cadence": "D-1",
+            "timezone": "Asia/Ho_Chi_Minh",
+            "expected_arrival_hm": "06:00",
+            "settle_window_min": 0,
+            "retry_backoff_base_s": 30,
+            "max_retries": 3,
+            "lease_ttl_s": 120,
+            "holidays": [],
             "maintenance_windows": [
                 {
                     "id": "MW-001",
@@ -349,12 +357,28 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
                 "end_at": end_at,
                 "active": bool(mw.get("active", True)),
             })
+        cadence = str(payload.get("default_cadence") or "D-1").strip()
+        if cadence not in sp08_core.BusinessTimeResolver.SUPPORTED_CADENCES:
+            raise ValueError(f"default_cadence '{cadence}' không hợp lệ (hỗ trợ {sorted(sp08_core.BusinessTimeResolver.SUPPORTED_CADENCES)})")
+        retry_base = int(payload.get("retry_backoff_base_s", 30))
+        max_ret = int(payload.get("max_retries", 3))
+        lease_ttl = int(payload.get("lease_ttl_s", 120))
+        settle_m = int(payload.get("settle_window_min", 0))
+        if not (0 <= settle_m <= 240) or not (1 <= max_ret <= 10) or not (5 <= lease_ttl <= 3600) or not (1 <= retry_base <= 3600):
+            raise ValueError("Tham số settle_window/retry/lease vượt khoảng cho phép")
         return {
             "enabled": bool(payload.get("enabled", True)),
             "interval_seconds": iv,
             "max_concurrent_monitors": mc,
             "query_timeout_s": to,
-            "default_observed_for": str(payload.get("default_observed_for") or "2026-12-20").strip(),
+            "default_cadence": cadence,
+            "timezone": "Asia/Ho_Chi_Minh",
+            "expected_arrival_hm": str(payload.get("expected_arrival_hm") or "06:00").strip(),
+            "settle_window_min": settle_m,
+            "retry_backoff_base_s": retry_base,
+            "max_retries": max_ret,
+            "lease_ttl_s": lease_ttl,
+            "holidays": [str(h).strip() for h in (payload.get("holidays") or []) if str(h).strip()],
             "maintenance_windows": mws,
         }
 
@@ -931,27 +955,45 @@ class SP07ConfigCenterStore:
 
 
 class SP07MonitoringScheduler:
-    """Agent 3: Scheduler thu thập -> dq_ew.Engine -> Incident -> Owner -> Outbox Worker."""
+    """Agent 1/2/3: Scheduler động theo lịch nghiệp vụ (F-75), retry non-terminal (F-76), distributed lease (F-80) -> dq_ew.Engine -> Incident -> Outbox Worker."""
 
-    def __init__(self, service: Any) -> None:
+    def __init__(self, service: Any, *, worker_id: str | None = None) -> None:
         self.service = service
+        self.clock = getattr(service, "clock", None) or sp08_core.InjectableClock()
+        self.worker_id = worker_id or getattr(service, "worker_id", "sp08-scheduler-worker")
         self._cycle_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._bg_thread: threading.Thread | None = None
         self.logger = ops_worker.configure_json_logging("sp07_scheduler")
+        self.lease_mgr = sp08_core.DistributedLeaseManager(self.service.store, self.service._lock, self.clock)
+        self.lease_mgr.ensure_schema()
+        outbox_transport = (
+            self.service.transport
+            if isinstance(self.service.transport, sp08_core.ProductionNotificationTransport)
+            else sp08_core.ProductionNotificationTransport(dry_run=True)
+        )
         self.outbox_worker = ops_worker.SP06SchedulerOutboxWorker(
             self.service.outbox,
-            ops_worker.NotifierOutboxTransport(dry_run=True),
-            worker_id="sp07-outbox-worker",
+            outbox_transport,
+            worker_id=f"{self.worker_id}-outbox",
         )
         self.recover_interrupted_runs()
+
+    def acquire_monitor_lease(self, monitor_id: str, observed_for: str, *, worker_id: str | None = None, lease_ttl_s: int = 120, now_dt: datetime | None = None) -> dict[str, Any]:
+        return self.lease_mgr.acquire_monitor_lease(monitor_id, observed_for, worker_id=worker_id or self.worker_id, lease_ttl_s=lease_ttl_s, now_dt=now_dt)
+
+    def renew_monitor_lease(self, lease_key: str, *, worker_id: str | None = None, fencing_token: int, lease_ttl_s: int = 120, now_dt: datetime | None = None) -> bool:
+        return self.lease_mgr.renew_lease(lease_key, worker_id=worker_id or self.worker_id, fencing_token=fencing_token, lease_ttl_s=lease_ttl_s, now_dt=now_dt)
+
+    def release_monitor_lease(self, lease_key: str, *, worker_id: str | None = None, fencing_token: int) -> bool:
+        return self.lease_mgr.release_lease(lease_key, worker_id=worker_id or self.worker_id, fencing_token=fencing_token)
 
     def recover_interrupted_runs(self) -> int:
         """Khôi phục trạng thái sau restart: gắn nhãn mọi chu kỳ RUNNING bị ngắt đột ngột."""
         with self.service._lock:
             cur = self.service.con.execute(
                 "UPDATE sp07_scheduler_run SET status='INTERRUPTED_RECOVERED', finished_at=? WHERE status='RUNNING'",
-                (_now_iso(),),
+                (self.clock.now_iso(),),
             )
             self.service.con.commit()
             return int(cur.rowcount or 0)
@@ -967,7 +1009,8 @@ class SP07MonitoringScheduler:
                 iv = float(interval_s if interval_s is not None else cfg.get("interval_seconds", 300))
                 if cfg.get("enabled", True):
                     try:
-                        self.run_cycle(trigger_type="scheduled", observed_for=cfg.get("default_observed_for", "2026-12-20"))
+                        # F-75: Không còn ngày cố định — tự giải quyết kỳ theo thời gian hiện tại (Asia/Ho_Chi_Minh)
+                        self.run_cycle(trigger_type="scheduled")
                     except Exception:
                         self.logger.exception("Lỗi chu kỳ scheduler nền")
                 self._stop_event.wait(max(5.0, iv))
@@ -1159,136 +1202,241 @@ class SP07MonitoringScheduler:
         trigger_type: str = "manual",
         observed_for: str | None = None,
         force_rerun: bool = False,
-        actor_id: str = "sp07_scheduler",
+        actor_id: str = "sp08_scheduler",
         now_dt: datetime | None = None,
         timeout_override_s: float | None = None,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Thực thi trọn vẹn 1 monitor: Check mode/maintenance -> Idempotency -> Collect -> Engine -> Incident/Outbox."""
+        """Thực thi trọn vẹn 1 monitor: Business Time (F-75) -> Retry/Idempotency (F-76) -> Distributed Lease (F-80) -> Collect -> Engine -> Incident/Outbox."""
+        exec_dt = sp08_core.InjectableClock._ensure_tz(now_dt) if now_dt is not None else self.clock.now()
+        eff_worker = worker_id or self.worker_id
+        self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="RUNNING", current_task=monitor_id)
+
         with self.service._lock:
             row = self.service.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
             if not row:
                 raise KeyError(f"Không tìm thấy monitor '{monitor_id}'")
             mon = dict(row)
             mon["config"] = json.loads(mon.pop("config_json") or "{}")
+            cfg = mon["config"]
 
             sched_cfg = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
             det_params = self.service.config_store.get_section("detector_parameters")["value"]
-            eff_obs = str(observed_for or sched_cfg.get("default_observed_for") or "2026-12-20")
+
+            # F-75: Giải quyết kỳ dữ liệu động từ execution_time (Asia/Ho_Chi_Minh) & cadence của monitor
+            time_ctx = sp08_core.BusinessTimeResolver.resolve_period(
+                exec_dt,
+                cadence=cfg.get("cadence") or sched_cfg.get("default_cadence") or "D-1",
+                expected_arrival_hm=cfg.get("expected_arrival_hm") or sched_cfg.get("expected_arrival_hm") or "06:00",
+                settle_window_min=int(cfg.get("settle_window_min") if cfg.get("settle_window_min") is not None else sched_cfg.get("settle_window_min", 0)),
+                holidays=set(sched_cfg.get("holidays") or []),
+                explicit_observed_for=observed_for,
+            )
+            eff_obs = time_ctx["observed_for"]
             mode = str(mon.get("mode") or "SHADOW").upper()
-            idem_key = f"{monitor_id}|{eff_obs}|{trigger_type}"
+            idem_key = f"{monitor_id}|{eff_obs}|{time_ctx['partition_date']}"
             run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
-            started = _now_iso()
+            started = exec_dt.isoformat(timespec="seconds")
 
             if mode in ("DISABLED", "PAUSED", "DRAFT"):
-                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "status": "SKIPPED_DISABLED", "incident_id": None, "detail": f"Monitor đang ở trạng thái {mode}"}
-                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SKIPPED_DISABLED", None, res, started, _now_iso())
+                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "time_context": time_ctx, "status": "SKIPPED_DISABLED", "incident_id": None, "detail": f"Monitor đang ở trạng thái {mode}"}
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SKIPPED_DISABLED", None, res, started, started)
+                self.service.con.commit()
                 return res
 
-            mw = self.is_in_maintenance(mon["domain"], mon["asset_fqn"], now_dt=now_dt)
+            mw = self.is_in_maintenance(mon["domain"], mon["asset_fqn"], now_dt=exec_dt)
             if mw:
-                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "status": "SUPPRESSED_MAINTENANCE", "maintenance_window": mw["id"], "incident_id": None, "detail": f"Trong cửa sổ bảo trì: {mw['title']}"}
-                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SUPPRESSED_MAINTENANCE", None, res, started, _now_iso())
+                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "time_context": time_ctx, "status": "SUPPRESSED_MAINTENANCE", "maintenance_window": mw["id"], "incident_id": None, "detail": f"Trong cửa sổ bảo trì: {mw['title']}"}
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SUPPRESSED_MAINTENANCE", None, res, started, started)
+                self.service.con.commit()
                 return res
 
+            if time_ctx["in_settle_window"] and not force_rerun:
+                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "time_context": time_ctx, "status": "WAITING_SETTLE", "incident_id": None, "detail": f"Đang trong settle window tới {time_ctx['settle_until']}"}
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "WAITING_SETTLE", None, res, started, started)
+                self.service.con.commit()
+                return res
+
+            # F-76: Chỉ TERMINAL_BUSINESS_STATUSES mới được xem là hoàn tất nghiệp vụ (idempotent)!
+            # Lỗi kỹ thuật UNAVAILABLE / TIMEOUT / INSUFFICIENT_DATA / RETRY_PENDING / MAINTENANCE KHÔNG khóa kỳ!
             if trigger_type == "scheduled" and not force_rerun:
+                term_placeholders = ",".join(["?"] * len(sp08_core.TERMINAL_BUSINESS_STATUSES))
                 dup = self.service.con.execute(
-                    "SELECT run_id, status, incident_id FROM sp07_scheduler_run WHERE idempotency_key=? AND status NOT IN ('RUNNING','INTERRUPTED_RECOVERED') LIMIT 1",
-                    (idem_key,),
+                    f"SELECT run_id, status, incident_id FROM sp07_scheduler_run WHERE idempotency_key=? AND status IN ({term_placeholders}) LIMIT 1",
+                    (idem_key, *sorted(sp08_core.TERMINAL_BUSINESS_STATUSES)),
                 ).fetchone()
                 if dup:
                     return {
                         "run_id": dup["run_id"],
                         "monitor_id": monitor_id,
                         "mode": mode,
+                        "observed_for": eff_obs,
+                        "time_context": time_ctx,
                         "status": "SKIPPED_IDEMPOTENT",
                         "incident_id": dup["incident_id"],
-                        "detail": f"Đã thực thi chu kỳ {eff_obs} trước đó (idempotent)",
+                        "detail": f"Đã hoàn tất đánh giá nghiệp vụ kỳ {eff_obs} ({dup['status']})",
                     }
+                # Kiểm tra retry backoff nếu trước đó gặp lỗi kỹ thuật
+                r_state = self.service.con.execute(
+                    "SELECT * FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)
+                ).fetchone()
+                if r_state is not None:
+                    nxt_dt = datetime.fromisoformat(r_state["next_retry_at"])
+                    if nxt_dt.tzinfo is None:
+                        nxt_dt = nxt_dt.replace(tzinfo=TZ_VN)
+                    if exec_dt < nxt_dt:
+                        return {
+                            "run_id": run_id,
+                            "monitor_id": monitor_id,
+                            "mode": mode,
+                            "observed_for": eff_obs,
+                            "time_context": time_ctx,
+                            "status": "RETRY_PENDING",
+                            "attempt_count": int(r_state["attempt_count"]),
+                            "next_retry_at": r_state["next_retry_at"],
+                            "incident_id": None,
+                            "detail": f"Chờ backoff tới {r_state['next_retry_at']} (lần thử {r_state['attempt_count']}/{r_state['max_retries']})",
+                        }
 
-            self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "RUNNING", None, {"mode": mode}, started, None)
-
-        # Thu thập nguồn chỉ đọc
-        cfg = mon["config"]
-        conn_id = cfg.get("conn_id")
-        table_name = cfg.get("table_name") or mon["asset_fqn"].split(".")[-1]
-        metric = cfg.get("metric") or "null_rate"
-        collected: dict[str, Any]
-        if conn_id:
-            conn_rec = self.service.config_store.get_connection(conn_id)
-            if not conn_rec:
-                collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL '{conn_id}'", "source": conn_id, "measured_at": _now_iso()}
-            else:
-                collected = self.service.config_store.connector.collect_metric_readonly(
-                    conn_id, conn_rec["config"],
-                    table=table_name,
-                    column=mon.get("column_name") or cfg.get("column_name") or "",
-                    metric=metric,
-                    observed_for=eff_obs,
-                    partition_col=cfg.get("partition_col") or "observed_for",
-                    timeout_override_s=timeout_override_s,
-                )
-            evaluated = self._evaluate_collected_metric(mon, collected, det_params)
-        else:
-            # Dùng ReadOnlyMetricCollector nối SyntheticSourceDB thật
-            ev = self.service.collector.collect_and_evaluate_asset(mon["asset_fqn"], metric=metric, observed_for=eff_obs)
-            collected = {
-                "ok": ev["status"] not in ("UNAVAILABLE", "TIMEOUT"),
-                "status": ev["status"],
-                "observed_value": ev.get("observed_value"),
-                "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
-                "watermark": ev.get("watermark", ""),
-                "measured_at": ev.get("measured_at", _now_iso()),
-                "source": ev.get("source", "sqlite_readonly"),
-                "dialect": "sqlite",
-            }
-            evaluated = {
-                "status": ev["status"],
-                "observed_value": ev.get("observed_value"),
-                "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
-                "threshold_text": ev.get("threshold_text") or "Engine threshold",
-                "expected_range": ev.get("expected_range"),
-                "detail": ev.get("detail", ""),
-                "detector_version": ev.get("detector_version", col_mod.DETECTOR_VERSION),
-                "method": mon.get("detector") or "ENGINE",
-            }
-
-        eval_status = evaluated["status"]
-        incident_id = None
-        notif_result = None
-
-        with self.service._lock:
-            if mode == "SHADOW":
-                run_status = f"SHADOW_{eval_status}"
-                self.service._audit(actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
-                                    None, run_status, f"Chạy SHADOW (không mở sự cố/không gửi cảnh báo): {evaluated['detail']}")
-            elif eval_status in ("FAIL", "WARN"):
-                incident_id, notif_result = self._open_or_update_incident_from_engine(mon, collected, evaluated, eff_obs, actor_id)
-                run_status = f"ALERT_{eval_status}"
-            elif eval_status == "PASS":
-                run_status = "PASS"
-            else:
-                run_status = eval_status  # UNAVAILABLE | TIMEOUT | INSUFFICIENT_DATA | UNVERIFIED
-
-            details = {
+        # F-80: Chiếm distributed lease bền vững trong DB (chống trùng giữa nhiều worker/process)
+        lease = self.lease_mgr.acquire_monitor_lease(
+            monitor_id, eff_obs, worker_id=eff_worker, lease_ttl_s=int(sched_cfg.get("lease_ttl_s", 120)), now_dt=exec_dt
+        )
+        if not lease["acquired"]:
+            return {
+                "run_id": run_id,
+                "monitor_id": monitor_id,
                 "mode": mode,
+                "observed_for": eff_obs,
+                "time_context": time_ctx,
+                "status": "SKIPPED_LOCKED",
+                "held_by": lease.get("held_by"),
+                "incident_id": None,
+                "detail": lease.get("reason") or "Monitor đang được worker khác thực thi",
+            }
+
+        lease_key = lease["lease_key"]
+        fencing_token = int(lease["fencing_token"])
+        try:
+            with self.service._lock:
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "RUNNING", None, {"mode": mode, "worker_id": eff_worker, "fencing_token": fencing_token, "time_context": time_ctx}, started, None)
+                self.service.con.commit()
+
+            # Thu thập nguồn chỉ đọc (F-77: Production không bao giờ đọc SyntheticSourceDB!)
+            conn_id = cfg.get("conn_id")
+            table_name = cfg.get("table_name") or mon["asset_fqn"].split(".")[-1]
+            metric = cfg.get("metric") or "null_rate"
+            collected: dict[str, Any]
+            if conn_id:
+                conn_rec = self.service.config_store.get_connection(conn_id)
+                if not conn_rec:
+                    collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL '{conn_id}'", "source": conn_id, "measured_at": started}
+                else:
+                    collected = self.service.config_store.connector.collect_metric_readonly(
+                        conn_id, conn_rec["config"],
+                        table=table_name,
+                        column=mon.get("column_name") or cfg.get("column_name") or "",
+                        metric=metric,
+                        observed_for=time_ctx["partition_date"],
+                        partition_col=cfg.get("partition_col") or "observed_for",
+                        timeout_override_s=timeout_override_s,
+                    )
+                evaluated = self._evaluate_collected_metric(mon, collected, det_params)
+            elif self.service.collector is not None and not self.service.production_mode:
+                ev = self.service.collector.collect_and_evaluate_asset(mon["asset_fqn"], metric=metric, observed_for=eff_obs)
+                collected = {
+                    "ok": ev["status"] not in ("UNAVAILABLE", "TIMEOUT"),
+                    "status": ev["status"],
+                    "observed_value": ev.get("observed_value"),
+                    "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
+                    "watermark": ev.get("watermark", ""),
+                    "measured_at": ev.get("measured_at", started),
+                    "source": ev.get("source", "sqlite_readonly"),
+                    "dialect": "sqlite",
+                }
+                evaluated = {
+                    "status": ev["status"],
+                    "observed_value": ev.get("observed_value"),
+                    "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
+                    "threshold_text": ev.get("threshold_text") or "Engine threshold",
+                    "expected_range": ev.get("expected_range"),
+                    "detail": ev.get("detail", ""),
+                    "detector_version": ev.get("detector_version", col_mod.DETECTOR_VERSION),
+                    "method": mon.get("detector") or "ENGINE",
+                }
+            else:
+                collected = {"ok": False, "status": "UNAVAILABLE", "detail": "Production mode yêu cầu cấu hình conn_id hợp lệ trong Connection Registry (F-77)", "source": "unconfigured_production_source", "measured_at": started}
+                evaluated = self._evaluate_collected_metric(mon, collected, det_params)
+
+            # Kiểm tra fencing token trước khi ghi kết quả (chống zombie worker ghi đè sau mất lease — F-80)
+            if not self.lease_mgr.verify_fencing_token(lease_key, worker_id=eff_worker, fencing_token=fencing_token):
+                return {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "status": "LEASE_LOST_ABORTED", "incident_id": None, "detail": "Worker đã mất lease trước khi ghi kết quả"}
+
+            eval_status = evaluated["status"]
+            incident_id = None
+            notif_result = None
+            lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(exec_dt, collected.get("watermark"))
+
+            with self.service._lock:
+                if mode == "SHADOW":
+                    run_status = f"SHADOW_{eval_status}"
+                    self.service._audit(actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
+                                        None, run_status, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}")
+                elif eval_status in ("FAIL", "WARN"):
+                    incident_id, notif_result = self._open_or_update_incident_from_engine(mon, collected, evaluated, eff_obs, actor_id, exec_dt=exec_dt, time_ctx=time_ctx)
+                    run_status = f"ALERT_{eval_status}"
+                elif eval_status == "PASS":
+                    run_status = "PASS"
+                else:
+                    run_status = eval_status  # UNAVAILABLE | TIMEOUT | INSUFFICIENT_DATA | UNVERIFIED
+
+                # Cập nhật bảng retry state (F-76)
+                if run_status in sp08_core.TERMINAL_BUSINESS_STATUSES:
+                    self.service.con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
+                elif run_status in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA"):
+                    prev_r = self.service.con.execute("SELECT attempt_count FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
+                    att = (int(prev_r["attempt_count"]) if prev_r else 0) + 1
+                    max_ret = int(sched_cfg.get("max_retries", 3))
+                    base_bo = int(sched_cfg.get("retry_backoff_base_s", 30))
+                    backoff_s = base_bo * (2 ** max(0, att - 1))
+                    next_retry = (exec_dt + timedelta(seconds=backoff_s)).isoformat(timespec="seconds")
+                    self.service.con.execute(
+                        "INSERT INTO sp08_monitor_retry_state VALUES(?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(retry_key) DO UPDATE SET attempt_count=excluded.attempt_count, last_status=excluded.last_status, "
+                        "last_error=excluded.last_error, next_retry_at=excluded.next_retry_at, updated_at=excluded.updated_at",
+                        (idem_key, monitor_id, eff_obs, att, max_ret, run_status, evaluated.get("detail", ""), next_retry, started),
+                    )
+
+                details = {
+                    "mode": mode,
+                    "worker_id": eff_worker,
+                    "fencing_token": fencing_token,
+                    "time_context": time_ctx,
+                    "data_lag_minutes": lag_min,
+                    "collected": collected,
+                    "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
+                    "notification": notif_result,
+                }
+                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, run_status, incident_id, details, started, self.clock.now_iso(), update=True)
+                self.service.con.commit()
+
+            self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="IDLE", current_task=None, inc_processed=1)
+            return {
+                "run_id": run_id,
+                "monitor_id": monitor_id,
+                "mode": mode,
+                "observed_for": eff_obs,
+                "time_context": time_ctx,
+                "data_lag_minutes": lag_min,
+                "status": run_status,
+                "eval_status": eval_status,
+                "incident_id": incident_id,
                 "collected": collected,
                 "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
                 "notification": notif_result,
             }
-            self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, run_status, incident_id, details, started, _now_iso(), update=True)
-            self.service.con.commit()
-
-        return {
-            "run_id": run_id,
-            "monitor_id": monitor_id,
-            "mode": mode,
-            "status": run_status,
-            "eval_status": eval_status,
-            "incident_id": incident_id,
-            "collected": collected,
-            "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
-            "notification": notif_result,
-        }
+        finally:
+            self.lease_mgr.release_lease(lease_key, worker_id=eff_worker, fencing_token=fencing_token)
 
     def _open_or_update_incident_from_engine(
         self,
@@ -1297,6 +1445,9 @@ class SP07MonitoringScheduler:
         evaluated: dict[str, Any],
         observed_for: str,
         actor_id: str,
+        *,
+        exec_dt: datetime | None = None,
+        time_ctx: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any] | None]:
         """Sinh hoặc cập nhật sự cố ENGINE_GENERATED idempotent, gán đúng owner & đẩy Outbox."""
         existing = self.service.con.execute(
@@ -1307,7 +1458,8 @@ class SP07MonitoringScheduler:
         prio = "P1" if (evaluated["status"] == "FAIL" and int(mon.get("tier") or 2) <= 2) else ("P2" if evaluated["status"] == "FAIL" else "P3")
         sev = "CRITICAL" if prio == "P1" else ("HIGH" if prio == "P2" else "MEDIUM")
         routing = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"))
-        now = _now_iso()
+        cur_dt = exec_dt or self.clock.now()
+        now = cur_dt.isoformat(timespec="seconds")
 
         if existing:
             inc_id = existing["incident_id"]
@@ -1361,7 +1513,7 @@ class SP07MonitoringScheduler:
 
         sla_cfg = self.service.config_store.get_section("tier_sla")["value"].get(f"tier_{mon.get('tier', 2)}", {"sla_minutes": 60})
         sla_min = int(sla_cfg.get("sla_minutes", 60))
-        deadline = (_now_dt() + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
+        deadline = (cur_dt + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
 
         self.service.con.execute(
             "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 48) + ")",
@@ -1418,7 +1570,23 @@ class SP07MonitoringScheduler:
                 (run_id, trigger_type, monitor_id, observed_for, idem_key, status, incident_id, json.dumps(details, ensure_ascii=False), started_at, finished_at),
             )
 
-    def run_cycle(self, *, trigger_type: str = "manual", observed_for: str | None = None, monitor_ids: list[str] | None = None, force_rerun: bool = False, actor_id: str = "sp07_scheduler") -> dict[str, Any]:
+    def run_backfill(self, monitor_id: str, start_date: str, end_date: str, *, cadence: str | None = None, actor_id: str = "sp08_backfill") -> dict[str, Any]:
+        """Agent 1: Chạy backfill lịch sử theo dải ngày (hỗ trợ qua ranh giới tháng/năm)."""
+        with self.service._lock:
+            row = self.service.con.execute("SELECT config_json FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy monitor '{monitor_id}'")
+            cfg = json.loads(row["config_json"] or "{}")
+            sched_cfg = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+        eff_cad = cadence or cfg.get("cadence") or sched_cfg.get("default_cadence") or "D-1"
+        periods = sp08_core.BusinessTimeResolver.generate_backfill_periods(start_date, end_date, cadence=eff_cad)
+        results = [
+            self.run_single_monitor(monitor_id, trigger_type="backfill", observed_for=p, force_rerun=True, actor_id=actor_id)
+            for p in periods
+        ]
+        return {"monitor_id": monitor_id, "cadence": eff_cad, "periods_count": len(periods), "periods": periods, "results": results}
+
+    def run_cycle(self, *, trigger_type: str = "manual", observed_for: str | None = None, monitor_ids: list[str] | None = None, force_rerun: bool = False, actor_id: str = "sp08_scheduler", now_dt: datetime | None = None) -> dict[str, Any]:
         """Chạy 1 chu kỳ thu thập dưới khóa toàn cục (chống chạy trùng BUSY_409 — R-20)."""
         if not self._cycle_lock.acquire(blocking=False):
             return {"status": "BUSY_409", "status_code": 409, "error": "Một chu kỳ giám sát khác đang thực thi — từ chối chạy trùng (R-20)"}
@@ -1434,7 +1602,7 @@ class SP07MonitoringScheduler:
             results = []
             for mid in targets:
                 results.append(
-                    self.run_single_monitor(mid, trigger_type=trigger_type, observed_for=observed_for, force_rerun=force_rerun, actor_id=actor_id)
+                    self.run_single_monitor(mid, trigger_type=trigger_type, observed_for=observed_for, force_rerun=force_rerun, actor_id=actor_id, now_dt=now_dt)
                 )
             drain = self.outbox_worker.run_drain_cycle(max_batch=20)
             return {

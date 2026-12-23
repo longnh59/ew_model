@@ -397,6 +397,36 @@ def _v2_ai_gateway_test(svc, _m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_ops_status(svc, _m, _body, headers, query):
+    r = svc.get_operations_status(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_ops_sla_check(svc, _m, _body, headers, query):
+    r = svc.run_sla_check(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_ops_digest(svc, _m, body, headers, query):
+    r = svc.generate_tier_digest(
+        _extract_session_id(headers, query),
+        period_type=str(body.get("period_type") or "daily"),
+        tier=body.get("tier"),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_monitor_backfill(svc, m, body, headers, query):
+    r = svc.run_monitor_backfill(
+        _extract_session_id(headers, query),
+        m.group("id"),
+        start_date=str(body.get("start_date") or ""),
+        end_date=str(body.get("end_date") or ""),
+        cadence=body.get("cadence"),
+    )
+    return r.get("status_code", 200), r
+
+
 ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
@@ -418,6 +448,7 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/monitors$"), _v2_monitors_save),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/run$"), _v2_monitor_run),
+    ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/backfill$"), _v2_monitor_backfill),
     ("GET", re.compile(r"^/api/v2/governance$"), _v2_governance),
     ("POST", re.compile(r"^/api/v2/demo/reset$"), _v2_demo_reset),
     ("GET", re.compile(r"^/api/v2/deeplink/resolve$"), _v2_deeplink_resolve),
@@ -434,6 +465,9 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/scheduler/status$"), _v2_scheduler_status),
     ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
     ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),
+    ("GET", re.compile(r"^/api/v2/operations/status$"), _v2_ops_status),
+    ("POST", re.compile(r"^/api/v2/operations/sla-check$"), _v2_ops_sla_check),
+    ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
 )
 
 
@@ -612,6 +646,7 @@ def main():
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db-dir", default=None)
     parser.add_argument("--production-mode", action="store_true")
+    parser.add_argument("--allow-local-sqlite", action="store_true", help="Chỉ dùng cho kiểm thử cục bộ; mặc định production bắt buộc DQ_PG_DSN")
     parser.add_argument("--enable-scheduler", action="store_true")
     parser.add_argument("--om-base-url", default=None)
     parser.add_argument("--om-version", default="1.5.0")
@@ -635,6 +670,7 @@ def main():
             om_version=args.om_version,
             ew_base_url=args.ew_base_url or f"http://{args.host}:{args.port}",
             rest_iam_catalog=rest_cat,
+            allow_local_sqlite_in_prod=args.allow_local_sqlite,
         )
         if rest_cat is not None and rest_cat.last_synced_at is not None:
             v2_svc._refresh_fixture_from_rest_catalog()

@@ -42,6 +42,7 @@ import openmetadata_adapter as om_adapter
 import sp06_ai_gateway as gw_mod
 import sp06_data_collector as col_mod
 import sp07_config_and_scheduler as sp07_mod
+import sp08_runtime_core as sp08_core
 
 _SQLITE_BACKED_ASSETS = frozenset({
     "dwh.banking.raw_banking_t01",
@@ -297,30 +298,54 @@ class SPM05OperatorService:
         ew_base_url="http://127.0.0.1:8766",
         ai_gateway=None,
         rest_iam_catalog=None,
+        clock=None,
+        storage_backend=None,
+        pg_dsn=None,
+        allow_local_sqlite_in_prod=False,
+        worker_id="sp08-web-worker",
     ):
         self.db_path = str(db_path)
         self.production_mode = bool(production_mode)
         self.om_base_url = om_base_url
         self.om_version = str(om_version or "1.5.0")
         self.ew_base_url = str(ew_base_url or "http://127.0.0.1:8766")
+        self.clock = clock or sp08_core.InjectableClock()
+        self.worker_id = str(worker_id or "sp08-web-worker")
         self._lock = threading.RLock()
         self._source_tmpdir = None
-        if source_db_path is not None:
-            src_path = pathlib.Path(source_db_path)
-        elif self.db_path == ":memory:":
-            self._source_tmpdir = tempfile.TemporaryDirectory(prefix="sp06_source_")
-            src_path = pathlib.Path(self._source_tmpdir.name) / "sp06_source.db"
+
+        # F-78: Tầng lưu trữ OperationalStore — cấm âm thầm fallback SQLite khi production_mode=True
+        self.store = sp08_core.create_operational_store(
+            db_path=self.db_path,
+            production_mode=self.production_mode,
+            pg_dsn=pg_dsn,
+            storage_backend=storage_backend,
+            allow_local_sqlite_in_prod=allow_local_sqlite_in_prod,
+            allow_in_memory_prod_test=(rest_iam_catalog is not None),
+        )
+
+        # F-77: Tách tuyệt đối DemoSourceProvider và ProductionSourceProvider!
+        # Chế độ production_mode=True TUYỆT ĐỐI KHÔNG khởi tạo SyntheticSourceDB!
+        if self.production_mode:
+            self.source_db = None
+            self.collector = None
         else:
-            src_path = pathlib.Path(self.db_path).with_name("sp06_source.db")
-        self.source_db = col_mod.SyntheticSourceDB(src_path)
-        self.collector = col_mod.ReadOnlyMetricCollector(self.source_db)
+            if source_db_path is not None:
+                src_path = pathlib.Path(source_db_path)
+            elif self.db_path == ":memory:":
+                self._source_tmpdir = tempfile.TemporaryDirectory(prefix="sp06_source_")
+                src_path = pathlib.Path(self._source_tmpdir.name) / "sp06_source.db"
+            else:
+                src_path = pathlib.Path(self.db_path).with_name("sp06_source.db")
+            self.source_db = col_mod.SyntheticSourceDB(src_path)
+            self.collector = col_mod.ReadOnlyMetricCollector(self.source_db)
         self.ai_gateway = ai_gateway or gw_mod.InternalAIGatewayAdapter(production_mode=self.production_mode)
 
         self.iam = rest_iam_catalog if rest_iam_catalog is not None else iam.SPM05IamDirectory(production_mode=production_mode)
         self.catalog_doc = op_sum.load_scenario_catalog()
         if self.production_mode:
-            # SP-06 (Vai trò 1): Ngoài chế độ demo không nạp fixture offline!
-            self.fixture = {"assets": {}, "users": {}, "teams": {}, "pipelines": [], "edges": []}
+            # SP-06/SP-08: Ngoài chế độ demo không nạp fixture offline!
+            self.fixture = {"assets": {}, "users": {}, "teams": {}, "pipelines": [], "dashboards": [], "edges": []}
             if rest_iam_catalog is not None:
                 self.fixture["assets"] = dict(rest_iam_catalog.tables_by_fqn)
                 self.fixture["users"] = dict(rest_iam_catalog.users_by_id)
@@ -330,13 +355,23 @@ class SPM05OperatorService:
             # Ánh xạ owner sang 12 user của SP-M05 IAM để đồng bộ quyền
             self._align_fixture_owners()
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
-        self.con = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.con.row_factory = sqlite3.Row
-        self.con.executescript(SCHEMA_SQL)
-        self.con.commit()
+        self.con = self.store.connect()
+        if self.store.backend_type == "sqlite":
+            self.con.executescript(SCHEMA_SQL)
+            self.con.commit()
         outbox_path = ":memory:" if self.db_path == ":memory:" else str(pathlib.Path(self.db_path).with_name("spm05_outbox.db"))
         self.outbox = dr.NotificationDeliveryOutbox(outbox_path)
-        self.transport = dr.FakeDeliveryTransport()
+        # F-79: Production KHÔNG khởi tạo FakeDeliveryTransport; dùng ProductionNotificationTransport!
+        if self.production_mode:
+            self.transport = sp08_core.ProductionNotificationTransport(
+                dry_run=True,
+                webhook_url=os.environ.get("DQ_WEBHOOK_URL") or None,
+                smtp_host=os.environ.get("DQ_SMTP_HOST") or None,
+                kafka_brokers=os.environ.get("DQ_KAFKA_BROKERS") or None,
+                kafka_topic=os.environ.get("DQ_KAFKA_TOPIC", "dq.alerts.out"),
+            )
+        else:
+            self.transport = dr.FakeDeliveryTransport()
         self._explicit_ai_gateway = ai_gateway is not None
         self.config_store = sp07_mod.SP07ConfigCenterStore(
             self.con,
@@ -344,12 +379,13 @@ class SPM05OperatorService:
             om_base_url=str(self.om_base_url or ""),
             om_version=self.om_version,
             gateway_url=self.ai_gateway.gateway_url,
-            default_source_db_path=str(self.source_db.db_path),
+            default_source_db_path=str(self.source_db.db_path) if self.source_db is not None else "",
         )
         self._apply_live_config_to_runtime()
         if not self.production_mode:
             self._ensure_seeded()
-        self.scheduler = sp07_mod.SP07MonitoringScheduler(self)
+        self.scheduler = sp07_mod.SP07MonitoringScheduler(self, worker_id=self.worker_id)
+        self.sla_engine = sp08_core.SLAEscalationEngine(self, self.clock)
 
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
@@ -463,11 +499,12 @@ class SPM05OperatorService:
                 self._source_tmpdir = None
 
     def check_health(self):
-        """SP-06/SP-07: Kiểm tra sức khỏe thực tế của DB sự cố, CSDL nguồn chỉ đọc, Outbox và Scheduler."""
+        """SP-06/SP-07/SP-08: Kiểm tra sức khỏe thực tế của Store, CSDL nguồn chỉ đọc, Outbox, OM và Scheduler."""
         with self._lock:
-            db_ok = bool(self.con.execute("SELECT 1").fetchone())
+            store_h = self.store.check_health()
+            db_ok = bool(store_h.get("ok"))
             outbox_ok = bool(self.outbox.con.execute("SELECT 1").fetchone())
-            src_ok = self.source_db.db_path.exists()
+            src_ok = True if self.production_mode else bool(self.source_db is not None and self.source_db.db_path.exists())
             om_rest_active = isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog)
             return {
                 "status": "ok" if (db_ok and outbox_ok and src_ok) else "degraded",
@@ -476,8 +513,12 @@ class SPM05OperatorService:
                 "detector_version": col_mod.DETECTOR_VERSION,
                 "components": {
                     "workspace_db": "ok" if db_ok else "error",
-                    "source_db_readonly": "ok" if src_ok else "missing",
+                    "storage_backend": self.store.backend_type,
+                    "storage_production_safe": self.store.is_production_safe,
+                    "source_db_readonly": ("production_registry_only" if self.production_mode else ("ok" if src_ok else "missing")),
+                    "synthetic_source_active": self.source_db is not None,
                     "outbox_db": "ok" if outbox_ok else "error",
+                    "fake_delivery_transport": isinstance(self.transport, dr.FakeDeliveryTransport),
                     "ai_gateway_configured": self.ai_gateway.is_configured(),
                     "om_rest_catalog_connected": om_rest_active,
                     "om_last_synced_at": getattr(self.iam, "last_synced_at", None),
@@ -487,16 +528,25 @@ class SPM05OperatorService:
             }
 
     def check_readiness(self):
-        """SP-07 (Agent 7): Readiness probe cho Docker/Kubernetes (/readyz)."""
+        """SP-07/SP-08 (Agent 7): Readiness probe phản ánh trung thực mọi dependency bắt buộc (/readyz)."""
         h = self.check_health()
         ready = h["status"] == "ok"
         reasons = []
         if not ready:
             reasons.append("Một thành phần lưu trữ cốt lõi chưa sẵn sàng")
-        if self.production_mode and isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
-            if self.iam.last_synced_at is None:
+        if self.production_mode:
+            if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
+                ready = False
+                reasons.append("Chế độ production thiếu kết nối OpenMetadataRestIamCatalog")
+            elif self.iam.last_synced_at is None:
                 ready = False
                 reasons.append("OpenMetadata REST Catalog chưa hoàn tất lần đồng bộ đầu tiên")
+            if self.source_db is not None:
+                ready = False
+                reasons.append("Phát hiện SyntheticSourceDB đang bật trong production (vi phạm F-77)")
+            if isinstance(self.transport, dr.FakeDeliveryTransport):
+                ready = False
+                reasons.append("Phát hiện FakeDeliveryTransport trong production (vi phạm F-79)")
         return {
             "ready": ready,
             "status": "ready" if ready else "not_ready",
@@ -2406,3 +2456,138 @@ class SPM05OperatorService:
             return {"status_code": 200, "ok": True, "mode": "INTERNAL_AI_GATEWAY_CONFIGURED", "message": f"URL AI Gateway hợp lệ ({url}), tuân thủ allowlist & chế độ chỉ đọc."}
         except ValueError as exc:
             return {"status_code": 200, "ok": False, "mode": "INVALID_CONFIG", "error": str(exc)}
+
+    # ==========================================================
+    # SP-08 APIs: Operations Runtime Status, SLA Escalation, Digest, Backfill & Owner Reconciliation
+    # ==========================================================
+    def get_operations_status(self, session_id):
+        """Agent 7: Trả đủ 12 nhóm tín hiệu vận hành liên tục thực tế (không giả tạo)."""
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            now_dt = self.clock.now()
+            sched_cfg = self.config_store.get_section("scheduler_and_maintenance")["value"]
+            iv_s = int(sched_cfg.get("interval_seconds", 300))
+            runs = [dict(r) for r in self.con.execute("SELECT * FROM sp07_scheduler_run ORDER BY started_at DESC LIMIT 40").fetchall()]
+            for r in runs:
+                r["details"] = json.loads(r.pop("details_json") or "{}")
+            last_run = runs[0] if runs else None
+            last_run_at = last_run["started_at"] if last_run else None
+            if last_run_at:
+                try:
+                    l_dt = datetime.fromisoformat(last_run_at)
+                    if l_dt.tzinfo is None:
+                        l_dt = l_dt.replace(tzinfo=TZ_VN)
+                    next_run_at = (l_dt + timedelta(seconds=iv_s)).isoformat(timespec="seconds")
+                except Exception:
+                    next_run_at = (now_dt + timedelta(seconds=iv_s)).isoformat(timespec="seconds")
+            else:
+                next_run_at = (now_dt + timedelta(seconds=iv_s)).isoformat(timespec="seconds")
+
+            last_details = (last_run or {}).get("details") or {}
+            last_watermark = (last_details.get("collected") or {}).get("watermark")
+            last_lag_min = last_details.get("data_lag_minutes")
+            skipped_runs = [
+                {"run_id": r["run_id"], "monitor_id": r["monitor_id"], "observed_for": r["observed_for"], "status": r["status"], "reason": (r["details"].get("detail") or r["status"])}
+                for r in runs if r["status"].startswith("SKIPPED_") or r["status"] in ("SUPPRESSED_MAINTENANCE", "WAITING_SETTLE")
+            ][:15]
+            scheduler_errors = [
+                {"run_id": r["run_id"], "monitor_id": r["monitor_id"], "observed_for": r["observed_for"], "status": r["status"], "detail": ((r["details"].get("evaluated") or {}).get("detail") or r["status"]), "at": r["started_at"]}
+                for r in runs if r["status"] in ("UNAVAILABLE", "TIMEOUT", "INTERRUPTED_RECOVERED", "INSUFFICIENT_DATA")
+            ][:15]
+            conns = self.config_store.list_connections()
+            disconnected_sources = [c for c in conns if c.get("status") == "ERROR"]
+            pending_retries = [dict(r) for r in self.con.execute("SELECT * FROM sp08_monitor_retry_state ORDER BY next_retry_at ASC LIMIT 30").fetchall()]
+            heartbeats = self.scheduler.lease_mgr.list_worker_heartbeats()
+            leases = self.scheduler.lease_mgr.list_active_leases()
+            escalations = [dict(r) for r in self.con.execute("SELECT * FROM sp08_sla_escalation ORDER BY escalated_at DESC LIMIT 20").fetchall()]
+            digests = [dict(r) for r in self.con.execute("SELECT * FROM sp08_digest_log ORDER BY created_at DESC LIMIT 12").fetchall()]
+            for d in digests:
+                d["summary"] = json.loads(d.pop("summary_json") or "{}")
+            rdy = self.check_readiness()
+            return {
+                "status_code": 200,
+                "now": now_dt.isoformat(timespec="seconds"),
+                "timezone": "Asia/Ho_Chi_Minh",
+                "last_run_at": last_run_at,
+                "next_run_at": next_run_at,
+                "last_evaluated_period": last_run["observed_for"] if last_run else None,
+                "current_watermark": last_watermark,
+                "data_lag_minutes": last_lag_min,
+                "skipped_monitors": skipped_runs,
+                "disconnected_sources": disconnected_sources,
+                "pending_retries": pending_retries,
+                "worker_heartbeats": heartbeats,
+                "active_leases": leases,
+                "outbox_milestones": self.outbox.summary_milestones(),
+                "scheduler_errors": scheduler_errors,
+                "sla_escalations": escalations,
+                "recent_digests": digests,
+                "dependencies": {
+                    "storage": self.store.check_health(),
+                    "openmetadata": {
+                        "connected": isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog),
+                        "version": self.om_version,
+                        "last_synced_at": getattr(self.iam, "last_synced_at", None),
+                    },
+                    "llm_gateway": {
+                        "configured": self.ai_gateway.is_configured(),
+                        "mode": "INTERNAL_AI_GATEWAY" if self.ai_gateway.is_configured() else "LOCAL_EVIDENCE_FALLBACK",
+                    },
+                    "readiness": rdy,
+                },
+            }
+
+    def run_sla_check(self, session_id):
+        auth = self.iam.authorize(session_id, "manage_sync")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        res = self.sla_engine.check_and_escalate(actor_id=auth["user"]["user_id"])
+        return {"status_code": 200, **res}
+
+    def generate_tier_digest(self, session_id, *, period_type="daily", tier=None):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            res = self.sla_engine.generate_digest(period_type=period_type, tier=tier)
+            return {"status_code": 200, **res}
+        except ValueError as exc:
+            return {"status_code": 400, "error": str(exc)}
+
+    def run_monitor_backfill(self, session_id, monitor_id, *, start_date, end_date, cadence=None):
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            res = self.scheduler.run_backfill(monitor_id, start_date, end_date, cadence=cadence, actor_id=auth["user"]["user_id"])
+            return {"status_code": 200, **res}
+        except (KeyError, ValueError) as exc:
+            return {"status_code": 400, "error": str(exc)}
+
+    def reconcile_inactive_owners(self, *, actor_id="sp08_iam_reconciler"):
+        """Agent 5 (Scenario 14): Nếu owner/assignee nghỉ việc giữa sự cố đang mở -> tự chuyển sang hàng đợi đội & ghi audit."""
+        reassigned = []
+        with self._lock:
+            rows = self.con.execute(
+                "SELECT incident_id, domain, team_id, owner_id, assignee_id, assignee_type FROM spm05_incident WHERE incident_status != 'RESOLVED'"
+            ).fetchall()
+            for r in rows:
+                aid = r["assignee_id"]
+                if r["assignee_type"] == "user" and aid:
+                    u = self.iam.users_by_id.get(aid)
+                    revoked = aid in getattr(self.iam, "revoked_user_ids", set())
+                    if (u is None) or (not u.get("active")) or revoked:
+                        team_q = r["team_id"] or f"team_{r['domain']}"
+                        self.con.execute(
+                            "UPDATE spm05_incident SET assignee_id=?, assignee_type='team', assignment_status='TEAM_QUEUE', version=version+1 WHERE incident_id=?",
+                            (team_q, r["incident_id"]),
+                        )
+                        self._audit(
+                            actor_id, "IAMReconciler", "owner_inactive_rerouted", "incident", r["incident_id"], r["domain"],
+                            f"user:{aid}", f"team:{team_q}", f"Người xử lý {aid} đã ngừng hoạt động/thu hồi quyền — tự động chuyển về hàng đợi đội {team_q}",
+                        )
+                        reassigned.append({"incident_id": r["incident_id"], "old_assignee": aid, "new_team": team_q})
+            self.con.commit()
+        return {"reassigned_count": len(reassigned), "reassigned": reassigned}
