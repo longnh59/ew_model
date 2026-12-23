@@ -1,0 +1,296 @@
+/* SP-M05 Reusable Accessible UI Components (Zero external CDN, Zero inline onclick/style) */
+(function (global) {
+  "use strict";
+
+  function esc(val) {
+    return String(val == null ? "" : val)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  const ICONS = {
+    work: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>',
+    health: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>',
+    incident: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    ai: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 12h6M12 9v6"/></svg>',
+    config: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+    gov: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    search: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    bell: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+    sun: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>',
+    menu: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>',
+    close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  };
+
+  function icon(name) { return ICONS[name] || ""; }
+
+  const STATUS_META = {
+    PASS: { cls: "badge-pass", glyph: "✓", label: "Đạt (PASS)" },
+    WARN: { cls: "badge-warn", glyph: "!", label: "Cảnh báo (WARN)" },
+    FAIL: { cls: "badge-fail", glyph: "✕", label: "Lỗi (FAIL)" },
+    SHADOW: { cls: "badge-shadow", glyph: "◎", label: "Chạy thử (SHADOW)" },
+    SKIP: { cls: "badge-skip", glyph: "–", label: "Bỏ qua (SKIP)" },
+    MAINTENANCE: { cls: "badge-maint", glyph: "⚙", label: "Bảo trì" },
+    INSUFFICIENT_DATA: { cls: "badge-warn", glyph: "?", label: "Thiếu dữ liệu" },
+    NOT_EVALUATED: { cls: "badge-not-eval", glyph: "○", label: "Chưa đánh giá" },
+    UNKNOWN: { cls: "badge-unknown", glyph: "?", label: "Không xác định" },
+    RESOLVED: { cls: "badge-pass", glyph: "✓", label: "Đã xử lý" },
+    CLOSED: { cls: "badge-pass", glyph: "✓", label: "Đã đóng" },
+    NEW: { cls: "badge-fail", glyph: "●", label: "Mới mở" },
+    ACKNOWLEDGED: { cls: "badge-info", glyph: "◐", label: "Đã tiếp nhận" },
+    ASSIGNED: { cls: "badge-info", glyph: "→", label: "Đã giao" },
+    IN_PROGRESS: { cls: "badge-info", glyph: "▸", label: "Đang xử lý" },
+    PENDING_RECOVERY: { cls: "badge-warn", glyph: "↻", label: "Chờ xác minh phục hồi" },
+    DELIVERED: { cls: "badge-pass", glyph: "✓", label: "Đã xác nhận gửi" },
+    RETRY_PENDING: { cls: "badge-warn", glyph: "↻", label: "Đang thử lại" },
+    FAILED: { cls: "badge-fail", glyph: "✕", label: "Gửi thất bại" },
+    DEAD_LETTER: { cls: "badge-fail", glyph: "!", label: "Hàng đợi lỗi (DLQ)" },
+    DRAFT: { cls: "badge-unknown", glyph: "✎", label: "Nháp" },
+    PROPOSED: { cls: "badge-info", glyph: "◆", label: "Đã đề xuất" },
+    PENDING_APPROVAL: { cls: "badge-warn", glyph: "⧗", label: "Chờ phê duyệt" },
+    APPROVED: { cls: "badge-pass", glyph: "✓", label: "Đã phê duyệt" },
+    REJECTED: { cls: "badge-fail", glyph: "✕", label: "Đã từ chối" },
+    SIMULATED: { cls: "badge-info", glyph: "▷", label: "Đã mô phỏng (Dry-run)" },
+    VERIFIED: { cls: "badge-pass", glyph: "✓", label: "Đã xác minh" },
+    CANCELLED: { cls: "badge-unknown", glyph: "–", label: "Đã hủy" },
+  };
+
+  function statusBadge(status, customLabel) {
+    const key = String(status || "UNKNOWN").toUpperCase();
+    const meta = STATUS_META[key] || { cls: "badge-unknown", glyph: "?", label: status || "Không xác định" };
+    return `<span class="badge ${meta.cls}" title="${esc(key)}"><span aria-hidden="true">${meta.glyph}</span><span>${esc(customLabel || meta.label)}</span></span>`;
+  }
+
+  function priorityBadge(priority) {
+    const p = String(priority || "P3").toUpperCase();
+    const map = {
+      P1: { cls: "badge-p1", glyph: "▲", text: "P1 · Khẩn cấp" },
+      P2: { cls: "badge-p2", glyph: "◆", text: "P2 · Cao" },
+      P3: { cls: "badge-p3", glyph: "●", text: "P3 · Trung bình" },
+      P4: { cls: "badge-p4", glyph: "○", text: "P4 · Thấp" },
+    };
+    const m = map[p] || map.P3;
+    return `<span class="badge ${m.cls}"><span aria-hidden="true">${m.glyph}</span><span>${esc(m.text)}</span></span>`;
+  }
+
+  function gridGlyph(status) {
+    const m = {
+      PASS: "✓", WARN: "!", FAIL: "✕", SHADOW: "S", SKIP: "–",
+      MAINTENANCE: "M", INSUFFICIENT_DATA: "?", NOT_EVALUATED: "·", UNKNOWN: "?",
+    };
+    return m[String(status || "UNKNOWN").toUpperCase()] || "?";
+  }
+
+  function renderTimeSeriesSvg(points, thresholdHi, thresholdLo) {
+    const pts = (points || []).filter(function (p) { return p && typeof p.value === "number"; });
+    if (!pts.length) {
+      return '<div class="state-box small">Chưa có chuỗi điểm đo lịch sử để vẽ biểu đồ.</div>';
+    }
+    const W = 640, H = 190, PAD = 34;
+    const vals = pts.map(function (p) { return p.value; });
+    if (typeof thresholdHi === "number") vals.push(thresholdHi);
+    if (typeof thresholdLo === "number") vals.push(thresholdLo);
+    const minV = Math.min.apply(null, vals);
+    const maxV = Math.max.apply(null, vals);
+    const span = (maxV - minV) || 1;
+    const xOf = function (i) { return PAD + (i / Math.max(1, pts.length - 1)) * (W - PAD * 2); };
+    const yOf = function (v) { return H - PAD - ((v - minV) / span) * (H - PAD * 2); };
+
+    const poly = pts.map(function (p, i) { return xOf(i).toFixed(1) + "," + yOf(p.value).toFixed(1); }).join(" ");
+    let band = "";
+    if (typeof thresholdHi === "number") {
+      const yHi = yOf(thresholdHi).toFixed(1);
+      band += `<line x1="${PAD}" y1="${yHi}" x2="${W - PAD}" y2="${yHi}" stroke="var(--critical)" stroke-dasharray="5 4" stroke-width="1.5"/>`;
+      band += `<text x="${W - PAD}" y="${Math.max(12, Number(yHi) - 4)}" text-anchor="end" fill="var(--critical)" font-size="10">Ngưỡng trên: ${esc(thresholdHi)}</text>`;
+    }
+    if (typeof thresholdLo === "number") {
+      const yLo = yOf(thresholdLo).toFixed(1);
+      band += `<line x1="${PAD}" y1="${yLo}" x2="${W - PAD}" y2="${yLo}" stroke="var(--warning)" stroke-dasharray="4 4" stroke-width="1.2"/>`;
+    }
+    const circles = pts.map(function (p, i) {
+      const isBad = p.status === "FAIL" || p.status === "WARN";
+      const fill = p.status === "FAIL" ? "var(--critical)" : (p.status === "WARN" ? "var(--warning)" : "var(--primary)");
+      const r = isBad ? 5 : 3;
+      return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(p.value).toFixed(1)}" r="${r}" fill="${fill}"><title>${esc(p.date)}: ${esc(p.value)} (${esc(p.status)})</title></circle>`;
+    }).join("");
+
+    return `<svg class="metric-svg" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Biểu đồ lịch sử chỉ số">
+      <rect x="${PAD}" y="${PAD / 2}" width="${W - PAD * 2}" height="${H - PAD * 1.5}" fill="var(--surface-subtle)" rx="4"/>
+      ${band}
+      <polyline fill="none" stroke="var(--primary)" stroke-width="2" points="${poly}"/>
+      ${circles}
+      <text x="${PAD}" y="${H - 8}" fill="var(--text-muted)" font-size="10">${esc(pts[0].date)}</text>
+      <text x="${W - PAD}" y="${H - 8}" text-anchor="end" fill="var(--text-muted)" font-size="10">${esc(pts[pts.length - 1].date)}</text>
+    </svg>`;
+  }
+
+  function renderSparklineSvg(values) {
+    const xs = (values || []).filter(function (v) { return typeof v === "number"; });
+    if (xs.length < 2) return '<span class="muted xs">—</span>';
+    const W = 90, H = 24, P = 2;
+    const lo = Math.min.apply(null, xs), hi = Math.max.apply(null, xs), sp = (hi - lo) || 1;
+    const pts = xs.map(function (v, i) {
+      const x = P + (i / (xs.length - 1)) * (W - 2 * P);
+      const y = H - P - ((v - lo) / sp) * (H - 2 * P);
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline fill="none" stroke="var(--primary)" stroke-width="1.6" points="${pts}"/></svg>`;
+  }
+
+  function renderLineageSvg(rootName, upstreams, downstreams) {
+    const ups = (upstreams || []).slice(0, 4);
+    const dns = (downstreams || []).slice(0, 5);
+    const rows = Math.max(ups.length, dns.length, 1);
+    const H = Math.max(140, rows * 44 + 24);
+    const W = 680;
+    const midY = H / 2;
+    const shortNode = function (raw) {
+      const s = String(raw || "");
+      const tail = s.split(".").pop() || s;
+      return tail.length > 22 ? tail.slice(0, 21) + "…" : tail;
+    };
+    let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Sơ đồ ảnh hưởng lineage">`;
+
+    ups.forEach(function (u, idx) {
+      const y = 26 + idx * 42;
+      svg += `<line x1="180" y1="${y}" x2="255" y2="${midY}" stroke="var(--border-strong)" stroke-width="1.5"/>`;
+      svg += `<rect x="10" y="${y - 14}" width="170" height="28" rx="5" fill="var(--surface-subtle)" stroke="var(--border)"/>`;
+      svg += `<text x="18" y="${y + 4}" font-size="11" fill="var(--text-primary)"><title>${esc(String(u))}</title>${esc(shortNode(u))}</text>`;
+    });
+
+    svg += `<rect x="255" y="${midY - 18}" width="175" height="36" rx="6" fill="var(--critical-bg)" stroke="var(--critical)" stroke-width="1.8"/>`;
+    svg += `<text x="342" y="${midY + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--critical)"><title>${esc(String(rootName))}</title>${esc(shortNode(rootName))}</text>`;
+
+    dns.forEach(function (d, idx) {
+      const y = 26 + idx * 42;
+      const label = typeof d === "string" ? d : (d.name || d.fqn || d.id || "");
+      svg += `<line x1="430" y1="${midY}" x2="495" y2="${y}" stroke="var(--warning)" stroke-width="1.5"/>`;
+      svg += `<rect x="495" y="${y - 14}" width="175" height="28" rx="5" fill="var(--warning-bg)" stroke="var(--warning-border)"/>`;
+      svg += `<text x="503" y="${y + 4}" font-size="11" fill="var(--warning)"><title>${esc(String(label))}</title>${esc(shortNode(label))}</text>`;
+    });
+
+    svg += "</svg>";
+    return svg;
+  }
+
+  let _lastFocused = null;
+  function showToast(msg, kind) {
+    let box = document.getElementById("toastContainer");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "toastContainer";
+      box.className = "toast-container";
+      box.setAttribute("aria-live", "polite");
+      document.body.appendChild(box);
+    }
+    const el = document.createElement("div");
+    el.className = "toast toast-" + (kind || "info");
+    el.textContent = String(msg);
+    box.appendChild(el);
+    setTimeout(function () { el.remove(); }, 4200);
+  }
+
+  function openDrawer(title, bodyHtml) {
+    closeDrawer();
+    _lastFocused = document.activeElement;
+    const backdrop = document.createElement("div");
+    backdrop.id = "activeDrawer";
+    backdrop.className = "overlay-backdrop";
+    backdrop.innerHTML = `<aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="drawer-header"><strong>${esc(title)}</strong><button type="button" class="icon-btn" data-close-drawer aria-label="Đóng ngăn chi tiết">${icon("close")}</button></div>
+      <div class="drawer-body">${bodyHtml}</div>
+    </aside>`;
+    backdrop.addEventListener("click", function (ev) {
+      if (ev.target === backdrop || ev.target.closest("[data-close-drawer]")) closeDrawer();
+    });
+    document.body.appendChild(backdrop);
+    const closeBtn = backdrop.querySelector("[data-close-drawer]");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeDrawer() {
+    const el = document.getElementById("activeDrawer");
+    if (el) {
+      el.remove();
+      if (_lastFocused && typeof _lastFocused.focus === "function") _lastFocused.focus();
+    }
+  }
+
+  function openModal(title, bodyHtml, footerHtml) {
+    closeModal();
+    _lastFocused = document.activeElement;
+    const backdrop = document.createElement("div");
+    backdrop.id = "activeModal";
+    backdrop.className = "modal-backdrop";
+    backdrop.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="modal-header"><strong>${esc(title)}</strong><button type="button" class="icon-btn" data-close-modal aria-label="Đóng hộp thoại">${icon("close")}</button></div>
+      <div class="modal-body">${bodyHtml}</div>
+      ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ""}
+    </div>`;
+    backdrop.addEventListener("click", function (ev) {
+      if (ev.target === backdrop || ev.target.closest("[data-close-modal]")) closeModal();
+    });
+    document.body.appendChild(backdrop);
+    const focusables = backdrop.querySelectorAll("button, input, select, textarea, [tabindex]:not([tabindex='-1'])");
+    if (focusables.length) focusables[0].focus();
+    // Focus trap inside modal
+    backdrop.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Tab" || !focusables.length) return;
+      const first = focusables[0], last = focusables[focusables.length - 1];
+      if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+    });
+    return backdrop;
+  }
+
+  function closeModal() {
+    const el = document.getElementById("activeModal");
+    if (el) {
+      el.remove();
+      if (_lastFocused && typeof _lastFocused.focus === "function") _lastFocused.focus();
+    }
+  }
+
+  function confirmDialog(title, message, onConfirm, confirmLabel) {
+    const modal = openModal(
+      title,
+      `<p>${esc(message)}</p>`,
+      `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" data-confirm-ok>${esc(confirmLabel || "Xác nhận")}</button>`
+    );
+    modal.querySelector("[data-confirm-ok]").addEventListener("click", function () {
+      closeModal();
+      if (typeof onConfirm === "function") onConfirm();
+    });
+  }
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      if (document.getElementById("activeModal")) closeModal();
+      else if (document.getElementById("activeDrawer")) closeDrawer();
+    }
+  });
+
+  function emptyState(title, desc) {
+    return `<div class="state-box"><strong>${esc(title)}</strong><p class="small muted">${esc(desc || "")}</p></div>`;
+  }
+
+  function errorState(msg, retryAttr) {
+    return `<div class="state-box state-box-error" role="alert"><strong>Không thể tải dữ liệu</strong><p class="small">${esc(msg)}</p>${retryAttr ? `<button type="button" class="btn btn-sm" ${retryAttr}>Thử lại</button>` : ""}</div>`;
+  }
+
+  function skeletonBlock(lines) {
+    let out = '<div class="card" aria-busy="true" aria-label="Đang tải dữ liệu">';
+    for (let i = 0; i < (lines || 4); i++) out += '<div class="skeleton-line"></div>';
+    return out + "</div>";
+  }
+
+  global.UI = {
+    esc, icon, statusBadge, priorityBadge, gridGlyph,
+    renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg,
+    showToast, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
+    emptyState, errorState, skeletonBlock,
+  };
+})(window);

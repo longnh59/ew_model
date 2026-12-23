@@ -101,7 +101,9 @@ let EXP_FILTER_KEY = '';
 let EXP_TABLE = '';
 let EXP_QUERY = '';
 let EXP_EXPANDED = new Set(['an_sinh']);
-let EXP_TREE_HIDDEN = false;
+let EXP_TREE_HIDDEN = innerWidth < 1620;
+document.getElementById('expShell').classList.toggle('tree-hidden', EXP_TREE_HIDDEN);
+document.getElementById('expTreeToggleBtn').textContent = EXP_TREE_HIDDEN ? 'Hiện danh mục' : 'Ẩn danh mục';
 let LIN_DOMAIN = '';
 let LIN_SELECTED = '';
 let LINEAGE_MODE = 'fit';
@@ -111,9 +113,9 @@ const EXPANDED_MON_GROUPS = new Set();
 let MON_GROUPS_INITIALIZED = false;
 let SHOW_RAW_MD = false;
 let ACTIVE_INC_DRAWER = { id:null, tab:'overview', planId:null };
-let ACTIVE_PLAN_OBJ = null;
-let CHART_PTS = [];
-let CHART_METRIC = '';
+
+const chartRequests = new WeakMap();
+const chartData = new WeakMap();
 let QS_ACTIONS = [];
 
 /* Chủ đề sáng / tối */
@@ -128,7 +130,9 @@ function toggleTheme() {
 }
 const _urlParams = new URLSearchParams(location.search);
 const _initTheme = _urlParams.get('theme');
-applyTheme(_initTheme === 'dark' || _initTheme === 'light' ? _initTheme : (localStorage.getItem('dq_theme') === 'dark' ? 'dark' : 'light'));
+const preferredTheme = localStorage.getItem('dq_theme') ||
+  (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+applyTheme(['dark','light'].includes(_initTheme) ? _initTheme : preferredTheme);
 
 /* Toast & thông báo lỗi thân thiện */
 function humanizeError(msg) {
@@ -161,83 +165,99 @@ async function api(url, method='GET', body=null) {
   if (body !== null) opt.body = JSON.stringify(body);
   const r = await fetch(url, opt);
   const data = await r.json();
+  if (r.status === 403) throw new Error('Không đủ quyền thực hiện thao tác này.');
+  if (r.status === 409) throw new Error('Xung đột. Hãy làm mới dữ liệu và kiểm tra lại trước khi thao tác.');
   if (!r.ok) throw new Error(data.error || `Lỗi HTTP ${r.status}`);
   return data;
 }
 
 /* Điều hướng 5 nhóm nghiệp vụ + Phòng thử Lab (A.7, A.4: 1 kiểu tab thống nhất) */
-const PAGE_WS = {
-  overview:'today',
-  incidents:'incidents',
-  tables:'assets', monitors:'assets', lineage:'assets', matrix:'assets',
-  sources:'settings', defaults:'settings', policy:'settings', schedule:'settings', channels:'settings', aiops:'settings',
-  reports:'audit', audit:'audit',
-  lab:'lab'
+// D02. Tìm nhanh và điều hướng dùng chung một danh mục.
+const WORK = {
+  today: ['Giám sát', {overview:'Ca trực',grid:'Lưới theo ngày',matrix:'Phân đoạn'}],
+  incidents: ['Sự cố', {incidents:'Hồ sơ sự cố'}],
+  assets: ['Tài sản', {tables:'Danh mục & Tier',monitors:'Kiểm tra',lineage:'Phụ thuộc'}],
+  audit: ['Báo cáo', {reports:'Lần chạy',handover:'Bàn giao ca',audit:'Lịch sử thay đổi',history:'Lịch sử AI'}],
+  settings: ['Thiết lập', {sources:'Nguồn dữ liệu',schedule:'Lịch & bảo trì',defaults:'Ngưỡng',policy:'Chính sách',channels:'Kênh gửi',aiops:'Mô hình ML & LLM'}],
+  lab: ['Phòng thử', {lab:'Mô phỏng'}]
 };
-const WS_SUBTABS = {
-  assets: {
-    hint: 'Quản trị tài sản dữ liệu: phân hạng Tier, kiểm tra chất lượng theo bảng, sơ đồ phụ thuộc và phân tích 34 tỉnh/thành.',
-    tabs: [
-      { page:'tables', label:'Danh mục bảng & Tier' },
-      { page:'monitors', label:'Kiểm tra theo bảng' },
-      { page:'lineage', label:'Sơ đồ phụ thuộc (Lineage)' },
-      { page:'matrix', label:'Ma trận & 34 Tỉnh/Thành' }
-    ]
-  },
-  settings: {
-    hint: 'Thiết lập hệ thống: kết nối đa CSDL, ngưỡng cảnh báo, chính sách vận hành, lịch bảo trì, kênh thông báo và ML/LLM.',
-    tabs: [
-      { page:'sources', label:'Kết nối CSDL' },
-      { page:'defaults', label:'Ngưỡng cảnh báo' },
-      { page:'policy', label:'Chính sách vận hành' },
-      { page:'schedule', label:'Lịch & Bảo trì' },
-      { page:'channels', label:'Kênh thông báo' },
-      { page:'aiops', label:'Mô hình ML & LLM' }
-    ]
-  },
-  audit: {
-    hint: 'Kiểm toán vận hành: báo cáo so sánh giữa các lần chạy và lịch sử thay đổi cấu hình có thể khôi phục.',
-    tabs: [
-      { page:'reports', label:'Báo cáo lần chạy' },
-      { page:'audit', label:'Lịch sử thay đổi' }
-    ]
-  }
-};
-
-function go(page) {
-  let target = document.getElementById('p-' + page) ? page : 'overview';
-  if (target === 'lab' && S.summary && S.summary.lab_mode === false) target = 'overview';
-  document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 'p-' + target));
-  const ws = PAGE_WS[target] || 'today';
-  document.querySelectorAll('nav.side a[data-ws]').forEach(a => a.classList.toggle('active', a.dataset.ws === ws));
-  const bar = document.getElementById('wsSubbar');
-  const spec = WS_SUBTABS[ws];
-  if (bar && spec) {
-    const btns = spec.tabs.map(t => `<button type="button" class="ws-tab${t.page === target ? ' active' : ''}" data-action="nav-page" data-page="${esc(t.page)}">${esc(t.label)}</button>`).join('');
-    bar.innerHTML = `<div class="ws-tabs" role="tablist">${btns}</div><div class="ws-hint">${esc(spec.hint)}</div>`;
-    bar.classList.remove('hidden');
-  } else if (bar) {
-    bar.classList.add('hidden');
-  }
+const PAGES = Object.entries(WORK).flatMap(([ws,[sub,tabs]]) =>
+  Object.entries(tabs).map(([page,label]) => ({page,label,sub,ws})));
+const gridHome = document.getElementById('gridHome');
+gridHome.checked = localStorage.getItem('dq_home') === 'grid';
+function currentPage() {
+  return location.hash.slice(1) || (gridHome.checked ? 'grid' : 'overview');
 }
+function go(page) {
+  const view = PAGES.find(p => p.page === page && (p.ws !== 'lab' || S.summary.lab_mode === true)) || PAGES[0];
+  document.querySelectorAll('main > section').forEach(s => s.classList.toggle('hidden', s.id !== 'p-' + view.page));
+  document.querySelectorAll('nav.side a[data-ws]').forEach(a => {
+    const selected = a.dataset.ws === view.ws;
+    a.classList.toggle('active', selected);
+    if (selected) a.setAttribute('aria-current','location');
+    else a.removeAttribute('aria-current');
+  });
+  document.title = view.label + ' · EW';
+  const tabs = PAGES.filter(p => p.ws === view.ws);
+  const bar = document.getElementById('wsSubbar');
+  bar.innerHTML = `<nav class="ws-tabs" aria-label="${esc(view.sub)}">${tabs.map(t =>
+    `<a class="ws-tab${t === view ? ' active' : ''}" href="#${t.page}" data-action="nav-page" data-page="${t.page}" ${t === view ? 'aria-current="page"' : ''}>${esc(t.label)}</a>`).join('')}</nav>`;
+  bar.classList.toggle('hidden',tabs.length === 1);
+  if (view.page === 'grid') {
+    revealCell(false);
+    rememberGrid();
+  }
+  if (serverTime && ['overview','handover'].includes(view.page)) renderShift();
+}
+
 function navTo(page) {
-  history.replaceState(null, '', '#' + page);
+  if (location.hash !== '#' + page) {
+    if (!location.hash) history.replaceState(null,'','#' + currentPage());
+    history.pushState(null, '', '#' + page);
+  }
   go(page);
   closeMobileNav();
+  document.getElementById('mainContent').focus({preventScroll:true});
+  window.scrollTo(0,0);
 }
-function closeMobileNav() { document.body.classList.remove('mobile-nav-open'); }
+
+function closeMobileNav() {
+  document.body.classList.remove('mobile-nav-open');
+  document.querySelector('.nav-toggle').setAttribute('aria-expanded',String(innerWidth >= 1180 && !document.body.classList.contains('side-collapsed')));
+}
+
 function toggleSidebar() {
-  if (window.innerWidth <= 768) {
-    document.body.classList.toggle('mobile-nav-open');
+  if (innerWidth < 1180) {
+    const open = document.body.classList.toggle('mobile-nav-open');
+    document.querySelector('.nav-toggle').setAttribute('aria-expanded', String(open));
+    if (open) document.querySelector('nav.side a.active').focus();
     return;
   }
   const col = document.body.classList.toggle('side-collapsed');
+  document.querySelector('.nav-toggle').setAttribute('aria-expanded',String(!col));
   localStorage.setItem('dq_side_collapsed', col ? '1' : '0');
 }
-if (localStorage.getItem('dq_side_collapsed') !== '0') document.body.classList.add('side-collapsed');
+function sizeNav() {
+  const saved = localStorage.getItem('dq_side_collapsed');
+  document.body.classList.toggle('side-collapsed', innerWidth >= 1180 && (saved === '1' || (!saved && innerWidth < 1440)));
+  closeMobileNav();
+}
+sizeNav();
+window.addEventListener('resize', sizeNav);
+let opener = null;
+let drawerDirty = false;
+function modal(active) {
+  for (const node of document.querySelectorAll('main, header.shell, nav.side, .skip-link')) node.inert = active;
+  document.getElementById('drawer').inert = !active;
+  document.body.classList.toggle('modal-open', active);
+}
 
-/* Drawer dùng chung (580px) */
+/* Ngăn chi tiết dùng chung */
 function openDrawer(kicker, title, bodyHtml, footHtml='') {
+  if (document.getElementById('drawer').inert) opener = document.activeElement;
+  drawerDirty = false;
+  modal(true);
+  document.getElementById('dwBody').scrollTop = 0;
   document.getElementById('dwKicker').textContent = kicker;
   document.getElementById('dwTitle').textContent = title;
   document.getElementById('dwBody').innerHTML = bodyHtml;
@@ -246,18 +266,25 @@ function openDrawer(kicker, title, bodyHtml, footHtml='') {
   document.getElementById('overlay').classList.add('open');
   document.getElementById('dwClose').focus();
 }
-function closeDrawer() {
+function closeDrawer(check=false) {
+  if (check && drawerDirty && !confirm('Bỏ phần đang nhập và đóng ngăn này?')) return false;
+  modal(false);
   document.getElementById('drawer').classList.remove('open');
   document.getElementById('overlay').classList.remove('open');
   ACTIVE_INC_DRAWER.id = null;
+  drawerDirty = false;
+  if (opener?.isConnected) opener.focus({preventScroll:true});
+  opener = null;
+  return true;
 }
 
 function openHelpGuide() {
   openDrawer('HƯỚNG DẪN NHANH', 'Quy trình vận hành hằng ngày', `
-    <div class="banner"><b>1. Hôm nay:</b> Kiểm tra ngay thẻ <b>P1 đang mở</b>, <b>Quá hạn SLA</b> và <b>Cảnh báo gửi lỗi</b> ở đầu trang. Lọc theo lĩnh vực bên trái và bấm ô lưới để xem chi tiết.</div>
-    <div class="banner"><b>2. Sự cố:</b> Xử lý trực tiếp trên danh sách sự cố gốc (Tiếp nhận / Giao người xử lý) hoặc bấm dòng để mở <b>Chẩn đoán &amp; Kế hoạch AI</b> có bước phê duyệt trước khi Agent thực thi.</div>
-    <div class="banner"><b>3. Tài sản dữ liệu:</b> Quản lý phân hạng Tier, bật/tắt kiểm tra theo từng bảng, xem Sơ đồ phụ thuộc (Lineage) và Ma trận 34 tỉnh/thành.</div>
-    <div class="banner"><b>4. Thiết lập &amp; Kiểm toán:</b> Quản lý kết nối CSDL, ngưỡng cảnh báo (có xem trước diff), lịch bảo trì, kênh thông báo, cấu hình ML/LLM và báo cáo so sánh các lần chạy.</div>
+    <p><b>Giám sát</b> · Chọn thẻ P1 để lọc việc chưa tiếp nhận. Đối chiếu từng kỳ ở Lưới theo ngày và xem theo Phân đoạn.</p>
+    <p><b>Sự cố</b> · Mở hồ sơ để tiếp nhận, giao, xem bằng chứng và kế hoạch AI.</p>
+    <p><b>Tài sản</b> · Tìm bảng, kiểm tra, Tier và quan hệ phụ thuộc.</p>
+    <p><b>Báo cáo</b> · Đối chiếu lần chạy, bàn giao và xem lịch sử.</p>
+    <p><b>Thiết lập</b> · Quản lý nguồn, lịch, kênh và xem trước chính sách.</p>
   `, `<button type="button" class="btn primary" data-action="close-drawer">Đã hiểu</button>`);
 }
 
@@ -267,24 +294,8 @@ function renderQuickSearch(q) {
   if (!drop) return;
   const term = (q || '').trim().toLowerCase();
   if (!term) { drop.classList.add('hidden'); return; }
-  const PAGES = [
-    { label:'Hôm nay — Lưới sức khỏe', sub:'Vận hành', page:'overview' },
-    { label:'Danh sách sự cố gốc', sub:'Sự cố', page:'incidents' },
-    { label:'Danh mục bảng & Tier', sub:'Tài sản dữ liệu', page:'tables' },
-    { label:'Kiểm tra theo bảng', sub:'Tài sản dữ liệu', page:'monitors' },
-    { label:'Sơ đồ phụ thuộc (Lineage)', sub:'Tài sản dữ liệu', page:'lineage' },
-    { label:'Ma trận & 34 Tỉnh/Thành', sub:'Tài sản dữ liệu', page:'matrix' },
-    { label:'Kết nối CSDL', sub:'Thiết lập', page:'sources' },
-    { label:'Ngưỡng cảnh báo', sub:'Thiết lập', page:'defaults' },
-    { label:'Lịch & Bảo trì', sub:'Thiết lập', page:'schedule' },
-    { label:'Kênh thông báo', sub:'Thiết lập', page:'channels' },
-    { label:'Mô hình ML & LLM', sub:'Thiết lập', page:'aiops' },
-    { label:'Báo cáo lần chạy', sub:'Kiểm toán', page:'reports' },
-    { label:'Lịch sử thay đổi', sub:'Kiểm toán', page:'audit' }
-  ];
-  if (S.summary?.lab_mode) PAGES.push({ label:'Phòng thử (Lab)', sub:'Thử nghiệm', page:'lab' });
   const hits = [];
-  PAGES.filter(p => p.label.toLowerCase().includes(term) || p.sub.toLowerCase().includes(term)).slice(0, 4)
+  PAGES.filter(p => p.ws !== "lab" || S.summary.lab_mode === true).filter(p => p.label.toLowerCase().includes(term) || p.sub.toLowerCase().includes(term)).slice(0, 4)
     .forEach(p => hits.push({ kind:'Trang', label:p.label, sub:p.sub, fn:() => navTo(p.page) }));
   (S.tables || []).filter(t => t.table_name !== '_engine' && t.table_name.toLowerCase().includes(term)).slice(0, 5)
     .forEach(t => hits.push({ kind:'Bảng', label:t.table_name, sub:`${t.domain || 'an_sinh'} · T${t.computed_tier}`, fn:() => jumpToGridTable(t.table_name) }));
@@ -292,24 +303,35 @@ function renderQuickSearch(q) {
     .forEach(i => hits.push({ kind:i.priority, label:`#${i.id} · ${i.table_name}`, sub:incStatusText(i.status), fn:() => { navTo('incidents'); openIncDrawer(i.id); } }));
   QS_ACTIONS = hits;
   drop.innerHTML = hits.length ? hits.map((h, idx) =>
-    `<div class="qsearch-item" data-action="qs-pick" data-idx="${idx}">
+    `<button type="button" class="qsearch-item" data-action="qs-pick" data-idx="${idx}">
       <span><b>${esc(h.label)}</b> <span class="muted">· ${esc(h.sub)}</span></span><span class="tag role">${esc(h.kind)}</span>
-    </div>`
+    </button>`
   ).join('') : '<div class="qsearch-item muted">Không tìm thấy kết quả phù hợp.</div>';
   drop.classList.remove('hidden');
 }
 
 /* Tải toàn bộ dữ liệu */
 async function refreshAll() {
+  try {
+    await fetchWorkspace();
+  } catch (error) {
+    const box = document.getElementById('loadError');
+    box.classList.remove('hidden');
+    box.textContent = 'Không thể cập nhật đầy đủ. Dữ liệu có thể đã cũ. Hãy bấm Làm mới. ' + error.message;
+    throw error;
+  }
+}
+
+async function fetchWorkspace() {
   const days = document.getElementById('mxWindow')?.value || 7;
   const linUrl = '/api/lineage-health' + (LIN_DOMAIN ? '?domain=' + encodeURIComponent(LIN_DOMAIN) : '');
   const [summary, lin, ml, tbls, mons, mschema, mstates, defs, decMeta, defDiff, pol, polMeta, hols, mw, schs, chs, srcs, incs, aud, aih, llmc, runs, doms, conns, dials, assets] = await Promise.all([
     api('/api/summary?days=' + days), api(linUrl), api('/api/ml-status'),
     api('/api/tables'), api('/api/monitors'), api('/api/monitor-schema'), api('/api/monitor-state'),
     api('/api/defaults'), api('/api/dec-meta'), api('/api/defaults-diff'),
-    api('/api/policy').catch(() => ({})), api('/api/policy-meta').catch(() => ({})),
+    api('/api/policy'), api('/api/policy-meta').catch(() => ({})),
     api('/api/holidays'), api('/api/maintenance'), api('/api/schedules'), api('/api/channels'),
-    api('/api/sources'), api('/api/incidents'), api('/api/audit'),
+    api('/api/sources'), api('/api/incidents?filter=shift'), api('/api/audit'),
     api('/api/ai/history'), api('/api/ai/llm-config'), api('/api/runs'),
     api('/api/domains'), api('/api/connections'), api('/api/db-dialects'),
     api('/api/assets').catch(() => [])
@@ -326,18 +348,25 @@ async function refreshAll() {
     assets:assets || [], assetsByTable:assetMap
   };
 
-  // UX-02: Mọi badge dùng chung 1 định nghĩa duy nhất = sự cố gốc đang mở
-  document.getElementById('navCount').textContent = nfInt.format(summary.open_root_incidents || 0);
-  document.getElementById('dataAt').textContent = `Dữ liệu đến ${fmtDate(summary.warehouse_max_day)}`;
-  document.getElementById('ovSub').textContent = `${nfInt.format(summary.monitored_tables_count)} bảng giám sát · ${nfInt.format(summary.monitors_enabled)} kiểm tra đang bật · ${summary.warehouse_days} ngày dữ liệu`;
-  // UX-03 & SIM-07: Ẩn mục Phòng thử (Lab) khi DQ_LAB_MODE=0
-  document.getElementById('navLabItem')?.classList.toggle('hidden', summary.lab_mode === false);
+  serverTime = Date.parse(summary.as_of);
+  receivedAt = performance.now();
+  document.getElementById('environment').textContent = summary.lab_mode ? 'Lab' : 'Vận hành';
+  document.getElementById('dataAt').textContent = summary.warehouse_max_day ? 'Kỳ kho · ' + fmtDate(summary.warehouse_max_day) : 'Kỳ kho chưa xác minh';
+  document.getElementById('ovSub').textContent = `${nfInt.format(summary.monitored_tables_count)} bảng giám sát · ${nfInt.format(summary.monitors_enabled)} kiểm tra đang bật · Tải lúc ${fmtDateTime(summary.as_of)} (+07)`;
+  document.getElementById('navLabItem').classList.toggle('hidden', summary.lab_mode !== true);
+  if (currentPage() === 'lab') go('lab');
+  const selector = document.getElementById('shiftDomain');
+  const previous = selector.value;
+  selector.innerHTML = '<option value="">Tất cả</option>' + S.domains.map(d =>
+    `<option value="${esc(d.domain_id)}">${esc(d.label || d.domain_id)}</option>`).join('');
+  selector.value = previous;
+  document.getElementById('loadError').classList.add('hidden');
 
   if (_urlParams.get('expand') === '1' && EXPANDED_INC.size === 0) {
     const firstParent = (incs || []).find(i => i.parent_id == null && (incs || []).some(c => c.parent_id === i.id));
     if (firstParent) EXPANDED_INC.add(firstParent.id);
   }
-  renderPriorityStrip();
+  renderShift();
   renderLinDomainFilter();
   renderLineage();
   renderLogs();
@@ -357,40 +386,121 @@ async function refreshAll() {
   renderAudit();
   await loadAfGrid();
   await loadHealthMatrix();
+  const units = document.getElementById('unitTable');
+  const lastUnit = units.value;
+  const names = [...new Set(S.monitors.filter(m => m.metric === 'segment_row_count' && m.enabled).map(m => m.table_name))];
+  units.innerHTML = names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+  if (names.includes(lastUnit)) units.value = lastUnit;
+  else units.value = names[0] || '';
   await loadUnitHeatmap();
   await loadTableDrilldown(DD.table, DD.category, true);
   if (ACTIVE_INC_DRAWER.id) openIncDrawer(ACTIVE_INC_DRAWER.id, ACTIVE_INC_DRAWER.tab, ACTIVE_INC_DRAWER.planId);
 }
 
-/* UX-01 & A.3: Dải ưu tiên trên cùng của trang Hôm nay */
-function renderPriorityStrip() {
-  const s = S.summary || {};
-  const p1 = s.open_root_p1 || 0;
-  const ovd = s.open_overdue || 0;
-  const failDel = s.failed_deliveries || 0;
-  const rootOpen = s.open_root_incidents || 0;
-  const tblFail = s.tables_with_fail || 0;
+// D01–05. Chỉ đếm gốc. Một hồ sơ có thể thỏa nhiều bộ lọc.
+let shiftFilter = 'all';
+let serverTime = 0;
+let receivedAt = 0;
+const shiftNow = () => serverTime + performance.now() - receivedAt;
+const late = iso => Boolean(iso) && Date.parse(iso) < shiftNow();
+const pendingP1 = i => i.priority === 'P1' && i.status === 'mới' && !i.acked_at;
+
+function nextDue(i) {
+  const ack = i.ack_due && (!i.resolve_due || i.ack_due <= i.resolve_due);
+  const iso = ack ? i.ack_due : i.resolve_due;
+  if (!iso) return { time: Infinity, html: i.priority === 'P4' ? 'Không áp dụng' : 'Chưa xác định' };
+  return {
+    time: Date.parse(iso),
+    html: `<span class="${late(iso) ? 'late' : ''}">${ack ? 'Nhận' : 'Xử lý'} · ${fmtDateTime(iso)}${late(iso) ? ' · Quá hạn' : ''}</span>`
+  };
+}
+
+function shiftTable(rows, empty) {
+  if (!rows.length) return `<p class="empty-state">${esc(empty)}</p>`;
+  return `<table class="shift-table"><thead><tr><th>Ưu tiên</th><th>Sự cố gốc · Kỳ</th>
+    <th>Hạn kế tiếp (+07)</th><th>Phụ trách</th><th>Trạng thái</th><th>Hồ sơ</th></tr></thead>
+    <tbody>${rows.map(i => `<tr class="${pendingP1(i) ? 'urgent' : ''}">
+      <td><span class="tag ${esc(i.priority)}">${esc(i.priority)}</span> <b>#${esc(i.id)}</b></td>
+      <td><b>${esc(i.table_name)}</b><small>${fmtDate(i.last_anomaly_for)}${i.children ? ' · ' + i.children + ' sự cố con' : ''}</small></td>
+      <td>${nextDue(i).html}</td><td>${esc(i.assignee || 'Chưa giao')}</td>
+      <td>${esc(incStatusText(i.status))}</td>
+      <td><button type="button" class="btn ghost sm" data-action="open-inc-drawer" data-id="${esc(i.id)}" aria-label="Xem sự cố #${esc(i.id)}">Xem sự cố →</button></td>
+    </tr>`).join('')}</tbody></table>`;
+}
+
+function renderShift() {
+  const summary = S.summary;
+  const ready = summary.metrics_available === true;
+  const domain = document.getElementById('shiftDomain').value;
+  const domains = new Map(S.tables.map(t => [t.table_name, t.domain || 'an_sinh']));
+  const children = new Map();
+  const open = S.incidents.filter(i => i.status !== CLOSED_STATUS);
+  open.filter(i => i.parent_id != null).forEach(i => children.set(i.parent_id, (children.get(i.parent_id) || 0) + 1));
+  const all = open.filter(i => i.parent_id == null).map(i => ({...i, children:children.get(i.id)}))
+    .sort((a,b) => String(a.priority).localeCompare(String(b.priority)) || nextDue(a).time - nextDue(b).time || a.id - b.id);
+  const roots = all.filter(i => !domain || domains.get(i.table_name) === domain);
   const cards = [
-    { cls:`p-err${p1 ? ' p-active' : ''}`, act:'jump-p1', lbl:'Sự cố P1 đang mở', val:nfInt.format(p1), sub:p1 ? 'Cần xử lý ngay' : 'Không có P1 mở' },
-    { cls:`p-warn${ovd ? ' p-active' : ''}`, act:'jump-overdue', lbl:'Quá hạn SLA', val:nfInt.format(ovd), sub:ovd ? 'Đã vượt hạn tiếp nhận' : 'Trong hạn cam kết' },
-    { cls:`p-err${failDel ? ' p-active' : ''}`, act:'nav-channels', lbl:'Cảnh báo gửi lỗi', val:nfInt.format(failDel), sub:failDel ? 'Sẽ tự gửi lại ở chu kỳ sau' : 'Gửi thông báo ổn định' },
-    { cls:'p-info', act:'jump-incidents', lbl:'Sự cố gốc cần xử lý', val:nfInt.format(rootOpen), sub:`Đề xuất đóng: ${nfInt.format(s.open_suggest_close || 0)}` },
-    { cls:'p-ok', act:'filter-fail-tables', lbl:`Bảng có lỗi (${s.window_days || 7} ngày)`, val:`${nfInt.format(tblFail)} / ${nfInt.format(s.monitored_tables_count || 0)}`, sub:`${nfInt.format(s.metric_points || 0)} điểm chỉ số` }
+    ['p1','P1 chưa tiếp nhận', roots.filter(pendingP1), 'err'],
+    ['late','Quá hạn xử lý', roots.filter(i => late(i.resolve_due)), 'warn'],
+    ['free','Chưa giao người xử lý', roots.filter(i => !i.assignee), 'info'],
+    ['all','Sự cố gốc đang mở',roots,'info']
   ];
-  document.getElementById('priorityStrip').innerHTML = cards.map(c =>
-    `<button type="button" class="pcard ${c.cls}" data-action="${c.act}">
-      <span class="lbl">${esc(c.lbl)}</span>
-      <span class="val">${esc(c.val)}</span>
-      <span class="sub">${esc(c.sub)}</span>
-    </button>`
-  ).join('');
+  const selected = cards.find(c => c[0] === shiftFilter);
+  const empty = !ready ? 'Chưa có kho số đo. Kiểm tra nguồn và lần thu đầu tiên.' :
+    !all.length ? 'Không có sự cố gốc đang mở.' : 'Không có sự cố khớp bộ lọc.';
+  document.getElementById('navCount').textContent = ready ? nfInt.format(all.length) : '–';
+  document.getElementById('priorityStrip').innerHTML = cards.map(([id,label,list,tone]) =>
+    `<button type="button" class="pcard p-${list.length ? tone : 'info'}" data-action="shift-filter" data-filter="${id}" aria-pressed="${id === shiftFilter}">
+      <span class="lbl">${label}</span><span class="val">${ready ? nfInt.format(list.length) : '–'}</span></button>`).join('');
+  document.getElementById('shiftStatus').textContent = ready
+    ? `${selected[1]} · ${selected[2].length} hồ sơ · Xếp theo ưu tiên, sau đó theo hạn` : 'Chưa xác minh dữ liệu';
+  document.getElementById('shiftQueue').innerHTML = shiftTable(selected[2], empty);
+  const note = `<span>Độ mới nguồn và giờ dùng báo cáo <b>chưa xác minh</b></span>
+    <button type="button" class="btn ghost sm" data-action="nav-page" data-page="channels">Lỗi gửi toàn hệ thống · ${summary.delivery_available ? summary.failed_deliveries : 'Chưa xác minh'} →</button>`;
+  document.getElementById('shiftNote').innerHTML = note;
+  document.getElementById('handoverAt').textContent = 'Toàn hệ thống · Ảnh chụp lúc ' + fmtDateTime(summary.as_of) + ' (+07)';
+  document.getElementById('handover').innerHTML = `<div class="tile-hd"><h2>Việc còn mở · ${ready ? all.length : '–'}</h2>
+    <b>P1 chưa tiếp nhận · ${ready ? all.filter(pendingP1).length : '–'}</b></div>
+    <div class="shift-note">${note}</div><div class="tbl-wrap">${shiftTable(all, empty)}</div>`;
+}
+
+function showShift(filter) {
+  shiftFilter = filter;
+  renderShift();
+  document.querySelector(`[data-filter="${filter}"]`)?.focus({preventScroll:true});
+}
+
+async function loadTimeline(inc) {
+  const box = document.getElementById('timeline');
+  const label = document.getElementById('caseLabel');
+  if (!box || !label) return;
+  const [events, status] = await Promise.allSettled([
+    api('/api/incidents/timeline?id=' + encodeURIComponent(inc.id)),
+    api('/api/downstream-label?table=' + encodeURIComponent(inc.table_name))
+  ]);
+  if (!box.isConnected) return;
+  const action = {ack:'Tiếp nhận',assign:'Giao xử lý',escalate:'Đánh dấu chuyển cấp',open:'Mở hồ sơ',close:'Đã xử lý'};
+  const info = events.value;
+  const policy = status.value;
+  label.textContent = policy ? (policy.labeled ? 'Chưa đủ dữ liệu' : 'Không yêu cầu nhãn') +
+    (policy.publish_allowed ? ' · Cho phép công bố' : '') : 'Chưa xác minh';
+  const deliveries = (info?.delivery || []).map(d => {
+    const max = S.policy.notify_retry?.max_attempts;
+    const state = d.status === 'FAILED' ? (max && d.attempts >= max ? 'Hết lượt' : 'Gửi lỗi') :
+      d.status === 'SENT' ? 'Hệ thống ghi đã gửi' : 'Chưa xác minh';
+    return `<li>${esc(d.transport)} · ${state} · ${esc(d.attempts ?? '–')} lượt</li>`;
+  }).join('');
+  box.innerHTML = `<h3>Giao nhận</h3><ul>${deliveries || '<li>Chưa có xác nhận từ kênh</li>'}</ul>
+    <h3>Dòng thời gian</h3><ol><li>${fmtDateTime(inc.opened_at)} · Mở hồ sơ</li>${(info?.events || []).map(e => `<li>${fmtDateTime(e.at)} · ${esc(action[e.action.split(':')[0]] || e.action)}</li>`).join('')}</ol>`;
 }
 
 /* Explore Tree & Daily Health Grid */
 function _rowStatus(r) {
-  if ((r.fail_sum || 0) > 0 || (r.open_incidents || 0) > 0) return 'FAIL';
+  if ((r.fail_sum || 0) > 0) return 'FAIL';
   if ((r.warn_sum || 0) > 0) return 'WARN';
-  return 'PASS';
+  const cells = Object.values(r.cells || {});
+  if (cells.some(c => c.collection_error)) return 'WARN';
+  return cells.some(c => c.pass) ? 'PASS' : 'NONE';
 }
 function _matchFacet(r) {
   const st = _rowStatus(r);
@@ -433,13 +543,13 @@ function renderGridFilterBanner() {
 function renderExpBreadcrumb() {
   const box = document.getElementById('expBreadcrumb');
   if (!box) return;
-  const parts = [`<a href="#overview" data-action="exp-select-group" data-key="">Tất cả tài sản</a>`];
+  const parts = [`<a href="#grid" data-action="exp-select-group" data-key="">Tất cả tài sản</a>`];
   if (EXP_FILTER_KEY) {
     let lbl = EXP_FILTER_KEY;
     if (EXP_GROUP === 'domain') lbl = (S.domains || []).find(d => d.domain_id === EXP_FILTER_KEY)?.label || EXP_FILTER_KEY;
     else if (EXP_GROUP === 'dialect') lbl = DB_SHORT[EXP_FILTER_KEY] || EXP_FILTER_KEY;
     else if (EXP_GROUP === 'tier') lbl = `Tier ${EXP_FILTER_KEY}`;
-    parts.push(`<span>›</span><a href="#overview" data-action="exp-select-group" data-key="${esc(EXP_FILTER_KEY)}">${esc(lbl)}</a>`);
+    parts.push(`<span>›</span><a href="#grid" data-action="exp-select-group" data-key="${esc(EXP_FILTER_KEY)}">${esc(lbl)}</a>`);
   }
   if (AF_SEL.table) parts.push(`<span>›</span><b>${esc(AF_SEL.table)}</b>`);
   if (EXP_FACET !== 'all') {
@@ -490,30 +600,30 @@ function renderExploreTree() {
     g.inc += (r.open_incidents || 0);
   });
 
-  let html = `<div class="exp-node${!EXP_FILTER_KEY ? ' active' : ''}" data-action="exp-select-group" data-key="">
+  let html = `<div role="button" tabindex="0" class="exp-node${!EXP_FILTER_KEY ? ' active' : ''}" data-action="exp-select-group" data-key="">
     <span class="exp-node-lbl">Tất cả (${visibleRows.length} bảng)</span>
-    ${totInc ? `<span class="tag P1" title="Sự cố gốc đang mở">${totInc}</span>` : ''}
+    ${totInc ? `<span class="tag role" title="Sự cố gốc đang mở">${totInc}</span>` : ''}
   </div>`;
 
   for (const g of groups.values()) {
     const isOpen = Boolean(q) || EXP_EXPANDED.has(g.key) || EXP_FILTER_KEY === g.key;
     const isAct = EXP_FILTER_KEY === g.key;
-    html += `<div class="exp-node${isAct ? ' active' : ''}" data-action="exp-select-group" data-key="${esc(g.key)}">
+    html += `<div role="button" tabindex="0" class="exp-node${isAct ? ' active' : ''}" data-action="exp-select-group" data-key="${esc(g.key)}">
       <button type="button" class="exp-chev" data-action="exp-toggle-group" data-key="${esc(g.key)}" aria-label="Mở rộng ${esc(g.label)}">${isOpen ? '▾' : '▸'}</button>
       ${g.dotCls ? `<span class="dom-dot ${g.dotCls}"></span>` : ''}
       <span class="exp-node-lbl">${esc(g.label)}</span>
       ${g.badge ? `<span class="db-pill">${esc(g.badge)}</span>` : `<span class="muted">${g.rows.length}</span>`}
-      ${g.inc ? `<span class="tag P1" title="Sự cố gốc đang mở">${g.inc}</span>` : ''}
+      ${g.inc ? `<span class="tag role" title="Sự cố gốc đang mở">${g.inc}</span>` : ''}
     </div>`;
     if (isOpen) {
       g.rows.forEach(r => {
         const st = _rowStatus(r);
         const leafAct = AF_SEL.table === r.table_name ? ' active' : '';
-        html += `<div class="exp-leaf${leafAct}" data-action="exp-select-table" data-table="${esc(r.table_name)}" title="${esc(r.table_name)} · ${LBL[st] || st}">
+        html += `<div role="button" tabindex="0" class="exp-leaf${leafAct}" data-action="exp-select-table" data-table="${esc(r.table_name)}" title="${esc(r.table_name)} · ${LBL[st] || st}">
           <span class="exp-st ${st}" aria-hidden="true">${GRID_SYM[st] || '·'}</span>
           <span class="exp-node-lbl">${esc(r.table_name)}</span>
           <span class="tag tier">T${r.tier}</span>
-          ${r.open_incidents ? `<span class="tag P1" title="Sự cố gốc đang mở">${r.open_incidents}</span>` : ''}
+          ${r.open_incidents ? `<span class="tag role" title="Sự cố gốc đang mở">${r.open_incidents}</span>` : ''}
         </div>`;
       });
     }
@@ -532,10 +642,18 @@ async function loadAfGrid(useCached=false) {
   }
   const ds = g.days || [];
   const rows = _filteredGridRows(S.gridAllRows);
+  if (!useCached && S.gridAllRows.length && !rows.length && (EXP_TABLE || EXP_FILTER_KEY)) {
+    EXP_TABLE = EXP_FILTER_KEY = OV_DOMAIN = '';
+    return loadAfGrid(true);
+  }
   renderGridFilterBanner();
   renderExploreTree();
   if (!rows.length || !ds.length) {
-    document.getElementById('afGridBox').innerHTML = '<div class="muted">Không có bảng nào khớp bộ lọc hiện tại.</div>';
+    cellVersion++;
+    S.gridCell = null;
+    document.getElementById('afInspTitle').textContent = 'Chi tiết ô';
+    document.getElementById('afInspSub').textContent = '';
+    document.getElementById('afGridBox').innerHTML = ds.length ? '<p>Không có bảng nào khớp bộ lọc.</p>' : '<p>Chưa có kỳ đo. Kiểm tra nguồn và lịch thu.</p>';
     document.getElementById('afInspBody').innerHTML = '<div class="muted">Không có ô dữ liệu để hiển thị.</div>';
     return;
   }
@@ -579,44 +697,93 @@ async function loadAfGrid(useCached=false) {
       const c = r.cells[d] || { status: 'NONE' };
       const active = (AF_SEL.table === r.table_name && AF_SEL.day === d) ? ' selected' : '';
       if (c.status !== 'NONE' && !firstCell) firstCell = { table: r.table_name, day: d };
-      const tip = `${r.table_name} · ${fmtDate(d)}: ${LBL[c.status] || c.status}` + (c.total ? ` (${c.fail} lỗi, ${c.warn} cảnh báo, ${c.pass} đạt)` : '');
-      const sym = GRID_SYM[c.status] || '·';
-      const actAttr = c.status === 'NONE' ? 'disabled' : `data-action="select-grid-cell" data-table="${esc(r.table_name)}" data-day="${esc(d)}"`;
-      return `<td><button type="button" class="af-sq ${c.status}${active}" ${actAttr} title="${esc(tip)}" aria-label="${esc(tip)}">${sym}</button></td>`;
+      const problem = c.collection_error && !['FAIL','WARN'].includes(c.status);
+      const state = problem ? 'ERROR' : c.status;
+      const tip = `${r.table_name} · ${fmtDate(d)} · ${c.status === 'PASS' ? 'Có điểm đạt' : LBL[c.status] || c.status}`
+        + (c.collection_error ? ' · Có lỗi thu' : '') + (c.shadow ? ' · Đang học' : '')
+        + (c.total ? ` · ${c.fail} lỗi, ${c.warn} cảnh báo, ${c.pass} đạt, ${c.skip} bỏ qua` : '');
+      const sym = problem ? '?' : (GRID_SYM[c.status] || '·') + (c.shadow ? '○' : '') + (c.collection_error ? '?' : '');
+      return `<td><button type="button" class="af-sq ${esc(state)}${active}" data-action="select-grid-cell"
+        data-table="${esc(r.table_name)}" data-day="${esc(d)}" tabindex="${active ? 0 : -1}" aria-pressed="${Boolean(active)}"
+        title="${esc(tip)}" aria-label="${esc(tip)}">${esc(sym)}</button></td>`;
     }).join('');
-    const incTag = r.open_incidents ? ` <span class="tag P1" title="Sự cố gốc đang mở">${r.open_incidents}</span>` : '';
+    const incTag = r.open_incidents ? ` <span class="tag role" title="Sự cố gốc đang mở">${r.open_incidents}</span>` : '';
     const latestDay = [...ds].reverse().find(d => (r.cells[d] || {}).status && r.cells[d].status !== 'NONE') || ds[ds.length - 1];
-    bodyHtml += `<tr><td class="af-sticky"><div class="row-between"><a href="#overview" class="af-tbl-link" data-action="select-grid-cell" data-table="${esc(r.table_name)}" data-day="${esc(latestDay)}">${esc(r.table_name)}</a><span class="nowrap"><span class="tag tier">T${r.tier}</span>${incTag}</span></div></td>${sqs}</tr>`;
+    bodyHtml += `<tr><td class="af-sticky"><div class="row-between"><a href="#grid" class="af-tbl-link" data-action="select-grid-cell" data-table="${esc(r.table_name)}" data-day="${esc(latestDay)}">${esc(r.table_name)}</a><span class="nowrap"><span class="tag tier">T${r.tier}</span>${incTag}</span></div></td>${sqs}</tr>`;
   });
   const afBox = document.getElementById('afGridBox');
   afBox.innerHTML = `<table class="af-tbl"><thead><tr><th class="af-sticky" scope="col">Cảnh báo theo ngày</th>${barCells}</tr><tr><th class="af-sticky" scope="col">Bảng dữ liệu</th>${dayHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table>`;
   afBox.scrollLeft = afBox.scrollWidth;
 
-  const stillValid = AF_SEL.table && AF_SEL.day && rows.some(r => r.table_name === AF_SEL.table);
+  const stillValid = AF_SEL.table && ds.includes(AF_SEL.day) && rows.some(r => r.table_name === AF_SEL.table);
   if (!stillValid) {
     const worstRow = rows.find(r => r.fail_sum > 0 || r.warn_sum > 0) || rows[0];
     const pickDay = [...ds].reverse().find(d => ['FAIL','WARN'].includes((worstRow.cells[d] || {}).status))
       || [...ds].reverse().find(d => (worstRow.cells[d] || {}).status && worstRow.cells[d].status !== 'NONE')
       || (firstCell ? firstCell.day : ds[ds.length - 1]);
     await selectGridCell(worstRow.table_name, pickDay, false);
-  } else if (!S.gridCell || S.gridCell.table_name !== AF_SEL.table) {
+  } else if (!useCached || !S.gridCell || S.gridCell.table_name !== AF_SEL.table || S.gridCell.day !== AF_SEL.day) {
     await selectGridCell(AF_SEL.table, AF_SEL.day, false);
   }
 }
 
-async function selectGridCell(table, day, redraw=true) {
-  AF_SEL = { table, day };
-  if (redraw && S.grid) {
-    document.querySelectorAll('.af-sq.selected').forEach(el => el.classList.remove('selected'));
-    document.querySelectorAll(`.af-sq[data-table="${CSS.escape(table)}"][data-day="${CSS.escape(day)}"]`).forEach(el => el.classList.add('selected'));
-  }
-  S.gridCell = await api(`/api/grid/cell?table=${encodeURIComponent(table)}&day=${encodeURIComponent(day || '')}`);
-  AF_SEL.day = S.gridCell.day || day;
-  renderExploreTree();
-  renderAfInspector();
+// Lưu theo mục lịch sử của tab, tránh để từ khóa và tên bảng trong URL.
+function rememberGrid() {
+  if (currentPage() !== 'grid' || !S.grid) return;
+  history.replaceState({table:AF_SEL.table, day:AF_SEL.day, group:EXP_GROUP,
+    facet:EXP_FACET, key:EXP_FILTER_KEY, filter:EXP_TABLE, days:document.getElementById('afWindow').value},'');
+}
+function restoreGrid() {
+  const state = history.state;
+  if (!state || currentPage() !== 'grid') return;
+  AF_SEL = {table:state.table,day:state.day};
+  EXP_TABLE = state.filter;
+  EXP_GROUP = state.group;
+  EXP_FACET = state.facet;
+  EXP_FILTER_KEY = state.key;
+  OV_DOMAIN = EXP_GROUP === 'domain' ? EXP_FILTER_KEY : '';
+  document.getElementById('afWindow').value = state.days;
+  document.querySelectorAll('#expFacets button').forEach(b => b.classList.toggle('active', b.dataset.facet === EXP_FACET));
+  document.querySelectorAll('#expModeTabs button').forEach(b => b.classList.toggle('active', b.dataset.group === EXP_GROUP));
 }
 
-function renderAfInspector() {
+let cellVersion = 0;
+async function selectGridCell(table, day, redraw=true) {
+  const version = ++cellVersion;
+  AF_SEL = {table,day};
+  S.gridCell = null;
+  const body = document.getElementById('afInspBody');
+  body.textContent = 'Đang tải kỳ đo…';
+  document.getElementById('afInspTitle').textContent = table + ' · ' + fmtDate(day);
+  document.getElementById('afInspSub').textContent = '';
+  document.querySelectorAll('#afGridBox button[tabindex="0"], #afGridBox button.selected').forEach(b => {
+    b.classList.remove('selected');
+    b.tabIndex = -1;
+    b.setAttribute('aria-pressed', 'false');
+  });
+  const selected = document.querySelector(`#afGridBox button[data-table="${CSS.escape(table)}"][data-day="${CSS.escape(day)}"]`);
+  if (selected) {
+    selected.classList.add('selected');
+    selected.tabIndex = 0;
+    selected.setAttribute('aria-pressed', 'true');
+    if (!redraw) revealCell(false);
+  }
+  try {
+    const data = await api(`/api/grid/cell?table=${encodeURIComponent(table)}&day=${encodeURIComponent(day || '')}`);
+    if (version !== cellVersion) return;
+    S.gridCell = data;
+    AF_SEL.day = data.day || day;
+    rememberGrid();
+    renderExploreTree();
+    renderAfInspector();
+    if (redraw && (innerWidth < 1180 || document.activeElement === selected)) document.getElementById('afInspTitle').focus();
+  } catch (err) {
+    if (version === cellVersion) body.textContent = 'Không đọc được chi tiết. Chọn lại ô để thử lại.';
+    throw err;
+  }
+}
+
+function renderAfInspector(selectedMonitor=null) {
   const d = S.gridCell;
   if (!d) return;
   const db = DB_SHORT[d.db_type] || d.db_type || 'SQLite';
@@ -630,30 +797,36 @@ function renderAfInspector() {
     const nF = mons.filter(m => m.status === 'FAIL').length;
     const nW = mons.filter(m => m.status === 'WARN').length;
     const nP = mons.filter(m => m.status === 'PASS').length;
+    const coverage = d.collection_errors ? `Có ${d.collection_errors} lỗi thu trong kỳ. Kiểm tra lại nguồn.` :
+      mons.length ? 'Độ phủ kiểm tra chưa xác minh.' : 'Chưa có điểm. Chưa xác định nguyên nhân.';
     const mHtml = mons.length ? `<table class="compact"><thead><tr><th scope="col" class="nowrap">Trạng thái</th><th scope="col">Kiểm tra</th><th scope="col" class="num nowrap">Giá trị</th><th scope="col" class="num nowrap">Độ lệch</th></tr></thead><tbody>` +
-      mons.slice(0, 18).map(m => `<tr class="clickable" data-action="insp-open-chart" data-mid="${esc(m.monitor_id)}" data-seg="${esc(m.segment_key || '')}">
-        <td class="nowrap">${stHtml(m.status)}</td>
-        <td class="insp-mon-name"><span class="code">${esc(m.monitor_id)}</span>${m.segment_key ? ` <span class="muted">[${esc(m.segment_key)}]</span>` : ''}</td>
+      mons.map(m => `<tr tabindex="0" class="clickable" data-action="insp-open-chart" data-mid="${esc(m.monitor_id)}" data-seg="${esc(m.segment_key || '')}">
+        <td class="nowrap">${stHtml(m.status)}<small>${esc(LBL[m.mode] || m.mode || "–")}</small></td>
+        <td class="insp-mon-name"><span class="code">${esc(m.monitor_id)}</span>${m.segment_key ? ` <b>[${esc(m.segment_key)}]</b>` : ''}<small>Thu · ${fmtDateTime(m.collected_at)}</small>${m.status === 'SKIP' ? '<small>' + esc(m.detail || 'Chưa rõ lý do') + '</small>' : ''}</td>
         <td class="num nowrap">${fmtMetricVal(m.value, m.metric)}</td>
         <td class="num nowrap">${m.score != null ? nfDec.format(m.score) : '–'}</td>
       </tr>`).join('') + `</tbody></table>` : '<div class="muted">Không có kết quả kiểm tra trong ngày này.</div>';
-    const iHtml = incs.length ? `<div class="mt-4"><h3 class="sub-h3">Sự cố của bảng (${incs.length})</h3>` +
-      incs.slice(0, 5).map(inc => `<div class="banner clickable mb-2 ${inc.status === CLOSED_STATUS ? 'ok' : inc.priority === 'P1' ? 'err' : 'warn'}" data-action="open-inc-drawer" data-id="${inc.id}">
+    const iHtml = incs.length ? `<div class="mt-4"><h3 class="sub-h3">Sự cố trong kỳ (${incs.length})</h3>` +
+      incs.map(inc => `<div role="button" tabindex="0" class="banner clickable mb-2 ${inc.status === CLOSED_STATUS ? 'ok' : inc.priority === 'P1' ? 'err' : 'warn'}" data-action="open-inc-drawer" data-id="${inc.id}">
         <span class="tag ${esc(inc.priority)}">${esc(inc.priority)}</span> <b>#${inc.id}</b> · ${esc(incStatusText(inc.status))} · ${fmtDate(inc.last_anomaly_for)}
       </div>`).join('') + `</div>` : '';
     box.innerHTML = `<div class="row-between mb-3">
       <span class="toolbar"><span class="tag err">Lỗi: ${nF}</span><span class="tag warn">Cảnh báo: ${nW}</span><span class="tag ok">Đạt: ${nP}</span></span>
       <span class="toolbar">
-        <button type="button" class="btn secondary sm" data-action="jump-lineage-table" data-table="${esc(d.table_name)}" data-domain="${esc(d.domain)}">Lineage</button>
-        ${incs.length ? `<button type="button" class="btn secondary sm" data-action="open-inc-ai" data-id="${incs[0].id}">Chẩn đoán AI (#${incs[0].id})</button>` : ''}
+        <button type="button" class="btn secondary sm" data-action="jump-lineage-table" data-table="${esc(d.table_name)}" data-domain="${esc(d.domain)}">Phụ thuộc</button>
+        ${incs.length ? `<button type="button" class="btn secondary sm" data-action="open-inc-ai" data-id="${incs[0].id}">Kế hoạch AI (#${incs[0].id})</button>` : ''}
       </span>
-    </div>${mHtml}${iHtml}`;
+    </div><p class="muted">${esc(coverage)}</p>${iHtml}<div class="tbl-wrap">${mHtml}</div>`;
   } else if (AF_TAB === 'monitors') {
     if (!mons.length) { box.innerHTML = '<div class="muted">Chưa có kiểm tra nào chạy cho ô này.</div>'; return; }
     box.innerHTML = `<div class="field"><label>Chọn kiểm tra trong ngày<select id="afMonSel" data-change-action="af-mon-sel">` +
       mons.map(m => `<option data-mid="${esc(m.monitor_id)}" data-seg="${esc(m.segment_key || '')}">${esc(LBL[m.status] || m.status)} · ${esc(m.monitor_id)}${m.segment_key ? ' [' + esc(m.segment_key) + ']' : ''}</option>`).join('') +
       `</select></label></div><div id="afInspChartBox"></div><div id="afInspChartMeta" class="muted mt-2 fs-label"></div>`;
-    loadLevel3Chart(mons[0].monitor_id, mons[0].segment_key || '', 'afInspChartBox', 'afInspChartMeta', null, null, null);
+    const index = selectedMonitor ? mons.findIndex(m => m.monitor_id === selectedMonitor.mid && (m.segment_key || '') === selectedMonitor.seg) : 0;
+    const selected = mons[Math.max(0,index)];
+    document.getElementById('afMonSel').selectedIndex = Math.max(0,index);
+    loadLevel3Chart(selected.monitor_id, selected.segment_key || '', 'afInspChartBox', 'afInspChartMeta', null, null, null)
+      .catch(err => toast(err.message,'err'));
   } else if (AF_TAB === 'sql') {
     const queries = d.sql_preview || {};
     box.innerHTML = Object.entries(queries).map(([k, sql]) =>
@@ -698,7 +871,7 @@ async function loadHealthMatrix() {
       const cell = r.cells[c.id] || { status:'NONE' };
       const n = cell.status === 'FAIL' ? cell.fail : cell.status === 'WARN' ? cell.warn : null;
       const sel = (DD.table === r.table_name && DD.category === c.id) ? ' selected' : '';
-      const attr = cell.status === 'NONE' ? '' : `data-action="drill-cell" data-table="${esc(r.table_name)}" data-cat="${esc(c.id)}"`;
+      const attr = cell.status === 'NONE' ? '' : `role="button" tabindex="0" data-action="drill-cell" data-table="${esc(r.table_name)}" data-cat="${esc(c.id)}"`;
       return `<td class="cell ${cell.status}${sel}" ${attr} title="${esc(cell.hint || LBL[cell.status])}">${stHtml(cell.status, n)}</td>`;
     }).join('');
     return `<tr><td><b>${esc(r.table_name)}</b></td><td><span class="tag tier">T${r.tier}</span></td>${tds}</tr>`;
@@ -706,7 +879,12 @@ async function loadHealthMatrix() {
 }
 
 async function loadUnitHeatmap(dayOverride=null) {
-  const tbl = document.getElementById('unitTable')?.value || 'src_hoso_trogiup';
+  const tbl = document.getElementById('unitTable').value;
+  if (!tbl) {
+    document.getElementById('unitDay').innerHTML = '';
+    document.getElementById('unitGrid').textContent = 'Chưa có kiểm tra phân đoạn đang bật.';
+    return;
+  }
   const url = `/api/unit-heatmap?table=${encodeURIComponent(tbl)}` + (dayOverride ? `&day=${encodeURIComponent(dayOverride)}` : '');
   const data = await api(url);
   const daySel = document.getElementById('unitDay');
@@ -716,9 +894,9 @@ async function loadUnitHeatmap(dayOverride=null) {
   gridEl.innerHTML = (data.units || []).map(u => {
     const pct = u.pct_diff != null ? `${u.pct_diff > 0 ? '+' : ''}${nfDec.format(u.pct_diff)}%` : '–';
     const z = u.score != null ? `z = ${nfDec.format(u.score)}` : '';
-    return `<div class="unit-tile u-${esc(u.status)}" data-action="load-l3-chart" data-mid="${esc(u.monitor_id)}" data-seg="${esc(u.segment_key)}">
+    return `<div role="button" tabindex="0" class="unit-tile u-${esc(u.status)}" data-action="load-l3-chart" data-mid="${esc(u.monitor_id)}" data-seg="${esc(u.segment_key)}">
       <div class="u-hd"><span>${esc(u.segment_key)}</span>${stHtml(u.status)}</div>
-      <div class="u-val">${nfInt.format(u.value)} dòng</div>
+      <div class="u-val">${u.value == null ? 'Chưa có số đo' : nfInt.format(u.value) + ' dòng'}</div>
       <div class="u-diff">Lệch ${pct} · ${z}</div>
     </div>`;
   }).join('') || '<div class="muted">Chưa có dữ liệu phân đoạn cho bảng này.</div>';
@@ -732,7 +910,7 @@ async function loadTableDrilldown(table, category='', autoOpenFirst=false) {
   const body = document.getElementById('ddBody');
   if (body) {
     body.innerHTML = rows.map(r => `
-      <tr class="clickable" data-action="load-l3-chart" data-mid="${esc(r.monitor_id)}" data-seg="${esc(r.segment_key || '')}">
+      <tr class="clickable" tabindex="0" data-action="load-l3-chart" data-mid="${esc(r.monitor_id)}" data-seg="${esc(r.segment_key || '')}">
         <td class="nowrap">${stHtml(r.worst, r.fail_cnt > 1 ? r.fail_cnt : null)}</td>
         <td><span class="code">${esc(r.monitor_id)}</span>${r.segment_key ? ` <span class="muted">[${esc(r.segment_key)}]</span>` : ''}</td>
         <td class="nowrap">${fmtDate(r.latest_day)}</td>
@@ -745,9 +923,13 @@ async function loadTableDrilldown(table, category='', autoOpenFirst=false) {
 
 async function loadLevel3Chart(mid, seg='', targetBox='liveChartBox', targetMeta='liveChartMeta', targetTracker='trackerBar', targetTitle='c3Title', targetSub='c3Sub') {
   if (targetTitle && document.getElementById(targetTitle)) document.getElementById(targetTitle).textContent = `${mid}${seg ? ' [' + seg + ']' : ''}`;
+  const target = document.getElementById(targetBox);
+  if (!target) return;
+  const version = (chartRequests.get(target) || 0) + 1;
+  chartRequests.set(target,version);
   const pts = await api(`/api/series?monitor_id=${encodeURIComponent(mid)}&segment_key=${encodeURIComponent(seg)}`);
   const boxEl = document.getElementById(targetBox);
-  if (!boxEl) return;
+  if (boxEl !== target || chartRequests.get(target) !== version) return;
   if (!pts.length) { boxEl.innerHTML = '<p class="muted">Chưa có dữ liệu.</p>'; return; }
   const metric = pts[0].metric || (S.monitors.find(m => m.monitor_id === mid)?.metric) || '';
   const isRate = RATE_METRICS.has(metric);
@@ -772,34 +954,37 @@ async function loadLevel3Chart(mid, seg='', targetBox='liveChartBox', targetMeta
     if (p.hi != null) vals.push(clampHi(p.hi));
   });
   let mn = Math.min(...vals), mx = Math.max(...vals);
-  if (isRate) { mn = 0; mx = Math.min(1, Math.max(mx * 1.15, 0.05)); if (mx > 0.65) mx = 1; }
+  if (isRate) { mn = 0; mx = 1; }
   else if (isCount) { mn = 0; mx = mx <= 0 ? 10 : mx * 1.1; }
   else { if (mn === mx) { mn -= 1; mx += 1; } const sp = mx - mn; mn -= sp * 0.1; mx += sp * 0.1; }
 
-  const x = i => pL + (numPts.length === 1 ? 0.5 : i / (numPts.length - 1)) * (W - pL - pR);
+  const x = i => pL + (pts.length === 1 ? 0.5 : i / (pts.length - 1)) * (W - pL - pR);
   const y = v => pT + (1 - (v - mn) / (mx - mn)) * (H - pT - pB);
-  const vb = numPts.map((p, i) => [i, p]).filter(([, p]) => p.lo != null && p.hi != null);
-  let band = '';
-  if (vb.length >= 2) {
-    const top = vb.map(([i, p]) => `${x(i).toFixed(1)},${y(clampHi(p.hi)).toFixed(1)}`).join(' ');
-    const bot = vb.slice().reverse().map(([i, p]) => `${x(i).toFixed(1)},${y(clampLo(p.lo)).toFixed(1)}`).join(' ');
-    band = `<polygon points="${top} ${bot}" fill="var(--chart-band)"/>`;
-  }
-  const line = numPts.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+  let band = '', line = '';
+  pts.forEach((p,i) => {
+    if (p.value == null) return;
+    const prev = pts[i-1];
+    const gap = prev && Date.parse(p.observed_for) - Date.parse(prev.observed_for) > 86400000;
+    const join = prev && prev.value != null && !gap;
+    line += `${join ? 'L' : 'M'}${x(i)},${y(p.value)} `;
+    if (join && [p,prev].every(a => a.lo != null && a.hi != null)) {
+      band += `<polygon points="${x(i-1)},${y(clampHi(prev.hi))} ${x(i)},${y(clampHi(p.hi))} ${x(i)},${y(clampLo(p.lo))} ${x(i-1)},${y(clampLo(prev.lo))}" fill="var(--chart-band)"/>`;
+    }
+  });
   const grid = [0, 0.25, 0.5, 0.75, 1].map(f => {
     const v = mn + f * (mx - mn), yy = y(v);
     return `<line x1="${pL}" y1="${yy}" x2="${W - pR}" y2="${yy}" stroke="var(--border-subtle)" stroke-dasharray="3,3"/>` +
            `<text x="${pL - 8}" y="${yy + 4}" text-anchor="end" fill="var(--text-secondary)" class="fs-label">${fmtMetricVal(v, metric)}</text>`;
   }).join('');
-  const step = Math.max(1, Math.floor(numPts.length / 5));
-  const xLbl = numPts.map((p, i) => {
-    if (!(i % step === 0 || i === numPts.length - 1)) return '';
-    const anc = i === numPts.length - 1 ? 'end' : (i === 0 ? 'start' : 'middle');
+  const step = Math.max(1, Math.floor(pts.length / 5));
+  const xLbl = pts.map((p, i) => {
+    if (!(i % step === 0 || i === pts.length - 1)) return '';
+    const anc = i === pts.length - 1 ? 'end' : (i === 0 ? 'start' : 'middle');
     return `<text x="${x(i).toFixed(1)}" y="${H - 10}" text-anchor="${anc}" fill="var(--text-secondary)" class="fs-label">${fmtDate(p.observed_for)}</text>`;
   }).join('');
-  CHART_PTS = numPts;
-  CHART_METRIC = metric;
-  const dots = numPts.map((p, i) => {
+  chartData.set(boxEl, {pts,metric});
+  const dots = pts.map((p, i) => {
+    if (p.value == null) return '';
     const cx = x(i), cy = y(p.value);
     if (p.status === 'WARN') {
       const tri = `${cx.toFixed(1)},${(cy - 6).toFixed(1)} ${(cx - 5.5).toFixed(1)},${(cy + 4.5).toFixed(1)} ${(cx + 5.5).toFixed(1)},${(cy + 4.5).toFixed(1)}`;
@@ -809,8 +994,12 @@ async function loadLevel3Chart(mid, seg='', targetBox='liveChartBox', targetMeta
     const r = p.status === 'FAIL' ? 5.2 : 2.5;
     return `<circle class="chart-pt" data-pt-idx="${i}" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${fill}"/>`;
   }).join('');
-  boxEl.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Biểu đồ chuỗi thời gian ${esc(mid)}">${grid}${band}<polyline fill="none" stroke="var(--interactive)" stroke-width="2" points="${line}"/>${dots}${xLbl}</svg>`;
-  const last = numPts[numPts.length - 1];
+  boxEl.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Biểu đồ chuỗi thời gian ${esc(mid)}">${grid}${band}<path fill="none" stroke="var(--interactive)" stroke-width="2" d="${line}"/>${dots}${xLbl}</svg>`;
+  boxEl.innerHTML += `<details><summary>Bảng số đo · ${esc(metric)}</summary><div class="tbl-wrap"><table>
+    <thead><tr><th>Kỳ</th><th>Giá trị</th><th>Dải kỳ vọng</th><th>Kết quả</th></tr></thead><tbody>
+    ${pts.map(p => `<tr><td>${fmtDate(p.observed_for)}</td><td>${fmtMetricVal(p.value,metric)}</td>
+    <td>${fmtMetricVal(p.lo,metric)} – ${fmtMetricVal(p.hi,metric)}</td><td>${stHtml(p.status)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  const last = pts.at(-1);
   if (targetMeta && document.getElementById(targetMeta)) document.getElementById(targetMeta).textContent = `Điểm cuối ${fmtDate(last.observed_for)}: ${fmtMetricVal(last.value, metric)} (${LBL[last.status] || last.status}) · ${last.detail || ''}`;
 }
 
@@ -848,6 +1037,8 @@ function renderLineage() {
   const { nodes, edges } = S.lineage || { nodes:[], edges:[] };
   const svgBox = document.getElementById('lineageSvgBox');
   if (!svgBox) return;
+  document.getElementById('edgeList').innerHTML = edges.map(e =>
+    `<li>${esc(e.from)} → <button type="button" class="btn ghost sm" data-action="lineage-pick" data-table="${esc(e.to)}">${esc(e.to)}</button></li>`).join('') || '<li>Chưa có quan hệ.</li>';
   if (!nodes || !nodes.length) { svgBox.innerHTML = '<div class="muted">Không có bảng nào trong lĩnh vực được chọn.</div>'; return; }
   const lt = document.getElementById('linTitle');
   if (lt) lt.textContent = `Đồ thị phụ thuộc theo tầng — ${nodes.length} bảng${LIN_SELECTED ? ' · Đang theo dõi: ' + LIN_SELECTED : ''}`;
@@ -921,7 +1112,7 @@ function inspectTableFromLineage(name) {
   if (!n) { jumpToGridTable(name); return; }
   const dbLbl = DB_SHORT[n.db_type] || n.db_type || 'SQLite';
   const relIncs = (S.incidents || []).filter(i => i.table_name === name).slice(0, 6);
-  const incHtml = relIncs.map(i => `<div class="banner clickable mb-2 ${i.status === CLOSED_STATUS ? 'ok' : i.priority === 'P1' ? 'err' : 'warn'}" data-action="open-inc-drawer" data-id="${i.id}"><span class="tag ${esc(i.priority)}">${esc(i.priority)}</span> #${i.id} · ${esc(incStatusText(i.status))} · ${fmtDate(i.last_anomaly_for)}</div>`).join('') || '<div class="muted">Không có sự cố ghi nhận trên bảng này.</div>';
+  const incHtml = relIncs.map(i => `<div role="button" tabindex="0" class="banner clickable mb-2 ${i.status === CLOSED_STATUS ? 'ok' : i.priority === 'P1' ? 'err' : 'warn'}" data-action="open-inc-drawer" data-id="${i.id}"><span class="tag ${esc(i.priority)}">${esc(i.priority)}</span> #${i.id} · ${esc(incStatusText(i.status))} · ${fmtDate(i.last_anomaly_for)}</div>`).join('') || '<div class="muted">Không có sự cố ghi nhận trên bảng này.</div>';
   openDrawer(`SƠ ĐỒ PHỤ THUỘC · ${n.domain_label || n.domain}`, n.name,
     `<dl class="kv">
       <dt>Hệ CSDL</dt><dd><span class="db-pill">${esc(dbLbl)}</span></dd>
@@ -932,16 +1123,16 @@ function inspectTableFromLineage(name) {
       <dt>Bảng nguồn</dt><dd class="code">${esc((n.upstream || []).join(', ') || '(bảng gốc)')}</dd>
     </dl>
     <h3 class="sub-h3-sp">Sự cố gần đây</h3>${incHtml}`,
-    `<button type="button" class="btn primary" data-action="jump-grid-from-drawer" data-table="${esc(name)}">Mở trên lưới Hôm nay</button>`);
+    `<button type="button" class="btn primary" data-action="jump-grid-from-drawer" data-table="${esc(name)}">Mở trên lưới theo ngày</button>`);
 }
 
-async function jumpToGridTable(name) {
+async function jumpToGridTable(name, day='') {
   OV_DOMAIN = '';
   EXP_FILTER_KEY = '';
   EXP_TABLE = name;
   EXP_FACET = 'all';
   document.querySelectorAll('#expFacets .exp-facet').forEach(b => b.classList.toggle('active', b.dataset.facet === 'all'));
-  navTo('overview');
+  navTo('grid');
   const gRow = (S.gridAllRows || []).find(r => r.table_name === name);
   const ds = S.grid?.days || [];
   let pickDay = '';
@@ -950,7 +1141,15 @@ async function jumpToGridTable(name) {
       || [...ds].reverse().find(d => (gRow.cells[d] || {}).status && gRow.cells[d].status !== 'NONE')
       || ds[ds.length - 1];
   }
-  AF_SEL = { table: name, day: pickDay };
+  if (!day && currentPage() === 'grid' && AF_SEL.table === name && ds.includes(AF_SEL.day)) day = AF_SEL.day;
+  if (day && !ds.includes(day)) {
+    document.getElementById('afGridBox').innerHTML = '<p>Kỳ ngoài cửa sổ hiển thị. Mở lại lưới để chọn kỳ khác.</p><button type="button" class="btn secondary" data-action="clear-grid-filter">Mở lại lưới</button>';
+    await selectGridCell(name,day);
+    document.getElementById('afInspSub').prepend('Kỳ ngoài lưới · ');
+    document.getElementById('afInspTitle').focus();
+    return;
+  }
+  AF_SEL = { table: name, day: day || pickDay };
   await loadAfGrid(true);
 }
 
@@ -1244,6 +1443,36 @@ function renderDefaults() {
     Object.entries(segs).map(([sn, arr]) => `<tr><td class="code"><b>${esc(sn)}</b> (${arr.length})</td><td><textarea data-seg-name="${esc(sn)}" rows="5">${esc(arr.join('\n'))}</textarea></td></tr>`).join('') + `</tbody></table>`;
 }
 
+// D07. Trình so sánh cục bộ, không ghi policy khi chưa có phiên bản và quyền.
+function policyFields(obj, path=[]) {
+  if (obj !== null && typeof obj === 'object') return Object.entries(obj)
+    .flatMap(([key, value]) => policyFields(value, [...path,key]));
+  return [{key:path.join(' / '), value:obj}];
+}
+function previewPolicy(key, proposed) {
+  const current = policyFields(S.policy[key]);
+  const fields = proposed ? policyFields(proposed) : current;
+  const description = S.policyMeta[key]?.description || key;
+  const names = {max_attempts:'Số lượt gửi tối đa',fallback_channel:'Kênh dự phòng',interval_days:'Chu kỳ đánh giá (ngày)'};
+  const rows = fields.map(({key:path,value},i) => {
+    const before = current[i]?.value;
+    const name = names[path] || path || description;
+    const text = before == null ? 'Chưa xác định' : String(before);
+    const input = proposed || value == null ? esc(value ?? 'Chờ quyết định') :
+      typeof value === 'boolean' ? `<select data-proposal><option>${value}</option><option>${!value}</option></select>` :
+      `<input data-proposal type="${typeof value === 'number' ? 'number' : 'text'}" value="${esc(value)}">`;
+    return `<div class="policy-pair"><div>${esc(name)}<small>Hiện tại · ${esc(text)}</small></div>
+      <label>Đề xuất ${input}</label></div>`;
+  }).join('');
+  openDrawer('Chính sách · Xem trước',description,
+    `<div class="banner warn">Chưa có phiên bản hiệu lực, số đối tượng ảnh hưởng hoặc quyền phê duyệt. Chỉ mô phỏng trên trình duyệt.</div>
+    ${rows || 'Chưa có giá trị để so sánh.'}
+    <label class="field">Lý do đề xuất<textarea rows="2"></textarea></label>
+    <button type="button" class="btn ghost" data-action="policy-audit">Xem nhật ký →</button>`,
+    '<button type="button" class="btn secondary" data-action="close-drawer">Đóng</button><button type="button" class="btn primary" disabled>Lưu nháp · Chờ API</button>');
+}
+
+
 function renderPolicy() {
   const pol = S.policy || {};
   const meta = S.policyMeta || {};
@@ -1252,24 +1481,17 @@ function renderPolicy() {
   const priEl = document.getElementById('priorityEditor');
   if (priEl) {
     priEl.innerHTML = `<table class="compact"><thead><tr><th scope="col">Mức độ</th><th scope="col">T1</th><th scope="col">T2</th><th scope="col">T3</th><th scope="col">T4</th></tr></thead><tbody>` +
-      Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0, 1, 2, 3].map(ti => `<td><select data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti] === p ? 'selected' : ''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
+      Object.keys(pri).map(sv => `<tr><td><b>${esc(sv)}</b></td>` + [0, 1, 2, 3].map(ti => `<td><select aria-label="${esc(sv)} · Tier ${ti+1}" data-pri-sev="${esc(sv)}" data-pri-ti="${ti}">${pOpts.map(p => `<option ${pri[sv][ti] === p ? 'selected' : ''}>${p}</option>`).join('')}</select></td>`).join('') + `</tr>`).join('') + `</tbody></table>`;
   }
   const bodyEl = document.getElementById('polBody');
   if (!bodyEl) return;
   bodyEl.innerHTML = Object.keys(pol).filter(k => !k.startsWith('_') && k !== 'priority').map(k => {
     const m = meta[k] || { ref:'–', description:k, source:'Tự đặt', status:'', applied_in:'' };
-    const applied = m.applied_in
-      ? `<span class="tag ok" title="${esc(m.applied_in)}">Đang áp dụng</span>`
-      : `<span class="tag warn">Chưa có mã đọc</span>`;
-    return `<tr>
-      <td><div><b>${esc(m.description || k)}</b></div><div class="code muted">${esc(m.ref || '–')}</div></td>
-      <td class="code nowrap">${esc(k)}</td>
-      <td class="nowrap"><span class="tag role">${esc(m.source || 'Tự đặt')}</span> ${esc(m.status || '')}</td>
-      <td class="nowrap">${applied}</td>
-      <td><textarea class="code" rows="2" data-pol-input="${esc(k)}">${esc(JSON.stringify(pol[k]))}</textarea></td>
-      <td class="nowrap"><button type="button" class="btn secondary sm" data-action="save-policy" data-key="${esc(k)}">Lưu</button></td>
-    </tr>`;
-  }).join('');
+    return `<div class="policy-rule"><div><b>${esc(m.description || k)}</b>
+      <small>${esc(m.ref || '')} · ${esc(m.source || 'Chưa xác định')} · ${esc(m.status || '')}</small></div>
+      <span class="code">${esc(k)}</span>
+      <button type="button" class="btn secondary sm" data-action="preview-policy" data-key="${esc(k)}">Xem trước</button></div>`;
+  }).join('') || 'Chưa tải được chính sách.';
 }
 
 function previewAndSaveDefaults() {
@@ -1406,12 +1628,14 @@ function renderIncidents() {
   const sf = document.getElementById('incStatusFilter')?.value || 'open';
   const pf = document.getElementById('incPriFilter')?.value || '';
   const q = (document.getElementById('incSearch')?.value || '').toLowerCase();
+  const pending = new Set((S.aiHist.plans || []).filter(p => p.status === 'DRAFT').map(p => Number(p.incident_id)));
   const matchStatus = i => {
+    if (sf === 'pending') return pending.has(i.id);
     const c = i.status === CLOSED_STATUS;
     if (sf === 'open' && c) return false;
     if (sf === 'closed' && !c) return false;
     if (sf === 'suggest_close' && (c || !i.suggest_close)) return false;
-    if (sf === 'overdue' && (c || !i.overdue)) return false;
+    if (sf === 'overdue' && (c || !(late(i.ack_due) || late(i.resolve_due)))) return false;
     return true;
   };
   const matchFilter = i => matchStatus(i) && (!pf || i.priority === pf) && (!q || `${i.id} ${i.table_name} ${i.monitor_ids} ${i.assignee || ''}`.toLowerCase().includes(q));
@@ -1428,7 +1652,7 @@ function renderIncidents() {
     return matchFilter(r) || kids.length > 0;
   });
   const totalKids = roots.reduce((acc, r) => acc + (childrenMap.get(r.id) || []).filter(matchFilter).length, 0);
-  document.getElementById('incSub').textContent = `${roots.length} sự cố gốc đang hiển thị (${totalKids} sự cố con hạ nguồn)`;
+  document.getElementById('incSub').textContent = `${roots.length} gốc · ${totalKids} con · Hồ sơ mở và 200 hồ sơ gần nhất`;
 
   const renderRow = (i, isChild, kidCount=0) => {
     const mons = JSON.parse(i.monitor_ids || '[]');
@@ -1439,12 +1663,8 @@ function renderIncidents() {
       : kidCount > 0 ? `<span class="tag role">Gốc · ${kidCount} con</span>`
       : '<span class="tag role">Gốc</span>';
     const isClosed = i.status === CLOSED_STATUS;
-    const quickBtns = isClosed
-      ? `<button type="button" class="btn ghost sm" data-action="open-inc-drawer" data-id="${i.id}">Xem</button>`
-      : `<button type="button" class="btn secondary sm" data-action="quick-ack" data-id="${i.id}">Tiếp nhận</button>
-         <button type="button" class="btn ghost sm" data-action="open-inc-drawer" data-id="${i.id}">Xử lý</button>
-         <button type="button" class="btn ghost sm" data-action="open-inc-ai" data-id="${i.id}">AI</button>`;
-    const ovdBadge = i.overdue ? '<span class="tag err">Quá hạn</span>' : (i.suggest_close ? '<span class="tag ok">Đề xuất đóng</span>' : '<span class="muted">Trong hạn</span>');
+    const quickBtns = `<button type="button" class="btn secondary sm" data-action="open-inc-drawer" data-id="${i.id}">${isClosed ? 'Xem' : 'Xử lý'}</button>`;
+    const ovdBadge = isClosed ? 'Đã đóng' : nextDue(i).html + (i.suggest_close ? ' · Đề xuất đóng' : '');
     return `<tr class="clickable${isChild ? ' child' : ''}" tabindex="0" data-action="open-inc-drawer" data-id="${i.id}">
       <td class="nowrap">${expBtn}#${i.id}</td>
       <td class="wrap-cell"><b>${esc(i.table_name)}</b> ${roleTag}</td>
@@ -1468,7 +1688,7 @@ function renderIncidents() {
 /* UX-07: Ngăn chi tiết sự cố tích hợp trọn bộ Xử lý + Chẩn đoán & Kế hoạch AI + Lịch sử Agent */
 function openIncDrawer(id, tab='overview', planId=null) {
   const inc = (S.incidents || []).find(x => x.id === Number(id));
-  if (!inc) return;
+  if (!inc) { toast('Hồ sơ ngoài phạm vi đang tải. Xem dữ liệu lưu trữ để đối chiếu.', 'err'); return; }
   ACTIVE_INC_DRAWER = { id: inc.id, tab, planId };
   const mons = JSON.parse(inc.monitor_ids || '[]');
   const kids = (S.incidents || []).filter(c => c.parent_id === inc.id);
@@ -1476,10 +1696,13 @@ function openIncDrawer(id, tab='overview', planId=null) {
   const incPlans = (h.plans || []).filter(p => Number(p.incident_id) === inc.id);
   const incRuns = (h.agent_runs || []).filter(a => Number(a.incident_id) === inc.id);
 
-  const tabsHtml = `<div class="insp-tabs mb-4" role="tablist">
-    <button type="button" class="insp-tab${tab === 'overview' ? ' active' : ''}" data-action="inc-drawer-tab" data-tab="overview">Tổng quan &amp; Xử lý</button>
-    <button type="button" class="insp-tab${tab === 'ai' ? ' active' : ''}" data-action="inc-drawer-tab" data-tab="ai">Chẩn đoán &amp; Kế hoạch AI (${incPlans.length})</button>
-    <button type="button" class="insp-tab${tab === 'runs' ? ' active' : ''}" data-action="inc-drawer-tab" data-tab="runs">Lịch sử Agent (${incRuns.length})</button>
+  const next = {'mới':'ack','đã tiếp nhận':'assign','đã giao':'close'}[inc.status];
+  const verb = {ack:'Tiếp nhận sự cố',assign:'Giao xử lý',close:'Đóng sự cố'}[next];
+  const canAct = Boolean(next && S.summary.lab_mode === true && inc.parent_id == null);
+  const tabsHtml = `<div class="insp-tabs mb-4" role="group">
+    <button type="button" class="insp-tab${tab === 'overview' ? ' active' : ''}" data-action="inc-drawer-tab" data-tab="overview">Bằng chứng</button>
+    <button type="button" class="insp-tab${tab === 'ai' ? ' active' : ''}" data-action="inc-drawer-tab" data-tab="ai">Kế hoạch AI (${incPlans.length})</button>
+    <button type="button" class="insp-tab${tab === 'runs' ? ' active' : ''}" data-action="inc-drawer-tab" data-tab="runs">Lịch sử AI (${incRuns.length})</button>
   </div>`;
 
   let bodyHtml = tabsHtml;
@@ -1487,9 +1710,15 @@ function openIncDrawer(id, tab='overview', planId=null) {
 
   if (tab === 'overview') {
     const kidsHtml = kids.length ? `<div class="mb-4"><div class="muted fs-label mb-2">Sự cố hạ nguồn bị ảnh hưởng (${kids.length})</div>` +
-      kids.map(k => `<div class="banner mb-2 clickable" data-action="open-inc-drawer" data-id="${k.id}"><span class="tag ${esc(k.priority)}">${esc(k.priority)}</span> #${k.id} · <b>${esc(k.table_name)}</b> · ${esc(incStatusText(k.status))}</div>`).join('') + `</div>` : '';
+      kids.map(k => `<div role="button" tabindex="0" class="banner mb-2 clickable" data-action="open-inc-drawer" data-id="${k.id}"><span class="tag ${esc(k.priority)}">${esc(k.priority)}</span> #${k.id} · <b>${esc(k.table_name)}</b> · ${esc(incStatusText(k.status))}</div>`).join('') + `</div>` : '';
     bodyHtml += `
+      <div class="banner ${inc.priority === 'P1' && next ? 'err' : ''}">${esc(inc.priority)} · ${esc(incStatusText(inc.status))} · ${esc(inc.assignee || 'Chưa giao')}</div>
       <dl class="kv">
+        <dt>Hạn tiếp nhận</dt><dd>${inc.acked_at ? 'Đã nhận · ' + fmtDateTime(inc.acked_at) : inc.ack_due ? fmtDateTime(inc.ack_due) + (late(inc.ack_due) ? ' · Quá hạn' : '') : '–'}</dd>
+        <dt>Hạn xử lý</dt><dd>${inc.resolve_due ? fmtDateTime(inc.resolve_due) + (late(inc.resolve_due) ? ' · Quá hạn' : '') : '–'}</dd>
+        <dt>Giờ dùng báo cáo</dt><dd>Chưa xác minh</dd>
+        <dt>Nhãn API của bảng</dt><dd id="caseLabel">Đang đọc…</dd>
+        <dt>Nhãn tại đích</dt><dd>Chưa xác minh</dd>
         <dt>Mức ưu tiên</dt><dd><span class="tag ${esc(inc.priority)}">${esc(inc.priority)}</span> · ${esc(inc.severity)}</dd>
         <dt>Trạng thái</dt><dd>${esc(incStatusText(inc.status))}${inc.close_reason ? ' · <b>' + esc(inc.close_reason) + '</b>' : ''}</dd>
         <dt>Kỳ bất thường</dt><dd class="nowrap">${fmtDate(inc.last_anomaly_for)}</dd>
@@ -1499,36 +1728,33 @@ function openIncDrawer(id, tab='overview', planId=null) {
       </dl>
       <div class="mb-4"><div class="muted fs-label mb-2">Kiểm tra phát hiện</div>${mons.map(m => `<div class="code">${esc(m)}</div>`).join('')}</div>
       ${kidsHtml}
-      ${inc.status !== CLOSED_STATUS ? `
-        <div class="field"><label>Hành động xử lý<select id="inc_act" data-change-action="inc-act-change">
-          <option value="ack">Tiếp nhận sự cố</option>
-          <option value="assign">Giao người xử lý</option>
-          <option value="close">Đóng sự cố và gắn nhãn phản hồi</option>
-        </select></label></div>
-        <div class="field hidden" id="f_assignee"><label>Người xử lý <span class="req">*</span><input id="inc_assignee" type="text" placeholder="Nhập tên hoặc mã người xử lý" value="${esc(inc.assignee || '')}"></label></div>
-        <div class="field hidden" id="f_reason"><label>Lý do đóng<select id="inc_reason">
+      ${inc.parent_id ? `<button type="button" class="btn secondary" data-action="open-inc-drawer" data-id="${esc(inc.parent_id)}">Về gốc #${esc(inc.parent_id)}</button>` : ''}
+      ${canAct ? `
+        <div class="field ${next === 'assign' ? '' : 'hidden'}" id="f_assignee"><label>Người xử lý <span class="req">*</span><input id="inc_assignee" type="text" placeholder="Nhập tên hoặc mã người xử lý" value="${esc(inc.assignee || '')}"></label></div>
+        <div class="field ${next === 'close' ? '' : 'hidden'}" id="f_reason"><label>Lý do đóng<select id="inc_reason">
           <option value="${CLOSE_REASONS[0]}">Đã sửa (loại điểm lỗi khỏi lịch sử học)</option>
           <option value="${CLOSE_REASONS[1]}">Báo nhầm (giữ điểm, theo dõi tỷ lệ báo nhầm)</option>
           <option value="${CLOSE_REASONS[2]}">Thay đổi có chủ đích (học lại nền mới)</option>
           <option value="${CLOSE_REASONS[3]}">Không xử lý</option>
         </select></label></div>
         <div class="field"><label>Ghi chú / Nguyên nhân gốc<textarea id="inc_note" rows="3"></textarea></label></div>
-      ` : ''}`;
-    footHtml = `<button type="button" class="btn secondary" data-action="inc-drawer-tab" data-tab="ai">Chẩn đoán &amp; Kế hoạch AI</button>` +
-      (inc.status !== CLOSED_STATUS ? `<button type="button" class="btn primary" id="incSubmitBtn" data-action="submit-inc-action" data-id="${inc.id}">Xác nhận cập nhật</button>` : '');
+      ` : next ? '<p class="muted">Chỉ xem · Chờ phân quyền hoặc quy tắc xử lý sự cố con.</p>' : ''}
+      <div id="timeline" aria-live="polite">Đang tải lịch sử…</div>`;
+    footHtml = `<button type="button" class="btn secondary" data-action="inc-grid" data-table="${esc(inc.table_name)}" data-day="${esc((inc.last_anomaly_for || '').slice(0,10))}">Xem kỳ đo</button>` +
+      (canAct ? `<button type="button" class="btn ${next === 'close' ? 'danger' : 'primary'}" data-action="submit-inc-action" data-step="${next}" data-expected="${esc(inc.status)}" data-id="${inc.id}">${verb}</button>` : '');
   } else if (tab === 'ai') {
     const hasApi = Boolean((S.llmCfg || {}).api_url);
     const chosen = planId ? incPlans.find(p => p.id === Number(planId)) : incPlans[0];
-    ACTIVE_PLAN_OBJ = chosen || null;
+
     const planPick = incPlans.length > 1 ? `<div class="field"><label>Chọn kế hoạch đã lập<select id="dwPlanPick" data-change-action="dw-plan-pick">${incPlans.map(p => `<option value="${p.id}" ${chosen && p.id === chosen.id ? 'selected' : ''}>Kế hoạch #${p.id} · ${esc(planStatusText(p.status))} · ${esc(p.category)}</option>`).join('')}</select></label></div>` : '';
-    let planHtml = '<div class="muted">Chưa có bản nháp kế hoạch cho sự cố này. Bấm "1. Gợi ý kế hoạch" để AI phân tích.</div>';
+    let planHtml = '<div class="muted">Chưa có bản nháp kế hoạch cho sự cố này. Kế hoạch chỉ hiển thị khi đã có bản nháp.</div>';
     if (chosen) {
-      const ro = chosen.status === 'EXECUTED' ? 'disabled' : '';
+      const ro = 'disabled';
       const stepsRows = (chosen.steps || []).map((s, idx) => `<tr>
-        <td><input type="checkbox" id="ps_en_${idx}" ${s.enabled ? 'checked' : ''} ${ro}></td>
+        <td><input type="checkbox" aria-label="Chọn bước ${idx+1}" id="ps_en_${idx}" ${s.enabled ? 'checked' : ''} ${ro}></td>
         <td class="code nowrap">${esc(s.tool)}</td>
-        <td><input type="text" id="ps_title_${idx}" value="${esc(s.title || '')}" class="w-full" ${ro}></td>
-        <td><input type="text" id="ps_det_${idx}" class="code w-full" value="${esc(s.detail || '')}" ${ro}></td>
+        <td><input type="text" aria-label="Tên bước ${idx+1}" id="ps_title_${idx}" value="${esc(s.title || '')}" class="w-full" ${ro}></td>
+        <td><input type="text" aria-label="Chi tiết bước ${idx+1}" id="ps_det_${idx}" class="code w-full" value="${esc(s.detail || '')}" ${ro}></td>
       </tr>`).join('');
       planHtml = `<div class="banner info mb-3"><b>Kế hoạch #${chosen.id}</b> · <span class="tag info">${esc(planStatusText(chosen.status))}</span> · ${esc(chosen.category)} (${Math.round((chosen.confidence || 0) * 100)}%)</div>
         <div class="field"><label>Nguyên nhân gốc<textarea id="pe_root" rows="2" ${ro}>${esc(chosen.root_cause || '')}</textarea></label></div>
@@ -1539,22 +1765,15 @@ function openIncDrawer(id, tab='overview', planId=null) {
         <div class="field"><label>Câu SQL kiểm chứng (chỉ đọc)<textarea id="pe_sql" class="code" rows="2" ${ro}>${esc(chosen.sql_verify || '')}</textarea></label></div>
         <div class="tbl-wrap mb-3"><table class="compact"><thead><tr><th>Chọn</th><th class="nowrap">Công cụ</th><th>Mô tả</th><th>Chi tiết</th></tr></thead><tbody>${stepsRows}</tbody></table></div>
         <div class="grid2">
-          <div class="field"><label>Người phê duyệt <span class="req">*</span><input id="pe_reviewer" type="text" value="${esc(chosen.reviewed_by || '')}" placeholder="Nhập tên người duyệt" ${ro}></label></div>
+          <div class="field"><label>Người phê duyệt <input id="pe_reviewer" type="text" value="${esc(chosen.reviewed_by || '')}" placeholder="Nhập tên người duyệt" ${ro}></label></div>
           <div class="field"><label>Ghi chú phê duyệt<input id="pe_note" type="text" value="${esc(chosen.review_note || '')}" ${ro}></label></div>
-        </div>
-        <div class="toolbar">
-          ${chosen.status !== 'EXECUTED' ? `<button type="button" class="btn primary sm ai-btn" data-action="review-plan" data-pid="${chosen.id}" data-decision="APPROVED">2a. Phê duyệt</button><button type="button" class="btn danger sm ai-btn" data-action="review-plan" data-pid="${chosen.id}" data-decision="REJECTED">2b. Từ chối</button>` : ''}
-          <button type="button" class="btn danger sm ai-btn" data-action="execute-plan" data-pid="${chosen.id}" ${chosen.status !== 'APPROVED' ? 'disabled' : ''}>3. Giao Agent thực thi</button>
         </div>`;
     }
     bodyHtml += `
-      <div class="banner mb-3">${hasApi ? `Kết nối LLM API (${esc(S.llmCfg.model)})` : 'Đang dùng bộ suy luận cục bộ (chưa cấu hình LLM API ngoài, Zero raw PII).'}</div>
+      <div class="banner warn">Chỉ xem kế hoạch. Cần định danh, phân quyền và kiểm tra phiên bản trước khi duyệt hoặc thực thi.</div>
       <div class="toolbar mb-3">
-        <button type="button" class="btn primary sm ai-btn" data-action="draft-plan" data-id="${inc.id}">1. Gợi ý kế hoạch xử lý</button>
-        <button type="button" class="btn secondary sm ai-btn" data-action="run-llm-diag" data-id="${inc.id}">Chẩn đoán nhanh</button>
-        <button type="button" class="btn secondary sm ai-btn" data-action="run-agent-dry" data-id="${inc.id}">Chạy thử kiểm chứng SQL</button>
+        ${S.summary.lab_mode && !hasApi ? `<button type="button" class="btn secondary" data-action="draft-plan" data-id="${inc.id}">Tạo nháp cục bộ trong Lab</button>` : ''}
       </div>
-      <div id="dwAiStatus" class="banner hidden"></div>
       ${planPick}${planHtml}
       <pre id="dwAiConsole" class="codebox hidden mt-3"></pre>`;
     footHtml = `<button type="button" class="btn secondary" data-action="close-drawer">Đóng</button>`;
@@ -1569,6 +1788,7 @@ function openIncDrawer(id, tab='overview', planId=null) {
   }
 
   openDrawer(inc.parent_id ? `SỰ CỐ HẠ NGUỒN CỦA #${inc.parent_id}` : 'SỰ CỐ GỐC', `#${inc.id} · ${inc.table_name}`, bodyHtml, footHtml);
+  if (tab === 'overview') loadTimeline(inc);
 }
 
 /* Thiết lập ML & LLM + Hàng đợi HITL tổng hợp */
@@ -1589,7 +1809,7 @@ function renderAiOps() {
     <td class="nowrap">${esc(p.category)}</td><td class="wrap-cell">${esc(p.assignee || 'Chưa giao')} · ${esc(p.close_reason)}</td><td class="nowrap">${esc(p.reviewed_by || 'Chờ duyệt')}</td>
     <td class="nowrap"><button type="button" class="btn ghost sm" data-action="open-inc-ai-plan" data-id="${p.incident_id}" data-pid="${p.id}">Mở</button></td>
   </tr>`).join('') || '<tr><td colspan="7" class="muted text-center">Chưa có kế hoạch nào.</td></tr>';
-  document.getElementById('aiHistBody').innerHTML = (h.agent_runs || []).slice(0, 20).map(a => `<tr class="clickable" data-action="open-inc-runs" data-id="${a.incident_id}">
+  document.getElementById('aiHistBody').innerHTML = (h.agent_runs || []).slice(0, 20).map(a => `<tr class="clickable" tabindex="0" data-action="open-inc-runs" data-id="${a.incident_id}">
     <td class="nowrap">${fmtDateTime(a.created_at)}</td><td class="code nowrap">#${a.incident_id}</td><td class="code nowrap">${esc(a.mode)}</td><td class="wrap-cell">${esc(a.summary)}</td>
   </tr>`).join('') || '<tr><td colspan="4" class="muted text-center">Chưa có phiên thực thi Agent nào.</td></tr>';
 }
@@ -1675,7 +1895,7 @@ function renderAudit() {
     <td class="nowrap">${fmtDateTime(a.at)}</td><td class="nowrap">${esc(a.actor || 'unknown')}</td><td class="nowrap">${esc(a.entity)}</td>
     <td class="code nowrap">${esc(a.entity_id)}</td><td class="nowrap"><span class="tag role">${esc(a.action)}</span></td>
     <td class="code wrap-cell">${esc((a.after_json || '').slice(0, 90))}</td>
-    <td class="nowrap">${a.before_json ? `<button type="button" class="btn ghost sm" data-action="restore-audit" data-id="${a.id}">Khôi phục</button>` : '–'}</td>
+    <td class="nowrap">${a.before_json ? `<button type="button" class="btn ghost sm" disabled>Chờ phân quyền</button>` : '–'}</td>
   </tr>`).join('') || '<tr><td colspan="7" class="muted text-center">Chưa có lịch sử thay đổi.</td></tr>';
 }
 
@@ -1713,6 +1933,7 @@ function _validateConnForm(isSave=true) {
 document.addEventListener('click', async (ev) => {
   const navLink = ev.target.closest('nav.side a[data-page]');
   if (navLink) {
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
     ev.preventDefault();
     navTo(navLink.dataset.page);
     return;
@@ -1722,6 +1943,10 @@ document.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-action]');
   if (!el) return;
   const act = el.dataset.action;
+  if (el.tagName === 'A' && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) return;
+  if (drawerDirty && ['inc-drawer-tab','open-inc-drawer'].includes(act) && !confirm('Bỏ phần đang nhập để đổi hồ sơ?')) return;
+  if (el.getAttribute('aria-busy') === 'true') return;
+  el.setAttribute('aria-busy','true');
 
   if (el.tagName === 'A') ev.preventDefault();
   if (['toggle-inc-node','quick-ack','open-inc-ai','open-inc-ai-plan','exp-toggle-group'].includes(act)) ev.stopPropagation();
@@ -1733,40 +1958,23 @@ document.addEventListener('click', async (ev) => {
       case 'refresh-all': await refreshAll(); toast('Đã làm mới dữ liệu', 'ok'); break;
       case 'toggle-theme': toggleTheme(); break;
       case 'hide-toast': hideToast(); break;
-      case 'close-drawer': closeDrawer(); break;
+      case 'close-drawer': closeDrawer(true); break;
       case 'open-help-guide': openHelpGuide(); break;
       case 'nav-page': navTo(el.dataset.page); break;
       case 'qs-pick': {
         const hit = QS_ACTIONS[Number(el.dataset.idx)];
-        if (hit) hit.fn();
+        if (hit) await hit.fn();
         document.getElementById('quickSearchDrop')?.classList.add('hidden');
         document.getElementById('quickSearch').value = '';
         break;
       }
-      case 'jump-p1':
-        navTo('incidents');
-        document.getElementById('incStatusFilter').value = 'open';
-        document.getElementById('incPriFilter').value = 'P1';
-        renderIncidents();
-        break;
-      case 'jump-overdue':
-        navTo('incidents');
-        document.getElementById('incStatusFilter').value = 'overdue';
-        document.getElementById('incPriFilter').value = '';
-        renderIncidents();
-        break;
-      case 'jump-incidents':
-        navTo('incidents');
-        document.getElementById('incStatusFilter').value = 'open';
-        document.getElementById('incPriFilter').value = '';
-        renderIncidents();
+      case 'skip-main': document.getElementById('mainContent').focus(); break;
+      case 'shift-filter': showShift(el.dataset.filter); break;
+      case 'shift-reset':
+        document.getElementById('shiftDomain').value = '';
+        showShift('all');
         break;
       case 'nav-channels': navTo('channels'); break;
-      case 'filter-fail-tables':
-        EXP_FACET = 'fail'; EXP_TABLE = '';
-        document.querySelectorAll('#expFacets .exp-facet').forEach(b => b.classList.toggle('active', b.dataset.facet === 'fail'));
-        renderExploreTree(); await loadAfGrid(true);
-        break;
       case 'exp-group':
         EXP_GROUP = el.dataset.group; EXP_FILTER_KEY = ''; EXP_TABLE = ''; OV_DOMAIN = '';
         document.querySelectorAll('#expModeTabs .exp-mode').forEach(b => b.classList.toggle('active', b.dataset.group === EXP_GROUP));
@@ -1812,8 +2020,7 @@ document.addEventListener('click', async (ev) => {
       case 'insp-open-chart':
         AF_TAB = 'monitors';
         document.querySelectorAll('#afInspector .insp-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === 'monitors'));
-        renderAfInspector();
-        loadLevel3Chart(el.dataset.mid, el.dataset.seg || '', 'afInspChartBox', 'afInspChartMeta', null, null, null);
+        renderAfInspector(el.dataset);
         break;
       case 'jump-lineage-table':
         LIN_DOMAIN = el.dataset.domain || '';
@@ -1837,13 +2044,16 @@ document.addEventListener('click', async (ev) => {
         break;
       }
       case 'fit-lineage': LINEAGE_MODE = 'fit'; LINEAGE_ZOOM = 1.0; renderLineage(); break;
+      case 'inc-grid':
+        if (closeDrawer(true)) await jumpToGridTable(el.dataset.table, el.dataset.day);
+        break;
       case 'jump-grid-from-drawer': closeDrawer(); await jumpToGridTable(el.dataset.table); break;
       case 'jump-grid-table': await jumpToGridTable(el.dataset.table); break;
 
       case 'drill-cell':
         DD = { table:el.dataset.table, category:el.dataset.cat };
         await loadHealthMatrix();
-        if (DD.category === 'segment' && ['src_hoso_trogiup','raw_giaodich_trogiup','rpt_tonghop_tinh_ngay'].includes(DD.table)) {
+        if (DD.category === 'segment' && [...document.getElementById('unitTable').options].some(o => o.value === DD.table)) {
           document.getElementById('unitTable').value = DD.table;
           await loadUnitHeatmap();
         }
@@ -1864,13 +2074,6 @@ document.addEventListener('click', async (ev) => {
         renderIncidents();
         break;
       }
-      case 'quick-ack': {
-        const id = Number(el.dataset.id);
-        await api('/api/incidents/action', 'POST', { id, action:'ack', note:'Tiếp nhận nhanh từ danh sách' });
-        toast(`Đã tiếp nhận sự cố #${id}`, 'ok');
-        await refreshAll();
-        break;
-      }
       case 'open-inc-drawer': openIncDrawer(Number(el.dataset.id), 'overview'); break;
       case 'open-inc-ai': openIncDrawer(Number(el.dataset.id), 'ai'); break;
       case 'open-inc-ai-plan': openIncDrawer(Number(el.dataset.id), 'ai', Number(el.dataset.pid)); break;
@@ -1878,12 +2081,17 @@ document.addEventListener('click', async (ev) => {
       case 'inc-drawer-tab': openIncDrawer(ACTIVE_INC_DRAWER.id, el.dataset.tab, ACTIVE_INC_DRAWER.planId); break;
       case 'submit-inc-action': {
         const id = Number(el.dataset.id);
-        const iact = document.getElementById('inc_act').value;
+        const iact = el.dataset.step;
+        if (iact === 'close' && !document.getElementById('inc_note').value.trim()) {
+          document.getElementById('inc_note').focus();
+          toast('Cần ghi nguyên nhân trước khi đóng.', 'err'); return;
+        }
+        if (iact !== 'close' && !confirm(`${el.textContent} #${id} trong Lab?`)) return;
         const assignee = (document.getElementById('inc_assignee')?.value || '').trim();
         if (iact === 'assign' && !assignee) { toast('Vui lòng nhập tên người xử lý.', 'err'); return; }
         if (iact === 'close' && !confirm(`Xác nhận đóng sự cố #${id} với nhãn "${document.getElementById('inc_reason').value}"?`)) return;
         await api('/api/incidents/action', 'POST', {
-          id, action:iact, assignee,
+          id, action:iact, assignee, expected_status:el.dataset.expected,
           reason: document.getElementById('inc_reason')?.value || 'đã sửa',
           note: document.getElementById('inc_note')?.value || ''
         });
@@ -1892,6 +2100,7 @@ document.addEventListener('click', async (ev) => {
       }
 
       case 'draft-plan': {
+        if (!S.summary.lab_mode || S.llmCfg.api_url || !confirm('Tạo bản nháp trong Lab?')) return;
         const id = Number(el.dataset.id);
         toast(`Đang tạo bản nháp kế hoạch cho sự cố #${id}...`);
         const plan = await api('/api/ai/plan/draft', 'POST', { incident_id: id });
@@ -1900,63 +2109,6 @@ document.addEventListener('click', async (ev) => {
         await refreshAll();
         break;
       }
-      case 'run-llm-diag': {
-        const id = Number(el.dataset.id);
-        toast(`Đang chẩn đoán sự cố #${id}...`);
-        const diag = await api('/api/ai/diagnose', 'POST', { incident_id: id });
-        const b = document.getElementById('dwAiStatus');
-        if (b) { b.className = 'banner ok'; b.textContent = `${diag.category} (${Math.round((diag.confidence || 0) * 100)}%): ${diag.root_cause}`; }
-        await refreshAll();
-        break;
-      }
-      case 'run-agent-dry': {
-        const id = Number(el.dataset.id);
-        toast(`Đang chạy thử kiểm chứng SQL cho sự cố #${id}...`);
-        const res = await api('/api/ai/agent-run', 'POST', { incident_id: id, execute:false, allow_backfill:false });
-        const b = document.getElementById('dwAiStatus');
-        const c = document.getElementById('dwAiConsole');
-        if (b) { b.className = 'banner ok'; b.textContent = res.summary; }
-        if (c) { c.classList.remove('hidden'); c.textContent = (res.trace || [res.summary]).join('\n'); }
-        await refreshAll();
-        break;
-      }
-      case 'review-plan': {
-        const pid = Number(el.dataset.pid);
-        const decision = el.dataset.decision;
-        const reviewer = (document.getElementById('pe_reviewer')?.value || '').trim();
-        if (!reviewer) { toast('Vui lòng nhập tên người phê duyệt trước khi xác nhận.', 'err'); return; }
-        if (decision === 'REJECTED' && !confirm(`Xác nhận từ chối Kế hoạch #${pid}?`)) return;
-        const p = ACTIVE_PLAN_OBJ || {};
-        const editedSteps = (p.steps || []).map((s, idx) => ({
-          ...s,
-          enabled: document.getElementById('ps_en_' + idx)?.checked ?? s.enabled,
-          title: document.getElementById('ps_title_' + idx)?.value ?? s.title,
-          detail: document.getElementById('ps_det_' + idx)?.value ?? s.detail
-        }));
-        await api('/api/ai/plan/review', 'POST', {
-          plan_id: pid, decision, reviewer,
-          review_note: document.getElementById('pe_note')?.value || '',
-          edits: {
-            root_cause: document.getElementById('pe_root')?.value || '',
-            assignee: document.getElementById('pe_assignee')?.value || '',
-            close_reason: document.getElementById('pe_close')?.value || CLOSE_REASONS[0],
-            sql_verify: document.getElementById('pe_sql')?.value || '',
-            steps: editedSteps
-          }
-        });
-        toast(`Kế hoạch #${pid} đã chuyển sang ${planStatusText(decision)}`, 'ok');
-        await refreshAll();
-        break;
-      }
-      case 'execute-plan': {
-        const pid = Number(el.dataset.pid);
-        if (!confirm(`Xác nhận cho Agent thực thi các bước đã duyệt trong Kế hoạch #${pid}?`)) return;
-        const res = await api('/api/ai/plan/execute', 'POST', { plan_id: pid });
-        toast(res.summary || `Đã thực thi Kế hoạch #${pid}`, 'ok');
-        await refreshAll();
-        break;
-      }
-
       case 'open-table-drawer': openTableDrawer(el.dataset.table || null); break;
       case 'save-table':
         await api('/api/tables', 'POST', {
@@ -2042,20 +2194,11 @@ document.addEventListener('click', async (ev) => {
           if (!mat[sv]) mat[sv] = ['P4','P4','P4','P4'];
           mat[sv][ti] = sel.value;
         });
-        await api('/api/policy', 'POST', { key:'priority', value:mat });
-        toast('Đã lưu ma trận mức ưu tiên', 'ok'); await refreshAll();
+        previewPolicy('priority', mat);
         break;
       }
-      case 'save-policy': {
-        const k = el.dataset.key;
-        const inp = [...document.querySelectorAll('#polBody [data-pol-input]')].find(x => x.dataset.polInput === k);
-        if (!inp) break;
-        let val;
-        try { val = JSON.parse(inp.value); } catch (e) { toast(`Giá trị '${k}' không phải JSON hợp lệ`, 'err'); return; }
-        await api('/api/policy', 'POST', { key:k, value:val });
-        toast(`Đã lưu chính sách '${k}'`, 'ok'); await refreshAll();
-        break;
-      }
+      case 'preview-policy': previewPolicy(el.dataset.key); break;
+      case 'policy-audit': if (closeDrawer(true)) navTo('audit'); break;
       case 'save-segment-sets': {
         const obj = {};
         document.querySelectorAll('#segmentEditor textarea[data-seg-name]').forEach(ta => {
@@ -2217,13 +2360,6 @@ document.addEventListener('click', async (ev) => {
         document.getElementById('runReportBox')?.classList.toggle('hidden', !SHOW_RAW_MD);
         document.getElementById('rawMdBtn').textContent = SHOW_RAW_MD ? 'Xem bản định dạng' : 'Xem Markdown gốc';
         break;
-      case 'restore-audit':
-        if (!confirm(`Xác nhận khôi phục giá trị trước thay đổi của bản ghi #${el.dataset.id}?`)) return;
-        await api('/api/audit/restore', 'POST', { audit_id: Number(el.dataset.id) });
-        toast('Đã khôi phục cấu hình từ bản ghi #' + el.dataset.id, 'ok'); await refreshAll();
-        break;
-
-      /* Phòng thử (Lab) — mọi hành động đều có confirm() theo R-13 */
       case 'load-all-domains': {
         if (!confirm('Xác nhận sinh lại dữ liệu giả lập 45 ngày cho cả 5 lĩnh vực mới trong kho thử nghiệm?')) return;
         toast('Đang sinh dữ liệu 5 lĩnh vực (45 ngày)...');
@@ -2260,6 +2396,8 @@ document.addEventListener('click', async (ev) => {
     }
   } catch (err) {
     toast(err.message || 'Thao tác thất bại', 'err');
+  } finally {
+    el.removeAttribute('aria-busy');
   }
 });
 
@@ -2268,6 +2406,8 @@ document.addEventListener('change', async (ev) => {
   if (!el) return;
   try {
     switch (el.dataset.changeAction) {
+      case 'shift-domain': renderShift(); break;
+      case 'grid-home': localStorage.setItem('dq_home', gridHome.checked ? 'grid' : 'overview'); break;
       case 'af-window': await loadAfGrid(false); break;
       case 'af-mon-sel': {
         const opt = el.selectedOptions[0];
@@ -2293,14 +2433,6 @@ document.addEventListener('change', async (ev) => {
       case 'conn-dialect': onConnDialectChange(true); break;
       case 'run-dry-sql': await runDrySql(); break;
       case 'load-run-report': await loadRunReport(); break;
-      case 'inc-act-change': {
-        const a = el.value;
-        document.getElementById('f_assignee')?.classList.toggle('hidden', a !== 'assign');
-        document.getElementById('f_reason')?.classList.toggle('hidden', a !== 'close');
-        const btn = document.getElementById('incSubmitBtn');
-        if (btn) { btn.className = a === 'close' ? 'btn danger' : 'btn primary'; btn.textContent = a === 'close' ? 'Đóng sự cố' : 'Xác nhận cập nhật'; }
-        break;
-      }
       case 'dw-plan-pick': openIncDrawer(ACTIVE_INC_DRAWER.id, 'ai', Number(el.value)); break;
     }
   } catch (err) {
@@ -2321,7 +2453,10 @@ document.addEventListener('mousemove', (ev) => {
   const pt = ev.target.closest('.chart-pt');
   const tip = document.getElementById('chartTip');
   if (!pt || !tip) { if (tip && tip.style.display === 'block') tip.style.display = 'none'; return; }
-  const p = CHART_PTS[Number(pt.dataset.ptIdx)];
+  const data = chartData.get(pt.closest('svg')?.parentElement);
+  if (!data) return;
+  const CHART_METRIC = data.metric;
+  const p = data.pts[Number(pt.dataset.ptIdx)];
   if (!p) return;
   const loStr = p.lo != null ? fmtMetricVal(RATE_METRICS.has(CHART_METRIC) ? Math.max(0, p.lo) : p.lo, CHART_METRIC) : '';
   const hiStr = p.hi != null ? fmtMetricVal(RATE_METRICS.has(CHART_METRIC) ? Math.min(1, p.hi) : p.hi, CHART_METRIC) : '';
@@ -2333,16 +2468,90 @@ document.addEventListener('mousemove', (ev) => {
   tip.style.display = 'block';
 });
 
+// D03, D10. Một điểm dừng Tab trên lưới, mũi tên chỉ di chuyển focus.
+function revealCell(focus) {
+  const cell = document.querySelector('#afGridBox button.selected');
+  if (!cell || currentPage() !== 'grid') return;
+  if (focus) cell.focus({preventScroll:true});
+  cell.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+function moveGrid(ev) {
+  const cell = ev.target;
+  const ix = S.grid.days.indexOf(cell.dataset.day);
+  const rows = _filteredGridRows(S.gridAllRows);
+  const iy = rows.findIndex(r => r.table_name === cell.dataset.table);
+  const next = {ArrowLeft:[ix-1,iy], ArrowRight:[ix+1,iy], ArrowUp:[ix,iy-1],
+    ArrowDown:[ix,iy+1], Home:[0,iy], End:[S.grid.days.length-1,iy]}[ev.key];
+  if (!next) return;
+  ev.preventDefault();
+  const [x,y] = next;
+  if (!rows[y] || !S.grid.days[x]) return;
+  const target = document.querySelector(`#afGridBox button[data-table="${CSS.escape(rows[y].table_name)}"][data-day="${CSS.escape(S.grid.days[x])}"]`);
+  if (!target) return;
+  cell.tabIndex = -1;
+  target.tabIndex = 0;
+  target.focus();
+}
+document.getElementById('drawer').addEventListener('input', () => { drawerDirty = true; });
+window.addEventListener('beforeunload', ev => {
+  if (drawerDirty) { ev.preventDefault(); ev.returnValue = true; }
+});
+function trapDrawer(ev) {
+  const controls = [...document.querySelectorAll('#drawer button, #drawer input, #drawer select, #drawer textarea, #drawer summary, #drawer a[href]')]
+    .filter(c => !c.disabled && c.offsetWidth);
+  if (ev.shiftKey && ev.target === controls[0]) { ev.preventDefault(); controls.at(-1)?.focus(); }
+  if (!ev.shiftKey && ev.target === controls.at(-1)) { ev.preventDefault(); controls[0]?.focus(); }
+}
+
+
 document.addEventListener('keydown', (ev) => {
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+  if (ev.target.matches('#afGridBox button')) moveGrid(ev);
+  if (!document.getElementById('drawer').inert && ev.key === 'Tab') trapDrawer(ev);
+  if (document.getElementById('drawer').inert && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
     ev.preventDefault();
     const inp = document.getElementById('quickSearch');
     if (inp) { inp.focus(); inp.select(); }
   }
-  if (ev.key === 'Escape') closeDrawer();
-  if (ev.key === 'Enter' && ev.target.matches('tr[tabindex]')) ev.target.click();
+  if (ev.key === 'Escape') {
+    if (!document.getElementById('drawer').inert) closeDrawer(true);
+    else if (document.body.classList.contains('mobile-nav-open')) { closeMobileNav(); document.querySelector('.nav-toggle').focus(); }
+    else if (ev.target.closest('#afInspector')) revealCell(true);
+    document.getElementById('quickSearchDrop').classList.add('hidden');
+  }
+  if (['Enter',' '].includes(ev.key) && ev.target.matches('tr[tabindex], [role="button"][tabindex]')) {
+    ev.preventDefault(); ev.target.click();
+  }
 });
 
-window.addEventListener('hashchange', () => go((location.hash || '#overview').slice(1)));
-go((location.hash || '#overview').slice(1));
-refreshAll();
+window.addEventListener('hashchange', () => {
+  if (!document.getElementById('drawer').inert && !closeDrawer(true)) {
+    const visible = document.querySelector('main > section:not(.hidden)');
+    if (visible) history.pushState(null,'','#' + visible.id.slice(2));
+    return;
+  }
+  const restore = currentPage() === 'grid' && history.state && S.grid;
+  const previousDays = document.getElementById('afWindow').value;
+  if (restore) restoreGrid();
+  go(currentPage());
+  if (restore) loadAfGrid(previousDays === document.getElementById('afWindow').value)
+    .then(() => revealCell(true)).catch(err => toast(err.message, 'err'));
+  else if (currentPage() === 'grid') revealCell(true);
+});
+// Đồng hồ dùng mốc máy chủ. Không tải lại biểu mẫu đang nhập.
+setInterval(() => {
+  if (!serverTime || document.hidden || !document.getElementById('drawer').inert) return;
+  if (!['overview','handover'].includes(currentPage())) return;
+  const active = document.activeElement;
+  const queue = document.getElementById('shiftQueue');
+  const y = queue.scrollTop;
+  renderShift();
+  queue.scrollTop = y;
+  if (!active?.isConnected && active?.dataset) {
+    const {filter,id} = active.dataset;
+    if (filter) document.querySelector(`[data-filter="${CSS.escape(filter)}"]`)?.focus({preventScroll:true});
+    if (id) document.querySelector(`main section:not(.hidden) [data-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
+  }
+},60000);
+restoreGrid();
+go(currentPage());
+refreshAll().catch(err => toast(err.message, 'err'));

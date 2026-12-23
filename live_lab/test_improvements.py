@@ -80,12 +80,21 @@ class BackendQaTests(unittest.TestCase):
                     "status,mode,value) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     ("M.dup", tbl, "", "rows_inserted", "", "2026-12-01", f"2026-12-02T{hh}:00+07:00",
                      "FAIL" if hh == "05:00" else "PASS", "ACTIVE", 1.0))
+            e.log_collection_error("lab", tbl, "2026-12-02", "timeout")
             e.con.commit()
             e.con.close()
             orig = web_app.MET_DB
             web_app.MET_DB = met
             try:
                 cell = web_app._get_grid_cell(tbl, "2026-12-01")
+                row = next(r for r in web_app._get_grid()["rows"] if r["table_name"] == tbl)
+                self.assertEqual(row["cells"]["2026-12-01"]["status"], "PASS")
+                self.assertEqual(row["cells"]["2026-12-01"]["total"], 1)
+                self.assertTrue(row["cells"]["2026-12-02"]["collection_error"])
+                self.assertEqual(row["cells"]["2026-12-02"]["status"], "NONE")
+                failed = web_app._get_grid_cell(tbl, "2026-12-02")
+                self.assertEqual(failed["collection_errors"], 1)
+                self.assertEqual(failed["monitors"], [])
             finally:
                 web_app.MET_DB = orig
             dups = [m for m in cell["monitors"] if m["monitor_id"] == "M.dup"]
