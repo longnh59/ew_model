@@ -693,9 +693,10 @@ class DistributedLeaseManager:
         exp_iso = (cur_dt + timedelta(seconds=max(5, int(lease_ttl_s)))).isoformat(timespec="seconds")
         lease_key = f"{monitor_id}|{observed_for}"
 
+        lock_suffix = " FOR UPDATE" if getattr(self.store, "backend_type", "sqlite") == "postgresql" else ""
         with self._lock:
             with self.store.atomic_transaction() as tx:
-                row = tx.execute("SELECT * FROM sp08_worker_lease WHERE lease_key=?", (lease_key,)).fetchone()
+                row = tx.execute(f"SELECT * FROM sp08_worker_lease WHERE lease_key=?{lock_suffix}", (lease_key,)).fetchone()
                 if row is not None and row["state"] == "HELD":
                     existing_exp = datetime.fromisoformat(row["lease_expires_at"])
                     if existing_exp.tzinfo is None:
@@ -709,11 +710,23 @@ class DistributedLeaseManager:
                             "lease_expires_at": row["lease_expires_at"],
                             "reason": f"Monitor đang được giữ bởi worker '{row['worker_id']}' đến {row['lease_expires_at']}",
                         }
-                    new_token = int(row["fencing_token"]) + 1
-                    tx.execute(
-                        "UPDATE sp08_worker_lease SET worker_id=?, fencing_token=?, state='HELD', acquired_at=?, heartbeat_at=?, lease_expires_at=? WHERE lease_key=?",
-                        (worker_id, new_token, now_iso, now_iso, exp_iso, lease_key),
+                    old_token = int(row["fencing_token"])
+                    new_token = old_token + 1
+                    cur = tx.execute(
+                        "UPDATE sp08_worker_lease SET worker_id=?, fencing_token=?, state='HELD', acquired_at=?, heartbeat_at=?, lease_expires_at=? "
+                        "WHERE lease_key=? AND fencing_token=?",
+                        (worker_id, new_token, now_iso, now_iso, exp_iso, lease_key, old_token),
                     )
+                    if int(cur.rowcount or 0) != 1:
+                        latest = tx.execute("SELECT * FROM sp08_worker_lease WHERE lease_key=?", (lease_key,)).fetchone()
+                        return {
+                            "acquired": False,
+                            "lease_key": lease_key,
+                            "held_by": latest["worker_id"] if latest else "unknown",
+                            "fencing_token": int(latest["fencing_token"]) if latest else new_token,
+                            "lease_expires_at": latest["lease_expires_at"] if latest else exp_iso,
+                            "reason": "Lease vừa được worker khác tiếp quản đồng thời (CAS conflict)",
+                        }
                     return {
                         "acquired": True,
                         "reclaimed_stale": row["worker_id"] != worker_id,
@@ -723,20 +736,56 @@ class DistributedLeaseManager:
                         "lease_expires_at": exp_iso,
                     }
 
-                new_token = (int(row["fencing_token"]) + 1) if row is not None else 1
-                tx.execute(
+                if row is not None:
+                    old_token = int(row["fencing_token"])
+                    new_token = old_token + 1
+                    cur = tx.execute(
+                        "UPDATE sp08_worker_lease SET worker_id=?, fencing_token=?, state='HELD', acquired_at=?, heartbeat_at=?, lease_expires_at=? "
+                        "WHERE lease_key=? AND fencing_token=?",
+                        (worker_id, new_token, now_iso, now_iso, exp_iso, lease_key, old_token),
+                    )
+                    if int(cur.rowcount or 0) != 1:
+                        latest = tx.execute("SELECT * FROM sp08_worker_lease WHERE lease_key=?", (lease_key,)).fetchone()
+                        return {
+                            "acquired": False,
+                            "lease_key": lease_key,
+                            "held_by": latest["worker_id"] if latest else "unknown",
+                            "fencing_token": int(latest["fencing_token"]) if latest else new_token,
+                            "lease_expires_at": latest["lease_expires_at"] if latest else exp_iso,
+                            "reason": "Lease vừa được worker khác chiếm đồng thời (CAS conflict)",
+                        }
+                    return {
+                        "acquired": True,
+                        "reclaimed_stale": False,
+                        "lease_key": lease_key,
+                        "worker_id": worker_id,
+                        "fencing_token": new_token,
+                        "lease_expires_at": exp_iso,
+                    }
+
+                # Lease chưa tồn tại: dùng ON CONFLICT DO NOTHING + kiểm tra rowcount để bảo đảm chỉ ĐÚNG 1 worker thắng
+                cur = tx.execute(
                     "INSERT INTO sp08_worker_lease(lease_key, monitor_id, observed_for, worker_id, fencing_token, state, acquired_at, heartbeat_at, lease_expires_at) "
-                    "VALUES(?,?,?,?,?,'HELD',?,?,?) "
-                    "ON CONFLICT(lease_key) DO UPDATE SET worker_id=excluded.worker_id, fencing_token=excluded.fencing_token, "
-                    "state='HELD', acquired_at=excluded.acquired_at, heartbeat_at=excluded.heartbeat_at, lease_expires_at=excluded.lease_expires_at",
-                    (lease_key, monitor_id, observed_for, worker_id, new_token, now_iso, now_iso, exp_iso),
+                    "VALUES(?,?,?,?,1,'HELD',?,?,?) "
+                    "ON CONFLICT(lease_key) DO NOTHING",
+                    (lease_key, monitor_id, observed_for, worker_id, now_iso, now_iso, exp_iso),
                 )
+                if int(cur.rowcount or 0) != 1:
+                    latest = tx.execute("SELECT * FROM sp08_worker_lease WHERE lease_key=?", (lease_key,)).fetchone()
+                    return {
+                        "acquired": False,
+                        "lease_key": lease_key,
+                        "held_by": latest["worker_id"] if latest else "unknown",
+                        "fencing_token": int(latest["fencing_token"]) if latest else 1,
+                        "lease_expires_at": latest["lease_expires_at"] if latest else exp_iso,
+                        "reason": "Lease mới vừa được worker khác khởi tạo đồng thời",
+                    }
                 return {
                     "acquired": True,
                     "reclaimed_stale": False,
                     "lease_key": lease_key,
                     "worker_id": worker_id,
-                    "fencing_token": new_token,
+                    "fencing_token": 1,
                     "lease_expires_at": exp_iso,
                 }
 

@@ -998,14 +998,61 @@ class SP07MonitoringScheduler:
         return self.lease_mgr.release_lease(lease_key, worker_id=worker_id or self.worker_id, fencing_token=fencing_token)
 
     def recover_interrupted_runs(self) -> int:
-        """Khôi phục trạng thái sau restart: gắn nhãn mọi chu kỳ RUNNING bị ngắt đột ngột."""
+        """Khôi phục trạng thái sau restart (F-84):
+        1. Gắn nhãn mọi chu kỳ RUNNING bị ngắt đột ngột -> INTERRUPTED_RECOVERED.
+        2. Đánh dấu mọi ALERT_WARN/ALERT_FAIL không có incident_id -> NEEDS_RECONCILE_NO_INCIDENT (không cho SKIPPED_IDEMPOTENT!).
+        3. Đối soát tự động mọi incident đang ở notification_status='PENDING_OUTBOX' để bù bản ghi Outbox idempotent.
+        """
         with self.service._lock:
+            now_iso = self.clock.now_iso()
             cur = self.service.con.execute(
                 "UPDATE sp07_scheduler_run SET status='INTERRUPTED_RECOVERED', finished_at=? WHERE status='RUNNING'",
-                (self.clock.now_iso(),),
+                (now_iso,),
+            )
+            recovered = int(cur.rowcount or 0)
+            self.service.con.execute(
+                "UPDATE sp07_scheduler_run SET status='NEEDS_RECONCILE_NO_INCIDENT' "
+                "WHERE status IN ('ALERT_WARN','ALERT_FAIL') AND (incident_id IS NULL OR incident_id = '')"
             )
             self.service.con.commit()
-            return int(cur.rowcount or 0)
+        self.reconcile_pending_outbox()
+        return recovered
+
+    def reconcile_pending_outbox(self) -> int:
+        """F-84: Đối soát & đẩy bù thông báo vào Outbox (idempotent theo idempotency_key) cho các incident chưa ghi Outbox sau crash."""
+        reconciled = 0
+        with self.service._lock:
+            pending_rows = self.service.con.execute(
+                "SELECT incident_id, monitor_id, asset_fqn, domain, priority, title, observed_value, assignee_id, team_id, original_evidence_json "
+                "FROM spm05_incident WHERE notification_status='PENDING_OUTBOX'"
+            ).fetchall()
+            if not pending_rows:
+                return 0
+            notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+            self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
+            for inc in pending_rows:
+                ev = json.loads(inc["original_evidence_json"] or "{}")
+                obs_for = str(ev.get("observed_for") or self.clock.now().date().isoformat())
+                recipient = str(inc["assignee_id"] or inc["team_id"] or "team_ops")
+                self.service.outbox.create_and_enqueue(
+                    incident_id=inc["incident_id"],
+                    idempotency_key=f"sched-{inc['incident_id']}-{obs_for}",
+                    priority=inc["priority"],
+                    primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
+                    fallback_channel=notif_cfg.get("fallback_channel", "email"),
+                    recipient=recipient,
+                    message=f"[{inc['priority']}] {inc['title']} ({inc['asset_fqn']}): obs={inc['observed_value']}",
+                    max_attempts=int(notif_cfg.get("max_attempts", 3)),
+                )
+                drain = self.outbox_worker.run_drain_cycle(max_batch=5)
+                new_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
+                self.service.con.execute(
+                    "UPDATE spm05_incident SET notification_status=? WHERE incident_id=?",
+                    (new_st, inc["incident_id"]),
+                )
+                reconciled += 1
+            self.service.con.commit()
+        return reconciled
 
     def start_background(self, interval_s: float | None = None) -> None:
         if self._bg_thread and self._bg_thread.is_alive():
@@ -1267,12 +1314,14 @@ class SP07MonitoringScheduler:
                 self.service.con.commit()
                 return res
 
-            # F-76: Chỉ TERMINAL_BUSINESS_STATUSES mới được xem là hoàn tất nghiệp vụ (idempotent)!
-            # Lỗi kỹ thuật UNAVAILABLE / TIMEOUT / INSUFFICIENT_DATA / RETRY_PENDING / MAINTENANCE KHÔNG khóa kỳ!
+            # F-76 & F-84: Chỉ TERMINAL_BUSINESS_STATUSES đã hoàn tất đầy đủ (với ALERT_* bắt buộc có incident_id!)
+            # mới được coi là hoàn tất nghiệp vụ (idempotent). Không bao giờ skip nếu ALERT_* bị thiếu incident_id!
             if trigger_type == "scheduled" and not force_rerun:
                 term_placeholders = ",".join(["?"] * len(sp08_core.TERMINAL_BUSINESS_STATUSES))
                 dup = self.service.con.execute(
-                    f"SELECT run_id, status, incident_id FROM sp07_scheduler_run WHERE idempotency_key=? AND status IN ({term_placeholders}) LIMIT 1",
+                    f"SELECT run_id, status, incident_id FROM sp07_scheduler_run "
+                    f"WHERE idempotency_key=? AND status IN ({term_placeholders}) "
+                    f"AND (status NOT IN ('ALERT_WARN','ALERT_FAIL') OR (incident_id IS NOT NULL AND incident_id != '')) LIMIT 1",
                     (idem_key, *sorted(sp08_core.TERMINAL_BUSINESS_STATUSES)),
                 ).fetchone()
                 if dup:
@@ -1420,10 +1469,13 @@ class SP07MonitoringScheduler:
             notif_result = None
             lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(write_dt, collected.get("watermark"))
 
-            # F-83: Xác nhận quyền ghi (worker_id, fencing_token, lease_expires_at > now) VÀ ghi kết quả NGUYÊN TỬ
-            # trong cùng một giao dịch (BEGIN IMMEDIATE trên SQLite / FOR UPDATE trên PostgreSQL)!
+            # F-83 & F-84: Xác nhận quyền ghi (worker_id, fencing_token, lease_expires_at > now) VÀ ghi NGUYÊN TỬ
+            # toàn bộ (spm05_incident + evidence + spm05_audit + sp07_scheduler_run + retry_state) trong CÙNG MỘT GIAO DỊCH!
+            # Nếu crash ở bất kỳ bước nào trước commit -> rollback toàn phần, không bao giờ còn ALERT_* có incident_id=None!
+            outbox_task: dict[str, Any] | None = None
+
             def _atomic_persist(tx_con):
-                nonlocal incident_id, notif_result
+                nonlocal incident_id, outbox_task
                 if mode == "SHADOW":
                     r_stat = f"SHADOW_{eval_status}"
                 elif eval_status in ("FAIL", "WARN"):
@@ -1463,6 +1515,38 @@ class SP07MonitoringScheduler:
                     if exhausted:
                         r_stat = "RETRY_EXHAUSTED"
 
+                # F-84: Ghi sự cố, bằng chứng gốc và audit NGUYÊN TỬ trong cùng transaction với sp07_scheduler_run!
+                if mode == "SHADOW":
+                    self._audit_in_tx(
+                        tx_con, actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
+                        None, r_stat, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}",
+                        ts_iso=write_dt.isoformat(timespec="seconds"),
+                    )
+                elif eval_status in ("FAIL", "WARN"):
+                    incident_id, outbox_task = self._open_or_update_incident_from_engine(
+                        mon, collected, evaluated, eff_obs, actor_id,
+                        exec_dt=write_dt, time_ctx=time_ctx, tx_con=tx_con, defer_outbox=True,
+                    )
+                elif r_stat == "RETRY_EXHAUSTED":
+                    self._audit_in_tx(
+                        tx_con, actor_id, "Scheduler", "scheduler_retry_exhausted", "monitor", monitor_id, mon["domain"],
+                        eval_status, "RETRY_EXHAUSTED",
+                        f"Monitor {monitor_id} kỳ {eff_obs} cạn retry ({retry_meta.get('retry_count')}/{retry_meta.get('max_retries')}, tổng {retry_meta.get('attempt_count')} lần gọi): {evaluated.get('detail', '')}",
+                        ts_iso=write_dt.isoformat(timespec="seconds"),
+                    )
+                    notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+                    outbox_task = {
+                        "kind": "retry_exhausted",
+                        "incident_id": f"OPS-RETRY-{monitor_id}",
+                        "idempotency_key": f"retry-exhausted|{idem_key}",
+                        "priority": "P2",
+                        "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
+                        "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+                        "recipient": str(mon.get("team_id") or "team_ops"),
+                        "message": f"[OPS-RETRY_EXHAUSTED] Monitor {monitor_id} ({mon['asset_fqn']}) kỳ {eff_obs} thất bại sau {retry_meta.get('attempt_count')} lần thử ({eval_status}).",
+                        "max_attempts": int(notif_cfg.get("max_attempts", 3)),
+                    }
+
                 det_payload = {
                     "mode": mode,
                     "worker_id": eff_worker,
@@ -1472,9 +1556,13 @@ class SP07MonitoringScheduler:
                     "collected": collected,
                     "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
                     "retry_meta": retry_meta,
+                    "notification_pending": bool(outbox_task and outbox_task.get("kind") == "incident"),
                     "notification": None,
                 }
-                self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, r_stat, None, det_payload, started, write_dt.isoformat(timespec="seconds"), update=True, con=tx_con)
+                self._save_run(
+                    run_id, trigger_type, monitor_id, eff_obs, idem_key, r_stat, incident_id, det_payload,
+                    started, write_dt.isoformat(timespec="seconds"), update=True, con=tx_con,
+                )
                 return r_stat, retry_meta
 
             try:
@@ -1488,33 +1576,35 @@ class SP07MonitoringScheduler:
             except sp08_core.LeaseExpiredOrStolenError as exc:
                 return {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "status": "LEASE_LOST_ABORTED", "incident_id": None, "detail": str(exc)}
 
-            with self.service._lock:
-                if mode == "SHADOW":
-                    self.service._audit(actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
-                                        None, run_status, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}")
-                elif eval_status in ("FAIL", "WARN"):
-                    incident_id, notif_result = self._open_or_update_incident_from_engine(mon, collected, evaluated, eff_obs, actor_id, exec_dt=write_dt, time_ctx=time_ctx)
-                    self.service.con.execute("UPDATE sp07_scheduler_run SET incident_id=? WHERE run_id=?", (incident_id, run_id))
-                elif run_status == "RETRY_EXHAUSTED":
-                    # F-82: Cảnh báo vận hành & đưa vào Outbox (idempotent) khi cạn số lần retry
-                    self.service._audit(
-                        actor_id, "Scheduler", "scheduler_retry_exhausted", "monitor", monitor_id, mon["domain"],
-                        eval_status, "RETRY_EXHAUSTED",
-                        f"Monitor {monitor_id} kỳ {eff_obs} cạn retry ({retry_meta.get('retry_count')}/{retry_meta.get('max_retries')}, tổng {retry_meta.get('attempt_count')} lần gọi): {evaluated.get('detail', '')}",
-                    )
+            # Đẩy Outbox idempotent sau khi transaction chính đã commit an toàn (nếu crash ở đây -> PENDING_OUTBOX tự đối soát sau restart!)
+            if outbox_task:
+                if outbox_task.get("deduplicated"):
+                    notif_result = {"deduplicated": True}
+                else:
                     notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+                    self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
                     deliv = self.service.outbox.create_and_enqueue(
-                        incident_id=f"OPS-RETRY-{monitor_id}",
-                        idempotency_key=f"retry-exhausted|{idem_key}",
-                        priority="P2",
-                        primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
-                        fallback_channel=notif_cfg.get("fallback_channel", "email"),
-                        recipient=str(mon.get("team_id") or "team_ops"),
-                        message=f"[OPS-RETRY_EXHAUSTED] Monitor {monitor_id} ({mon['asset_fqn']}) kỳ {eff_obs} thất bại sau {retry_meta.get('attempt_count')} lần thử ({eval_status}).",
-                        max_attempts=int(notif_cfg.get("max_attempts", 3)),
+                        incident_id=outbox_task["incident_id"],
+                        idempotency_key=outbox_task["idempotency_key"],
+                        priority=outbox_task["priority"],
+                        primary_channel=outbox_task["primary_channel"],
+                        fallback_channel=outbox_task["fallback_channel"],
+                        recipient=outbox_task["recipient"],
+                        message=outbox_task["message"],
+                        max_attempts=int(outbox_task["max_attempts"]),
                     )
-                    notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": "RETRY_EXHAUSTED"}
-                self.service.con.commit()
+                    if outbox_task.get("kind") == "incident":
+                        drain = self.outbox_worker.run_drain_cycle(max_batch=5)
+                        new_notif_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
+                        with self.service._lock:
+                            self.service.con.execute(
+                                "UPDATE spm05_incident SET notification_status=? WHERE incident_id=?",
+                                (new_notif_st, outbox_task["incident_id"]),
+                            )
+                            self.service.con.commit()
+                        notif_result = {"delivery_id": deliv["delivery_id"], "drain": drain}
+                    else:
+                        notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": "RETRY_EXHAUSTED"}
 
             self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="IDLE", current_task=None, inc_processed=1)
             return {
@@ -1533,7 +1623,31 @@ class SP07MonitoringScheduler:
                 "notification": notif_result,
             }
         finally:
-            self.lease_mgr.release_lease(lease_key, worker_id=eff_worker, fencing_token=fencing_token)
+            try:
+                self.lease_mgr.release_lease(lease_key, worker_id=eff_worker, fencing_token=fencing_token)
+            except Exception:
+                pass
+
+    def _audit_in_tx(
+        self,
+        con: Any,
+        actor_id: str,
+        role: str,
+        action: str,
+        target_type: str,
+        target_id: str,
+        domain: str,
+        before_val: str | None,
+        after_val: str | None,
+        detail: str,
+        *,
+        ts_iso: str,
+    ) -> None:
+        con.execute(
+            "INSERT INTO spm05_audit(actor_id, actor_role, action, target_type, target_id, domain, before_state, after_state, detail, recorded_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (actor_id, role, action, target_type, target_id, domain, before_val, after_val, detail, ts_iso),
+        )
 
     def _open_or_update_incident_from_engine(
         self,
@@ -1545,9 +1659,12 @@ class SP07MonitoringScheduler:
         *,
         exec_dt: datetime | None = None,
         time_ctx: dict[str, Any] | None = None,
+        tx_con: Any = None,
+        defer_outbox: bool = False,
     ) -> tuple[str, dict[str, Any] | None]:
-        """Sinh hoặc cập nhật sự cố ENGINE_GENERATED idempotent, gán đúng owner & đẩy Outbox."""
-        existing = self.service.con.execute(
+        """Sinh hoặc cập nhật sự cố ENGINE_GENERATED nguyên tử & idempotent (F-84), gán đúng owner & chuẩn bị Outbox."""
+        con = tx_con if tx_con is not None else self.service.con
+        existing = con.execute(
             "SELECT incident_id, version, priority FROM spm05_incident WHERE monitor_id=? AND asset_fqn=? AND incident_status != 'RESOLVED' LIMIT 1",
             (mon["monitor_id"], mon["asset_fqn"]),
         ).fetchone()
@@ -1560,12 +1677,15 @@ class SP07MonitoringScheduler:
 
         if existing:
             inc_id = existing["incident_id"]
-            self.service.con.execute(
+            con.execute(
                 "UPDATE spm05_incident SET observed_value=?, denominator=?, version=version+1 WHERE incident_id=?",
                 (evaluated["observed_value"], evaluated["denominator"], inc_id),
             )
-            self.service._audit(actor_id, "Scheduler", "scheduler_incident_updated", "incident", inc_id, mon["domain"],
-                                existing["priority"], prio, f"Cập nhật phát hiện từ chu kỳ {observed_for}: {evaluated['detail']}")
+            self._audit_in_tx(
+                con, actor_id, "Scheduler", "scheduler_incident_updated", "incident", inc_id, mon["domain"],
+                existing["priority"], prio, f"Cập nhật phát hiện từ chu kỳ {observed_for}: {evaluated['detail']}",
+                ts_iso=now,
+            )
             return inc_id, {"deduplicated": True}
 
         inc_id = f"INC-SCH-{uuid.uuid4().hex[:6].upper()}"
@@ -1612,7 +1732,7 @@ class SP07MonitoringScheduler:
         sla_min = int(sla_cfg.get("sla_minutes", 60))
         deadline = (cur_dt + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
 
-        self.service.con.execute(
+        con.execute(
             "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 48) + ")",
             (
                 inc_id,
@@ -1621,7 +1741,7 @@ class SP07MonitoringScheduler:
                 mon["asset_fqn"], mon["asset_fqn"].split(".")[-1], mon["domain"],
                 mon["dq_code"], mon["dq_code"], mon["monitor_id"], (mon.get("config") or {}).get("metric", "null_rate"),
                 prio, sev, int(mon.get("tier") or 2),
-                "NEW", "ASSIGNED" if routing["assignee_id"] else "UNASSIGNED", "NONE", "QUEUED", "NOT_STARTED", "PENDING",
+                "NEW", "ASSIGNED" if routing["assignee_id"] else "UNASSIGNED", "NONE", "PENDING_OUTBOX", "NOT_STARTED", "PENDING",
                 1, None, routing["owner_id"], routing["team_id"], routing["assignee_id"], routing["assignee_type"],
                 evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), 0.0,
                 evaluated["threshold_text"], evaluated["denominator"],
@@ -1632,27 +1752,41 @@ class SP07MonitoringScheduler:
                 json.dumps(root_causes, ensure_ascii=False), 1, None, None, None,
             ),
         )
-        self.service._audit(
-            actor_id, "Scheduler", "scheduler_incident_created", "incident", inc_id, mon["domain"],
+        self._audit_in_tx(
+            con, actor_id, "Scheduler", "scheduler_incident_created", "incident", inc_id, mon["domain"],
             None, "NEW", f"Sinh sự cố tự động {prio} từ monitor {mon['monitor_id']}, giao cho {routing['assignee_type']}:{routing['assignee_id']}",
+            ts_iso=now,
         )
 
-        # Đẩy vào Outbox F-56 & xả bằng SP06SchedulerOutboxWorker (F-60)
         notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+        outbox_spec = {
+            "kind": "incident",
+            "incident_id": inc_id,
+            "idempotency_key": f"sched-{inc_id}-{observed_for}",
+            "priority": prio,
+            "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
+            "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+            "recipient": str(routing["assignee_id"] or routing["team_id"]),
+            "message": f"[{prio}] {mon['name_vi']} ({mon['asset_fqn']}): obs={evaluated['observed_value']}",
+            "max_attempts": int(notif_cfg.get("max_attempts", 3)),
+        }
+        if defer_outbox:
+            return inc_id, outbox_spec
+
         self.outbox_worker.transport.dry_run = bool(notif_cfg.get("dry_run", True))
         deliv = self.service.outbox.create_and_enqueue(
-            incident_id=inc_id,
-            idempotency_key=f"sched-{inc_id}-{observed_for}",
-            priority=prio,
-            primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
-            fallback_channel=notif_cfg.get("fallback_channel", "email"),
-            recipient=str(routing["assignee_id"] or routing["team_id"]),
-            message=f"[{prio}] {mon['name_vi']} ({mon['asset_fqn']}): obs={evaluated['observed_value']}",
-            max_attempts=int(notif_cfg.get("max_attempts", 3)),
+            incident_id=outbox_spec["incident_id"],
+            idempotency_key=outbox_spec["idempotency_key"],
+            priority=outbox_spec["priority"],
+            primary_channel=outbox_spec["primary_channel"],
+            fallback_channel=outbox_spec["fallback_channel"],
+            recipient=outbox_spec["recipient"],
+            message=outbox_spec["message"],
+            max_attempts=int(outbox_spec["max_attempts"]),
         )
         drain = self.outbox_worker.run_drain_cycle(max_batch=5)
         new_notif_st = "DELIVERED" if drain.get("processed", 0) > 0 else "QUEUED"
-        self.service.con.execute("UPDATE spm05_incident SET notification_status=? WHERE incident_id=?", (new_notif_st, inc_id))
+        con.execute("UPDATE spm05_incident SET notification_status=? WHERE incident_id=?", (new_notif_st, inc_id))
         return inc_id, {"delivery_id": deliv["delivery_id"], "drain": drain}
 
     def reset_retry_state(
