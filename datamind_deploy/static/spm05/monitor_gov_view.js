@@ -277,8 +277,8 @@
         if (sp.rule_type === "regex") sp.pattern = fmt.trim();
         else sp.format_name = fmt.trim();
       }
-      if (valOf("rsCondCol")) sp.cond_col = valOf("rsCondCol").trim();
-      if (valOf("rsCondVal")) sp.cond_val = valOf("rsCondVal").trim();
+      if (valOf("rsCondCol")) sp.when_col = valOf("rsCondCol").trim();
+      if (valOf("rsCondVal")) sp.when_value = valOf("rsCondVal").trim();
     } else if (dqCode === "DQ-06") {
       if (valOf("rsConsType")) sp.consistency_type = valOf("rsConsType");
       if (valOf("rsConsOp")) sp.op = valOf("rsConsOp");
@@ -289,8 +289,8 @@
     } else if (dqCode === "DQ-07") {
       if (valOf("rsRefType")) sp.ref_type = valOf("rsRefType");
       if (valOf("rsFkCol")) sp.fk_col = valOf("rsFkCol").trim();
-      if (valOf("rsRefTbl")) sp.ref_table = valOf("rsRefTbl").trim();
-      if (valOf("rsRefCol")) sp.ref_col = valOf("rsRefCol").trim();
+      if (valOf("rsRefTbl")) sp.dim_table = valOf("rsRefTbl").trim();
+      if (valOf("rsRefCol")) sp.dim_pk_col = valOf("rsRefCol").trim();
     } else if (dqCode === "DQ-08") {
       if (valOf("rsDriftMode")) sp.drift_mode = valOf("rsDriftMode");
       if (valOf("rsBaseVer")) sp.baseline_version = valOf("rsBaseVer").trim();
@@ -706,7 +706,7 @@
         captureStepInputs();
         if (!wiz.conn_id) { UI.showToast("Vui lòng chọn kết nối nguồn ở Bước 1", "warn"); return; }
         try {
-          const dr = await API.post(`/api/v2/config/db-connections/${encodeURIComponent(wiz.conn_id)}/discover`, {});
+          const dr = await API.post(`/api/v2/config/databases/${encodeURIComponent(wiz.conn_id)}/discover`, {});
           wiz.discovered_tables = dr.tables || [];
           UI.showToast(dr.ok ? `Khám phá thành công ${wiz.discovered_tables.length} bảng` : (dr.error || "Dialect UNVERIFIED"), dr.ok ? "success" : "warn");
           renderMonitorConfig(container, state, navigate, { tab: "wizard" });

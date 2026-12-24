@@ -570,9 +570,18 @@ def collect_and_compute_dq_on_connection(
                 "measured_at": measured_at, "schema_snapshot": curr_schema,
                 "detail": "Thiếu baseline_schema để so sánh schema drift (cold-start snapshot)",
             }
+        def _norm_schema_map(raw_map: dict[str, Any]) -> dict[str, str]:
+            out_m: dict[str, str] = {}
+            for k_c, v_c in (raw_map or {}).items():
+                if isinstance(v_c, dict):
+                    out_m[str(k_c)] = str(v_c.get("type") or v_c.get("base_type") or "TEXT")
+                else:
+                    out_m[str(k_c)] = str(v_c)
+            return out_m
+
         sc_status, diff = detect.classify_schema_diff(
-            base_schema,
-            curr_schema,
+            _norm_schema_map(base_schema),
+            _norm_schema_map(curr_schema),
             metric="schema_snapshot",
             contract_mode=str(spec.get("contract_mode") or "backward_compatible"),
             allow_additive_nullable=bool(spec.get("allow_additive_nullable", True)),
@@ -588,6 +597,8 @@ def collect_and_compute_dq_on_connection(
             diff["nullability_tightened"] = null_breaking
             diff["breaking"] = True
             sc_status = "FAIL"
+        elif sc_status == "PASS" and diff.get("classification") == "non_breaking_additive_nullable" and bool(spec.get("warn_on_non_breaking", True)):
+            sc_status = "WARN"
         n_changes = len(diff.get("added") or []) + len(diff.get("removed") or []) + len(diff.get("changed") or []) + len(null_breaking)
         # Lấy watermark từ bảng nếu có, mặc định measured_at
         wm_val = measured_at

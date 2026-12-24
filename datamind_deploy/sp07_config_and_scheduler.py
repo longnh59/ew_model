@@ -1549,18 +1549,19 @@ class SP07MonitoringScheduler:
             rule_spec = cfg.get("rule_spec") if isinstance(cfg.get("rule_spec"), dict) else {}
             lineage_ctx: dict[str, Any] | None = None
             if eff_dq == "DQ-12":
-                dn_list = self.service.graph.downstreams(mon["asset_fqn"]) if hasattr(self.service, "graph") else []
-                up_list = self.service.graph.upstreams(mon["asset_fqn"]) if hasattr(self.service, "graph") and hasattr(self.service.graph, "upstreams") else []
-                up_set = set(up_list) | {mon["asset_fqn"]}
+                fqn_m = mon["asset_fqn"]
+                dn_list, _ = self.service.lineage.traverse_downstream(fqn_m) if hasattr(self.service, "lineage") else ([], [])
+                up_list, _ = self.service.lineage.traverse_upstream(fqn_m) if hasattr(self.service, "lineage") else ([], [])
+                up_set = set(up_list or []) | {fqn_m}
                 with self.service._lock:
                     open_rows = self.service.con.execute(
-                        "SELECT asset_fqn FROM incidents WHERE status NOT IN ('CLOSED','RESOLVED')"
+                        "SELECT asset_fqn FROM spm05_incident WHERE incident_status NOT IN ('CLOSED','RESOLVED')"
                     ).fetchall()
                 active_up = sum(1 for r in open_rows if str(r[0]) in up_set)
                 # Hỗ trợ ngưỡng nguồn mở rộng từ rule_spec (nếu cấu hình kiểm tra upstream cụ thể)
                 if "active_upstream_incidents_override" in rule_spec:
                     active_up = int(rule_spec["active_upstream_incidents_override"])
-                lineage_ctx = {"downstream_count": len(dn_list), "active_upstream_incidents": active_up}
+                lineage_ctx = {"downstream_count": len(dn_list or []), "active_upstream_incidents": active_up}
             collected: dict[str, Any]
             if conn_id:
                 conn_rec = self.service.config_store.get_connection(conn_id)

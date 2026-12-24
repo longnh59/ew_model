@@ -1563,7 +1563,11 @@ class SPM05OperatorService:
                             f"SELECT COUNT(*) AS c FROM spm05_incident WHERE asset_fqn IN ({ph}) AND incident_status != 'RESOLVED' AND incident_id != ?",
                             (*watch_fqns, incident_id),
                         ).fetchone()
-                        lin_ctx = {"downstream_count": len(dn_fqns or []), "active_upstream_incidents": int(r_cnt["c"] or 0) if r_cnt else 0}
+                        act_up = int(r_cnt["c"] or 0) if r_cnt else 0
+                        rs_m = mon_dict["config"].get("rule_spec") or {}
+                        if "active_upstream_incidents_override" in rs_m:
+                            act_up = int(rs_m["active_upstream_incidents_override"])
+                        lin_ctx = {"downstream_count": len(dn_fqns or []), "active_upstream_incidents": act_up}
                     collected = self.config_store.connector.collect_metric_readonly(
                         orig_ev["conn_id"], conn_rec["config"],
                         table=orig_ev["table_name"],
