@@ -44,6 +44,7 @@ import sp06_data_collector as col_mod
 import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
 import sp11_om_preflight as om_preflight
+import sp12a_personal_ai_service as sp12a_ai
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
@@ -412,6 +413,8 @@ class SPM05OperatorService:
             self._ensure_seeded()
         self.scheduler = sp07_mod.SP07MonitoringScheduler(self, worker_id=self.worker_id)
         self.sla_engine = sp08_core.SLAEscalationEngine(self, self.clock)
+        ai_state_dir = pathlib.Path(self.db_path).parent if (self.db_path and self.db_path != ":memory:") else None
+        self.personal_ai = sp12a_ai.PersonalAIService(self, state_dir=ai_state_dir, production_mode=self.production_mode)
 
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
@@ -1779,7 +1782,14 @@ class SPM05OperatorService:
     # ==========================================================
     # API 5: AI Advisor (Evidence-Based, Read-Only) & HITL Plans (Agent 6)
     # ==========================================================
-    def diagnose_with_ai(self, session_id, incident_id, *, prompt_text="", simulate_unavailable=False):
+    def diagnose_with_ai(self, session_id, incident_id, *, prompt_text="", simulate_unavailable=False, connection_id=None, model_id=None, conversation_id=None):
+        """SP-12A (Agent 6): Loại bỏ hoàn toàn câu trả lời AI 11 phần dựng sẵn / fallback giả!
+
+        - Kiểm tra RBAC, PII, SQL ghi trước khi xử lý.
+        - Ưu tiên kết nối LLM cá nhân của người dùng hiện tại (`self.personal_ai`).
+        - Nếu chưa có kết nối cá nhân nhưng quản trị đã cấu hình `self.ai_gateway`, gọi gateway thật; nếu lỗi trả mã lỗi tường minh (KHÔNG tự sinh fallback).
+        - Nếu chưa cấu hình gì -> trả HTTP 412 `AI_NOT_CONFIGURED` (KHÔNG trả câu trả lời AI giả!).
+        """
         with self._lock:
             row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
             if not row:
@@ -1789,149 +1799,83 @@ class SPM05OperatorService:
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
 
-            # Bảo vệ PII/raw row/SQL ghi qua om_ai_advisor & sp06_ai_gateway
             try:
                 ai_adv.scan_for_sensitive_data({"prompt": prompt_text, "title": inc["title"]})
                 if gw_mod.WRITE_SQL_RE.search(str(prompt_text or "")):
-                    return {"status_code": 400, "error": "Cấm câu lệnh SQL ghi dữ liệu trong yêu cầu Trợ lý AI"}
+                    return {"status_code": 400, "error_code": "POLICY_BLOCKED", "error": "Cấm câu lệnh SQL ghi dữ liệu trong yêu cầu Trợ lý AI"}
             except ai_adv.SensitiveDataError as exc:
-                return {"status_code": 400, "error": str(exc)}
+                return {"status_code": 400, "error_code": "POLICY_BLOCKED", "error": str(exc)}
 
-            is_outage = bool(simulate_unavailable or inc["provenance"] == "LOCAL_AI_FALLBACK")
-            ev_id = inc["original_evidence"].get("evidence_id", f"EV-{incident_id}-ORIG")
-            confirmed_facts = [
-                {"evidence_id": ev_id, "status": "Đã xác nhận",
-                 "text": f"Tài sản {inc['asset_fqn']} ({inc['dq_dimension']}) ghi nhận giá trị {inc['observed_value']} (ngưỡng: {inc['threshold_text']}, mẫu số: {inc['denominator']})."},
-                {"evidence_id": f"EV-{incident_id}-SLA", "status": "Đã xác nhận",
-                 "text": f"Mức ưu tiên {inc['priority']}, trạng thái hiện tại {inc['incident_status']}, nguồn gốc dữ liệu: {inc['provenance']}."},
-            ]
-            if inc["remeasure_evidence"]:
-                confirmed_facts.append({
-                    "evidence_id": inc["remeasure_evidence"]["evidence_id"],
-                    "status": "Đã xác nhận",
-                    "text": f"Lần đo lại gần nhất: {inc['remeasure_evidence']['status']} — {inc['remeasure_evidence']['detail']}",
-                })
+            if simulate_unavailable:
+                return {
+                    "status_code": 503,
+                    "ok": False,
+                    "error_code": "PROVIDER_UNAVAILABLE",
+                    "error": "Nhà cung cấp AI hiện không khả dụng (không tự sinh câu trả lời giả — xem Bằng chứng hệ thống ở tab Bằng chứng).",
+                }
 
-            hypotheses = []
-            for idx, rc in enumerate(inc["root_causes"]):
-                hypotheses.append({
-                    "rank": idx + 1,
-                    "status": "Giả thuyết",
-                    "cause": rc["cause"],
-                    "evidence_ids": rc.get("evidence") or [ev_id],
-                    "note": "Chưa có hiệu chuẩn xác suất định lượng — không hiển thị phần trăm confidence ảo.",
-                })
+            # Ưu tiên 1: Kết nối AI cá nhân của tài khoản đang đăng nhập
+            my_conns = self.personal_ai.list_my_connections(session_id)
+            if my_conns.get("status_code") == 200 and my_conns.get("has_active_connection"):
+                return self.personal_ai.send_chat_message(
+                    session_id, incident_id,
+                    prompt_text=prompt_text or "Phân tích sự cố này dựa trên bằng chứng hệ thống",
+                    connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+                )
 
-            missing_info = [
-                "Nhật ký tài nguyên thực thi chi tiết trên cụm ETL nguồn (không nằm trong phạm vi cục bộ)",
-                "Xác nhận từ chủ sở hữu nguồn về thay đổi lịch trình hoặc vá lỗi gần nhất",
-            ]
-            if inc["confidence"] == "INSUFFICIENT":
-                missing_info.insert(0, "Thiếu hoàn toàn payload đo chất lượng đầu vào cho kỳ hiện tại (Chưa đủ dữ liệu)")
-
-            inv_steps = [
-                f"Đối chiếu bằng chứng gốc [{ev_id}] với biểu đồ lịch sử 14–90 ngày",
-                "Kiểm tra trạng thái job ETL upstream gần nhất và log thu thập nguồn",
-                "Xác minh phạm vi ảnh hưởng trên các báo cáo & dashboard liên quan",
-            ]
-            remediations = [
-                {"label": "Đề xuất", "option": "Phương án A (Khuyến nghị): Khoanh vùng nguồn lỗi, nạp bù phân vùng sạch và chạy đo lại độc lập"},
-                {"label": "Đề xuất", "option": "Phương án B (Dự phòng): Gắn nhãn 'chưa đủ dữ liệu' cho báo cáo downstream theo Q-57 trong khi chờ nguồn sửa"},
-            ]
-            summary_txt = f"Sự cố {inc['incident_id']} ({inc['priority']}) trên {inc['asset_name']}: {inc['description_vi']}"
-            mode_val = "LOCAL_RULE_FALLBACK" if is_outage else "LOCAL_EVIDENCE_ADVISOR"
-            mode_banner = (
-                "AI provider cục bộ không khả dụng — đã chuyển sang chế độ phân tích bằng chứng & quy tắc (chỉ đọc)"
-                if is_outage else "Trợ lý cục bộ — sử dụng bằng chứng tổng hợp đã lọc (chỉ đọc, không gọi LLM bên ngoài)"
-            )
-            gateway_meta = {"used": False, "fallback_used": True, "dropped_evidence_ids": []}
-
-            # SP-06 (Vai trò 4): Gọi AI Gateway nội bộ nếu đã cấu hình & không giả lập outage
-            if not is_outage and self.ai_gateway.is_configured():
+            # Ưu tiên 2: Enterprise AI Gateway nếu đã cấu hình URL (KHÔNG fallback giả khi lỗi!)
+            if self.ai_gateway.is_configured():
+                real_ctx = self.personal_ai.build_real_investigation_context(auth["user"], inc)
                 gw_res = self.ai_gateway.query(
                     incident=inc,
-                    confirmed_facts=confirmed_facts,
-                    prompt_text=prompt_text,
+                    confirmed_facts=real_ctx["observed_facts"],
+                    prompt_text=prompt_text or "Phân tích sự cố này dựa trên bằng chứng hệ thống",
                     actor_id=auth["user"]["user_id"],
                 )
-                if gw_res.get("ok"):
-                    mode_val = "INTERNAL_AI_GATEWAY"
-                    mode_banner = f"AI Gateway nội bộ ({gw_res.get('model_label')}) — chỉ nhận tổng hợp đã lọc PII/bí mật, chỉ đọc"
-                    if gw_res.get("summary"):
-                        summary_txt = gw_res["summary"]
-                    if gw_res.get("hypotheses"):
-                        hypotheses = gw_res["hypotheses"]
-                    if gw_res.get("investigation_steps"):
-                        inv_steps = gw_res["investigation_steps"]
-                    if gw_res.get("proposed_remediation"):
-                        remediations = gw_res["proposed_remediation"]
-                    gateway_meta = {
+                if not gw_res.get("ok"):
+                    return {
+                        "status_code": 503,
+                        "ok": False,
+                        "error_code": "PROVIDER_UNAVAILABLE",
+                        "error": str(gw_res.get("fallback_reason") or "AI Gateway không khả dụng — không tự sinh câu trả lời giả"),
+                    }
+                skey = f"AI-{uuid.uuid4().hex[:10]}"
+                resp_obj = {
+                    "mode": "INTERNAL_AI_GATEWAY",
+                    "mode_banner": f"AI Gateway doanh nghiệp ({gw_res.get('model_label')}) — chỉ nhận dữ liệu tổng hợp đã lọc PII",
+                    "read_only": True,
+                    "sql_executed": False,
+                    "readonly_inspection_sql": real_ctx["readonly_inspection_sql_hint"],
+                    "gateway": {
                         "used": True,
                         "fallback_used": False,
                         "dropped_evidence_ids": gw_res.get("dropped_evidence_ids", []),
                         "blocked_actions": gw_res.get("blocked_actions", []),
-                    }
-                else:
-                    mode_val = "LOCAL_RULE_FALLBACK"
-                    mode_banner = str(gw_res.get("fallback_reason") or "AI Gateway nội bộ không khả dụng — fallback cục bộ (chỉ đọc)")
-                    gateway_meta = {"used": False, "fallback_used": True, "fallback_reason": mode_banner}
-
-            # SP-07 (Agent 5): Sinh truy vấn kiểm tra CHỈ ĐỌC chuẩn theo dialect (dùng adapter.qid + R-05, không tự chạy!)
-            orig_ev = inc.get("original_evidence") or {}
-            sql_dialect = str(orig_ev.get("dialect") or "sqlite")
-            tbl_for_sql = str(orig_ev.get("table_name") or inc["asset_name"] or "raw_table")
-            col_for_sql = str(orig_ev.get("column_name") or ("so_dinh_danh" if inc["metric"] == "null_rate" else ""))
-            try:
-                readonly_sql = self.config_store.connector.generate_readonly_inspection_sql(
-                    db_type=sql_dialect,
-                    schema=inc["domain"],
-                    table=tbl_for_sql,
-                    column=col_for_sql,
-                    observed_for=str(orig_ev.get("observed_for") or "2026-12-20"),
-                    metric=inc["metric"],
+                    },
+                    "prompt_asked": prompt_text or "Phân tích sự cố này dựa trên bằng chứng hệ thống",
+                    "content": gw_res.get("summary") or "",
+                    "hypotheses": gw_res.get("hypotheses") or [],
+                    "investigation_steps": gw_res.get("investigation_steps") or [],
+                    "proposed_remediation": gw_res.get("proposed_remediation") or [],
+                }
+                self.con.execute(
+                    "INSERT INTO spm05_ai_session VALUES(?,?,?,?,?,?,?,?,?)",
+                    (skey, incident_id, auth["user"]["user_id"], resp_obj["prompt_asked"], resp_obj["mode"],
+                     json.dumps(resp_obj, ensure_ascii=False), None, None, _now_iso()),
                 )
-            except ValueError:
-                readonly_sql = "-- READ-ONLY INSPECTION: định danh bảng cần xác minh trước khi truy vấn thủ công."
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "ai_diagnose", "incident", incident_id, inc["domain"],
+                            None, resp_obj["mode"], f"Chẩn đoán AI qua Gateway ({resp_obj['mode']})")
+                self.con.commit()
+                return {"status_code": 200, "ok": True, "session_key": skey, "advice": resp_obj}
 
-            response = {
-                "mode": mode_val,
-                "mode_banner": mode_banner,
-                "read_only": True,
-                "sql_executed": False,
-                "sql_dialect": sql_dialect,
-                "readonly_inspection_sql": readonly_sql,
-                "gateway": gateway_meta,
-                "prompt_asked": prompt_text or "Giải thích sự cố này và đề xuất phương án xử lý",
-                "sections": {
-                    "1_summary": summary_txt,
-                    "2_confirmed_facts": confirmed_facts,
-                    "3_prioritized_hypotheses": hypotheses,
-                    "4_supporting_evidence": [inc["original_evidence"]] + ([inc["remeasure_evidence"]] if inc["remeasure_evidence"] else []),
-                    "5_missing_information": missing_info,
-                    "6_impact_scope": [f"{d['name']} ({d['type']} · {d['domain']})" for d in inc["downstreams"]] or ["Chưa ghi nhận tài sản downstream trực tiếp"],
-                    "7_investigation_steps": inv_steps,
-                    "8_proposed_remediation": remediations,
-                    "9_risks": [
-                        "Phương án A: Cần thời gian chạy lại job và xác nhận của Data Owner trước khi cập nhật bảng đích",
-                        "Phương án B: Người dùng báo cáo nhìn thấy cảnh báo thiếu dữ liệu cho tới khi đo lại đạt PASS",
-                    ],
-                    "10_recovery_conditions": [
-                        "Phép đo lại độc lập trên Engine trả trạng thái PASS",
-                        "Toàn bộ tài sản downstream chịu ảnh hưởng được xác minh phục hồi trước khi đóng thủ công",
-                    ],
-                    "11_approval_required": "Mọi phương án xử lý phải lập kế hoạch HITL và được Data Owner phê duyệt (tách người lập và người duyệt). Không tự thực thi SQL ghi dữ liệu.",
-                },
+            # Chưa cấu hình cả Personal AI lẫn Enterprise Gateway -> trả AI_NOT_CONFIGURED (ZERO fake AI!)
+            return {
+                "status_code": 412,
+                "ok": False,
+                "error_code": "AI_NOT_CONFIGURED",
+                "error": "Chưa kết nối mô hình AI. Vui lòng vào Cài đặt cá nhân → Kết nối AI để thiết lập nhà cung cấp LLM của bạn.",
+                "system_evidence_endpoint": f"/api/v2/incidents/{incident_id}/system-evidence",
             }
-            skey = f"AI-{uuid.uuid4().hex[:10]}"
-            self.con.execute(
-                "INSERT INTO spm05_ai_session VALUES(?,?,?,?,?,?,?,?,?)",
-                (skey, incident_id, auth["user"]["user_id"], response["prompt_asked"], response["mode"],
-                 json.dumps(response, ensure_ascii=False), None, None, _now_iso()),
-            )
-            self._audit(auth["user"]["user_id"], auth["user"]["role"], "ai_diagnose", "incident", incident_id, inc["domain"],
-                        None, response["mode"], f"Chẩn đoán AI chỉ đọc ({response['mode']})")
-            self.con.commit()
-            return {"status_code": 200, "session_key": skey, "advice": response}
 
     def submit_ai_feedback(self, session_id, ai_session_key, *, rating, note=""):
         auth = self.iam.authorize(session_id, "use_ai_advisor")
@@ -2530,18 +2474,81 @@ class SPM05OperatorService:
             return {"status_code": 404, "error": str(exc)}
 
     def test_ai_gateway(self, session_id):
+        """SP-12A (Agent 7): KHÔNG trả ok=True khi chưa cấu hình AI Gateway; tách rõ CONFIG_VALID vs kiểm chứng sống."""
         auth = self.iam.authorize(session_id, "manage_governance")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         cfg = self.config_store.get_section("ai_gateway")["value"]
         url = (cfg.get("gateway_url") or "").strip()
         if not url:
-            return {"status_code": 200, "ok": True, "mode": "LOCAL_EVIDENCE_ADVISOR", "message": "Chưa cấu hình URL AI Gateway — hệ thống dùng Trợ lý bằng chứng cục bộ (fallback an toàn)."}
+            return {
+                "status_code": 200,
+                "ok": False,
+                "verification_status": "NOT_CONFIGURED",
+                "error_code": "AI_NOT_CONFIGURED",
+                "mode": "NOT_CONFIGURED",
+                "error": "Chưa cấu hình URL AI Gateway. Người dùng có thể tự thiết lập kết nối LLM tại Cài đặt cá nhân → Kết nối AI.",
+            }
         try:
             gw_mod.validate_gateway_url(url, allowed_hosts=cfg.get("allowed_hosts") or None, production_mode=self.production_mode)
-            return {"status_code": 200, "ok": True, "mode": "INTERNAL_AI_GATEWAY_CONFIGURED", "message": f"URL AI Gateway hợp lệ ({url}), tuân thủ allowlist & chế độ chỉ đọc."}
+            return {
+                "status_code": 200,
+                "ok": True,
+                "verification_status": "CONFIG_VALID",
+                "mode": "CONFIG_VALID",
+                "message": f"URL AI Gateway hợp lệ về cấu trúc & allowlist ({url}) — chỉ mới đạt mức CONFIG_VALID, chưa xác minh suy luận thật.",
+            }
         except ValueError as exc:
-            return {"status_code": 200, "ok": False, "mode": "INVALID_CONFIG", "error": str(exc)}
+            return {"status_code": 200, "ok": False, "verification_status": "INVALID", "error_code": "POLICY_BLOCKED", "mode": "INVALID_CONFIG", "error": str(exc)}
+
+    # ==========================================================
+    # SP-12A APIs: Personal AI Connections, Provider Policy, System Evidence & Real Chat
+    # ==========================================================
+    def get_ai_providers(self, session_id):
+        return self.personal_ai.get_providers_and_policies(session_id)
+
+    def update_ai_provider_policy(self, session_id, provider_id, body):
+        return self.personal_ai.update_provider_policy(session_id, provider_id, body)
+
+    def list_my_ai_connections(self, session_id):
+        return self.personal_ai.list_my_connections(session_id)
+
+    def create_my_ai_connection(self, session_id, body):
+        return self.personal_ai.create_my_connection(session_id, body)
+
+    def update_my_ai_connection(self, session_id, connection_id, body):
+        return self.personal_ai.update_my_connection(session_id, connection_id, body)
+
+    def delete_my_ai_connection(self, session_id, connection_id):
+        return self.personal_ai.delete_my_connection(session_id, connection_id)
+
+    def test_my_ai_connection(self, session_id, connection_id, *, level="connection", confirm_cost=False):
+        return self.personal_ai.test_my_connection(session_id, connection_id, level=level, confirm_cost=confirm_cost)
+
+    def get_incident_system_evidence(self, session_id, incident_id):
+        return self.personal_ai.get_system_evidence(session_id, incident_id)
+
+    def list_incident_ai_conversations(self, session_id, incident_id):
+        return self.personal_ai.list_conversations(session_id, incident_id)
+
+    def create_incident_ai_conversation(self, session_id, incident_id, *, connection_id=None, title=""):
+        return self.personal_ai.create_conversation(session_id, incident_id, connection_id=connection_id, title=title)
+
+    def clear_ai_conversation(self, session_id, conversation_id):
+        return self.personal_ai.clear_conversation(session_id, conversation_id)
+
+    def send_incident_ai_chat(self, session_id, incident_id, *, prompt_text="", connection_id=None, model_id=None, conversation_id=None):
+        return self.personal_ai.send_chat_message(
+            session_id, incident_id, prompt_text=prompt_text,
+            connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+        )
+
+    def stream_incident_ai_chat(self, session_id, incident_id, *, prompt_text="", connection_id=None, model_id=None, conversation_id=None, cancel_check=None):
+        return self.personal_ai.stream_chat_message(
+            session_id, incident_id, prompt_text=prompt_text,
+            connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+            cancel_check=cancel_check,
+        )
 
     # ==========================================================
     # SP-08 APIs: Operations Runtime Status, SLA Escalation, Digest, Backfill & Owner Reconciliation

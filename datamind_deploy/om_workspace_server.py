@@ -437,6 +437,82 @@ def _v2_monitor_backfill(svc, m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+# ---------------- SP-12A Personal AI Connections, Provider Policy & Real Chat handlers ----------------
+def _v2_ai_providers_get(svc, _m, _body, headers, query):
+    r = svc.get_ai_providers(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_provider_policy_update(svc, m, body, headers, query):
+    r = svc.update_ai_provider_policy(_extract_session_id(headers, query), m.group("pid"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_my_ai_conns_list(svc, _m, _body, headers, query):
+    r = svc.list_my_ai_connections(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_my_ai_conns_create(svc, _m, body, headers, query):
+    r = svc.create_my_ai_connection(_extract_session_id(headers, query), body)
+    return r.get("status_code", 201), r
+
+
+def _v2_my_ai_conns_update(svc, m, body, headers, query):
+    r = svc.update_my_ai_connection(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_my_ai_conns_delete(svc, m, _body, headers, query):
+    r = svc.delete_my_ai_connection(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_my_ai_conns_test(svc, m, body, headers, query):
+    r = svc.test_my_ai_connection(
+        _extract_session_id(headers, query),
+        m.group("id"),
+        level=str(body.get("level") or "connection"),
+        confirm_cost=bool(body.get("confirm_cost", False)),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_system_evidence(svc, m, _body, headers, query):
+    r = svc.get_incident_system_evidence(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_ai_convs_list(svc, m, _body, headers, query):
+    r = svc.list_incident_ai_conversations(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_ai_convs_create(svc, m, body, headers, query):
+    r = svc.create_incident_ai_conversation(
+        _extract_session_id(headers, query), m.group("id"),
+        connection_id=body.get("connection_id"), title=str(body.get("title") or ""),
+    )
+    return r.get("status_code", 201), r
+
+
+def _v2_ai_conv_clear(svc, m, _body, headers, query):
+    r = svc.clear_ai_conversation(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_ai_chat(svc, m, body, headers, query):
+    r = svc.send_incident_ai_chat(
+        _extract_session_id(headers, query),
+        m.group("id"),
+        prompt_text=str(body.get("prompt_text") or body.get("message") or ""),
+        connection_id=body.get("connection_id"),
+        model_id=body.get("model_id"),
+        conversation_id=body.get("conversation_id"),
+    )
+    return r.get("status_code", 200), r
+
+
 ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
@@ -480,6 +556,20 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
     ("GET", re.compile(r"^/api/v2/setup-wizard$"), _v2_setup_wizard_get),
     ("POST", re.compile(r"^/api/v2/setup-wizard/step/(?P<step>\d+)$"), _v2_setup_wizard_step),
+    ("GET", re.compile(r"^/api/v2/ai/providers$"), _v2_ai_providers_get),
+    ("POST", re.compile(r"^/api/v2/ai/provider-policies/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_policy_update),
+    ("GET", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_list),
+    ("POST", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_create),
+    ("PATCH", re.compile(r"^/api/v2/me/ai-connections/(?P<id>[A-Za-z0-9_-]+)$"), _v2_my_ai_conns_update),
+    ("POST", re.compile(r"^/api/v2/me/ai-connections/(?P<id>[A-Za-z0-9_-]+)$"), _v2_my_ai_conns_update),
+    ("DELETE", re.compile(r"^/api/v2/me/ai-connections/(?P<id>[A-Za-z0-9_-]+)$"), _v2_my_ai_conns_delete),
+    ("POST", re.compile(r"^/api/v2/me/ai-connections/(?P<id>[A-Za-z0-9_-]+)/test$"), _v2_my_ai_conns_test),
+    ("GET", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/system-evidence$"), _v2_incident_system_evidence),
+    ("GET", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-conversations$"), _v2_incident_ai_convs_list),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-conversations$"), _v2_incident_ai_convs_create),
+    ("DELETE", re.compile(r"^/api/v2/ai-conversations/(?P<id>[A-Za-z0-9_-]+)$"), _v2_ai_conv_clear),
+    ("POST", re.compile(r"^/api/v2/ai-conversations/(?P<id>[A-Za-z0-9_-]+)/clear$"), _v2_ai_conv_clear),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-chat$"), _v2_incident_ai_chat),
 )
 
 
@@ -573,7 +663,7 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
                     return
 
             body = {}
-            if method == "POST":
+            if method in ("POST", "PATCH", "PUT"):
                 length = int(self.headers.get("Content-Length") or "0")
                 if length > 0:
                     try:
@@ -581,6 +671,13 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
                     except ValueError:
                         self._send_json(400, {"error": "Payload JSON không hợp lệ"})
                         return
+
+            # SP-12A: SSE Streaming endpoint cho Trợ lý AI điều tra (POST /api/v2/incidents/<id>/ai-chat/stream)
+            if method == "POST" and v2_svc is not None:
+                m_stream = re.match(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-chat/stream$", path)
+                if m_stream:
+                    self._handle_ai_chat_stream(v2_svc, m_stream.group("id"), body, query)
+                    return
 
             if path.startswith("/api/v2/"):
                 svc_target = v2_svc
@@ -622,11 +719,42 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
 
             self._send_json(404, {"error": f"Không tìm thấy đường dẫn {method} {path}"})
 
+        def _handle_ai_chat_stream(self, svc_target, incident_id, body, query):
+            sid = _extract_session_id(self.headers, query)
+            cancelled = {"flag": False}
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            try:
+                for ev in svc_target.stream_incident_ai_chat(
+                    sid,
+                    incident_id,
+                    prompt_text=str(body.get("prompt_text") or body.get("message") or ""),
+                    connection_id=body.get("connection_id"),
+                    model_id=body.get("model_id"),
+                    conversation_id=body.get("conversation_id"),
+                    cancel_check=lambda: cancelled["flag"],
+                ):
+                    ev_name = str(ev.get("event") or "message")
+                    frame = f"event: {ev_name}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                cancelled["flag"] = True
+
         def do_GET(self):
             self._dispatch("GET")
 
         def do_POST(self):
             self._dispatch("POST")
+
+        def do_PATCH(self):
+            self._dispatch("PATCH")
+
+        def do_DELETE(self):
+            self._dispatch("DELETE")
 
     httpd = ThreadingHTTPServer((host, int(port)), Handler)
     httpd.workspace_service = legacy_svc
