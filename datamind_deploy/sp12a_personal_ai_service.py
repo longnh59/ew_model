@@ -19,6 +19,7 @@ import re
 import secrets
 import sys
 import uuid
+from urllib.parse import urlsplit
 from typing import Any, Callable, Iterator
 
 HERE = Path(__file__).resolve().parent
@@ -218,6 +219,11 @@ class PersonalAIService:
         if err:
             return err
         with self._lock:
+            admin = "manage_governance" in user["permissions"]
+            requests = self.con.execute(
+                "SELECT * FROM ai_host_request " + ("" if admin else "WHERE owner_user_id=? ")
+                + "ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END, created_at DESC LIMIT 100",
+                () if admin else (user["user_id"],)).fetchall()
             providers = []
             for spec in llm_mod.list_providers():
                 pol = self._get_policy(spec["provider_id"])
@@ -225,9 +231,115 @@ class PersonalAIService:
             return {
                 "status_code": 200,
                 "providers": providers,
+                "host_requests": [dict(r) for r in requests],
                 "crypto_backend": self.vault.backend_name,
                 "can_manage_policy": "manage_governance" in (user["permissions"] if user else []),
             }
+
+    def _preview(self, pid, body):
+        spec = llm_mod.PROVIDER_REGISTRY.get(pid)
+        if not spec or spec["status"] != "SUPPORTED":
+            return {"valid": False, "error": "Chọn nhà cung cấp được hỗ trợ."}
+        policy = self._get_policy(pid)
+        try:
+            base = llm_mod.endpoint_base(str(body.get("endpoint_url") or "").strip(), spec["protocol"])
+        except llm_mod.LLMProviderError as e:
+            return {"valid": False, "error": e.message}
+        host = urlsplit(base).hostname
+        models, chat = llm_mod.endpoint_routes(base, spec["protocol"], str(body.get("model_id") or "").strip() or "MODEL_ID",
+                                              body.get("streaming") is True)
+        result = dict(base=base, hostname=host, models=models, chat=chat, valid=True, can_request=False)
+        try:
+            llm_mod.validate_provider_endpoint(base, provider_id=pid, policy=policy, production_mode=self.production_mode)
+        except llm_mod.LLMProviderError as e:
+            result.update(valid=False, error=e.message)
+            if (policy["allow_custom_endpoints"] and base.startswith("https://") and len(host) <= 253
+                    and re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}", host)):
+                try:
+                    llm_mod.validate_provider_endpoint(base, provider_id=pid, policy=dict(policy, allowed_hosts_csv=host),
+                                                       production_mode=self.production_mode)
+                    result["can_request"] = True
+                except llm_mod.LLMProviderError:
+                    pass
+        return result
+
+    def endpoint_preview(self, session_id, body, *, submit=False):
+        user, err = self._auth_user(session_id)
+        if err:
+            return err
+        pid = str(body.get("provider_id", ""))
+        with self._lock:
+            result = self._preview(pid, body)
+            if not submit:
+                return dict(result, status_code=200)
+            if not result.get("can_request"):
+                return {"status_code": 400, "error": "Chỉ gửi yêu cầu cho tên miền HTTPS chưa được phép và có thể tùy chỉnh."}
+            args = (user["user_id"], pid, result["hostname"])
+            try:
+                cur = self.con.execute(
+                    "INSERT INTO ai_host_request(request_id,owner_user_id,provider_id,hostname,status,created_at) "
+                    "VALUES(?,?,?,?,'PENDING',?) ON CONFLICT DO NOTHING", (uuid.uuid4().hex, *args, _now_iso()))
+                row = self.con.execute(
+                    "SELECT request_id FROM ai_host_request WHERE owner_user_id=? AND provider_id=? AND hostname=? "
+                    "AND status='PENDING'", args).fetchone()
+                if cur.rowcount:
+                    self._host_audit(user, pid, row[0], "PENDING")
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+            return {"status_code": 200, "request_id": row[0], "status": "PENDING"}
+
+    def _host_audit(self, user, pid, rid, status):
+        self._audit_ai(owner_user_id=user["user_id"], actor_role=user["role"], incident_id=None,
+                       domain=None, connection_id=None, provider_id=pid, model_id=None,
+                       action="host_request", outcome=status, request_id=rid)
+
+    def decide_host(self, session_id, rid, body):
+        auth = self.svc.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        status = body.get("status")
+        if status not in ("APPROVED", "REJECTED"):
+            return {"status_code": 400, "error": "Quyết định không hợp lệ"}
+        with self._lock:
+            row = self.con.execute("SELECT * FROM ai_host_request WHERE request_id=?", (rid,)).fetchone()
+            if not row:
+                return {"status_code": 404, "error": "Không có yêu cầu này"}
+            if user["user_id"] == row["owner_user_id"]:
+                return {"status_code": 403, "error": "Cần quản trị viên khác xét duyệt"}
+            pid, host = row["provider_id"], row["hostname"]
+            pol = self._get_policy(pid)
+            now = _now_iso()
+            conflict = {"status_code": 409, "error": "Yêu cầu hoặc chính sách đã thay đổi. Hãy tải lại."}
+            if status == "APPROVED":
+                preview = self._preview(pid, {"endpoint_url": "https://" + host})
+                if not preview.get("can_request") or preview["hostname"] != host:
+                    return conflict
+                current = pol["allowed_hosts_csv"] or ",".join(llm_mod.PROVIDER_REGISTRY[pid]["default_allowed_hosts"])
+                hosts = ",".join(filter(None, [current, host]))
+            try:
+                changed = self.con.execute(
+                    "UPDATE ai_host_request SET status=?,decided_by=?,decided_at=? WHERE request_id=? AND status='PENDING'",
+                    (status, user["user_id"], now, rid))
+                if changed.rowcount != 1:
+                    self.con.rollback()
+                    return conflict
+                if status == "APPROVED":
+                    saved = self.con.execute(
+                        "UPDATE ai_provider_policy SET allowed_hosts_csv=?,updated_by=?,updated_at=? WHERE provider_id=? "
+                        "AND allowed=1 AND allow_custom_endpoints=1 AND allowed_hosts_csv=?",
+                        (hosts, user["user_id"], now, pid, pol["allowed_hosts_csv"]))
+                    if saved.rowcount != 1:
+                        self.con.rollback()
+                        return conflict
+                self._host_audit(user, pid, rid, status)
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+            return {"status_code": 200, "status": status}
 
     def update_provider_policy(self, session_id: str, provider_id: str, body: dict[str, Any]) -> dict[str, Any]:
         auth = self.svc.iam.authorize(session_id, "manage_governance")
@@ -413,6 +525,10 @@ class PersonalAIService:
             now = _now_iso()
             cref_id = cur["credential_ref_id"]
             new_api_key = str(body.get("api_key") or "").strip()
+            if cref_id and not new_api_key and (provider_id != cur["provider_id"] or clean_endpoint != cur["endpoint_url"]):
+                return {"status_code": 400, "error": "Đổi đích hoặc nhà cung cấp cần nhập lại khóa cho đích mới."}
+            if spec["requires_api_key"] and not (new_api_key or cref_id):
+                return {"status_code": 400, "error": "Nhà cung cấp yêu cầu API Key."}
             key_changed = False
             if new_api_key:
                 key_changed = True
@@ -439,6 +555,11 @@ class PersonalAIService:
                 or clean_endpoint != cur["endpoint_url"]
                 or key_changed
             )
+            if changed_target or model_id != cur["model_id"]:
+                self.con.execute("UPDATE ai_user_connection SET last_verified_at=NULL,last_latency_ms=NULL,"
+                                 "last_request_id=NULL,last_error_clean=NULL,last_usage_json=NULL WHERE connection_id=?", (connection_id,))
+            if changed_target:
+                self.con.execute("UPDATE ai_user_connection SET discovered_models_json='[]' WHERE connection_id=?", (connection_id,))
             conn_st = "UNVERIFIED" if changed_target else cur["connection_status"]
             inf_st = "UNVERIFIED" if (changed_target or model_id != cur["model_id"]) else cur["inference_status"]
 
@@ -513,6 +634,11 @@ class PersonalAIService:
             pol = self._get_policy(conn["provider_id"])
             spec = llm_mod.PROVIDER_REGISTRY.get(conn["provider_id"]) or {}
 
+        def stale():
+            current = self.con.execute("SELECT * FROM ai_user_connection WHERE connection_id=?", (connection_id,)).fetchone()
+            return not current or any(current[k] != conn[k] for k in
+                                      ("provider_id", "endpoint_url", "credential_ref_id", "model_id", "enabled"))
+
         # Mức 1: CONFIG_VALID
         try:
             clean_ep = llm_mod.validate_provider_endpoint(
@@ -523,6 +649,8 @@ class PersonalAIService:
                 raise llm_mod.LLMProviderError("AUTH_FAILED", "Thiếu API Key bắt buộc cho nhà cung cấp này", http_status=401)
         except llm_mod.LLMProviderError as exc:
             with self._lock:
+                if stale():
+                    return {"status_code": 409, "error": "Kết nối đã thay đổi. Hãy kiểm thử lại."}
                 self.con.execute(
                     "UPDATE ai_user_connection SET config_status='INVALID', last_error_clean=?, updated_at=? WHERE connection_id=?",
                     (exc.message, _now_iso(), connection_id),
@@ -546,6 +674,8 @@ class PersonalAIService:
 
         if lv == "config":
             with self._lock:
+                if stale():
+                    return {"status_code": 409, "error": "Kết nối đã thay đổi. Hãy kiểm thử lại."}
                 self.con.execute(
                     "UPDATE ai_user_connection SET config_status='CONFIG_VALID', last_error_clean=NULL, updated_at=? WHERE connection_id=?",
                     (_now_iso(), connection_id),
@@ -582,6 +712,8 @@ class PersonalAIService:
                 )
             except llm_mod.LLMProviderError as exc:
                 with self._lock:
+                    if stale():
+                        return {"status_code": 409, "error": "Kết nối đã thay đổi. Hãy kiểm thử lại."}
                     self.con.execute(
                         "UPDATE ai_user_connection SET connection_status='ERROR', last_error_clean=?, last_latency_ms=?, "
                         "last_request_id=?, updated_at=? WHERE connection_id=?",
@@ -608,6 +740,8 @@ class PersonalAIService:
                 }
 
             with self._lock:
+                if stale():
+                    return {"status_code": 409, "error": "Kết nối đã thay đổi. Hãy kiểm thử lại."}
                 self.con.execute(
                     "UPDATE ai_user_connection SET config_status='CONFIG_VALID', connection_status='CONNECTION_VERIFIED', "
                     "discovered_models_json=?, last_verified_at=?, last_latency_ms=?, last_request_id=?, last_error_clean=NULL, updated_at=? "
@@ -641,7 +775,7 @@ class PersonalAIService:
             }
 
         # Mức 3: INFERENCE_VERIFIED (bắt buộc xác nhận chi phí với cloud + prompt động sinh tại runtime!)
-        if not spec.get("is_self_hosted") and not confirm_cost:
+        if confirm_cost is not True:
             return {
                 "status_code": 400,
                 "ok": False,
@@ -696,6 +830,8 @@ class PersonalAIService:
                     "Phản hồi không khớp mã kiểm chứng hoặc kết quả phép tính.", http_status=422)
         except llm_mod.LLMProviderError as exc:
             with self._lock:
+                if stale():
+                    return {"status_code": 409, "error": "Kết nối đã thay đổi. Hãy kiểm thử lại."}
                 self.con.execute(
                     "UPDATE ai_user_connection SET inference_status='ERROR', last_error_clean=?, last_latency_ms=?, "
                     "last_request_id=?, updated_at=? WHERE connection_id=?",
@@ -722,6 +858,8 @@ class PersonalAIService:
             }
 
         with self._lock:
+            if stale():
+                return {"status_code": 409, "error": "Kết nối đã thay đổi. Hãy kiểm thử lại."}
             self.con.execute(
                 "UPDATE ai_user_connection SET config_status='CONFIG_VALID', connection_status='CONNECTION_VERIFIED', "
                 "inference_status='INFERENCE_VERIFIED', last_verified_at=?, last_latency_ms=?, last_request_id=?, "

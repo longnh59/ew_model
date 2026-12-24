@@ -37,6 +37,18 @@ def check(browser, base, width, height):
     page.locator("#btnAddPersonalAi").click()
     choices = page.locator("#aiConnProvider option").evaluate_all("nodes => nodes.map(n => n.value)")
     assert {"ollama", "openai", "vllm"}.issubset(choices)
+    assert page.locator("#aiConnProvider optgroup").count() == 4
+    page.locator("#aiConnProvider").select_option("litellm")
+    endpoint = page.locator("#aiConnEndpoint")
+    endpoint.fill("https://example.test/v1/chat/completions")
+    page.locator("#aiRequestHost").wait_for()
+    assert page.locator("#btnSavePersonalAiConn").is_disabled()
+    assert "GET https://example.test/v1/models" in page.locator("#aiRoutes").inner_text()
+    endpoint.fill("http://127.0.0.1:4000/v1/chat/completions")
+    page.locator("#btnSavePersonalAiConn:enabled").wait_for()
+    assert "POST http://127.0.0.1:4000/v1/chat/completions" in page.locator("#aiRoutes").inner_text()
+    assert page.locator("#aiRequestHost").is_hidden()
+    page.screenshot(path=f"sp13-sp15-{width}.png")
     assert not errors, errors
     print(width, height, "PASS", len(choices), "provider options")
     page.close()

@@ -37,10 +37,15 @@ class BackendPG(unittest.TestCase):
                         for url in ("/readyz", "/api/v2/bootstrap", "/api/v2/me/ai-connections", "/api/v2/ai/providers"):
                             code, body = _http_req(base, "GET", url, token=token)
                             self.assertEqual(code, 200, (url, body.get("error")))
+                        code, request = _http_req(base, "POST", "/api/v2/me/ai-host-requests", token=token,
+                                                  body={"provider_id": "litellm", "endpoint_url": f"https://{marker}.example.test/v1"})
+                        self.assertEqual(code, 200, request)
                         if iteration == 0:
+                            rid = request["request_id"]
                             svc._save_idempotency(marker, {"version": 1})
                             svc._save_idempotency(marker, {"version": 2})
                             svc.con.commit()
+                        self.assertEqual(request["request_id"], rid)
                         self.assertEqual(svc._check_idempotency(marker), {"version": 2})
                     finally:
                         server.shutdown()

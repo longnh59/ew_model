@@ -439,6 +439,24 @@ def _v2_monitor_backfill(svc, m, body, headers, query):
 
 
 # ---------------- SP-12A Personal AI Connections, Provider Policy & Real Chat handlers ----------------
+def _v2_host_preview(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    r = svc.personal_ai.endpoint_preview(sid, body)
+    return r.get("status_code", 200), r
+
+
+def _v2_host_request(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    r = svc.personal_ai.endpoint_preview(sid, body, submit=True)
+    return r.get("status_code", 200), r
+
+
+def _v2_host_decision(svc, m, body, headers, query):
+    sid = _extract_session_id(headers, query)
+    r = svc.personal_ai.decide_host(sid, m.group("rid"), body)
+    return r.get("status_code", 200), r
+
+
 def _v2_ai_providers_get(svc, _m, _body, headers, query):
     r = svc.get_ai_providers(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -557,6 +575,9 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
     ("GET", re.compile(r"^/api/v2/setup-wizard$"), _v2_setup_wizard_get),
     ("POST", re.compile(r"^/api/v2/setup-wizard/step/(?P<step>\d+)$"), _v2_setup_wizard_step),
+    ("POST", re.compile(r"^/api/v2/me/ai-endpoint-preview$"), _v2_host_preview),
+    ("POST", re.compile(r"^/api/v2/me/ai-host-requests$"), _v2_host_request),
+    ("POST", re.compile(r"^/api/v2/ai/host-requests/(?P<rid>[0-9a-f]{32})/decision$"), _v2_host_decision),
     ("GET", re.compile(r"^/api/v2/ai/providers$"), _v2_ai_providers_get),
     ("POST", re.compile(r"^/api/v2/ai/provider-policies/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_policy_update),
     ("GET", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_list),

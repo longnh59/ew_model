@@ -10,6 +10,13 @@
     return '<span class="badge badge-unknown">' + UI.esc(val || "UNVERIFIED") + "</span>";
   }
 
+  let previewCounter = 0;
+  function providerGroup(p) {
+    if (p.provider_id === "internal_enterprise_gateway") return "Gateway nội bộ";
+    if (p.provider_id === "openai_compatible") return "Tương thích OpenAI";
+    return p.is_self_hosted ? "Tự triển khai" : "Đám mây";
+  }
+
   function openConnectionModal(providers, existingConn, onSaved) {
     const isEdit = !!existingConn;
     const supported = providers.filter(function (p) { return p.status === "SUPPORTED"; });
@@ -29,9 +36,10 @@
             <div class="form-group">
               <label for="aiConnProvider">Nhà cung cấp (Provider)</label>
               <select class="select" id="aiConnProvider">
-                ${supported.map(function (p) {
-                  return `<option value="${UI.esc(p.provider_id)}" ${p.provider_id === initPid ? "selected" : ""}>${UI.esc(p.display_name)} (${UI.esc(p.category)})</option>`;
-                }).join("")}
+                ${["Đám mây", "Tự triển khai", "Tương thích OpenAI", "Gateway nội bộ"].map(group =>
+                  `<optgroup label="${group}">${supported.filter(p => providerGroup(p) === group).map(p =>
+                    `<option value="${UI.esc(p.provider_id)}" ${p.provider_id === initPid ? "selected" : ""}>${UI.esc(p.display_name)}</option>`
+                  ).join("")}</optgroup>`).join("")}
               </select>
             </div>
           </div>
@@ -39,7 +47,13 @@
           <div class="form-group">
             <label for="aiConnEndpoint">Endpoint URL</label>
             <input class="input mono" id="aiConnEndpoint" value="${UI.esc(isEdit ? existingConn.endpoint_url : (initSpec ? initSpec.default_endpoint : ""))}" placeholder="https://api.openai.com/v1">
-            <span class="form-help">Endpoint được backend EW kiểm tra allowlist &amp; chống SSRF/redirect trước khi gọi.</span>
+            <span class="form-help">Dán URL gốc hoặc đường dẫn đầy đủ. EW chỉ kiểm tra chính sách khi nhập.</span>
+            <div id="aiRoutes" class="stack-sm xs mono"></div>
+            <div id="aiPolicyResult" class="small" role="status"></div>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-sm is-hidden" id="aiRequestHost">Gửi yêu cầu duyệt tên miền</button>
+              <button type="button" class="btn btn-sm" id="aiRefreshPolicy">Kiểm tra lại chính sách</button>
+            </div>
           </div>
           <div class="grid-2">
             <div class="form-group">
@@ -84,10 +98,86 @@
     const noticeBox = modal.querySelector("#aiSelfHostedNotice");
     const toInp = modal.querySelector("#aiConnTimeout");
 
+    const routes = modal.querySelector("#aiRoutes");
+    const policy = modal.querySelector("#aiPolicyResult");
+    const request = modal.querySelector("#aiRequestHost");
+    const save = modal.querySelector("#btnSavePersonalAiConn");
+    const model = modal.querySelector("#aiConnModel");
+    const stream = modal.querySelector("#aiConnStream");
+    let timer, revision = 0;
+    function endpointData() {
+      return {provider_id: provSel.value, endpoint_url: epInp.value.trim(), model_id: model.value.trim(), streaming: stream.checked};
+    }
+
+    function refreshPreview() {
+      const id = ++revision;
+      clearTimeout(timer);
+      save.disabled = true;
+      request.classList.add("is-hidden");
+      routes.replaceChildren();
+      modal.querySelector("#aiFormErr").classList.add("is-hidden");
+      policy.textContent = "Đang kiểm tra chính sách…";
+      timer = setTimeout(async () => {
+        if (!modal.isConnected) return;
+        const payload = endpointData();
+        try {
+          const addr = new URL(payload.endpoint_url);
+          if (addr.username || addr.password || addr.search || addr.hash) throw new Error();
+        } catch (_) {
+          policy.textContent = "Nhập URL HTTP(S) hợp lệ, bỏ thông tin đăng nhập và tham số.";
+          return;
+        }
+        try {
+          const data = await API.post("/api/v2/me/ai-endpoint-preview", payload, {lockKey: "preview-" + ++previewCounter});
+          if (id !== revision || !modal.isConnected) return;
+          if (data.base) {
+            [["Sẽ lưu", data.base], ["GET", data.models], ["POST", data.chat]].forEach(([label, value]) => {
+              const line = document.createElement("div");
+              line.textContent = label + " " + value;
+              routes.appendChild(line);
+            });
+          }
+          policy.textContent = data.valid ? "Được phép lưu. Chưa gọi API. Sau khi lưu, tải model rồi kiểm thử suy luận." : data.error;
+          save.disabled = !data.valid;
+          if (data.can_request) {
+            request.disabled = false;
+            request.textContent = "Xin duyệt " + data.hostname;
+            request.classList.remove("is-hidden");
+          }
+        } catch (err) {
+          if (id === revision) policy.textContent = err.message;
+        }
+      }, 250);
+    }
+    request.addEventListener("click", async () => {
+      const id = revision;
+      request.disabled = true;
+      try {
+        const data = endpointData();
+        await API.post("/api/v2/me/ai-host-requests", {provider_id: data.provider_id, endpoint_url: data.endpoint_url},
+                       {lockKey: "domain-" + ++previewCounter});
+        if (id === revision) policy.textContent = "Đang chờ quản trị viên duyệt. Sau khi được duyệt, bấm Kiểm tra lại chính sách.";
+      } catch (err) {
+        if (id === revision) { policy.textContent = err.message; request.disabled = false; }
+      }
+    });
+    modal.querySelector("#aiRefreshPolicy").addEventListener("click", refreshPreview);
+    epInp.addEventListener("input", () => {
+      modal.querySelector("#aiModelDatalist").replaceChildren();
+      refreshPreview();
+    });
+    model.addEventListener("input", refreshPreview);
+    stream.addEventListener("change", refreshPreview);
+    refreshPreview();
+
     provSel.addEventListener("change", function () {
       const sp = findSpec(provSel.value);
       if (!sp) return;
-      if (!isEdit) epInp.value = sp.default_endpoint || "";
+      epInp.value = (isEdit && sp.provider_id === initPid) ? existingConn.endpoint_url : sp.default_endpoint || "";
+      modal.querySelector("#aiConnKey").value = "";
+      modal.querySelector("#aiModelDatalist").replaceChildren();
+      model.value = "";
+      refreshPreview();
       toInp.value = sp.default_timeout_s || 30;
       if (sp.is_self_hosted && sp.self_hosted_note_vi) {
         noticeBox.textContent = sp.self_hosted_note_vi;
@@ -119,7 +209,7 @@
           UI.showToast("Đã cập nhật kết nối AI cá nhân (áp dụng ngay, không cần khởi động lại server)", "success");
         } else {
           await API.post("/api/v2/me/ai-connections", payload);
-          UI.showToast("Đã thêm kết nối AI cá nhân và mã hóa API Key an toàn", "success");
+          UI.showToast("Đã lưu cấu hình. Bấm bước 2 để tải model từ API.", "success");
         }
         UI.closeModal();
         if (typeof onSaved === "function") onSaved();
@@ -288,6 +378,15 @@
             return `<button type="button" role="tab" class="tab-btn ${activeTab === t[0] ? "active" : ""}" data-pai-tab="${t[0]}">${UI.esc(t[1])}</button>`;
           }).join("")}
         </div>
+        ${(provData.host_requests || []).filter(r => activeTab === "policy" ? canPolicy :
+           activeTab === "connections" && r.owner_user_id === connData.owner_user_id).map(r =>
+          `<div class="row-wrap notice-box">
+            <strong>${UI.esc(r.hostname)}</strong> ${UI.esc(r.provider_id)} · ${UI.esc(r.owner_user_id)} ·
+            ${UI.esc(({PENDING:"Chờ duyệt", APPROVED:"Đã duyệt", REJECTED:"Từ chối"})[r.status])}
+            ${activeTab === "policy" && canPolicy && r.status === "PENDING" && r.owner_user_id !== connData.owner_user_id ?
+              `<button type="button" class="btn btn-sm" data-host-id="${UI.esc(r.request_id)}" data-decision="APPROVED">Cho phép toàn hệ thống</button>
+               <button type="button" class="btn btn-sm" data-host-id="${UI.esc(r.request_id)}" data-decision="REJECTED">Từ chối</button>` : ""}
+          </div>`).join("")}
         ${tabHtml}
       `;
 
@@ -299,6 +398,20 @@
         b.addEventListener("click", function () { reload(b.dataset.paiTab); });
       });
 
+      container.querySelectorAll("[data-host-id]").forEach(b => {
+        b.addEventListener("click", () => {
+          const row = provData.host_requests.find(r => r.request_id === b.dataset.hostId);
+          const approve = b.dataset.decision === "APPROVED";
+          UI.confirmDialog(approve ? "Cho phép tên miền cho mọi tài khoản?" : "Từ chối yêu cầu?",
+            row.provider_id + " · " + row.hostname + (approve ? " · Toàn bộ cổng và đường dẫn trên máy chủ. Hãy xác minh quyền sở hữu trước khi duyệt." : ""),
+            async () => {
+              try {
+                await API.post("/api/v2/ai/host-requests/" + encodeURIComponent(row.request_id) + "/decision", {status:b.dataset.decision});
+                reload("policy");
+              } catch (err) { UI.showToast(err.message, "error"); }
+            }, approve ? "Cho phép" : "Từ chối");
+        });
+      });
       const addBtn = container.querySelector("#btnAddPersonalAi");
       if (addBtn) addBtn.addEventListener("click", function () { openConnectionModal(providers, null, function () { reload("connections"); }); });
       const addEmptyBtn = container.querySelector("#btnAddPersonalAiEmpty");
@@ -359,7 +472,7 @@
         b.addEventListener("click", function () {
           const cid = b.dataset.connId;
           const level = b.dataset.testLevel;
-          const isSelfHosted = b.dataset.selfHosted === "1";
+
           const runTest = async function (confirmCost) {
             const outEl = container.querySelector(`[data-test-output="${cid}"]`);
             if (outEl) outEl.innerHTML = '<span class="muted">Đang thực hiện kiểm thử mức ' + UI.esc(level) + "...</span>";
@@ -376,7 +489,7 @@
               reload("connections");
             }
           };
-          if (level === "inference" && !isSelfHosted) {
+          if (level === "inference") {
             UI.confirmDialog(
               "Xác nhận chi phí kiểm thử suy luận thật",
               "Hệ thống sẽ sinh một bài kiểm tra động (nonce + phép tính mới tại thời điểm chạy) và gửi 1 yêu cầu thật tới model đã chọn. Thao tác có thể tiêu tốn một lượng nhỏ token trên tài khoản nhà cung cấp của bạn.",

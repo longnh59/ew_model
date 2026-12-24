@@ -1116,3 +1116,10 @@ table.data-table tbody tr:hover { background: var(--surface-hover); }
   .grid-2, .grid-3, .provider-card-grid { grid-template-columns: minmax(0, 1fr); }
   .search-box { width: 180px; }
 }
+
+/* SP-15. URL dài phải xuống dòng trong hộp thoại kết nối. */
+#aiRoutes, #aiPolicyResult, #aiRequestHost {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 100%;
+}

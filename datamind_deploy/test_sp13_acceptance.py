@@ -103,3 +103,93 @@ class TestAcceptance(unittest.TestCase):
         import operator_summary
         with self.assertRaises(operator_summary.OperatorSummarySafetyError):
             operator_summary._scan_forbidden({"note": "09" + "0" * 8})
+
+
+class TestSP15(unittest.TestCase):
+    def setUp(self):
+        self.h = harness.TestSP12ARealLLMAndPersonalWorkspace()
+        self.h.setUp()
+        self.addCleanup(self.h.tearDown)
+        self.url = "https://api.example.test/v1/chat/completions"
+        self.body = {"provider_id": "litellm", "endpoint_url": self.url}
+        self.req = "/api/v2/me/ai-host-requests"
+        self.preview = "/api/v2/me/ai-endpoint-preview"
+
+    def call(self, path, data, actor="sess-de-bank", method="POST"):
+        return harness._http_req(self.h.base_url, method, path, token=actor, body=data)
+
+    def test_domain_review(self):
+        admin = "sess-admin-sys"
+        with patch("sp12a_llm_vault_and_providers._NO_REDIRECT_OPENER.open") as network:
+            result = self.call(self.preview, self.body)[1]
+            self.assertTrue(result["can_request"])
+            self.assertFalse(result["valid"])
+            self.assertEqual(result["chat"], self.url)
+            self.assertEqual(result["models"], "https://api.example.test/v1/models")
+            rid = self.call(self.req, self.body)[1]["request_id"]
+            self.assertEqual(self.call(self.req, self.body)[1]["request_id"], rid)
+            decision = f"/api/v2/ai/host-requests/{rid}/decision"
+            yes = {"status": "APPROVED"}
+            self.assertEqual(self.call(decision, yes)[0], 403)
+            self.assertEqual(self.call(decision, yes, admin)[0], 200)
+            self.assertEqual(self.call(decision, yes, admin)[0], 409)
+            self.assertTrue(self.call(self.preview, self.body)[1]["valid"])
+            self.assertTrue(self.call(self.preview, dict(self.body, endpoint_url="http://localhost:4000/v1"))[1]["valid"])
+            self.assertFalse(self.call(self.preview, dict(self.body, provider_id="openai_compatible"))[1]["valid"])
+            another = dict(self.body, endpoint_url="https://other.example.test/v1")
+            own = self.call(self.req, another, admin)[1]["request_id"]
+            self.assertEqual(self.call(f"/api/v2/ai/host-requests/{own}/decision", yes, admin)[0], 403)
+            items = self.call("/api/v2/ai/providers", None, method="GET")[1]["host_requests"]
+            self.assertEqual([x["request_id"] for x in items], [rid])
+            self.assertNotIn("/v1", json.dumps(items))
+            other = self.call(self.req, another)[1]["request_id"]
+            self.assertEqual(self.call(f"/api/v2/ai/host-requests/{other}/decision", {"status":"REJECTED"}, admin)[0], 200)
+            self.assertFalse(self.call(self.preview, another)[1]["valid"])
+            network.assert_not_called()
+
+    def test_reject_credentials_and_invalid_urls(self):
+        for url in ("https://x.example.test/v1?key=secret", "https://secret@x.example.test", "https://[",
+                    "https://api.example.test:invalid", "https://metadata.google.internal", "https://169.254.169.254",
+                    "https://api.example.test/chat/completions/chat/completions"):
+            data = dict(self.body, endpoint_url=url)
+            res = self.call(self.preview, data)[1]
+            self.assertFalse(res["valid"])
+            self.assertNotIn("secret", str(res))
+            self.assertEqual(self.call(self.req, data)[0], 400)
+
+    def test_protocol_routes(self):
+        import sp12a_llm_vault_and_providers as providers
+        for proto, route, discovery in [
+            ("ollama_chat", "/api/chat", "/api/tags"), ("anthropic_messages", "/messages", "/models"),
+            ("openai_chat", "/chat/completions", "/models"), ("gemini_rest", "/models/m:generateContent", "/models")
+        ]:
+            base = "https://example.test/proxy/v1"
+            for suffix in (route, discovery, ""):
+                self.assertEqual(providers.endpoint_base(base + suffix, proto), base)
+            self.assertEqual(providers.endpoint_routes(base, proto, "m"), (base + discovery, base + route))
+
+    def test_loopback_full_path(self):
+        import secrets
+        path = "/api/v2/me/ai-connections"
+        base = self.h.prov_url + "/v1"
+        code, data = self.call(path, dict(self.body, name="SP15", endpoint_url=base + "/chat/completions/",
+                                          api_key=secrets.token_hex(16), model_id="live-model-alpha"))
+        self.assertEqual(code, 201, data)
+        conn = data["connection"]
+        self.assertEqual(conn["endpoint_url"], base)
+        self.assertEqual(conn["inference_status"], "UNVERIFIED")
+        path += "/" + conn["connection_id"]
+        disc = self.call(path + "/test", {"level":"connection"})[1]
+        self.assertGreater(disc["model_count"], 0)
+        self.assertEqual(self.call(path + "/test", {"level":"inference"})[0], 400)
+        for _ in range(2):
+            res = self.call(path + "/test", {"level":"inference", "confirm_cost":True})[1]
+            self.assertEqual(res["verification_status"], "INFERENCE_VERIFIED", res)
+            self.assertTrue(res["nonce_echoed"])
+        change = {"endpoint_url": base + "/other"}
+        self.assertEqual(self.call(path, change, method="PATCH")[0], 400)
+        change["api_key"] = secrets.token_hex(16)
+        new = self.call(path, change, method="PATCH")[1]["connection"]
+        self.assertEqual(new["discovered_models"], [])
+        self.assertIsNone(new["last_verified_at"])
+        self.assertEqual(new["inference_status"], "UNVERIFIED")

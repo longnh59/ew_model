@@ -45,6 +45,13 @@ def _now_iso() -> str:
 # 1. LƯỢC ĐỒ 6 BẢNG CƠ SỞ DỮ LIỆU SP-12A (Agent 4)
 # ==============================================================================
 SP12A_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS ai_host_request (
+    request_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, provider_id TEXT NOT NULL,
+    hostname TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+    decided_by TEXT, decided_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ai_host_pending ON ai_host_request(owner_user_id, provider_id, hostname)
+    WHERE status='PENDING';
 CREATE TABLE IF NOT EXISTS ai_credential_reference (
     credential_ref_id TEXT PRIMARY KEY,
     owner_user_id TEXT NOT NULL,
@@ -621,7 +628,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "auth_method": "optional_bearer",
         "requires_api_key": False,
         "default_endpoint": "",
-        "default_allowed_hosts": [],
+        "default_allowed_hosts": ["127.0.0.1", "localhost"],
         "allow_custom_endpoint_default": True,
         "model_discovery_supported": True,
         "streaming_supported": True,
@@ -641,7 +648,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "auth_method": "bearer_header",
         "requires_api_key": False,
         "default_endpoint": "",
-        "default_allowed_hosts": [],
+        "default_allowed_hosts": ["127.0.0.1", "localhost"],
         "allow_custom_endpoint_default": True,
         "model_discovery_supported": True,
         "streaming_supported": True,
@@ -808,6 +815,43 @@ def _is_ip_blocked_metadata(ip_str: str) -> bool:
         return False
 
 
+def endpoint_routes(base, protocol, model_id="", stream=False):
+    """Dùng chung cho xem trước, tải model và suy luận."""
+    if protocol == "ollama_chat":
+        return base + "/api/tags", base + "/api/chat"
+    if protocol == "gemini_rest":
+        action = "streamGenerateContent?alt=sse" if stream else "generateContent"
+        chat = f"{base}/models/{urllib.parse.quote(model_id, safe='')}:{action}"
+    else:
+        chat = base + ("/messages" if protocol == "anthropic_messages" else "/chat/completions")
+    return base + "/models", chat
+
+
+def endpoint_base(raw, protocol):
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+        host = parsed.hostname
+        if (not host or parsed.scheme not in ("http", "https") or parsed.port == 0
+                or parsed.netloc.endswith(":") or parsed.username is not None
+                or len(raw) > 2048 or any(c in "?#;" or ord(c) <= 32 or ord(c) in (92, 127) for c in raw)
+                or not re.fullmatch(r"[a-z0-9.:-]+", host)):
+            raise ValueError()
+    except ValueError:
+        raise LLMProviderError("POLICY_BLOCKED", "Kiểm tra URL HTTP(S), tên máy và cổng. Không nhập khóa, thông tin đăng nhập hoặc tham số trong URL.", http_status=400) from None
+    path = parsed.path.rstrip("/")
+    suffixes = endpoint_routes("", protocol)
+    if protocol == "gemini_rest":
+        path = re.sub(r"/models/[^/]+:(?:streamGenerateContent|generateContent)$", "", path)
+        suffixes = ("/models",)
+    for suffix in suffixes:
+        if path.endswith(suffix):
+            path = path[:-len(suffix)].rstrip("/")
+            break
+    if any(path.endswith(x) for x in ("/chat/completions", "/messages", "/api/chat", "/api/tags", "/models")):
+        raise LLMProviderError("POLICY_BLOCKED", "Đường dẫn API bị lặp hoặc sai giao thức. Hãy nhập URL gốc.", http_status=400)
+    return parsed.scheme + "://" + parsed.netloc + path
+
+
 def validate_provider_endpoint(
     url: str,
     *,
@@ -821,6 +865,7 @@ def validate_provider_endpoint(
     raw = str(url or "").strip()
     if not raw:
         raise LLMProviderError("AI_NOT_CONFIGURED", "Chưa khai báo địa chỉ Endpoint cho kết nối AI", http_status=400)
+    raw = endpoint_base(raw, PROVIDER_REGISTRY[provider_id]["protocol"])
     parsed = urllib.parse.urlparse(raw)
     scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").lower()
@@ -828,6 +873,8 @@ def validate_provider_endpoint(
         raise LLMProviderError("POLICY_BLOCKED", "Endpoint phải dùng giao thức http:// hoặc https:// và có hostname hợp lệ", http_status=400)
     if parsed.username or parsed.password:
         raise LLMProviderError("POLICY_BLOCKED", "Cấm nhúng username/password trực tiếp trong URL endpoint", http_status=400)
+    if scheme != "https" and re.search(r"[.][a-z]{2,}$", host):
+        raise LLMProviderError("POLICY_BLOCKED", "Tên miền dịch vụ AI cần dùng HTTPS.", http_status=403)
     if production_mode and policy.get("require_https_in_prod", True) and scheme != "https":
         raise LLMProviderError("POLICY_BLOCKED", "Môi trường Production bắt buộc dùng HTTPS cho kết nối AI", http_status=403)
 
@@ -840,16 +887,16 @@ def validate_provider_endpoint(
     default_hosts = {h.lower() for h in (spec.get("default_allowed_hosts") or [])}
     effective_allow = allow_hosts if allow_hosts else default_hosts
 
-    if not policy.get("allow_custom_endpoints", False) and effective_allow and host not in effective_allow:
+    if not policy.get("allow_custom_endpoints", False) and host not in default_hosts:
         raise LLMProviderError(
             "POLICY_BLOCKED",
-            f"Host '{host}' không thuộc allowlist {sorted(effective_allow)} của nhà cung cấp '{provider_id}'",
+            f"Host '{host}' không thuộc allowlist {sorted(default_hosts)} của nhà cung cấp '{provider_id}'",
             http_status=403,
         )
-    if allow_hosts and host not in allow_hosts:
+    if host not in effective_allow:
         raise LLMProviderError(
             "POLICY_BLOCKED",
-            f"Host '{host}' không thuộc allowlist quản trị {sorted(allow_hosts)}",
+            f"Host '{host}' không thuộc allowlist quản trị {sorted(effective_allow)}",
             http_status=403,
         )
 
@@ -969,7 +1016,7 @@ def discover_provider_models(
     base = validate_provider_endpoint(endpoint_url, provider_id=provider_id, policy=policy, production_mode=production_mode)
     eff_to = min(float(timeout_s or spec["default_timeout_s"]), float(policy.get("max_timeout_s", 90.0)))
     proto = spec["protocol"]
-    url = f"{base}/api/tags" if proto == "ollama_chat" else f"{base}/models"
+    url, _ = endpoint_routes(base, proto)
     headers = _auth_headers(provider_id, api_key)
     req = urllib.request.Request(url, headers=headers, method="GET")
     t0 = time.monotonic()
@@ -1048,9 +1095,8 @@ def _build_chat_request(
     sys_parts = [m["content"] for m in messages if m["role"] == "system"]
     chat_msgs = [m for m in messages if m["role"] != "system"]
 
+    _, url = endpoint_routes(base, proto, model_id, stream)
     if proto == "gemini_rest":
-        action = "streamGenerateContent?alt=sse" if stream else "generateContent"
-        url = f"{base}/models/{urllib.parse.quote(model_id, safe='')}:{action}"
         body: dict[str, Any] = {
             "contents": [
                 {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
@@ -1061,7 +1107,6 @@ def _build_chat_request(
         if sys_parts:
             body["systemInstruction"] = {"parts": [{"text": "\n\n".join(sys_parts)}]}
     elif proto == "anthropic_messages":
-        url = f"{base}/messages"
         body = {
             "model": model_id,
             "max_tokens": int(max_tokens),
@@ -1072,7 +1117,6 @@ def _build_chat_request(
         if sys_parts:
             body["system"] = "\n\n".join(sys_parts)
     elif proto == "ollama_chat":
-        url = f"{base}/api/chat"
         body = {
             "model": model_id,
             "stream": bool(stream),
@@ -1080,7 +1124,6 @@ def _build_chat_request(
             "options": {"temperature": float(temperature), "num_predict": int(max_tokens)},
         }
     else:
-        url = f"{base}/chat/completions"
         body = {
             "model": model_id,
             "messages": messages,
