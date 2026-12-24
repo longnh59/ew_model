@@ -12,6 +12,10 @@
     currentAssetFqn: null,
     incidentTab: "overview",
     aiPanelOpen: true,
+    aiConnections: [],
+    selectedAiConnId: "",
+    activeConversationId: null,
+    personalAiTab: "connections",
     healthMode: "overview",
     healthDomain: "",
     monitorTab: "list",
@@ -37,6 +41,30 @@
       document.documentElement.setAttribute("data-theme", next);
       localStorage.setItem("spm05_theme", next);
     });
+    // SP-12A: Avatar -> Cài đặt cá nhân -> Kết nối AI
+    const avatarBtn = document.getElementById("btnUserAvatar");
+    const avatarDrop = document.getElementById("avatarDropdown");
+    if (avatarBtn && avatarDrop) {
+      avatarBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        const isHidden = avatarDrop.classList.toggle("is-hidden");
+        avatarBtn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+      });
+      document.addEventListener("click", function () {
+        avatarDrop.classList.add("is-hidden");
+        avatarBtn.setAttribute("aria-expanded", "false");
+      });
+      const btnPersAi = document.getElementById("btnMenuPersonalAi");
+      if (btnPersAi) btnPersAi.addEventListener("click", function () {
+        avatarDrop.classList.add("is-hidden");
+        navigate("personal_ai_settings");
+      });
+      const btnHub = document.getElementById("btnMenuAiHub");
+      if (btnHub) btnHub.addEventListener("click", function () {
+        avatarDrop.classList.add("is-hidden");
+        navigate("ai_advisor");
+      });
+    }
     document.getElementById("globalSearchInput").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter") {
         state.incidentFilters.search = ev.target.value;
@@ -143,6 +171,9 @@
     } else if (view === "ai_advisor") {
       renderBreadcrumb(["Trợ lý AI"]);
       AiAdvisorView.renderHub(main, state, navigate);
+    } else if (view === "personal_ai_settings") {
+      renderBreadcrumb(["Cài đặt cá nhân", "Kết nối AI"]);
+      PersonalAiView.render(main, state, navigate, params);
     } else if (view === "monitor_config") {
       renderBreadcrumb(["Cấu hình giám sát"]);
       MonitorGovView.renderMonitors(main, state, navigate, params);
@@ -156,11 +187,17 @@
   }
 
   async function bootstrapWithSession(sessionId, keepHash) {
-    // J22: Khi đổi danh tính phải xóa toàn bộ cache & ngữ cảnh sự cố cũ của người trước
+    // J22 + SP-12A: Khi đổi danh tính phải dừng stream AI, xóa toàn bộ cache, đóng hội thoại cũ & ngữ cảnh người trước
+    if (window.AiAdvisorView && typeof window.AiAdvisorView.abortActiveStream === "function") {
+      window.AiAdvisorView.abortActiveStream();
+    }
     API.setSession(sessionId);
     localStorage.setItem("spm05_session", sessionId);
     state.currentIncidentId = null;
     state.currentAssetFqn = null;
+    state.aiConnections = [];
+    state.selectedAiConnId = "";
+    state.activeConversationId = null;
     state.wizard.preview = null;
     UI.closeDrawer();
     UI.closeModal();
@@ -169,6 +206,16 @@
     state.user = boot.user;
     state.navigation = boot.navigation || [];
     state.identities = (boot.demo && boot.demo.identities) || [];
+
+    const avBtn = document.getElementById("btnUserAvatar");
+    const avName = document.getElementById("avatarUserName");
+    const avRole = document.getElementById("avatarUserRole");
+    if (avBtn && boot.user) {
+      const parts = String(boot.user.display_name || "U").trim().split(/\s+/);
+      avBtn.textContent = (parts.length >= 2 ? (parts[0][0] + parts[parts.length - 1][0]) : parts[0].slice(0, 2)).toUpperCase();
+    }
+    if (avName && boot.user) avName.textContent = boot.user.display_name || boot.user.user_id;
+    if (avRole && boot.user) avRole.textContent = `${boot.user.role} · ${(boot.user.domains || []).join(", ") || "Không"}`;
 
     document.getElementById("demoBannerText").textContent = (boot.demo && boot.demo.banner) || "Đang sử dụng danh tính mô phỏng OpenMetadata";
     document.getElementById("userContextMeta").textContent = `${boot.user.role} · Team: ${(boot.user.teams || []).join(", ") || "Không"} · Domain: ${(boot.user.domains || []).join(", ") || "Không"}`;
