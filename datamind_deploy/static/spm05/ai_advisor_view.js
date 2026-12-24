@@ -1,128 +1,424 @@
-/* SP-M05 (Agent 6): Trợ lý AI dựa trên bằng chứng (Read-Only) & Vòng đời phê duyệt HITL 8 trạng thái */
+/* SP-12A (Agent 1 & Agent 6): Sticky Independent-Scroll AI Investigation Workspace (Real LLM Only — Zero Fake Fallback) */
 (function (global) {
   "use strict";
 
   const QUICK_PROMPTS = [
-    "Giải thích sự cố này",
-    "Vì sao hệ thống phát cảnh báo?",
-    "Nguyên nhân có khả năng cao nhất là gì?",
-    "Những báo cáo nào bị ảnh hưởng?",
-    "Có sự cố tương tự trước đây không?",
-    "Tôi nên kiểm tra gì trước?",
-    "Đề xuất phương án xử lý",
-    "Làm sao xác minh dữ liệu đã phục hồi?",
+    "Giải thích sự cố này dựa trên bằng chứng hệ thống",
+    "Những giả thuyết nguyên nhân gốc có bằng chứng là gì?",
+    "Những báo cáo downstream nào chịu ảnh hưởng?",
+    "Gợi ý câu lệnh SQL kiểm tra chỉ đọc",
+    "Đề xuất phương án xử lý HITL có bước rollback",
+    "Điều kiện bắt buộc để xác minh phục hồi là gì?",
   ];
 
-  function renderAdviceCard(advice, sessionKey) {
-    const s = advice.sections || {};
-    const facts = s["2_confirmed_facts"] || [];
-    const hyps = s["3_prioritized_hypotheses"] || [];
-    const missing = s["5_missing_information"] || [];
-    const impacts = s["6_impact_scope"] || [];
-    const steps = s["7_investigation_steps"] || [];
-    const remeds = s["8_proposed_remediation"] || [];
-    const risks = s["9_risks"] || [];
-    const recovs = s["10_recovery_conditions"] || [];
+  let _activeAbortController = null;
 
-    return `
-      <div class="stack-sm">
-        <div class="badge ${advice.mode === "LOCAL_RULE_FALLBACK" ? "badge-warn" : "badge-info"}">${UI.esc(advice.mode_banner)}</div>
-        <div class="small"><strong>1. Tóm tắt sự cố:</strong> ${UI.esc(s["1_summary"])}</div>
-        <div>
-          <strong class="small">2. Đã xác nhận bằng dữ liệu:</strong>
-          ${facts.map(function (f) {
-            return `<div class="small"><span class="badge badge-pass">Đã xác nhận</span> <button type="button" class="btn btn-ghost btn-sm mono" data-ev-popup="${UI.esc(f.evidence_id)}" data-ev-text="${UI.esc(f.text)}">${UI.esc(f.evidence_id)}</button> ${UI.esc(f.text)}</div>`;
-          }).join("")}
-        </div>
-        <div>
-          <strong class="small">3. Nguyên nhân khả dĩ &amp; 4. Bằng chứng hỗ trợ:</strong>
-          ${hyps.map(function (h) {
-            return `<div class="small"><span class="badge badge-warn">Giả thuyết #${h.rank}</span> ${UI.esc(h.cause)} <span class="xs muted">(${UI.esc((h.evidence_ids || []).join(", "))} · ${UI.esc(h.note)})</span></div>`;
-          }).join("")}
-        </div>
-        <div>
-          <strong class="small">5. Thông tin còn thiếu:</strong>
-          <ul class="small">${missing.map(function (m) { return `<li><span class="badge badge-unknown">Chưa đủ dữ liệu</span> ${UI.esc(m)}</li>`; }).join("")}</ul>
-        </div>
-        <div class="small"><strong>6. Phạm vi ảnh hưởng:</strong> ${UI.esc(impacts.join(" · "))}</div>
-        <div class="small"><strong>7. Các bước kiểm tra đề xuất:</strong><ol>${steps.map(function (x) { return `<li>${UI.esc(x)}</li>`; }).join("")}</ol></div>
-        ${advice.readonly_inspection_sql ? `
-        <div class="card stack-sm">
-          <div class="row-wrap"><strong class="small">Truy vấn kiểm tra chỉ đọc (${UI.esc(advice.sql_dialect || "sqlite")})</strong><span class="badge badge-pass">Không tự thực thi</span></div>
-          <pre class="mono xs">${UI.esc(advice.readonly_inspection_sql)}</pre>
-        </div>` : ""}
-        <div class="small"><strong>8. Phương án xử lý:</strong><ul>${remeds.map(function (r) { return `<li><span class="badge badge-info">${UI.esc(r.label)}</span> ${UI.esc(r.option)}</li>`; }).join("")}</ul></div>
-        <div class="small"><strong>9. Rủi ro:</strong><ul>${risks.map(function (x) { return `<li>${UI.esc(x)}</li>`; }).join("")}</ul></div>
-        <div class="small"><strong>10. Điều kiện xác nhận phục hồi:</strong><ul>${recovs.map(function (x) { return `<li>${UI.esc(x)}</li>`; }).join("")}</ul></div>
-        <div class="small"><strong>11. Hành động cần phê duyệt:</strong> ${UI.esc(s["11_approval_required"])}</div>
-        ${sessionKey ? `
-        <div class="row-wrap">
-          <span class="xs muted">Phản hồi chất lượng AI:</span>
-          <button type="button" class="btn btn-sm" data-ai-fb="${UI.esc(sessionKey)}" data-fb-val="helpful">Hữu ích</button>
-          <button type="button" class="btn btn-sm" data-ai-fb="${UI.esc(sessionKey)}" data-fb-val="needs_improvement">Cần cải thiện</button>
-        </div>` : ""}
-      </div>
-    `;
+  function abortActiveStream() {
+    if (_activeAbortController) {
+      try { _activeAbortController.abort(); } catch (_e) {}
+      _activeAbortController = null;
+    }
   }
 
-  function bindEvidenceAndFeedback(container) {
-    container.querySelectorAll("[data-ev-popup]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        UI.openDrawer("Chi tiết bằng chứng " + btn.dataset.evPopup, `<p class="small">${UI.esc(btn.dataset.evText)}</p><p class="xs muted">Chỉ hiển thị số liệu tổng hợp, không có dữ liệu dòng thô hay PII.</p>`);
-      });
-    });
-    container.querySelectorAll("[data-ai-fb]").forEach(function (btn) {
-      btn.addEventListener("click", async function () {
-        try {
-          await API.post(`/api/v2/ai/sessions/${btn.dataset.aiFb}/feedback`, { rating: btn.dataset.fbVal });
-          UI.showToast("Đã ghi nhận phản hồi chất lượng AI", "success");
-        } catch (err) { UI.showToast(err.message, "error"); }
-      });
-    });
-  }
-
-  function renderSidePanel(panelEl, inc, aiHistory, refreshFn) {
-    const latest = aiHistory && aiHistory.length ? aiHistory[0] : null;
-    panelEl.innerHTML = `
-      <div class="card-header">
-        <h2 class="card-title">Trợ lý AI điều tra</h2>
-        <span class="badge badge-info">Chỉ đọc</span>
-      </div>
-      <div class="xs muted">Trợ lý cục bộ — đang sử dụng dữ liệu mô phỏng. Không tự thực thi SQL ghi hoặc tự đóng sự cố.</div>
-      <div class="row-wrap">
-        ${QUICK_PROMPTS.map(function (q) {
-          return `<button type="button" class="btn btn-sm" data-quick-q="${UI.esc(q)}">${UI.esc(q)}</button>`;
-        }).join("")}
-      </div>
-      <div class="row-wrap">
-        <button type="button" class="btn btn-sm btn-primary" id="btnRunAiNow">Phân tích ngay</button>
-        <button type="button" class="btn btn-sm" id="btnSimAiOutage">Mô phỏng mất AI (Fallback)</button>
-      </div>
-      <div id="aiSideOutput">
-        ${latest ? renderAdviceCard(latest.response, latest.session_key) : UI.emptyState("Chưa chạy phân tích AI", "Chọn một câu hỏi nhanh hoặc bấm 'Phân tích ngay'.")}
-      </div>
-    `;
-
-    const runPrompt = async function (qText, outage) {
-      const outEl = panelEl.querySelector("#aiSideOutput");
-      outEl.innerHTML = UI.skeletonBlock(4);
-      try {
-        const r = await API.post(`/api/v2/incidents/${inc.incident_id}/ai-diagnose`, {
-          prompt_text: qText, simulate_unavailable: !!outage,
+  function renderSafeMarkdown(rawText, evidenceLookup) {
+    const src = String(rawText || "");
+    const parts = src.split(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g);
+    let html = "";
+    for (let i = 0; i < parts.length; i += 3) {
+      const prose = parts[i] || "";
+      if (prose.trim()) {
+        const blocks = prose.split(/\n{2,}/);
+        blocks.forEach(function (blk) {
+          const lines = blk.split("\n").filter(function (l) { return l.trim().length > 0; });
+          if (!lines.length) return;
+          const isList = lines.every(function (l) { return /^\s*(?:[-*]|\d+\.)\s+/.test(l); });
+          const fmtInline = function (lineStr) {
+            let safe = UI.esc(lineStr);
+            safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+            safe = safe.replace(/`([^`]+)`/g, '<code class="ai-inline-code">$1</code>');
+            safe = safe.replace(/\b(EV-[A-Za-z0-9_-]{3,40})\b/g, function (_m, eid) {
+              const tip = (evidenceLookup && evidenceLookup[eid]) || "Mở chi tiết bằng chứng hệ thống";
+              return `<button type="button" class="ai-ev-chip" data-ev-open="${UI.esc(eid)}" data-ev-desc="${UI.esc(tip)}">${UI.esc(eid)}</button>`;
+            });
+            return safe;
+          };
+          if (isList) {
+            const ordered = /^\s*\d+\./.test(lines[0]);
+            const tag = ordered ? "ol" : "ul";
+            html += `<${tag}>` + lines.map(function (l) {
+              return "<li>" + fmtInline(l.replace(/^\s*(?:[-*]|\d+\.)\s+/, "")) + "</li>";
+            }).join("") + `</${tag}>`;
+          } else {
+            html += "<p>" + lines.map(fmtInline).join("<br>") + "</p>";
+          }
         });
-        outEl.innerHTML = renderAdviceCard(r.advice, r.session_key);
-        bindEvidenceAndFeedback(outEl);
+      }
+      if (i + 2 < parts.length) {
+        const lang = (parts[i + 1] || "text").toUpperCase();
+        const codeText = parts[i + 2] || "";
+        html += `
+          <div class="ai-code-wrap">
+            <div class="ai-code-head">
+              <span class="mono">${UI.esc(lang)} · Chỉ đọc</span>
+              <button type="button" class="btn btn-ghost btn-sm" data-copy-code="${UI.esc(codeText)}">Sao chép</button>
+            </div>
+            <pre class="ai-code-pre">${UI.esc(codeText)}</pre>
+          </div>`;
+      }
+    }
+    return `<div class="ai-md-body">${html || "<p></p>"}</div>`;
+  }
+
+  function bindMessageInteractions(rootEl) {
+    rootEl.querySelectorAll("[data-ev-open]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        UI.openDrawer(
+          "Bằng chứng hệ thống: " + btn.dataset.evOpen,
+          `<p class="small">${UI.esc(btn.dataset.evDesc)}</p><p class="xs muted">Bằng chứng tổng hợp do Engine tính toán — không chứa dữ liệu dòng thô hay PII.</p>`
+        );
+      });
+    });
+    rootEl.querySelectorAll("[data-copy-code]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(btn.dataset.copyCode).then(function () {
+            UI.showToast("Đã sao chép đoạn mã", "success");
+          });
+        }
+      });
+    });
+    rootEl.querySelectorAll("[data-copy-msg]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(btn.dataset.copyMsg).then(function () {
+            UI.showToast("Đã sao chép nội dung phản hồi", "success");
+          });
+        }
+      });
+    });
+  }
+
+  async function renderSidePanel(panelEl, inc, state, navigate, refreshFn) {
+    abortActiveStream();
+    panelEl.innerHTML = `<div class="ai-drawer-header"><strong>Trợ lý AI điều tra</strong></div><div class="ai-chat-history">${UI.skeletonBlock(4)}</div>`;
+
+    let conns = [];
+    let convs = [];
+    let sysEv = null;
+    try {
+      const [cData, cvData, seData] = await Promise.all([
+        API.get("/api/v2/me/ai-connections"),
+        API.get(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-conversations`),
+        API.get(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/system-evidence`),
+      ]);
+      conns = (cData.connections || []).filter(function (c) { return c.enabled; });
+      convs = cvData.conversations || [];
+      sysEv = seData;
+      state.aiConnections = conns;
+    } catch (err) {
+      panelEl.innerHTML = `<div class="ai-drawer-header"><strong>Trợ lý AI điều tra</strong></div><div class="ai-chat-history">${UI.errorState(err.message)}</div>`;
+      return;
+    }
+
+    const evLookup = {};
+    ((sysEv && sysEv.observed_facts) || []).forEach(function (f) {
+      evLookup[f.evidence_id] = f.text;
+    });
+
+    let activeConv = convs.find(function (c) { return c.conversation_id === state.activeConversationId; }) || convs[0] || null;
+    state.activeConversationId = activeConv ? activeConv.conversation_id : null;
+    let selectedConnId = state.selectedAiConnId && conns.some(function (c) { return c.connection_id === state.selectedAiConnId; })
+      ? state.selectedAiConnId
+      : (conns[0] ? conns[0].connection_id : "");
+    state.selectedAiConnId = selectedConnId;
+    const hasConfiguredAi = conns.length > 0;
+
+    const renderMessagesHtml = function (msgs) {
+      if (!hasConfiguredAi) {
+        return `
+          <div class="ai-unconfigured-box" id="aiUnconfiguredState">
+            <strong>Chưa kết nối mô hình AI</strong>
+            <p class="small muted">Tài khoản của bạn chưa thiết lập nhà cung cấp LLM. Hệ thống KHÔNG tự sinh câu trả lời AI giả hay chạy fallback lập trình sẵn.</p>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-primary" id="btnCtaSetupAi">Thiết lập AI</button>
+              <button type="button" class="btn" id="btnViewSystemEvidenceOnly">Xem Bằng chứng hệ thống</button>
+            </div>
+          </div>`;
+      }
+      if (!msgs || !msgs.length) {
+        return `
+          <div class="state-box">
+            <strong>Sẵn sàng điều tra ${UI.esc(inc.incident_id)}</strong>
+            <p class="xs muted">Ngữ cảnh gửi lên LLM chỉ gồm bằng chứng tổng hợp thực tế đã lọc PII/bí mật (chế độ chỉ đọc). Hãy nhập câu hỏi hoặc chọn gợi ý bên dưới.</p>
+          </div>`;
+      }
+      return msgs.map(function (m) {
+        const isUser = m.role === "user";
+        const isErr = !!m.error_code && m.error_code !== "CANCELLED";
+        const cls = isErr ? "ai-msg ai-msg-error" : (isUser ? "ai-msg ai-msg-user" : "ai-msg ai-msg-assistant");
+        return `
+          <article class="${cls}">
+            <div class="ai-msg-meta">
+              <span>${isUser ? "Bạn" : UI.esc((m.provider_id || "LLM") + " · " + (m.model_id || ""))}</span>
+              <span class="row-wrap">
+                ${m.latency_ms != null ? `<span class="mono">${UI.esc(m.latency_ms)}ms</span>` : ""}
+                ${!isUser ? `<button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content)}">Sao chép</button>` : ""}
+              </span>
+            </div>
+            ${isUser ? `<div>${UI.esc(m.content)}</div>` : renderSafeMarkdown(m.content, evLookup)}
+          </article>`;
+      }).join("");
+    };
+
+    panelEl.innerHTML = `
+      <div class="ai-resize-handle" id="aiResizeHandle" title="Kéo để thay đổi chiều rộng khung AI"></div>
+      <div class="ai-drawer-header">
+        <div class="ai-drawer-header-top">
+          <div class="row-wrap">
+            <h2 class="card-title">Trợ lý AI điều tra</h2>
+            <span class="badge badge-info">Chỉ đọc</span>
+          </div>
+          <div class="row-wrap">
+            <button type="button" class="btn btn-sm" id="btnAiNewConv" title="Tạo hội thoại mới">+ Mới</button>
+            <button type="button" class="btn btn-sm" id="btnAiClearConv" title="Xóa hội thoại hiện tại" ${activeConv ? "" : "disabled"}>Xóa</button>
+            <button type="button" class="btn btn-sm" id="btnAiFullscreen" title="Mở rộng / Thu nhỏ toàn màn hình">Toàn màn hình</button>
+          </div>
+        </div>
+        <div class="ai-drawer-controls">
+          <select class="select" id="aiDrawerConnSelect" aria-label="Chọn kết nối và model AI cá nhân" ${hasConfiguredAi ? "" : "disabled"}>
+            ${hasConfiguredAi ? conns.map(function (c) {
+              return `<option value="${UI.esc(c.connection_id)}" ${c.connection_id === selectedConnId ? "selected" : ""}>${UI.esc(c.name)} (${UI.esc(c.provider_id)} · ${UI.esc(c.model_id || "chưa chọn model")})</option>`;
+            }).join("") : '<option value="">Chưa kết nối mô hình AI</option>'}
+          </select>
+          <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
+        </div>
+      </div>
+
+      <div class="ai-chat-history" id="aiChatHistory" tabindex="0" aria-label="Lịch sử hội thoại điều tra AI">
+        ${renderMessagesHtml(activeConv ? activeConv.messages : [])}
+      </div>
+
+      <div class="ai-drawer-composer">
+        ${hasConfiguredAi ? `
+        <div class="ai-quick-chips" aria-label="Gợi ý câu hỏi prompt">
+          ${QUICK_PROMPTS.map(function (q) {
+            return `<button type="button" class="btn btn-sm" data-prompt-chip="${UI.esc(q)}">${UI.esc(q)}</button>`;
+          }).join("")}
+        </div>` : ""}
+        <div class="ai-composer-row">
+          <textarea class="textarea" id="aiPromptInput" rows="2" placeholder="${hasConfiguredAi ? "Nhập câu hỏi điều tra (Enter gửi, Shift+Enter xuống dòng)..." : "Cần thiết lập kết nối AI cá nhân trước khi trò chuyện..."}" ${hasConfiguredAi ? "" : "disabled"}></textarea>
+          <button type="button" class="btn btn-primary" id="btnAiSend" ${hasConfiguredAi ? "" : "disabled"}>Gửi</button>
+          <button type="button" class="btn btn-danger is-hidden" id="btnAiStop">Dừng</button>
+        </div>
+      </div>
+    `;
+
+    const historyEl = panelEl.querySelector("#aiChatHistory");
+    const promptInp = panelEl.querySelector("#aiPromptInput");
+    const sendBtn = panelEl.querySelector("#btnAiSend");
+    const stopBtn = panelEl.querySelector("#btnAiStop");
+    const connSel = panelEl.querySelector("#aiDrawerConnSelect");
+
+    // Giữ vị trí đọc khi người dùng tự cuộn lên đọc lại lịch sử
+    let userPinnedUp = false;
+    historyEl.addEventListener("scroll", function () {
+      const distFromBottom = historyEl.scrollHeight - historyEl.scrollTop - historyEl.clientHeight;
+      userPinnedUp = distFromBottom > 48;
+    });
+    const scrollIfNotPinned = function () {
+      if (!userPinnedUp) historyEl.scrollTop = historyEl.scrollHeight;
+    };
+    scrollIfNotPinned();
+    bindMessageInteractions(historyEl);
+
+    // Kéo thả đổi chiều rộng khung AI (mặc định 420px, kéo 340..680px)
+    const handleEl = panelEl.querySelector("#aiResizeHandle");
+    if (handleEl) {
+      handleEl.addEventListener("mousedown", function (ev) {
+        ev.preventDefault();
+        handleEl.classList.add("dragging");
+        const startX = ev.clientX;
+        const startW = panelEl.getBoundingClientRect().width;
+        const onMove = function (mv) {
+          const nextW = Math.max(340, Math.min(680, Math.round(startW + (startX - mv.clientX))));
+          document.documentElement.style.setProperty("--ai-drawer-w", nextW + "px");
+        };
+        const onUp = function () {
+          handleEl.classList.remove("dragging");
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    }
+
+    // Header actions
+    panelEl.querySelector("#btnAiOpenSettings").addEventListener("click", function () {
+      navigate("personal_ai_settings");
+    });
+    const ctaSetup = panelEl.querySelector("#btnCtaSetupAi");
+    if (ctaSetup) ctaSetup.addEventListener("click", function () { navigate("personal_ai_settings"); });
+    const btnSysEv = panelEl.querySelector("#btnViewSystemEvidenceOnly");
+    if (btnSysEv) btnSysEv.addEventListener("click", function () {
+      if (typeof refreshFn === "function") refreshFn("evidence");
+    });
+
+    panelEl.querySelector("#btnAiFullscreen").addEventListener("click", function (ev) {
+      const isFull = panelEl.classList.toggle("ai-drawer-fullscreen");
+      ev.currentTarget.textContent = isFull ? "Thu nhỏ" : "Toàn màn hình";
+    });
+
+    if (connSel) connSel.addEventListener("change", function () {
+      selectedConnId = connSel.value;
+      state.selectedAiConnId = selectedConnId;
+    });
+
+    panelEl.querySelector("#btnAiNewConv").addEventListener("click", async function () {
+      abortActiveStream();
+      try {
+        const res = await API.post(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-conversations`, {
+          connection_id: selectedConnId || null,
+        });
+        state.activeConversationId = res.conversation.conversation_id;
+        renderSidePanel(panelEl, inc, state, navigate, refreshFn);
+      } catch (err) { UI.showToast(err.message, "error"); }
+    });
+
+    panelEl.querySelector("#btnAiClearConv").addEventListener("click", function () {
+      if (!activeConv) return;
+      UI.confirmDialog("Xóa hội thoại điều tra AI", "Bạn có chắc muốn xóa cuộc hội thoại hiện tại? Lịch sử audit hệ thống vẫn được lưu giữ.", async function () {
+        abortActiveStream();
+        try {
+          await API.del(`/api/v2/ai-conversations/${encodeURIComponent(activeConv.conversation_id)}`);
+          state.activeConversationId = null;
+          UI.showToast("Đã xóa hội thoại", "success");
+          renderSidePanel(panelEl, inc, state, navigate, refreshFn);
+        } catch (err) { UI.showToast(err.message, "error"); }
+      }, "Xóa hội thoại");
+    });
+
+    const appendMsgNode = function (cls, metaLabel, bodyHtml) {
+      const emptyBox = historyEl.querySelector(".state-box");
+      if (emptyBox) emptyBox.remove();
+      const art = document.createElement("article");
+      art.className = cls;
+      art.innerHTML = `<div class="ai-msg-meta"><span>${UI.esc(metaLabel)}</span><span class="ai-msg-meta-right"></span></div><div class="ai-msg-content">${bodyHtml}</div>`;
+      historyEl.appendChild(art);
+      scrollIfNotPinned();
+      return art;
+    };
+
+    const sendPrompt = async function (text) {
+      const q = String(text || "").trim();
+      if (!q || !hasConfiguredAi) return;
+      abortActiveStream();
+
+      const chosenConn = conns.find(function (c) { return c.connection_id === selectedConnId; }) || conns[0];
+      appendMsgNode("ai-msg ai-msg-user", "Bạn", `<div>${UI.esc(q)}</div>`);
+      promptInp.value = "";
+      sendBtn.disabled = true;
+      stopBtn.classList.remove("is-hidden");
+
+      const assistantArt = appendMsgNode(
+        "ai-msg ai-msg-assistant",
+        `${chosenConn.provider_id} · ${chosenConn.model_id || ""}`,
+        '<span class="xs muted">Đang gửi ngữ cảnh thực tế tới nhà cung cấp LLM...</span>'
+      );
+      const bodyTarget = assistantArt.querySelector(".ai-msg-content");
+      const metaRight = assistantArt.querySelector(".ai-msg-meta-right");
+
+      const ctrl = new AbortController();
+      _activeAbortController = ctrl;
+      let streamedText = "";
+
+      try {
+        const headers = { "Content-Type": "application/json", "Accept": "text/event-stream" };
+        if (API.getSession()) headers["Authorization"] = "Bearer " + API.getSession();
+        const resp = await fetch(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-chat/stream`, {
+          method: "POST",
+          headers: headers,
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            prompt_text: q,
+            connection_id: selectedConnId || null,
+            conversation_id: state.activeConversationId || null,
+          }),
+        });
+        if (!resp.body) throw new Error("Trình duyệt không hỗ trợ đọc stream phản hồi");
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buf = "";
+
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buf += decoder.decode(chunk.value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (let f = 0; f < frames.length; f++) {
+            const lines = frames[f].split("\n");
+            let evType = "message";
+            let dataStr = "";
+            lines.forEach(function (ln) {
+              if (ln.startsWith("event:")) evType = ln.slice(6).trim();
+              else if (ln.startsWith("data:")) dataStr += ln.slice(5).trim();
+            });
+            if (!dataStr) continue;
+            let evObj = {};
+            try { evObj = JSON.parse(dataStr); } catch (_e) { continue; }
+            if (evType === "meta" && evObj.conversation_id) {
+              state.activeConversationId = evObj.conversation_id;
+            } else if (evType === "delta" && evObj.delta) {
+              streamedText += evObj.delta;
+              bodyTarget.innerHTML = renderSafeMarkdown(streamedText, evLookup);
+              scrollIfNotPinned();
+            } else if (evType === "error") {
+              assistantArt.className = "ai-msg ai-msg-error";
+              bodyTarget.innerHTML = `<strong>[${UI.esc(evObj.error_code || "LLM_ERROR")}]</strong> ${UI.esc(evObj.error || "Lỗi gọi nhà cung cấp LLM")}
+                <div class="row-wrap"><button type="button" class="btn btn-sm" data-err-open-cfg>Kiểm tra Cài đặt AI</button></div>`;
+              const errCfgBtn = bodyTarget.querySelector("[data-err-open-cfg]");
+              if (errCfgBtn) errCfgBtn.addEventListener("click", function () { navigate("personal_ai_settings"); });
+            } else if (evType === "done" && evObj.message) {
+              const m = evObj.message;
+              state.activeConversationId = evObj.conversation_id || state.activeConversationId;
+              bodyTarget.innerHTML = renderSafeMarkdown(m.content || streamedText, evLookup);
+              metaRight.innerHTML = `${m.latency_ms != null ? `<span class="mono">${UI.esc(m.latency_ms)}ms</span>` : ""} <button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content || streamedText)}">Sao chép</button>`;
+              bindMessageInteractions(assistantArt);
+              const clearBtn = panelEl.querySelector("#btnAiClearConv");
+              if (clearBtn) clearBtn.disabled = false;
+            }
+          }
+        }
       } catch (err) {
-        outEl.innerHTML = UI.errorState(err.message);
+        if (err && err.name === "AbortError") {
+          bodyTarget.innerHTML = renderSafeMarkdown((streamedText || "") + "\n\n_(Đã dừng sinh phản hồi theo yêu cầu người dùng)_", evLookup);
+        } else {
+          assistantArt.className = "ai-msg ai-msg-error";
+          bodyTarget.textContent = "Lỗi kết nối stream AI: " + (err ? err.message : "Không xác định");
+        }
+      } finally {
+        _activeAbortController = null;
+        sendBtn.disabled = false;
+        stopBtn.classList.add("is-hidden");
+        scrollIfNotPinned();
       }
     };
 
-    panelEl.querySelectorAll("[data-quick-q]").forEach(function (b) {
-      b.addEventListener("click", function () { runPrompt(b.dataset.quickQ, false); });
+    sendBtn.addEventListener("click", function () { sendPrompt(promptInp.value); });
+    stopBtn.addEventListener("click", function () { abortActiveStream(); });
+    promptInp.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && !ev.shiftKey) {
+        ev.preventDefault();
+        sendPrompt(promptInp.value);
+      }
     });
-    panelEl.querySelector("#btnRunAiNow").addEventListener("click", function () { runPrompt("Giải thích sự cố này và đề xuất phương án xử lý", false); });
-    panelEl.querySelector("#btnSimAiOutage").addEventListener("click", function () { runPrompt("Kiểm tra chế độ fallback khi AI không khả dụng", true); });
-    bindEvidenceAndFeedback(panelEl);
+    panelEl.querySelectorAll("[data-prompt-chip]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        promptInp.value = chip.dataset.promptChip;
+        sendPrompt(chip.dataset.promptChip);
+      });
+    });
   }
 
   function openCreatePlanModal(inc, onDone) {
@@ -140,7 +436,7 @@
         </select>
       </div>
       <div class="form-group">
-        <label for="planSteps">Các bước thực hiện (mỗi dòng 1 bước — chỉ dry-run trong SP-M05)</label>
+        <label for="planSteps">Các bước thực hiện (mỗi dòng 1 bước — chỉ đọc, không tự chạy SQL ghi)</label>
         <textarea class="textarea" id="planSteps">1. Kiểm tra bằng chứng gốc và sao lưu snapshot phân vùng
 2. Nạp bù phân vùng dữ liệu sạch trên luồng ETL chuẩn
 3. Chạy đo lại độc lập và xác nhận phục hồi downstream</textarea>
@@ -176,7 +472,7 @@
           <h2 class="card-title">Phương án xử lý &amp; Phê duyệt Human-in-the-Loop (${plans.length})</h2>
           ${act.propose_plan ? `<button type="button" class="btn btn-sm btn-primary" id="btnTabNewPlan">+ Tạo phương án mới</button>` : ""}
         </div>
-        ${!plans.length ? UI.emptyState("Chưa có phương án xử lý nào", "Sử dụng Trợ lý AI để điều tra rồi tạo phương án gửi Data Owner phê duyệt.") : plans.map(function (pl) {
+        ${!plans.length ? UI.emptyState("Chưa có phương án xử lý nào", "Sử dụng Trợ lý AI kết nối thật để điều tra rồi lập phương án gửi Data Owner phê duyệt.") : plans.map(function (pl) {
           const isProposer = pl.proposer_id === user.user_id;
           const canApprove = act.approve_plan && pl.state === "PENDING_APPROVAL" && !isProposer;
           const canSubmit = act.propose_plan && (pl.state === "DRAFT" || pl.state === "PROPOSED");
@@ -240,18 +536,30 @@
   async function renderAiHub(container, state, navigate) {
     container.innerHTML = UI.skeletonBlock(5);
     try {
-      const data = await API.get("/api/v2/ai/hub");
+      const [data, connData] = await Promise.all([
+        API.get("/api/v2/ai/hub"),
+        API.get("/api/v2/me/ai-connections"),
+      ]);
       const plans = data.plans || [];
-      const sessions = data.sessions || [];
+      const conns = connData.connections || [];
       container.innerHTML = `
         <div class="page-header">
           <div>
             <h1>Trợ lý AI &amp; Hàng đợi Phê duyệt HITL</h1>
-            <p class="page-subtitle">Trợ lý cục bộ dựa trên bằng chứng — chỉ đọc, không gọi LLM bên ngoài, không tự sửa dữ liệu nguồn.</p>
+            <p class="page-subtitle">Tích hợp LLM cá nhân thật (chế độ chỉ đọc, lọc PII/bí mật, không tự sinh câu trả lời giả).</p>
           </div>
+          <button type="button" class="btn btn-primary" id="btnHubOpenPersonalAi">Cài đặt Kết nối AI (${conns.length})</button>
         </div>
+        ${!conns.length ? `
+          <section class="card">
+            <div class="ai-unconfigured-box">
+              <strong>Chưa kết nối mô hình AI cho tài khoản của bạn</strong>
+              <p class="small muted">Thiết lập kết nối Cloud (OpenAI, Gemini, Claude, DeepSeek, OpenRouter) hoặc Self-Hosted (Ollama, LM Studio, vLLM, LiteLLM) tại Cài đặt cá nhân.</p>
+              <button type="button" class="btn btn-primary" id="btnHubSetupAiCta">Thiết lập AI</button>
+            </div>
+          </section>` : ""}
         <section class="card stack-md">
-          <h2 class="card-title">Danh sách phương án xử lý (${plans.length})</h2>
+          <h2 class="card-title">Danh sách phương án xử lý HITL (${plans.length})</h2>
           ${!plans.length ? UI.emptyState("Chưa có phương án nào", "") : `
           <div class="table-wrap"><table class="data-table">
             <thead><tr><th scope="col">Mã kế hoạch</th><th scope="col">Sự cố</th><th scope="col">Nội dung</th><th scope="col">Người lập / Duyệt</th><th scope="col">Trạng thái</th><th scope="col">Mở</th></tr></thead>
@@ -267,24 +575,10 @@
             }).join("")}</tbody>
           </table></div>`}
         </section>
-        <section class="card stack-md">
-          <h2 class="card-title">Lịch sử chẩn đoán AI (${sessions.length})</h2>
-          ${!sessions.length ? UI.emptyState("Chưa có phiên chẩn đoán nào", "Mở một sự cố bất kỳ và bấm 'Trợ lý AI' để bắt đầu điều tra.") : `
-          <div class="table-wrap"><table class="data-table">
-            <thead><tr><th scope="col">Phiên</th><th scope="col">Sự cố</th><th scope="col">Câu hỏi</th><th scope="col">Chế độ</th><th scope="col">Đánh giá</th><th scope="col">Thời điểm</th></tr></thead>
-            <tbody>${sessions.map(function (s) {
-              return `<tr>
-                <td class="mono">${UI.esc(s.session_key)}</td>
-                <td><button type="button" class="btn btn-ghost btn-sm mono" data-open-inc="${UI.esc(s.incident_id)}">${UI.esc(s.incident_id)}</button></td>
-                <td>${UI.esc(s.prompt_text)}</td>
-                <td><span class="badge badge-info">${UI.esc(s.mode)}</span></td>
-                <td>${UI.esc(s.feedback_rating || "Chưa đánh giá")}</td>
-                <td class="xs muted">${UI.esc(s.created_at)}</td>
-              </tr>`;
-            }).join("")}</tbody>
-          </table></div>`}
-        </section>
       `;
+      container.querySelector("#btnHubOpenPersonalAi").addEventListener("click", function () { navigate("personal_ai_settings"); });
+      const cta = container.querySelector("#btnHubSetupAiCta");
+      if (cta) cta.addEventListener("click", function () { navigate("personal_ai_settings"); });
       container.querySelectorAll("[data-open-inc]").forEach(function (b) {
         b.addEventListener("click", function () { navigate("incident_detail", { incidentId: b.dataset.openInc, tab: "ai" }); });
       });
@@ -297,5 +591,6 @@
     bindPlansTab,
     openCreatePlanModal,
     renderHub: renderAiHub,
+    abortActiveStream,
   };
 })(window);

@@ -59,5 +59,7 @@
     clearCache,
     get: function (path) { return request("GET", path); },
     post: function (path, body, opts) { return request("POST", path, body || {}, opts); },
+    patch: function (path, body, opts) { return request("PATCH", path, body || {}, opts); },
+    del: function (path, opts) { return request("DELETE", path, null, opts); },
   };
 })(window);

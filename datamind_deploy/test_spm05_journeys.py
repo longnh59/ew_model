@@ -99,24 +99,22 @@ class TestSPM05All30Journeys(unittest.TestCase):
         self.assertEqual(r_tr["incident"]["team_id"], "team_finance")
 
     def test_02_j09_to_j16_ai_fallback_hitl_approval_remeasure_and_close(self):
-        # J09: Phân tích AI từ trang chi tiết sự cố (đủ 11 mục, không gọi LLM thật, chỉ đọc)
+        # J09 (SP-12A): Chưa cấu hình AI cá nhân -> trả 412 AI_NOT_CONFIGURED (KHÔNG sinh câu trả lời 11 phần giả!),
+        # đồng thời Bằng chứng hệ thống Engine vẫn xem được riêng tại /system-evidence (không gắn nhãn AI)
         c_ai, r_ai = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank",
                                {"prompt_text": "Giải thích sự cố này"})
-        self.assertEqual(c_ai, 200)
-        self.assertTrue(r_ai["advice"]["read_only"])
-        self.assertFalse(r_ai["advice"]["sql_executed"])
-        self.assertEqual(len(r_ai["advice"]["sections"]), 11)
+        self.assertEqual(c_ai, 412)
+        self.assertEqual(r_ai["error_code"], "AI_NOT_CONFIGURED")
+        c_se, r_se = self._req("GET", "/api/v2/incidents/INC-003/system-evidence", "sess-de-bank")
+        self.assertEqual(c_se, 200)
+        self.assertFalse(r_se["is_ai_generated"])
+        self.assertGreaterEqual(len(r_se["observed_facts"]), 2)
 
-        # Phản hồi chất lượng AI
-        c_fb, _ = self._req("POST", f"/api/v2/ai/sessions/{r_ai['session_key']}/feedback", "sess-de-bank", {"rating": "helpful"})
-        self.assertEqual(c_fb, 200)
-
-        # J10: Mô phỏng AI không khả dụng -> fallback bằng chứng & rule
+        # J10 (SP-12A): Provider không khả dụng -> trả lỗi 503 PROVIDER_UNAVAILABLE tường minh (không fallback giả)
         c_off, r_off = self._req("POST", "/api/v2/incidents/INC-013/ai-diagnose", "sess-st-fin",
-                                 {"prompt_text": "Kiểm tra fallback", "simulate_unavailable": True})
-        self.assertEqual(c_off, 200)
-        self.assertEqual(r_off["advice"]["mode"], "LOCAL_RULE_FALLBACK")
-        self.assertGreaterEqual(len(r_off["advice"]["sections"]["2_confirmed_facts"]), 1)
+                                 {"prompt_text": "Kiểm tra lỗi provider", "simulate_unavailable": True})
+        self.assertEqual(c_off, 503)
+        self.assertEqual(r_off["error_code"], "PROVIDER_UNAVAILABLE")
 
         # J11 & J12: Engineer tạo kế hoạch (PROPOSED) rồi gửi duyệt (PENDING_APPROVAL), chặn tự duyệt (403)
         c_p1, r_p1 = self._req("POST", "/api/v2/incidents/INC-003/plans", "sess-de-bank", {

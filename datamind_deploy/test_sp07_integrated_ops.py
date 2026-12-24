@@ -161,18 +161,19 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 self.assertIn(inc["assignee_id"], ("usr_own_bank", "usr_de_bank"))
                 orig_obs = inc["original_evidence"]["observed_value"]
 
-                # Bước 7: AI phân tích (evidence_id có thật + truy vấn kiểm tra chỉ đọc theo dialect + không tự chạy SQL)
+                # Bước 7 (SP-12A): Chưa cấu hình LLM -> báo AI_NOT_CONFIGURED (412, KHÔNG sinh câu trả lời giả!);
+                # Bằng chứng thống kê Engine & SQL chỉ đọc tách riêng tại /system-evidence (không gắn nhãn AI)
                 code, ai_res = _http_json(base_url, "POST", f"/api/v2/incidents/{inc_id}/ai-diagnose", token="sess-de-bank", body={
                     "prompt_text": "Phân tích nguyên nhân NULL tăng cao và sinh truy vấn kiểm tra chỉ đọc",
                 })
-                self.assertEqual(code, 200, ai_res)
-                adv = ai_res["advice"]
-                self.assertTrue(adv["read_only"])
-                self.assertFalse(adv["sql_executed"])
-                self.assertEqual(adv["sql_dialect"], "sqlite")
-                self.assertIn("SELECT", adv["readonly_inspection_sql"].upper())
-                self.assertIn("so_dinh_danh", adv["readonly_inspection_sql"])
-                self.assertTrue(len(adv["sections"]["2_confirmed_facts"]) >= 2)
+                self.assertEqual(code, 412, ai_res)
+                self.assertEqual(ai_res["error_code"], "AI_NOT_CONFIGURED")
+                code_se, se_res = _http_json(base_url, "GET", f"/api/v2/incidents/{inc_id}/system-evidence", token="sess-de-bank")
+                self.assertEqual(code_se, 200, se_res)
+                self.assertFalse(se_res["is_ai_generated"])
+                self.assertIn("SELECT", se_res["readonly_inspection_sql"].upper())
+                self.assertIn("so_dinh_danh", se_res["readonly_inspection_sql"])
+                self.assertTrue(len(se_res["observed_facts"]) >= 2)
 
                 # Bước 8: Người dùng đề xuất phương án HITL (kèm rollback bắt buộc)
                 code, plan_res = _http_json(base_url, "POST", f"/api/v2/incidents/{inc_id}/plans", token="sess-de-bank", body={
@@ -336,11 +337,10 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 r_sched2 = svc.scheduler.run_single_monitor("MON-EDGE-LOW", trigger_type="scheduled", observed_for="2026-12-22")
                 self.assertEqual(r_sched2["status"], "SKIPPED_IDEMPOTENT")
 
-                # 6. LLM mất kết nối (HTTP 503) -> fallback cục bộ có nhãn rõ ràng
+                # 6. SP-12A: LLM mất kết nối (HTTP 503) -> trả lỗi PROVIDER_UNAVAILABLE tường minh (KHÔNG fallback giả!)
                 ai_fb = svc.diagnose_with_ai("sess-admin-sys", r_no_own["incident_id"], prompt_text="Phân tích khi LLM 503")
-                self.assertEqual(ai_fb["status_code"], 200)
-                self.assertEqual(ai_fb["advice"]["mode"], "LOCAL_RULE_FALLBACK")
-                self.assertTrue(ai_fb["advice"]["gateway"]["fallback_used"])
+                self.assertEqual(ai_fb["status_code"], 503)
+                self.assertEqual(ai_fb["error_code"], "PROVIDER_UNAVAILABLE")
 
                 # 7. Mất kết nối nguồn khi đo lại -> HTTP 503, không cho đóng
                 svc.set_demo_source_state("sess-de-bank", "INC-001", "source_disconnected")

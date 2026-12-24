@@ -47,6 +47,17 @@
             <label for="identitySelect" class="sr-only">Chọn danh tính mô phỏng OpenMetadata</label>
             <select class="select" id="identitySelect" aria-label="Chọn danh tính mô phỏng OpenMetadata"></select>
           </div>
+          <div class="avatar-menu-wrap" id="avatarMenuWrap">
+            <button type="button" class="avatar-btn" id="btnUserAvatar" aria-haspopup="menu" aria-expanded="false" aria-label="Menu tài khoản và Cài đặt cá nhân" title="Tài khoản &amp; Cài đặt cá nhân">U</button>
+            <div class="avatar-dropdown is-hidden" id="avatarDropdown" role="menu" aria-label="Cài đặt cá nhân">
+              <div class="avatar-dropdown-head">
+                <strong id="avatarUserName">Người dùng</strong>
+                <div class="xs muted" id="avatarUserRole">—</div>
+              </div>
+              <button type="button" class="avatar-menu-item" id="btnMenuPersonalAi" role="menuitem">Cài đặt cá nhân &rarr; Kết nối AI</button>
+              <button type="button" class="avatar-menu-item" id="btnMenuAiHub" role="menuitem">Trung tâm Trợ lý AI &amp; HITL</button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -58,6 +69,7 @@
   <script src="/static/spm05/components.js"></script>
   <script src="/static/spm05/workspace_view.js"></script>
   <script src="/static/spm05/data_health_view.js"></script>
+  <script src="/static/spm05/personal_ai_view.js"></script>
   <script src="/static/spm05/ai_advisor_view.js"></script>
   <script src="/static/spm05/incident_view.js"></script>
   <script src="/static/spm05/monitor_gov_view.js"></script>

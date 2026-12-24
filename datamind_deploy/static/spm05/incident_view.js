@@ -315,7 +315,7 @@
             </div>
             ${tabBody}
           </div>
-          ${state.aiPanelOpen ? `<aside class="card stack-sm" id="incidentAiDrawer" aria-label="Bảng Trợ lý AI"></aside>` : ""}
+          ${state.aiPanelOpen ? `<aside class="card ai-sticky-drawer" id="incidentAiDrawer" aria-label="Bảng Trợ lý AI điều tra"></aside>` : ""}
         </div>
       `;
 
@@ -467,11 +467,11 @@
         });
       });
 
-      // Bind AI Plans Tab buttons & Side AI Panel
+      // Bind AI Plans Tab buttons & Side AI Panel (SP-12A Sticky Independent-Scroll)
       if (tab === "ai") global.AiAdvisorView.bindPlansTab(container, inc, refresh);
       if (state.aiPanelOpen) {
         const aiBox = container.querySelector("#incidentAiDrawer");
-        if (aiBox) global.AiAdvisorView.renderSidePanel(aiBox, inc, data.ai_history || [], refresh);
+        if (aiBox) global.AiAdvisorView.renderSidePanel(aiBox, inc, state, navigate, refresh);
       }
     } catch (err) {
       container.innerHTML = UI.errorState(err.message);
