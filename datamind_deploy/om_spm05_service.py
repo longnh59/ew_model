@@ -1361,7 +1361,10 @@ class SPM05OperatorService:
                 suggested_actions=["Xác minh nguồn dữ liệu gốc", "Đề xuất & duyệt phương án", "Đo lại và xác nhận downstream"],
                 recovery_conditions=["Đo lại đạt PASS", "100% downstream xác nhận phục hồi"],
                 openmetadata_refs={"asset_fqn": inc["asset_fqn"], "sync_status": inc["om_sync_status"]},
-                evidence=[inc["original_evidence"]],
+                # SP-14: Giữ fingerprint và snapshot nội bộ cho đo lại, không gửi sang bản tóm tắt.
+                evidence=[{key: val for key, val in inc["original_evidence"].items()
+                           if key in ("evidence_id", "status", "observed_value", "expected_range", "denominator",
+                                      "baseline", "observed_for", "partition_date", "measured_at", "detector_version")}],
             )
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=inc["asset_fqn"],

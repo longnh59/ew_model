@@ -84,3 +84,22 @@ class TestAcceptance(unittest.TestCase):
             self.assertFalse(svc.execute_setup_wizard_step(u, 7, {"monitor_id": active})["ok"])
             run.assert_not_called()
         self.assertFalse(svc.list_my_ai_connections(u)["organization_gateway_available"])
+
+    def test_sp14_private_baseline_metadata_not_in_summary(self):
+        h = harness.TestSP12ARealLLMAndPersonalWorkspace()
+        h.setUp()
+        self.addCleanup(h.tearDown)
+        svc = h.svc
+        fp = "a" * 27 + "09" + "0" * 8 + "b" * 27
+        con = svc.con
+        original = json.loads(con.execute("SELECT original_evidence_json FROM spm05_incident WHERE incident_id='INC-003'").fetchone()[0])
+        original.update(baseline_fingerprint=fp, baseline_snapshot={"fingerprint": fp, "points": []})
+        con.execute("UPDATE spm05_incident SET original_evidence_json=? WHERE incident_id='INC-003'", (json.dumps(original),))
+        con.commit()
+        details = svc.get_incident_detail("sess-de-bank", "INC-003")
+        self.assertEqual(details["status_code"], 200)
+        self.assertNotIn(fp, json.dumps(details["operator_summary"]))
+        self.assertIn(fp, con.execute("SELECT original_evidence_json FROM spm05_incident WHERE incident_id='INC-003'").fetchone()[0])
+        import operator_summary
+        with self.assertRaises(operator_summary.OperatorSummarySafetyError):
+            operator_summary._scan_forbidden({"note": "09" + "0" * 8})

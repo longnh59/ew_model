@@ -89,3 +89,19 @@ jobs:
           docker compose -f deploy/docker/compose.dev.yml config --quiet
           docker compose -f deploy/docker/compose.dev.yml build web
           docker run --rm --network host -e EW_PG16_TEST_DSN -w /opt/ew_model/datamind_deploy ew-model-dev:local python -W default -m unittest sp14_pg_backend -v
+          export OM_BASE_URL=http://catalog-fixture:8585
+          stack=(docker compose -p "sp14-${GITHUB_RUN_ID}" -f deploy/docker/compose.dev.yml -f deploy/docker/compose.ci.yml)
+          cleanup() {
+            "${stack[@]}" down --volumes --timeout 4
+            docker stop ew-pg
+          }
+          trap cleanup EXIT
+          "${stack[@]}" up -d --no-build --wait --wait-timeout 120
+          curl -fsS http://127.0.0.1:8766/readyz | python -c 'import json,sys; d=json.load(sys.stdin); c=d["health"]["components"]; assert d["ready"] and c["om_rest_catalog_connected"] and c["storage_backend"]=="postgresql" and not c["synthetic_source_active"]'
+          for i in {1..20}; do
+            count=$("${stack[@]}" exec -T postgres psql -U ewdev -d ewdev -Atc "SELECT count(DISTINCT role) FROM public.sp08_worker_heartbeat WHERE role IN ('scheduler','outbox-worker') AND status='IDLE'")
+            if [ "$count" = 2 ]; then break; fi
+            sleep 2
+          done
+          test "$count" = 2
+          echo "SP14 Compose web, PostgreSQL, scheduler and outbox PASS (OM fixture)"

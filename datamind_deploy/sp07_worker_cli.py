@@ -211,8 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         while not stop_flag["stop"]:
             if args.role == "scheduler":
+                svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="RUNNING")
                 res = svc.scheduler.run_cycle(trigger_type="scheduled", actor_id=eff_wid)
                 esc = svc.sla_engine.check_and_escalate(actor_id=eff_wid)
+                svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="IDLE")
                 log.info(
                     "Hoàn tất chu kỳ scheduler: %s",
                     json.dumps({"status": res.get("status"), "executed": res.get("executed_count", 0), "escalated": esc.get("escalated_count", 0)}, ensure_ascii=False),

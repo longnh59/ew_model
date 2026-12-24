@@ -31,4 +31,8 @@ docker compose --env-file /etc/ew/dev.env -f deploy/docker/compose.dev.yml down
 2. Thêm nguồn đọc, chọn kết nối tại bước 3, chạy kiểm tra. Thiếu driver hoặc UNVERIFIED phải báo lỗi. Chạy bước 7 với monitor SHADOW, không thay bằng ACTIVE. Trạng thái hoàn thành các bước không cấp quyền kích hoạt production.
 3. Trong sự cố, chọn Kết nối AI cá nhân hoặc chọn rõ Cổng AI tổ chức nếu tài khoản được cấp quyền. Cổng dùng chung xử lý từng câu hỏi độc lập. Không gửi lịch sử cá nhân. Khi dịch vụ lỗi không sinh câu trả lời thay thế. Cấu hình LLM tùy chọn, không phải điều kiện để xem bằng chứng.
 4. Dùng [quy trình SP-13](SP13_OPERATIONAL_ACCEPTANCE.md) với endpoint được phê duyệt. Kiểm chứng nguồn, sự cố, người phụ trách, duyệt khác người lập, đo lại và đóng thủ công. Không gửi PII hoặc API key vào chat.
-5. CI chạy backend trên DB tạm, IAM/OM loopback và token kiểm thử. Kiểm tra HTTP, từ chối phiên demo, outbox và tính bền vững khi mở lại service. CI build image, kiểm tra cấu hình Compose và chạy lại bài kiểm tra backend trong image. Chưa chứng minh toàn bộ cụm DEV, IdP, provider LLM hoặc kênh giao nhận thực.
+5. CI chạy backend trên DB tạm, IAM/OM loopback và token kiểm thử. Kiểm tra HTTP, từ chối phiên demo, outbox và tính bền vững khi mở lại service. CI build image, kiểm tra cấu hình Compose và chạy lại bài kiểm tra backend trong image. Chưa chứng minh cụm DEV đích, IdP, provider LLM hoặc kênh giao nhận thực.
+
+### Kiểm tra bổ sung trên CI
+
+Job PostgreSQL còn chạy compose.dev.yml cùng lớp cấu hình compose.ci.yml trong project riêng của GitHub Actions. Catalog HTTP mô phỏng chỉ phục vụ trong mạng CI. CI kiểm tra /readyz, backend PostgreSQL và bản ghi IDLE của hai worker trong public.sp08_worker_heartbeat. Volume CI tạm bị xóa sau khi chạy. Trên máy chủ DEV chỉ dùng compose.dev.yml và endpoint OpenMetadata của đơn vị triển khai.

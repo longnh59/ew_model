@@ -1,0 +1,28 @@
+# Chỉ cho CI. Catalog kiểm thử chỉ nằm trong mạng nội bộ Compose, không publish cổng.
+services:
+  catalog-fixture:
+    image: ew-model-dev:local
+    working_dir: /opt/ew_model/datamind_deploy
+    command:
+      - python
+      - -c
+      - |
+        from test_sp06_iam_catalog import _start_mock_om_server, _MockOpenMetadataState
+        server, thread = _start_mock_om_server(_MockOpenMetadataState(), bind=("0.0.0.0", 8585))
+        thread.join()
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8585/api/v1/system/version"]
+      interval: 3s
+      retries: 15
+  web:
+    depends_on:
+      catalog-fixture: {condition: service_healthy}
+    healthcheck:
+      interval: 5s
+      retries: 12
+  scheduler:
+    healthcheck:
+      interval: 5s
+  outbox:
+    healthcheck:
+      interval: 5s
