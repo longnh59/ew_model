@@ -373,6 +373,7 @@
               const codeTag = err.payload && err.payload.error_code ? `[${err.payload.error_code}] ` : "";
               if (outEl) outEl.innerHTML = `<div class="inline-error">${UI.esc(codeTag + err.message)}</div>`;
               UI.showToast(codeTag + err.message, "error");
+              reload("connections");
             }
           };
           if (level === "inference" && !isSelfHosted) {

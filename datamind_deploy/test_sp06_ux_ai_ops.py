@@ -175,7 +175,7 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
         self.assertTrue(adv["read_only"])
         self.assertFalse(adv["sql_executed"])
         self.assertIn("EV-HALLUCINATED-999", adv["gateway"]["dropped_evidence_ids"])
-        self.assertEqual(adv["sections"]["3_prioritized_hypotheses"][0]["evidence_ids"], ["EV-INC-003-ORIG"])
+        self.assertEqual(adv["hypotheses"][0]["evidence_ids"], ["EV-INC-003-ORIG"])
         # Kiểm tra payload thực sự gửi sang gateway không chứa PII & đã băm actor
         sent = self.gw_state.received_payloads[-1]
         self.assertTrue(sent["aggregate_only"])
@@ -190,19 +190,17 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
         self.assertEqual(c_sql, 400)
         self.assertEqual(len(self.gw_state.received_payloads), prev_cnt)
 
-        # 3. Gateway trả SQL ghi bị chặn -> chuyển fallback cục bộ có nhãn
+        # 3. SP-12A: Gateway trả SQL ghi bị chặn -> báo lỗi PROVIDER_UNAVAILABLE tường minh (KHÔNG tự sinh fallback giả!)
         self.gw_state.mode = "write_sql"
         c_ws, r_ws = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Đề xuất sửa"})
-        self.assertEqual(c_ws, 200)
-        self.assertEqual(r_ws["advice"]["mode"], "LOCAL_RULE_FALLBACK")
-        self.assertTrue(r_ws["advice"]["gateway"]["fallback_used"])
+        self.assertEqual(c_ws, 503)
+        self.assertEqual(r_ws["error_code"], "PROVIDER_UNAVAILABLE")
 
-        # 4. Gateway mất kết nối (HTTP 503) -> chuyển fallback cục bộ có nhãn
+        # 4. SP-12A: Gateway mất kết nối (HTTP 503) -> báo lỗi PROVIDER_UNAVAILABLE tường minh (KHÔNG tự sinh fallback giả!)
         self.gw_state.mode = "outage_503"
         c_fb, r_fb = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Kiểm tra outage"})
-        self.assertEqual(c_fb, 200)
-        self.assertEqual(r_fb["advice"]["mode"], "LOCAL_RULE_FALLBACK")
-        self.assertTrue(r_fb["advice"]["gateway"]["fallback_used"])
+        self.assertEqual(c_fb, 503)
+        self.assertEqual(r_fb["error_code"], "PROVIDER_UNAVAILABLE")
 
     def test_02_bidirectional_om_deeplinks_rbac_409_and_session_revocation(self):
         # Deep link khác nhau giữa OM 1.2 và OM 1.5

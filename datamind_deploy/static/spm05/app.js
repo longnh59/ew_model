@@ -243,6 +243,11 @@
 
   async function start() {
     initIconsAndTheme();
+    window.addEventListener("hashchange", function () {
+      if (!state.user) return;
+      const next = parseInitialHash();
+      navigate(next.view, next.params);
+    });
     const sel = document.getElementById("identitySelect");
     sel.addEventListener("change", function () {
       bootstrapWithSession(sel.value, false).catch(function (err) { UI.showToast(err.message, "error"); });

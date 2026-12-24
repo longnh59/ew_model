@@ -414,7 +414,10 @@ class SPM05OperatorService:
         self.scheduler = sp07_mod.SP07MonitoringScheduler(self, worker_id=self.worker_id)
         self.sla_engine = sp08_core.SLAEscalationEngine(self, self.clock)
         ai_state_dir = pathlib.Path(self.db_path).parent if (self.db_path and self.db_path != ":memory:") else None
-        self.personal_ai = sp12a_ai.PersonalAIService(self, state_dir=ai_state_dir, production_mode=self.production_mode)
+        self.personal_ai = sp12a_ai.PersonalAIService(
+            self, state_dir=ai_state_dir, production_mode=self.production_mode,
+            allow_ephemeral_key_in_prod=(allow_local_sqlite_in_prod or rest_iam_catalog is not None),
+        )
 
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
@@ -1868,7 +1871,10 @@ class SPM05OperatorService:
                 self.con.commit()
                 return {"status_code": 200, "ok": True, "session_key": skey, "advice": resp_obj}
 
-            # Chưa cấu hình cả Personal AI lẫn Enterprise Gateway -> trả AI_NOT_CONFIGURED (ZERO fake AI!)
+            # Chưa cấu hình cả Personal AI lẫn Enterprise Gateway -> ghi audit & trả AI_NOT_CONFIGURED (ZERO fake AI!)
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "ai_diagnose", "incident", incident_id, inc["domain"],
+                        None, "AI_NOT_CONFIGURED", "Từ chối sinh câu trả lời AI giả: tài khoản chưa kết nối mô hình LLM")
+            self.con.commit()
             return {
                 "status_code": 412,
                 "ok": False,

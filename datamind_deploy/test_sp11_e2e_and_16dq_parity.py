@@ -313,9 +313,13 @@ class TestSP11E2EAnd16DQParity(unittest.TestCase):
                 svc.scheduler.drain_outbox_and_sync_incidents(max_batch=5)
                 self.assertEqual(svc.get_incident_detail("sess-admin-sys", inc_id)["incident"]["notification_status"], "DELIVERED")
 
-                # 3. AI Advisor + HITL Plan Proposal + Human Approval (chặn tự duyệt 403, Owner duyệt 200)
+                # 3. SP-12A: AI chưa cấu hình -> 412 AI_NOT_CONFIGURED (không giả lập AI), Bằng chứng hệ thống tách riêng + HITL Approval
                 c_ai, r_ai = _http_json(base_url, "POST", f"/api/v2/incidents/{inc_id}/ai-diagnose", token="sess-de-bank", body={"prompt_text": "Điều tra nguyên nhân tăng NULL"})
-                self.assertEqual(c_ai, 200, r_ai)
+                self.assertEqual(c_ai, 412, r_ai)
+                self.assertEqual(r_ai["error_code"], "AI_NOT_CONFIGURED")
+                c_se, r_se = _http_json(base_url, "GET", f"/api/v2/incidents/{inc_id}/system-evidence", token="sess-de-bank")
+                self.assertEqual(c_se, 200, r_se)
+                self.assertFalse(r_se["is_ai_generated"])
                 c_pl, r_pl = _http_json(base_url, "POST", f"/api/v2/incidents/{inc_id}/plans", token="sess-de-bank", body={
                     "title": "Nạp bù nguồn sạch cho kỳ 2026-12-20",
                     "summary": "Sửa pipeline trích xuất số định danh và nạp bù phân vùng sạch",

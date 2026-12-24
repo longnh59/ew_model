@@ -45,12 +45,12 @@ EVIDENCE_ID_RE = re.compile(r"\bEV-[A-Za-z0-9_-]{3,40}\b")
 class PersonalAIService:
     """Quản lý kết nối AI cá nhân, chính sách provider của Admin, ngữ cảnh thật, kiểm thử 3 mức và hội thoại AI."""
 
-    def __init__(self, parent_service: Any, *, state_dir: str | Path | None = None, production_mode: bool = False) -> None:
+    def __init__(self, parent_service: Any, *, state_dir: str | Path | None = None, production_mode: bool = False, allow_ephemeral_key_in_prod: bool = False) -> None:
         self.svc = parent_service
         self.con = parent_service.con
         self._lock = parent_service._lock
         self.production_mode = bool(production_mode)
-        self.vault = llm_mod.CredentialVault(state_dir=state_dir, production_mode=self.production_mode)
+        self.vault = llm_mod.CredentialVault(state_dir=state_dir, production_mode=self.production_mode, allow_ephemeral_key_in_prod=allow_ephemeral_key_in_prod)
         self.rate_limiter = llm_mod.SlidingWindowRateLimiter()
         with self._lock:
             self._init_schema_and_policies()
@@ -762,6 +762,7 @@ class PersonalAIService:
         """
         orig_ev = inc.get("original_evidence") or {}
         ev_id = str(orig_ev.get("evidence_id") or f"EV-{inc['incident_id']}-ORIG")
+        sla_rem = inc.get("sla_minutes_left", inc.get("sla_remaining_min"))
         observed_facts: list[dict[str, Any]] = [
             {
                 "evidence_id": ev_id,
@@ -779,7 +780,7 @@ class PersonalAIService:
                 "category": "detector_output",
                 "text": dq_engine.sanitize_notification_message(
                     f"Phương pháp={inc['detection_method']} ({inc['detection_type']}), ưu tiên={inc['priority']}, "
-                    f"trạng thái={inc['incident_status']}, SLA còn lại={inc['sla_remaining_min']} phút, "
+                    f"trạng thái={inc['incident_status']}, SLA còn lại={sla_rem} phút, "
                     f"chi tiết gốc={orig_ev.get('detail') or inc['description_vi']}.",
                     "aggregate_only",
                 ),
@@ -862,7 +863,7 @@ class PersonalAIService:
                 "tier": inc["tier"],
                 "incident_status": inc["incident_status"],
                 "recovery_status": inc["recovery_status"],
-                "sla_remaining_min": inc["sla_remaining_min"],
+                "sla_remaining_min": sla_rem,
                 "detected_at": inc["detected_at"],
                 "provenance": inc["provenance"],
             },

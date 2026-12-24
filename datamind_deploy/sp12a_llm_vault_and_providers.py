@@ -306,12 +306,13 @@ class CredentialVault:
     - Local/Demo: Tự sinh tệp khóa ngẫu nhiên CSPRNG ngoài DB (`<state_dir>/.ew_ai_vault.key`, quyền 0600).
     """
 
-    def __init__(self, *, state_dir: str | Path | None = None, production_mode: bool = False, master_key_override: bytes | None = None) -> None:
+    def __init__(self, *, state_dir: str | Path | None = None, production_mode: bool = False, master_key_override: bytes | None = None, allow_ephemeral_key_in_prod: bool = False) -> None:
         self.production_mode = bool(production_mode)
+        self.allow_ephemeral_key_in_prod = bool(allow_ephemeral_key_in_prod)
         self.backend_name, self._encryptor = self._init_backend()
         self._key_version = 1
-        self._master_key = master_key_override if master_key_override is not None else self._load_or_init_master_key(state_dir)
-        if len(self._master_key) != 32:
+        self._master_key: bytes | None = master_key_override if master_key_override is not None else self._load_or_init_master_key(state_dir)
+        if self._master_key is not None and len(self._master_key) != 32:
             raise VaultCryptoError("Master key phải có độ dài chính xác 32 byte (AES-256)")
 
     @staticmethod
@@ -337,7 +338,7 @@ class CredentialVault:
         # PBKDF2-HMAC-SHA256 tiêu chuẩn (200.000 vòng) cho passphrase hạ tầng
         return hashlib.pbkdf2_hmac("sha256", s.encode("utf-8"), b"ew_ai_vault_master_kdf_v1", 200_000, dklen=32)
 
-    def _load_or_init_master_key(self, state_dir: str | Path | None) -> bytes:
+    def _load_or_init_master_key(self, state_dir: str | Path | None) -> bytes | None:
         env_key = os.environ.get("EW_AI_VAULT_MASTER_KEY", "").strip()
         if env_key:
             return self._derive_32b_key(env_key)
@@ -347,10 +348,9 @@ class CredentialVault:
             if not kf.is_file():
                 raise VaultCryptoError(f"Không tìm thấy tệp khóa hạ tầng EW_AI_VAULT_KEY_FILE: {kf}")
             return self._derive_32b_key(kf.read_text(encoding="utf-8").strip())
-        if self.production_mode:
-            raise VaultCryptoError(
-                "Chế độ production bắt buộc cấu hình khóa hạ tầng độc lập EW_AI_VAULT_MASTER_KEY hoặc EW_AI_VAULT_KEY_FILE"
-            )
+        if self.production_mode and not self.allow_ephemeral_key_in_prod:
+            # Fail-closed: KHÔNG sinh khóa tạm trên Production; mọi thao tác mã hóa/giải mã sẽ bị từ chối cứng
+            return None
         # Local/Demo: tách riêng tệp khóa khỏi DB SQLite
         if state_dir:
             kf = Path(state_dir) / ".ew_ai_vault.key"
@@ -376,15 +376,23 @@ class CredentialVault:
             return "****" + s[-2:]
         return f"{s[:3]}…{s[-4:]}"
 
+    def _require_master_key(self) -> bytes:
+        if self._master_key is None or len(self._master_key) != 32:
+            raise VaultCryptoError(
+                "Chế độ production bắt buộc cấu hình khóa hạ tầng độc lập EW_AI_VAULT_MASTER_KEY hoặc EW_AI_VAULT_KEY_FILE"
+            )
+        return self._master_key
+
     def encrypt_secret(self, *, owner_user_id: str, credential_ref_id: str, secret_value: str) -> dict[str, Any]:
+        mk = self._require_master_key()
         nonce = secrets.token_bytes(12)
         aad_bytes = f"{owner_user_id}:{credential_ref_id}:v{self._key_version}".encode("utf-8")
         pt = str(secret_value).encode("utf-8")
         if self.backend_name == "cryptography_aes256_gcm":
-            ct_plus_tag = self._encryptor(self._master_key).encrypt(nonce, pt, aad_bytes)
+            ct_plus_tag = self._encryptor(mk).encrypt(nonce, pt, aad_bytes)
             ct, tag = ct_plus_tag[:-16], ct_plus_tag[-16:]
         else:
-            ct, tag = self._encryptor.encrypt(self._master_key, nonce, pt, aad_bytes)
+            ct, tag = self._encryptor.encrypt(mk, nonce, pt, aad_bytes)
         return {
             "credential_ref_id": credential_ref_id,
             "owner_user_id": owner_user_id,
@@ -398,6 +406,7 @@ class CredentialVault:
         }
 
     def decrypt_secret(self, record: dict[str, Any], *, expected_owner_user_id: str) -> str:
+        mk = self._require_master_key()
         if record.get("revoked_at"):
             raise VaultCryptoError("Credential đã bị thu hồi")
         if str(record.get("owner_user_id")) != str(expected_owner_user_id):
@@ -409,9 +418,9 @@ class CredentialVault:
         if not hmac.compare_digest(hashlib.sha256(aad_bytes).hexdigest(), str(record["aad_hash"])):
             raise VaultCryptoError("AAD hash không khớp — nghi ngờ giả mạo bản ghi credential")
         if self.backend_name == "cryptography_aes256_gcm":
-            pt = self._encryptor(self._master_key).decrypt(nonce, ct + tag, aad_bytes)
+            pt = self._encryptor(mk).decrypt(nonce, ct + tag, aad_bytes)
         else:
-            pt = self._encryptor.decrypt(self._master_key, nonce, ct, tag, aad_bytes)
+            pt = self._encryptor.decrypt(mk, nonce, ct, tag, aad_bytes)
         return pt.decode("utf-8")
 
 
@@ -774,6 +783,11 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Chặn cứng mọi HTTP 3xx redirect nhằm phòng ngừa SSRF bypass allowlist."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        try:
+            if fp is not None:
+                fp.close()
+        except Exception:
+            pass
         raise LLMProviderError(
             "POLICY_BLOCKED",
             f"Từ chối chuyển hướng HTTP {code} sang đích không được ủy quyền (chống SSRF)",
