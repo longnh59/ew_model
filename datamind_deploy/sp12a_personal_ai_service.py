@@ -659,7 +659,8 @@ class PersonalAIService:
         ts_now = _now_iso()
         dynamic_prompt = (
             f"Kiểm thử kết nối suy luận trực tiếp EW ({ts_now}). "
-            f"Hãy lặp lại đúng mã kiểm chứng [{nonce}] và cho biết tổng của {n_a} + {n_b} trong 1 câu ngắn tiếng Việt."
+            f"Hãy lặp lại đúng mã kiểm chứng [{nonce}] và tính tổng của {n_a} + {n_b}. "
+            'Chỉ trả về JSON gồm hai trường "nonce" (chuỗi) và "sum" (số nguyên).'
         )
         try:
             self.rate_limiter.check_and_record(owner_id, int(pol.get("rate_limit_per_min", 30)))
@@ -678,6 +679,14 @@ class PersonalAIService:
                 policy=pol,
                 production_mode=self.production_mode,
             )
+            response = str(res.get("content") or "").strip()
+            try:
+                answer = json.loads(response)
+            except (ValueError, TypeError):
+                answer = None
+            if not isinstance(answer, dict) or set(answer) != {"nonce", "sum"} or answer["nonce"] != nonce or type(answer["sum"]) is not int or answer["sum"] != n_a + n_b:
+                raise llm_mod.LLMProviderError("INFERENCE_CHALLENGE_FAILED",
+                    "Phản hồi không khớp mã kiểm chứng hoặc kết quả phép tính.", http_status=422)
         except llm_mod.LLMProviderError as exc:
             with self._lock:
                 self.con.execute(
@@ -696,7 +705,7 @@ class PersonalAIService:
                 "status_code": exc.http_status,
                 "ok": False,
                 "level": "inference",
-                "verification_status": "ERROR",
+                "verification_status": exc.error_code if exc.error_code == "INFERENCE_CHALLENGE_FAILED" else "ERROR",
                 "error_code": exc.error_code,
                 "error": exc.message,
                 "provider_id": conn["provider_id"],
@@ -801,8 +810,8 @@ class PersonalAIService:
         # Lịch sử sự cố trước đây trên cùng tài sản (chỉ thuộc phạm vi domain của user!)
         prev_rows = self.con.execute(
             "SELECT incident_id, dq_code, priority, incident_status, observed_value, detected_at, close_reason "
-            "FROM spm05_incident WHERE asset_fqn=? AND incident_id != ? ORDER BY detected_at DESC LIMIT 5",
-            (inc["asset_fqn"], inc["incident_id"]),
+            "FROM spm05_incident WHERE asset_fqn=? AND domain=? AND incident_id != ? ORDER BY detected_at DESC LIMIT 5",
+            (inc["asset_fqn"], inc["domain"], inc["incident_id"]),
         ).fetchall()
         previous_incidents = [dict(r) for r in prev_rows]
 
@@ -880,6 +889,7 @@ class PersonalAIService:
             "observed_facts": observed_facts,
             "allowed_evidence_ids": [f["evidence_id"] for f in observed_facts],
             "historical_metrics_tail": hist_pts,
+            "baseline": orig_ev.get("baseline"),
             "previous_incidents": previous_incidents,
             "pipeline_runs": pipeline_runs,
             "lineage": {"upstreams": allowed_ups, "downstreams": allowed_dns},
@@ -912,6 +922,8 @@ class PersonalAIService:
                 "incident_id": incident_id,
                 "observed_facts": ctx["observed_facts"],
                 "metric_observation": ctx["metric_observation"],
+                "baseline": ctx.get("baseline"),
+                "historical_metrics_tail": ctx.get("historical_metrics_tail"),
                 "missing_information": ctx["missing_information"],
                 "readonly_inspection_sql": ctx["readonly_inspection_sql_hint"],
                 "lineage": ctx["lineage"],
@@ -929,8 +941,8 @@ class PersonalAIService:
                 return err
             assert user is not None and inc is not None
             rows = self.con.execute(
-                "SELECT * FROM ai_conversation WHERE owner_user_id=? AND incident_id=? AND cleared_at IS NULL ORDER BY updated_at DESC",
-                (user["user_id"], incident_id),
+                "SELECT * FROM ai_conversation WHERE owner_user_id=? AND incident_id=? AND asset_fqn=? AND domain=? AND cleared_at IS NULL ORDER BY updated_at DESC",
+                (user["user_id"], incident_id, inc["asset_fqn"], inc["domain"]),
             ).fetchall()
             convs = []
             for r in rows:
@@ -1054,11 +1066,11 @@ class PersonalAIService:
             conv_id = conversation_id
             if conv_id:
                 crow = self.con.execute(
-                    "SELECT * FROM ai_conversation WHERE conversation_id=? AND owner_user_id=? AND cleared_at IS NULL",
-                    (conv_id, user["user_id"]),
+                    "SELECT * FROM ai_conversation WHERE conversation_id=? AND owner_user_id=? AND incident_id=? AND asset_fqn=? AND domain=? AND cleared_at IS NULL",
+                    (conv_id, user["user_id"], incident_id, inc["asset_fqn"], inc["domain"]),
                 ).fetchone()
                 if not crow:
-                    conv_id = None
+                    raise llm_mod.LLMProviderError("POLICY_BLOCKED", "Hội thoại không thuộc sự cố hoặc tài khoản hiện tại.", http_status=403)
             now = _now_iso()
             if not conv_id:
                 conv_id = f"CONV-{uuid.uuid4().hex[:8].upper()}"
@@ -1079,6 +1091,10 @@ class PersonalAIService:
                 (conv_id, user["user_id"]),
             ).fetchall()
             history_msgs = [{"role": str(r["role"]), "content": str(r["content"])} for r in reversed(prev_msgs)]
+            try:
+                ai_adv.scan_for_sensitive_data(history_msgs)
+            except ai_adv.SensitiveDataError as exc:
+                raise llm_mod.LLMProviderError("POLICY_BLOCKED", str(exc), http_status=400) from exc
 
             user_msg_id = f"MSG-{uuid.uuid4().hex[:8].upper()}"
             self.con.execute(

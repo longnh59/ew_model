@@ -14,6 +14,8 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import importlib.util
+import hashlib
+import math
 import json
 import os
 from pathlib import Path
@@ -216,7 +218,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "token_env": "DQ_AI_GATEWAY_TOKEN",
             "allowed_hosts": os.environ.get("DQ_AI_GATEWAY_ALLOWED_HOSTS", "").strip(),
             "timeout_s": 5,
-            "fallback_enabled": True,
+            "fallback_enabled": False,
             "read_only": True,
             "block_pii_and_raw_rows": True,
         },
@@ -421,7 +423,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "token_env": str(payload.get("token_env") or "DQ_AI_GATEWAY_TOKEN").strip(),
             "allowed_hosts": str(payload.get("allowed_hosts") or "").strip(),
             "timeout_s": to,
-            "fallback_enabled": bool(payload.get("fallback_enabled", True)),
+            "fallback_enabled": False,
             "read_only": True,
             "block_pii_and_raw_rows": True,
         }
@@ -1373,13 +1375,45 @@ class SP07MonitoringScheduler:
             "warning": f"Tài sản {asset_fqn} chưa có owner trên OpenMetadata — chuyển hàng đợi đội {team_id}",
         }
 
-    def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any]) -> dict[str, Any]:
-        """SP-12: Chạy dq_ew.Engine thật cho ĐỦ 16 nhóm DQ-01..DQ-16 — không hardcode PASS/FAIL và không tạo engine thứ hai."""
-        return sp12_col.evaluate_dq_via_real_engine(
-            monitor=monitor,
-            collected=collected,
-            det_params=det_params,
-        )
+    def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any], *, observed_for: str | None = None, eligible: bool = True) -> dict[str, Any]:
+        cfg = monitor.get("config") or {}
+        dq = sp12_col.resolve_dq_code(monitor)
+        if observed_for:
+            collected["observed_for"] = observed_for
+        if dq in ("DQ-02", "DQ-03") and cfg.get("conn_id") and observed_for:
+            # Config/source identity is hashed, never expose connection credentials.
+            conn = self.service.config_store.get_connection(cfg["conn_id"])
+            fingerprint = hashlib.sha256(json.dumps(
+                [monitor["asset_fqn"], monitor.get("column_name"), cfg,
+                 conn.get("config") if conn else None, det_params],
+                sort_keys=True, default=str).encode()).hexdigest()
+            collected["baseline_fingerprint"] = fingerprint
+            collected["baseline_eligible"] = eligible
+            history = {}
+            rejected = set()
+            with self.service._lock:
+                rows = self.service.con.execute(
+                    "SELECT observed_for, incident_id, details_json FROM sp07_scheduler_run "
+                    "WHERE monitor_id=? AND observed_for<? AND finished_at IS NOT NULL "
+                    "ORDER BY observed_for DESC, finished_at DESC, run_id DESC",
+                    (monitor["monitor_id"], observed_for)).fetchall()
+            for row in rows:
+                period = row["observed_for"]
+                details = json.loads(row["details_json"])
+                old = details.get("collected") or {}
+                ev = details.get("evaluated") or {}
+                if old.get("baseline_fingerprint") != fingerprint:
+                    continue
+                if row["incident_id"] or ev.get("status") in ("WARN", "FAIL"):
+                    rejected.add(period)
+                if period in history or not old.get("baseline_eligible") or not old.get("ok"):
+                    continue
+                value, denom = old.get("observed_value"), old.get("denominator")
+                if (ev.get("status") == "PASS" or ev.get("cold_start")) and isinstance(value, (int, float)) and math.isfinite(value) and (dq == "DQ-02" or (denom or 0) >= int(det_params.get("min_sample_size", 30))):
+                    history[period] = {"observed_for": period, "value": value,
+                                       "denominator": denom, "measured_at": old["measured_at"]}
+            collected["verified_history"] = [history[k] for k in sorted(history) if k not in rejected]
+        return sp12_col.evaluate_dq_via_real_engine(monitor=monitor, collected=collected, det_params=det_params)
 
     def run_single_monitor(
         self,
@@ -1581,7 +1615,7 @@ class SP07MonitoringScheduler:
                         now_dt=exec_dt,
                         lineage_context=lineage_ctx,
                     )
-                evaluated = self._evaluate_collected_metric(mon, collected, det_params)
+                evaluated = self._evaluate_collected_metric(mon, collected, det_params, observed_for=eff_obs, eligible=not time_ctx["in_settle_window"])
             elif self.service.collector is not None and not self.service.production_mode:
                 ev = self.service.collector.collect_and_evaluate_asset(mon["asset_fqn"], metric=metric, observed_for=eff_obs)
                 collected = {
@@ -1606,7 +1640,7 @@ class SP07MonitoringScheduler:
                 }
             else:
                 collected = {"ok": False, "status": "UNAVAILABLE", "detail": "Production mode yêu cầu cấu hình conn_id hợp lệ trong Connection Registry (F-77)", "source": "unconfigured_production_source", "measured_at": started}
-                evaluated = self._evaluate_collected_metric(mon, collected, det_params)
+                evaluated = self._evaluate_collected_metric(mon, collected, det_params, observed_for=eff_obs, eligible=not time_ctx["in_settle_window"])
 
             # F-83: Tính thời điểm ghi bằng exec_dt + độ trôi thực tế của clock trong lúc thu thập
             # (vừa giữ nguyên ngữ nghĩa khi truyền now_dt lịch sử, vừa bắt chính xác lease hết hạn khi worker chạy chậm!)
@@ -1637,7 +1671,7 @@ class SP07MonitoringScheduler:
                     r_stat = eval_status  # UNAVAILABLE | TIMEOUT | INSUFFICIENT_DATA | UNVERIFIED
 
                 retry_meta: dict[str, Any] = {}
-                if r_stat in sp08_core.TERMINAL_BUSINESS_STATUSES:
+                if r_stat in sp08_core.TERMINAL_BUSINESS_STATUSES or evaluated.get("cold_start"):
                     tx_con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
                 elif r_stat in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA"):
                     prev_r = tx_con.execute("SELECT attempt_count FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
@@ -1704,7 +1738,7 @@ class SP07MonitoringScheduler:
                     "fencing_token": fencing_token,
                     "time_context": time_ctx,
                     "data_lag_minutes": lag_min,
-                    "collected": collected,
+                    "collected": {k: v for k, v in collected.items() if k != "verified_history"},
                     "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
                     "retry_meta": retry_meta,
                     "notification_pending": bool(outbox_task and outbox_task.get("kind") == "incident"),
@@ -1939,6 +1973,8 @@ class SP07MonitoringScheduler:
             "expected_range": evaluated.get("expected_range"),
             "denominator": evaluated["denominator"],
             "threshold_text": evaluated["threshold_text"],
+            "baseline": evaluated.get("baseline"),
+            "baseline_fingerprint": collected.get("baseline_fingerprint"),
             "source": collected.get("source"),
             "dialect": collected.get("dialect", "sqlite"),
             "conn_id": (mon.get("config") or {}).get("conn_id"),

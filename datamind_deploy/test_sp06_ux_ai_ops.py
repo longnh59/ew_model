@@ -168,7 +168,7 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
 
     def test_01_ai_gateway_loopback_pii_block_evidence_grounding_and_fallback(self):
         # 1. Gọi AI Gateway hợp lệ qua loopback -> lọc tổng hợp, băm actor, giữ evidence thật & bỏ evidence ảo
-        c, res = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Phân tích lỗi tỷ lệ NULL"})
+        c, res = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Phân tích lỗi tỷ lệ NULL", "connection_id": "organization_gateway"})
         self.assertEqual(c, 200)
         adv = res["advice"]
         self.assertEqual(adv["mode"], "INTERNAL_AI_GATEWAY")
@@ -184,21 +184,21 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
 
         # 2. Chặn prompt chứa PII (CCCD 12 số) hoặc SQL ghi TRƯỚC khi gọi gateway
         prev_cnt = len(self.gw_state.received_payloads)
-        c_pii, _ = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Kiểm tra CCCD 012345678912"})
+        c_pii, _ = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Kiểm tra CCCD 012345678912", "connection_id": "organization_gateway"})
         self.assertEqual(c_pii, 400)
-        c_sql, _ = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Hãy chạy DELETE FROM raw_banking_t02"})
+        c_sql, _ = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Hãy chạy DELETE FROM raw_banking_t02", "connection_id": "organization_gateway"})
         self.assertEqual(c_sql, 400)
         self.assertEqual(len(self.gw_state.received_payloads), prev_cnt)
 
         # 3. SP-12A: Gateway trả SQL ghi bị chặn -> báo lỗi PROVIDER_UNAVAILABLE tường minh (KHÔNG tự sinh fallback giả!)
         self.gw_state.mode = "write_sql"
-        c_ws, r_ws = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Đề xuất sửa"})
+        c_ws, r_ws = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Đề xuất sửa", "connection_id": "organization_gateway"})
         self.assertEqual(c_ws, 503)
         self.assertEqual(r_ws["error_code"], "PROVIDER_UNAVAILABLE")
 
         # 4. SP-12A: Gateway mất kết nối (HTTP 503) -> báo lỗi PROVIDER_UNAVAILABLE tường minh (KHÔNG tự sinh fallback giả!)
         self.gw_state.mode = "outage_503"
-        c_fb, r_fb = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Kiểm tra outage"})
+        c_fb, r_fb = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Kiểm tra outage", "connection_id": "organization_gateway"})
         self.assertEqual(c_fb, 503)
         self.assertEqual(r_fb["error_code"], "PROVIDER_UNAVAILABLE")
 
@@ -243,7 +243,7 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
         c3, det = self._req("GET", f"/api/v2/incidents/{iid}", "sess-de-bank")
         self.assertEqual(c3, 200)
         self.assertGreater(len(det["incident"]["downstreams"]), 0)
-        c4, ai_r = self._req("POST", f"/api/v2/incidents/{iid}/ai-diagnose", "sess-de-bank", {"prompt_text": "Đề xuất xử lý"})
+        c4, ai_r = self._req("POST", f"/api/v2/incidents/{iid}/ai-diagnose", "sess-de-bank", {"prompt_text": "Đề xuất xử lý", "connection_id": "organization_gateway"})
         self.assertEqual(c4, 200)
         self.assertEqual(ai_r["advice"]["mode"], "INTERNAL_AI_GATEWAY")
         # 4. Đề xuất kế hoạch HITL -> chặn tự duyệt (403) -> Data Owner duyệt (200)

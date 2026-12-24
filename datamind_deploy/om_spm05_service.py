@@ -1377,16 +1377,27 @@ class SPM05OperatorService:
             }
 
     def _build_incident_chart(self, inc):
-        obs = inc["observed_value"] if isinstance(inc["observed_value"], (int, float)) else 0.0
-        exp = inc["expected_range"]
-        base = (exp[0] + exp[1]) / 2.0 if (isinstance(exp, list) and len(exp) == 2 and all(isinstance(x, (int, float)) for x in exp)) else max(1.0, obs * 0.5)
-        pts = []
-        for i in range(13):
-            d = (datetime(2026, 12, 7) + timedelta(days=i)).strftime("%Y-%m-%d")
-            val = round(base * (1.0 + ((i % 3) - 1) * 0.03), 4)
-            pts.append({"date": d, "value": val, "status": "PASS"})
-        pts.append({"date": "2026-12-20", "value": round(obs, 4), "status": "FAIL" if inc["incident_status"] != "RESOLVED" else "PASS"})
-        return pts
+        # Do not generate a historical chart from expected ranges.
+        evidence = inc.get("original_evidence") or {}
+        period = evidence.get("observed_for") or evidence.get("partition_date")
+        points = {}
+        if period and evidence.get("conn_id") and evidence.get("baseline_fingerprint"):
+            for row in self.con.execute(
+                "SELECT observed_for, details_json FROM sp07_scheduler_run "
+                "WHERE monitor_id=? AND observed_for<=? AND finished_at IS NOT NULL "
+                "ORDER BY observed_for, finished_at, run_id",
+                (inc["monitor_id"], period)):
+                details = json.loads(row["details_json"])
+                c = details.get("collected") or {}
+                ev = details.get("evaluated") or {}
+                if c.get("baseline_fingerprint") != evidence.get("baseline_fingerprint"):
+                    continue
+                if c.get("ok") and c.get("observed_value") is not None:
+                    points[row["observed_for"]] = {"date": row["observed_for"],
+                        "value": c["observed_value"], "status": ev.get("status")}
+        if period and evidence.get("observed_value") is not None:
+            points[period] = {"date": period, "value": evidence["observed_value"], "status": evidence.get("status")}
+        return list(points.values())[-30:]
 
     def _check_idempotency(self, idem_key):
         if not idem_key:
@@ -1579,14 +1590,14 @@ class SPM05OperatorService:
                         table=orig_ev["table_name"],
                         column=orig_ev.get("column_name", ""),
                         metric=inc["metric"],
-                        observed_for=obs_for or "2026-12-20",
+                        observed_for=obs_for,
                         partition_col=mon_dict["config"].get("partition_col") or "observed_for",
                         dq_code=mon_dict.get("dq_code") or inc.get("dq_code"),
                         rule_spec=mon_dict["config"].get("rule_spec"),
                         now_dt=self.clock.now() if getattr(self, "clock", None) else None,
                         lineage_context=lin_ctx,
                     )
-                ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params)
+                ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params, observed_for=obs_for)
                 rem_status = ev["status"]
                 rem_ev = {
                     **{k: v for k, v in ev.items() if k != "engine_raw"},
@@ -1811,7 +1822,7 @@ class SPM05OperatorService:
 
         - Kiểm tra RBAC, PII, SQL ghi trước khi xử lý.
         - Ưu tiên kết nối LLM cá nhân của người dùng hiện tại (`self.personal_ai`).
-        - Nếu chưa có kết nối cá nhân nhưng quản trị đã cấu hình `self.ai_gateway`, gọi gateway thật; nếu lỗi trả mã lỗi tường minh (KHÔNG tự sinh fallback).
+        - Chỉ gọi gateway doanh nghiệp khi người dùng chọn organization_gateway; nếu lỗi trả mã lỗi tường minh (KHÔNG tự sinh fallback).
         - Nếu chưa cấu hình gì -> trả HTTP 412 `AI_NOT_CONFIGURED` (KHÔNG trả câu trả lời AI giả!).
         """
         with self._lock:
@@ -1840,7 +1851,7 @@ class SPM05OperatorService:
 
             # Ưu tiên 1: Kết nối AI cá nhân của tài khoản đang đăng nhập
             my_conns = self.personal_ai.list_my_connections(session_id)
-            if my_conns.get("status_code") == 200 and my_conns.get("has_active_connection"):
+            if connection_id != "organization_gateway" and (connection_id or (my_conns.get("status_code") == 200 and my_conns.get("has_active_connection"))):
                 return self.personal_ai.send_chat_message(
                     session_id, incident_id,
                     prompt_text=prompt_text or "Phân tích sự cố này dựa trên bằng chứng hệ thống",
@@ -1848,7 +1859,7 @@ class SPM05OperatorService:
                 )
 
             # Ưu tiên 2: Enterprise AI Gateway nếu đã cấu hình URL (KHÔNG fallback giả khi lỗi!)
-            if self.ai_gateway.is_configured():
+            if connection_id == "organization_gateway" and self.ai_gateway.is_configured():
                 real_ctx = self.personal_ai.build_real_investigation_context(auth["user"], inc)
                 gw_res = self.ai_gateway.query(
                     incident=inc,
@@ -2673,7 +2684,7 @@ class SPM05OperatorService:
                     },
                     "llm_gateway": {
                         "configured": self.ai_gateway.is_configured(),
-                        "mode": "INTERNAL_AI_GATEWAY" if self.ai_gateway.is_configured() else "LOCAL_EVIDENCE_FALLBACK",
+                        "mode": "INTERNAL_AI_GATEWAY" if self.ai_gateway.is_configured() else "NOT_CONFIGURED",
                     },
                     "readiness": rdy,
                 },

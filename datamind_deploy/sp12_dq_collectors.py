@@ -465,7 +465,7 @@ def build_pushdown_sql_preview(
         return adapter.build_schema_sql(schema or "public", table), ()
 
     if dq_code == "DQ-10":
-        return f"SELECT collected_at, loaded_rows, rate_per_second, expected_total, batch_started_at, completed, job_status, watermark_ts FROM {qt} WHERE {qp} = {p} ORDER BY collected_at ASC", (observed_for,)
+        return f"SELECT collected_at, loaded_rows, rate_per_second, expected_total, batch_started_at, completed, job_status, watermark_ts FROM {qt} WHERE {qp} = {p} ORDER BY collected_at DESC", (observed_for,)
 
     if dq_code == "DQ-11":
         tt = qid_checked(str(spec.get("target_table") or "tbl_recon_target"), adapter, "target_table")
@@ -857,25 +857,44 @@ def collect_and_compute_dq_on_connection(
         if len(rows) < 2:
             return {
                 "ok": True, "status": "INSUFFICIENT_DATA", "observed_value": None, "denominator": len(rows),
-                "watermark": str(_row_val(rows[-1], 7) or "") if rows else "",
+                "watermark": str(_row_val(rows[0], 7) or "") if rows else "",
                 "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
                 "detail": f"Thiếu checkpoint batch ({len(rows)} < 2)",
             }
-        last = rows[-1]
-        loaded = float(_row_val(last, 1, "loaded_rows") or 0.0)
-        rate = float(_row_val(last, 2, "rate_per_second") or 0.0)
-        exp_total = float(_row_val(last, 3, "expected_total") or 126_000_000.0)
+        last = rows[0]
+        wm = str(_row_val(last, 7, "watermark_ts") or _row_val(last, 0, "collected_at") or "")
         started_ts = _parse_ts(str(_row_val(last, 4, "batch_started_at") or ""))
         cur_ts = _parse_ts(str(_row_val(last, 0, "collected_at") or ""))
-        wm = str(_row_val(last, 7, "watermark_ts") or _row_val(last, 0, "collected_at") or "")
-        elapsed_m = max(1.0, (cur_ts - started_ts).total_seconds() / 60.0) if (started_ts and cur_ts) else 60.0
+        loaded_raw, rate_raw, total_raw = (_row_val(last, i) for i in (1, 2, 3))
+        loaded = float(loaded_raw) if loaded_raw is not None else None
+        rate = float(rate_raw) if rate_raw is not None else None
+        exp_total = float(total_raw) if total_raw is not None else None
+        completed = str(_row_val(last, 5, "completed")).lower() in ("1", "true")
+        reason = None
+        if len(rows) > 1 and _row_val(rows[1], 0) == _row_val(last, 0):
+            reason = "Checkpoint mới nhất không duy nhất"
+        elif exp_total is None or not math.isfinite(exp_total) or exp_total <= 0:
+            reason = "Thiếu expected_total hợp lệ"
+        elif loaded is None or not math.isfinite(loaded) or loaded < 0:
+            reason = "Thiếu loaded_rows hợp lệ"
+        elif not started_ts or not cur_ts or cur_ts < started_ts:
+            reason = "Thiếu thời gian batch hợp lệ"
+        elif not completed and (rate is None or not math.isfinite(rate) or rate <= 0):
+            reason = "Batch đình trệ hoặc thiếu tốc độ; chưa tính được ETA"
+        if reason:
+            return {
+                "ok": True, "status": "INSUFFICIENT_DATA", "observed_value": None,
+                "denominator": 0, "watermark": wm, "source": src_label, "dialect": d,
+                "query_sql": sql, "measured_at": measured_at, "detail": reason,
+            }
+        elapsed_m = (cur_ts - started_ts).total_seconds() / 60.0
         rem_rows = max(0.0, exp_total - loaded)
-        eta_finish_m = round(elapsed_m + (rem_rows / max(rate, 1e-6)) / 60.0, 2) if rate > 1e-6 else 9999.0
+        eta_finish_m = round(elapsed_m if completed else elapsed_m + rem_rows / rate / 60.0, 2)
         return {
             "ok": True, "status": "OK", "observed_value": eta_finish_m, "denominator": int(exp_total),
             "eta_finish_min": eta_finish_m, "loaded_rows": loaded, "rate_per_second": rate,
             "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
-            "detail": f"Batch ETA={eta_finish_m}m (loaded={loaded:.0f}/{exp_total:.0f}, rate={rate:.1f}/s)",
+            "detail": f"Batch ETA={eta_finish_m}m (loaded={loaded:.0f}/{exp_total:.0f}, rate={rate}/s)",
         }
 
     # --- DQ-11: Reconciliation (source vs target sum) ---
@@ -921,7 +940,14 @@ def collect_and_compute_dq_on_connection(
                 "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
                 "detail": f"Thiếu mẫu segment coverage ({total} < 30)",
             }
-        exp_segs = list(spec.get("expected_segments") or ["HN", "HCM", "DA_NANG", "LAO_CAI"])
+        exp_segs = list(spec.get("expected_segments") or [])
+        if not exp_segs:
+            return {
+                "ok": True, "status": "INSUFFICIENT_DATA", "observed_value": None,
+                "denominator": total, "watermark": wm, "source": src_label, "dialect": d,
+                "query_sql": sql, "measured_at": measured_at,
+                "detail": "Chưa cấu hình danh mục expected_segments",
+            }
         min_per_seg = int(spec.get("min_rows_per_segment", 10))
         missing = [s for s in exp_segs if seg_counts.get(s, 0) == 0]
         low = [s for s in exp_segs if 0 < seg_counts.get(s, 0) < min_per_seg]
@@ -1117,12 +1143,18 @@ def evaluate_dq_via_real_engine(
 
         if dq_code in ("DQ-02", "DQ-03"):
             method = "MAD"
-            if dq_code == "DQ-03":
-                history = cfg.get("baseline_history") or [0.018, 0.020, 0.019, 0.021, 0.018, 0.020, 0.019, 0.022, 0.020, 0.019, 0.021, 0.020, 0.018, 0.021]
-                direction = "high"
-            else:
-                history = cfg.get("baseline_history") or [1000.0, 1020.0, 990.0, 1010.0, 995.0, 1005.0, 1015.0, 985.0, 1000.0, 1010.0, 990.0, 1005.0, 1000.0, 1010.0]
-                direction = "both"
+            # Chỉ scheduler cấp các điểm đã thu thực tế, có kỳ và denominator.
+            history_points = collected.get("verified_history") or []
+            baseline = {"source": "scheduler_run", "count": len(history_points),
+                        "periods": [p["observed_for"] for p in history_points]}
+            if len(history_points) < 10:
+                return {"status": "INSUFFICIENT_DATA", "observed_value": float(val),
+                        "denominator": n, "threshold_text": "Chưa đủ 10 điểm lịch sử thực",
+                        "expected_range": None, "detail": f"Cold-start: {len(history_points)}/10",
+                        "baseline": baseline, "cold_start": True,
+                        "detector_version": "dq_ew-engine-sp12-v1", "method": "MAD"}
+            history = [float(p["value"]) for p in history_points]
+            direction = "high" if dq_code == "DQ-03" else "both"
             mon_def = {
                 "monitor_id": monitor["monitor_id"], "met_id": "MET-09" if dq_code == "DQ-03" else "MET-01",
                 "alert_codes": monitor.get("alert_code", dq_code), "table_name": tbl_short, "column_name": "",
@@ -1154,14 +1186,25 @@ def evaluate_dq_via_real_engine(
         eng.monitors.append(mon_def)
         eng.by_key[(tbl_short, "", metric)].append(mon_def)
         eng.set_state(monitor["monitor_id"], mode="ACTIVE")
-        for i, hv in enumerate(history):
-            ds = f"2026-12-{i+1:02d}"
-            eng.ingest({"table_name": tbl_short, "metric": metric, "observed_for": ds, "collected_at": f"{ds}T06:00:00", "value": float(hv), "denominator": None if use_denom is None else max(n, 1000)})
-        pid = eng.ingest({"table_name": tbl_short, "metric": metric, "observed_for": "2026-12-20", "collected_at": "2026-12-20T06:00:00", "value": float(val), "denominator": use_denom})
+        for hp in (history_points if method == "MAD" else []):
+            ds = hp["observed_for"]
+            eng.ingest({"table_name": tbl_short, "metric": metric, "observed_for": ds,
+                        "collected_at": hp["measured_at"], "value": float(hp["value"]),
+                        "denominator": hp["denominator"] if use_denom is not None else None})
+        ds = collected.get("observed_for")
+        if not ds:
+            # Direct RULE evaluation still needs one actual observation period.
+            ds = str(collected.get("measured_at") or "")[:10]
+        if not ds:
+            return {"status": "INSUFFICIENT_DATA", "observed_value": float(val), "denominator": n,
+                    "threshold_text": "Thiếu kỳ quan sát", "expected_range": None,
+                    "detail": "Thiếu kỳ quan sát", "detector_version": "dq_ew-engine-sp12-v1", "method": method}
+        pid = eng.ingest({"table_name": tbl_short, "metric": metric, "observed_for": ds,
+                          "collected_at": collected.get("measured_at") or ds, "value": float(val), "denominator": use_denom})
         eng.finalize()
         pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())
         evals = eng.evaluate(pt)
-        res = evals[0] if evals else {"status": "PASS", "detail": "no_eval"}
+        res = evals[0] if evals else {"status": "INSUFFICIENT_DATA", "detail": "no_eval"}
         st_final = res["status"]
     finally:
         eng.con.close()
@@ -1176,4 +1219,5 @@ def evaluate_dq_via_real_engine(
         "detector_version": "dq_ew-engine-sp12-v1",
         "method": method,
         "engine_raw": res,
+        "baseline": baseline if method == "MAD" else None,
     }

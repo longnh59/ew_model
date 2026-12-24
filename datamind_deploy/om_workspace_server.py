@@ -227,6 +227,7 @@ def _v2_incident_ai(svc, m, body, headers, query):
         _extract_session_id(headers, query), m.group("id"),
         prompt_text=str(body.get("prompt_text") or ""),
         simulate_unavailable=bool(body.get("simulate_unavailable", False)),
+        connection_id=body.get("connection_id"), model_id=body.get("model_id"), conversation_id=body.get("conversation_id"),
     )
     return r.get("status_code", 200), r
 

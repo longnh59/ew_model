@@ -119,7 +119,7 @@
               <div class="grid-3">
                 <div class="kv-row"><span>Storage (${UI.esc(stg.backend || "sqlite")})</span>${UI.statusBadge(stg.ok ? "PASS" : "FAIL", stg.production_safe ? "PostgreSQL Production" : "SQLite Local/Demo")}</div>
                 <div class="kv-row"><span>OpenMetadata Catalog</span>${UI.statusBadge(omDep.connected ? "PASS" : "WARN", omDep.connected ? ("REST v" + omDep.version) : "Chế độ Demo cục bộ")}</div>
-                <div class="kv-row"><span>LLM Gateway</span>${UI.statusBadge(llmDep.configured ? "PASS" : "WARN", llmDep.mode || "LOCAL_EVIDENCE_FALLBACK")}</div>
+                <div class="kv-row"><span>LLM Gateway</span>${UI.statusBadge(llmDep.configured ? "PASS" : "WARN", llmDep.mode || "NOT_CONFIGURED")}</div>
               </div>
               <div class="row-wrap">
                 <span class="badge badge-info">Outbox: ${UI.esc(ob.total || 0)}</span>
@@ -421,11 +421,11 @@
             </section>
             <section class="card stack-sm">
               <div class="card-header">
-                <h2 class="card-title">Cấu hình AI Gateway nội bộ (Chỉ đọc · Chặn PII/Raw Row · Có Fallback)</h2>
+                <h2 class="card-title">Cấu hình AI Gateway nội bộ (Chỉ đọc · Chặn PII/Raw Row · Chọn kết nối rõ ràng)</h2>
                 ${canManage ? '<button type="button" class="btn btn-sm" id="btnTestAiGw">Kiểm tra cấu hình AI</button>' : ""}
               </div>
               <div class="grid-3">
-                <div class="form-group"><label for="cfgAiUrl">URL AI Gateway nội bộ (để trống = Fallback cục bộ)</label><input class="input" id="cfgAiUrl" value="${UI.esc(valOrEmpty(ai.gateway_url))}" placeholder="https://ai-gw.internal.example/v1/diagnose"></div>
+                <div class="form-group"><label for="cfgAiUrl">URL AI Gateway nội bộ (để trống = chưa cấu hình)</label><input class="input" id="cfgAiUrl" value="${UI.esc(valOrEmpty(ai.gateway_url))}" placeholder="https://ai-gw.internal.example/v1/diagnose"></div>
                 <div class="form-group"><label for="cfgAiHosts">Allowlist Host (phân tách bằng dấu phẩy)</label><input class="input mono" id="cfgAiHosts" value="${UI.esc(valOrEmpty(ai.allowed_hosts))}" placeholder="ai-gw.internal.example"></div>
                 <div class="form-group"><label for="cfgAiTo">Timeout (giây, 1..60)</label><input class="input" type="number" id="cfgAiTo" value="${UI.esc(ai.timeout_s || 5)}"></div>
               </div>
@@ -688,7 +688,7 @@
                 token_env: "DQ_AI_GATEWAY_TOKEN",
                 allowed_hosts: container.querySelector("#cfgAiHosts").value,
                 timeout_s: Number(container.querySelector("#cfgAiTo").value || 5),
-                fallback_enabled: true, read_only: true, block_pii_and_raw_rows: true,
+                fallback_enabled: false, read_only: true, block_pii_and_raw_rows: true,
               },
             });
             UI.showToast("Đã lưu cấu hình AI Gateway", "success");

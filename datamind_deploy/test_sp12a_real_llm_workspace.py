@@ -137,7 +137,7 @@ def _start_loopback_provider(state: _LoopbackProviderState) -> tuple[ThreadingHT
             m_nonce = re.search(r"\[([0-9A-F]{8})\]", user_text)
             m_sum = re.search(r"tổng của (\d+)\s*\+\s*(\d+)", user_text)
             if m_nonce and m_sum:
-                reply = f"Mã kiểm chứng [{m_nonce.group(1)}] hợp lệ; tổng là {int(m_sum.group(1)) + int(m_sum.group(2))}."
+                reply = json.dumps({"nonce": m_nonce.group(1), "sum": int(m_sum.group(1)) + int(m_sum.group(2))})
             elif "EV-" in raw:
                 eids = sorted(set(re.findall(r"EV-[A-Za-z0-9_-]+", raw)))[:2]
                 reply = f"**Sự kiện đã quan sát**: Dẫn chứng {', '.join(eids)} cho câu hỏi '{user_text[:60]}'.\n```sql\nSELECT COUNT(*) FROM tbl_rand;\n```"
@@ -229,24 +229,38 @@ class TestSP12ARealLLMAndPersonalWorkspace(unittest.TestCase):
         self.assertEqual(gw_t["verification_status"], "NOT_CONFIGURED")
         self.assertEqual(gw_t["error_code"], "AI_NOT_CONFIGURED")
 
-        # 2. Tái lập kịch bản ChatGPT: SQLite ngẫu nhiên 1707 dòng, 323 NULL -> scheduler tạo sự cố mới
-        src_db = self.tmp_dir / "rand_1707.db"
+        # Historical observations must be collected from the source before statistical alerts.
+        import random
+        import secrets
+        from datetime import date, timedelta
+        rng = random.Random(secrets.randbits(32))
+        src_db = self.tmp_dir / "runtime_source.db"
         with closing(sqlite3.connect(str(src_db))) as c:
             c.execute("CREATE TABLE tbl_rand_1707 (id INTEGER PRIMARY KEY, observed_for TEXT, so_dinh_danh TEXT, updated_at TEXT)")
-            c.executemany(
-                "INSERT INTO tbl_rand_1707(observed_for, so_dinh_danh, updated_at) VALUES(?,?,?)",
-                [("2026-12-20", "" if i < 323 else f"ID{i:05d}", "2026-12-20T06:00:00+07:00") for i in range(1707)],
-            )
             c.commit()
         self.svc.upsert_db_connection("sess-admin-sys", {
-            "conn_id": "CONN-1707", "name": "Rand 1707", "db_type": "sqlite", "path": str(src_db), "read_only": True,
+            "conn_id": "CONN-1707", "name": "Dynamic source", "db_type": "sqlite", "path": str(src_db), "read_only": True,
         })
         self.svc.save_monitor("sess-admin-sys", {
             "monitor_id": "MON-1707", "asset_fqn": "dwh.banking.raw_banking_t02", "alert_code": "DQ03-T01",
-            "name_vi": "Rand 1707 Null", "conn_id": "CONN-1707", "table_name": "tbl_rand_1707",
+            "name_vi": "Dynamic null monitor", "conn_id": "CONN-1707", "table_name": "tbl_rand_1707",
             "column_name": "so_dinh_danh", "metric": "null_rate", "mode": "ACTIVE", "available_metrics": ["null_rate"],
         })
-        run = self.svc.scheduler.run_single_monitor("MON-1707", trigger_type="manual", observed_for="2026-12-20", force_rerun=True)
+        day0 = date.today() - timedelta(days=11)
+        for i in range(11):
+            day = (day0 + timedelta(days=i)).isoformat()
+            n = rng.randint(1100, 1800)
+            k = int(n * rng.uniform(.017,.023)) if i < 10 else n // 5
+            rows = [(day, None if j < k else f"ID{j:05d}", day + "T06:00:00+07:00") for j in range(n)]
+            rng.shuffle(rows)
+            with closing(sqlite3.connect(str(src_db))) as c:
+                c.executemany("INSERT INTO tbl_rand_1707(observed_for, so_dinh_danh, updated_at) VALUES(?,?,?)", rows)
+                c.commit()
+            run = self.svc.scheduler.run_single_monitor("MON-1707", trigger_type="manual", observed_for=day, force_rerun=True)
+            self.assertAlmostEqual(run["collected"]["observed_value"], k/n, places=6)
+            if i < 10:
+                self.assertEqual(run["eval_status"], "INSUFFICIENT_DATA")
+                self.assertIsNone(run["incident_id"])
         iid = run["incident_id"]
         self.assertTrue(iid)
 
