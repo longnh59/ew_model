@@ -135,8 +135,12 @@
           : (inc.recovery_status === "REMEASURED_PASS"
             ? "Xác nhận đủ tài sản downstream rồi đóng sự cố thủ công."
             : (inc.assignment_status === "UNASSIGNED"
-              ? "Nhận xử lý sự cố, dùng Trợ lý AI điều tra và đề xuất phương án HITL."
-              : "Hoàn tất phê duyệt HITL, sửa nguồn có kiểm soát và chạy Đo lại độc lập."));
+              ? "Tiếp nhận sự cố và kiểm tra bằng chứng nguồn."
+              : (plans.some(function (p) { return p.state === "APPROVED"; })
+                ? "Thực hiện phương án đã duyệt, sau đó đo lại độc lập."
+                : (plans.some(function (p) { return p.state === "PENDING_APPROVAL"; })
+                  ? "Theo dõi yêu cầu phê duyệt trước khi thay đổi nguồn."
+                  : "Kiểm tra bằng chứng và ảnh hưởng trước khi đề xuất phương án."))));
         const recoveryTxt = inc.recovery_status === "VERIFIED"
           ? "Đã phục hồi và đóng xác minh"
           : (inc.recovery_status === "REMEASURED_PASS" ? "Đã đo lại PASS — chờ xác nhận downstream" : "Chưa phục hồi (" + inc.recovery_status + ")");
@@ -173,7 +177,7 @@
               <div class="kv-row"><span>Chủ sở hữu (OpenMetadata)</span><span>${UI.esc(inc.owner_id || "Thiếu owner")}</span></div>
               <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu owner")}</span></div>
               <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(inc.assignee_id || "Chưa tiếp nhận")}</strong></div>
-              <div class="kv-row"><span>Nguyên nhân khả dĩ hàng đầu</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Cần điều tra thêm")}</span></div>
+              <div class="kv-row"><span>Nguyên nhân đã xác minh</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Chưa xác định")}</span></div>
               ${omLinks.table_url ? `
               <div class="kv-row"><span>Deep link OpenMetadata (v${UI.esc(omLinks.om_version || "1.5")})</span><span class="mono xs">${UI.esc(omLinks.table_url)}</span></div>
               <div class="kv-row"><span>Liên kết ngược OM &rarr; EW</span><span class="mono xs">${UI.esc(ewLinks.incident_url || "")}</span></div>` : ""}

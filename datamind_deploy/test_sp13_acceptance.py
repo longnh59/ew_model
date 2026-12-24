@@ -14,6 +14,10 @@ class TestAcceptance(unittest.TestCase):
         self.addCleanup(h.tearDown)
         checks = gates.server_checks(gates.ew_request(h.base_url + "/readyz"), time.time())
         self.assertTrue(checks["ready"])
+        detail = gates.ew_request(h.base_url + "/api/v2/incidents/INC-003", "sess-de-bank")
+        self.assertEqual(detail["incident"]["root_causes"], [])
+        self.assertEqual(detail["operator_summary"]["root_cause_candidates"], [])
+        self.assertNotIn("Nguồn đối tác gửi bản ghi thiếu", json.dumps(detail, ensure_ascii=False))
         for name in ("production", "storage", "source_registered", "delivery_transport", "catalog_synced"):
             self.assertFalse(checks[name], name)
         dry = gates.run_om_preflight({"om_base_url": "http://localhost:8585", "auth_provider": "jwt_bot"})

@@ -27,3 +27,9 @@ python sp13_acceptance.py --ew "$EW_DEV_URL" --om "$OM_DEV_URL" \
 ## Còn mở
 
 Chưa có endpoint DEV và tài khoản được kết nối tại workspace. Không xác nhận inference ngoài, SSO, đồng bộ OM DEV, kênh gửi thật hoặc năng lực PROD. Việc chọn gateway tổ chức legacy trực tiếp từ dropdown cá nhân, tối ưu truy vấn history và quản lý phiên bản grid từ SP-12B còn mở. Dùng gateway nội bộ qua cấu hình cá nhân khi chính sách quản trị cho phép. Chưa tự phê duyệt triển khai.
+
+## Nhật ký xác minh
+
+- CI 103 phát hiện toán tử JSONB ? trong migration bị đổi thành %s. Tách xử lý DDL khỏi chuyển đổi bind parameter và thêm test hồi quy.
+- CI 104 tại 15219a8 chạy PostgreSQL 16 thành công, 4 migration UP, 2 lần chiếm lease với worker khác nhau. Chrome đạt cả hai độ phân giải với 11 lựa chọn. Kiểm tra ảnh desktop phát hiện phần tổng quan còn hiển thị nguyên nhân từ fixture dù AI chưa cấu hình.
+- Bản tiếp theo lọc ứng viên thiếu xác minh, người xác minh hoặc bằng chứng khỏi dữ liệu sự cố trả về và operator summary, giữ nguyên bản ghi gốc. UI hiện Chưa xác định nếu thiếu thông tin. Đây là kiểm tra trường dữ liệu, chưa có quy trình ký xác nhận nguyên nhân độc lập. Bổ sung assertion ở API và Chrome. Các kết quả tại commit trước cần được đối chiếu lại với CI ở HEAD.

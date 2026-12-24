@@ -973,7 +973,11 @@ class SPM05OperatorService:
         d["remeasure_evidence"] = json.loads(rem) if rem else None
         d["downstreams"] = json.loads(d.pop("downstream_json") or "[]")
         d["verified_downstreams"] = json.loads(d.pop("verified_downstreams_json") or "[]")
-        d["root_causes"] = json.loads(d.pop("root_causes_json") or "[]")
+        # Historical demo narratives, observed metrics and routing warnings are not verified causes.
+        candidates = json.loads(d.pop("root_causes_json") or "[]")
+        d["root_causes"] = [c for c in candidates if isinstance(c, dict)
+                            and c.get("verified") is True and c.get("verified_by")
+                            and c.get("evidence") and c.get("cause")]
         d["escalation_history"] = json.loads(d.pop("escalation_history_json", "[]") or "[]")
         d["occurrences"] = json.loads(d.pop("occurrences_json", "[]") or "[]")
         d["is_escalated"] = len(d["escalation_history"]) > 0

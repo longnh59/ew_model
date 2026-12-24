@@ -17,6 +17,8 @@ def check(browser, base, width, height):
     page.locator("#aiUnconfiguredState").wait_for()
     assert page.locator("#btnAiSend").is_disabled()
     assert page.locator("#aiChatHistory .ai-msg-assistant").count() == 0
+    assert "Nguồn đối tác gửi bản ghi thiếu" not in page.locator("body").inner_text()
+    assert page.locator("#btnCtaSetupAi").bounding_box()["y"] < height
     page.screenshot(path=f"sp13-{width}.png")
     # Measure independent scrolling with a blank spacer, without inserting fake answers.
     history = page.locator("#aiChatHistory")
