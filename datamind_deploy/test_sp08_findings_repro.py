@@ -6,6 +6,8 @@ Mỗi bài test đại diện cho hành vi ĐÚNG sau sửa:
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -65,6 +67,7 @@ class TestSP08FindingsF75ToF80(unittest.TestCase):
                     "conn_id": "CONN-F75", "table_name": "txn_daily", "metric": "null_rate",
                     "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
+                warm_history(svc, "MON-F75", "2026-12-20", lambda d,k,n: _seed_day_table(src_db,d,k,n))
                 day1 = datetime(2026, 12, 21, 7, 0, tzinfo=TZ_VN)  # D-1 -> 2026-12-20
                 day2 = datetime(2026, 12, 22, 7, 0, tzinfo=TZ_VN)  # D-1 -> 2026-12-21
                 r1 = svc.scheduler.run_single_monitor("MON-F75", trigger_type="scheduled", now_dt=day1)
@@ -98,6 +101,7 @@ class TestSP08FindingsF75ToF80(unittest.TestCase):
 
                 # Lần 2: nguồn phục hồi sau 5 phút (có lỗi NULL 9%) -> phải tự đánh giá lại & phát hiện FAIL!
                 _seed_day_table(src_db, "2026-12-20", null_cnt=90)
+                warm_history(svc, "MON-F76", "2026-12-20", lambda d,k,n: _seed_day_table(src_db,d,k,n))
                 t2 = datetime(2026, 12, 21, 7, 5, tzinfo=TZ_VN)
                 r2 = svc.scheduler.run_single_monitor("MON-F76", trigger_type="scheduled", now_dt=t2)
                 self.assertNotEqual(r2["status"], "SKIPPED_IDEMPOTENT", "F-76: UNAVAILABLE không được chặn tự đánh giá lại khi nguồn phục hồi!")

@@ -264,7 +264,10 @@ class TestSPM05All30Journeys(unittest.TestCase):
         self.assertEqual(d12["incident"]["original_evidence"]["status"], "SKIP")
         _, dh = self._req("GET", "/api/v2/data-health", "sess-ops-core")
         all_cell_statuses = {c["status"] for r in dh["grid"]["rows"] for c in r["cells"]}
-        self.assertTrue({"PASS", "FAIL", "WARN", "SHADOW", "SKIP", "MAINTENANCE", "INSUFFICIENT_DATA", "NOT_EVALUATED"}.issubset(all_cell_statuses))
+        # The fixture has no real scheduler history. Status glyph coverage is
+        # a UI contract; fabricating all states in this response was incorrect.
+        self.assertIn("NOT_EVALUATED", all_cell_statuses)
+        self.assertTrue(all(c["observed_value"] is None for r in dh["grid"]["rows"] for c in r["cells"]))
 
         # J27: Notification gửi thất bại (INC-014) hiển thị DEAD_LETTER, không hiển thị DELIVERED
         _, d14 = self._req("GET", "/api/v2/incidents/INC-014", "sess-ops-core")

@@ -1,53 +1,55 @@
-# SP-12B — Bàn giao giữa sprint (REWORK)
+# SP-12B — Hợp nhất runtime đo thực tế và Personal AI
 
-## Git
+**Quyết định:** PASS hồi quy offline; **REWORK trước khi nghiệm thu tích hợp DEV hoặc PROD**. Không nhầm lẫn contract test với kết nối hạ tầng thực.
 
-Hai nhánh gốc SP-12 3109791923ce7e66435aa186862d6362722e8255 và SP-12A 36908ec6621185f56d995322c6d809d91f961c13 được hợp nhất bằng merge commit cdf049085a574e6e74389bbc02ab575f86310756. Kiểm tra compare GitHub xác nhận cả hai đều là ancestor. Không merge main. Không force-push. Không chạy API LLM ngoài môi trường.
+## 1. Git và phạm vi
 
-## Thay đổi
+Nhánh `feat/sp12b-unified-authentic-runtime`. Merge commit cdf049085a574e6e74389bbc02ab575f86310756 có hai parent 3109791923ce7e66435aa186862d6362722e8255 (SP-12), 36908ec6621185f56d995322c6d809d91f961c13 (SP-12A). GitHub compare xác nhận cả hai là ancestor. Không merge main, không force-push. Không dùng API key bên ngoài hoặc gọi provider thật.
 
-- F-96/97/99: truy vấn checkpoint mới nhất DESC; thiếu expected_total hoặc tốc độ, thời gian không hợp lệ trả INSUFFICIENT_DATA; batch hoàn thành dùng elapsed; checkpoint cùng timestamp fail-closed.
-- F-98: thiếu expected_segments trả INSUFFICIENT_DATA.
-- F-100: thử thách nonce và phép cộng kiểm tra JSON nghiêm ngặt trước khi đánh dấu xác minh. Mock không chứng minh LLM thật.
-- F-101: hội thoại gắn owner, incident, FQN và domain; truy cập khác sự cố bị chặn; quét lại lịch sử trước khi gửi.
-- F-102: bỏ lịch sử MAD giả. Dùng kết quả thu từ scheduler-run cho cùng monitor và fingerprint cấu hình/nguồn, kỳ trước, loại trừ WARN/FAIL, không lấy run settle. Cold-start báo chưa đủ dữ liệu, không tạo incident. Bỏ dữ liệu chart tự sinh.
-- F-103: chỉ gọi gateway tổ chức cũ khi explicit connection_id=organization_gateway ở API legacy; bỏ nhãn fallback trong cấu hình. Chưa hoàn thiện lựa chọn gateway tổ chức trên UI mới.
-- F-104: thêm kiểm thử động với số lượng dòng, số NULL, ngày và vị trí NULL; kiểm tra tỷ lệ bằng công thức độc lập. Test hồi quy cũ vẫn được giữ.
+## 2. Kiểm chứng thay đổi
 
-## Kiểm thử thực tế tại Python 3.12.16
+| Phát hiện | Sửa và bằng chứng mã | Kết luận |
+|---|---|---|
+| F-96/97/99: checkpoint và ETA | `datamind_deploy/sp12_dq_collectors.py:476,867-904` ORDER BY DESC, trùng timestamp hoặc thiếu expected_total/tốc độ khi đang chạy trả INSUFFICIENT_DATA; batch hoàn thành dùng elapsed. | SQLite thật, checkpoint 501 dòng |
+| F-98: segment | `sp12_dq_collectors.py:951-957` thiếu expected_segments trả INSUFFICIENT_DATA. Không suy ra mặc định từ phần dữ liệu đã thấy. | SQLite thật |
+| F-100: xác minh LLM | `sp12a_personal_ai_service.py:656-687` yêu cầu đúng nonce động và tổng số nguyên, đúng cấu trúc JSON. Phản hồi cố định, nonce sai, tổng sai, thiếu trường không đạt xác minh. | Mock/loopback contract, LIVE_INFERENCE_UNVERIFIED |
+| F-101: hội thoại | `sp12a_personal_ai_service.py:940,1032,1072` bind owner, incident, asset, domain; quét lại lịch sử trước gửi; chặn dùng ID hội thoại sự cố khác. | Contract + SQLite |
+| F-102: baseline thật | `sp07_config_and_scheduler.py:1378-1423` dùng kết quả scheduler kỳ trước của cùng fingerprint nguồn/rule, loại WARN/FAIL, incident và settle. Cold-start với <10 điểm, báo INSUFFICIENT_DATA, không tạo incident. `om_spm05_service.py:1605` dùng snapshot cho remeasure. | SQLite theo ngày, seed độc lập, rerun không tự đưa chính kỳ vào baseline |
+| F-103: chọn kết nối rõ ràng | `om_spm05_service.py:1825-1918` API legacy chỉ gọi gateway tổ chức khi chọn explicit organization_gateway, còn chưa cấu hình trả AI_NOT_CONFIGURED. UI Personal AI không có fallback giả. | Contract. Chọn gateway tổ chức trên UI mới còn thiếu |
+| F-104: tính lại độc lập | `test_sp12b_authentic_runtime.py:85` sinh table, monitor, số dòng, số NULL, vị trí NULL và ngày động; so sánh tỷ lệ với k/n; kiểm tra phân loại và incident sau đủ lịch sử. Seed tái lập được. | SQLite thật |
+| Grid dữ liệu giả | `om_spm05_service.py:1083,1170` thay modulo status/sparkline tự sinh bằng số đo và trạng thái scheduler thực tế. Không có kỳ đo => NOT_EVALUATED, observed_value=null; nhiều monitor không trộn chart. | Test động và UI API |
+| Gợi ý SQL thiếu nguồn/kỳ | `sp12a_personal_ai_service.py:846` bỏ ngày cứng; thiếu nguồn hoặc kỳ không sinh SQL hint, khai báo thiếu thông tin. | Regression |
+| Chat UX | `static/spm05/components.css:680` vùng lịch sử có overflow-y auto và overscroll containment; `ai_advisor_view.js:130,232-251,293` theo dõi scroll độc lập, giữ vị trí khi đọc cũ, tới cuối, hủy stream khi đổi kết nối; hiển thị baseline/provenance. | Node syntax check; chưa có browser evidence |
+| Personal LLM | `sp12a_llm_vault_and_providers.py:437-718` registry 15 lựa chọn, 11 SUPPORTED và 4 PLANNED_EXTENSION. CRUD theo user, vault AES-GCM, tách user/admin, rotate/revoke key. | Hồi quy hợp nhất giữ các chức năng SP-12A; test provider wire protocol là mô phỏng |
 
-| Nhóm | Pass | Fail | Error | Thời gian |
+## 3. Kiểm thử thực tế
+
+Python 3.12.16, cờ -W default, các nhóm theo CI.
+
+| Bộ | Pass | Fail | Error | Thời gian |
 |---|---:|---:|---:|---:|
-| Datamind baseline sau hợp nhất | 164 | 0 | 0 | 27.026s |
 | dq_ew | 82 | 0 | 0 | 60.818s |
 | live_lab | 63 | 0 | 0 | 8.845s |
-| datamind_deploy sau sửa (trước khi siết định dạng JSON challenge) | 149 | 16 | 2 | 29.251s |
-| benchmarks | 47 | 1 | 0 | 188.775s |
-| AI + test SP12B + SP06 sau siết JSON challenge | 12 | 0 | 0 | 13.785s |
-| 30 seed động độc lập | 30 | 0 | 0 | 31.272s |
+| datamind_deploy (sau toàn bộ sửa) | 167 | 0 | 0 | 34.165s |
+| benchmarks (sau chuyển fixture sang baseline thật) | 48 | 0 | 0 | 176.227s |
+| Tổng | 360 | 0 | 0 | |
+| Parity F86/F87 kiểm tra lại sau thay grid và snapshot | 1 | 0 | 0 | 1.945s |
+| 30 seed động với variant kiểm thử baseline trước mở rộng kiểm tra grid/rerun | 30 | 0 | 0 | 31.272s |
 
-Không có Python Warning trong các log. Có thông báo DQ_PII_SALT chưa đặt trong lab. 30 seed lưu ở SP12B_RANDOM_SEEDS.json. Không kiểm chứng provider cloud/self-hosted thật, OpenMetadata DEV/PROD, các dialect ngoài SQLite hoặc UI browser mới. Những dữ liệu này chưa được công nhận LIVE_VERIFIED.
+Không xuất hiện Python Warning trong bốn log tổng hợp. Có thông báo ứng dụng DQ_PII_SALT chưa đặt, dùng muối tạm trong lab, cần secret ổn định trước DEV. Ma trận 16 DQ x 6 trạng thái, lifecycle, retry, escalation, recovery và ba luồng parity nằm trong suite trên. Sau bỏ baseline giả, lượt Datamind đầu có 16 fail + 2 error trên 167 test, benchmark 1 fail trên 48. Nguyên nhân chính là các fixture cũ không thu đủ dữ liệu train. Chuyển các fixture sang warm_history qua SQLite và scheduler trước khi đánh giá, giữ các assertion nghiệp vụ; cập nhật assertion grid và gateway theo hợp đồng mới. Hồi quy sau đó đạt kết quả trên.
 
-## Release blockers
+Tái lập seed: tại datamind_deploy, chạy `SP12B_QA_SEED=<seed> python -W default -m unittest test_sp12b_authentic_runtime.TestSP12BAuthenticity.test_dynamic_real_baseline -v`. Danh sách 30 seed trong SP12B_RANDOM_SEEDS.json, các lượt mở rộng sau đó cũng PASS với seed 2616837998 và 1175582645. Dữ liệu test sinh động vẫn là dữ liệu kiểm thử, không phải dữ liệu sản xuất.
 
-Không sửa assertion cũ để che việc thiếu baseline. Các test cũ dưới đây phải thiết lập lịch sử qua nguồn và scheduler trước khi kiểm tra WARN/FAIL, rồi chạy lại đầy đủ. Benchmark F86/F87 parity B/C 4/8 thay vì 8/8 phải phân tích lại. Không tuyên bố các lỗi đã đóng hoàn toàn. Cần bổ sung kiểm thử nguồn/config thay đổi, backfill nhiều kỳ, remeasure bất biến, concurrency, giới hạn lưu trữ lịch sử, exclusion policy và UI. Chưa hoàn thành audit toàn runtime, còn giá trị default rule, lineage override, provenance của dữ liệu demo, chính sách Q-xx và đường chạy legacy cần phân loại. Cơ chế baseline hiện truy vấn lịch sử chạy scheduler nên cần kiểm chứng hiệu năng khi scale. Không tự phê duyệt triển khai.
+## 4. Rủi ro và điều kiện release còn mở
 
-### Datamind chưa đạt
-- ERROR: test_02_16_dq_dimensions_honest_runtime_parity (test_sp11_e2e_and_16dq_parity.TestSP11E2EAnd16DQParity.test_02_16_dq_dimensions_honest_runtime_parity)
-- ERROR: test_03_full_e2e_lifecycle_source_to_manual_close_and_restart_persistence (test_sp11_e2e_and_16dq_parity.TestSP11E2EAnd16DQParity.test_03_full_e2e_lifecycle_source_to_manual_close_and_restart_persistence)
-- FAIL: test_01_full_14_step_e2e_closed_loop_with_real_sqlite_mutation_and_restart_audit (test_sp07_integrated_ops.TestSP07IntegratedOperations.test_01_full_14_step_e2e_closed_loop_with_real_sqlite_mutation_and_restart_audit)
-- FAIL: test_02_all_eight_mandatory_failure_and_edge_cases (test_sp07_integrated_ops.TestSP07IntegratedOperations.test_02_all_eight_mandatory_failure_and_edge_cases)
-- FAIL: test_f75_no_fixed_2026_12_20_date_advances_across_business_days (test_sp08_findings_repro.TestSP08FindingsF75ToF80.test_f75_no_fixed_2026_12_20_date_advances_across_business_days)
-- FAIL: test_f76_source_unavailable_does_not_permanently_block_recovery_evaluation (test_sp08_findings_repro.TestSP08FindingsF75ToF80.test_f76_source_unavailable_does_not_permanently_block_recovery_evaluation)
-- FAIL: test_01_to_04_32_day_continuous_month_year_boundary_late_batch_and_settle_window (test_sp08_continuous_runtime.TestSP08ContinuousRuntime20Scenarios.test_01_to_04_32_day_continuous_month_year_boundary_late_batch_and_settle_window)
-- FAIL: test_05_to_13_reliability_multiworker_crash_restart_live_config_maintenance_backfill (test_sp08_continuous_runtime.TestSP08ContinuousRuntime20Scenarios.test_05_to_13_reliability_multiworker_crash_restart_live_config_maintenance_backfill)
-- FAIL: test_14_to_20_owner_leave_sla_escalation_notif_recovery_no_dup_downstream_and_prod_guards (test_sp08_continuous_runtime.TestSP08ContinuousRuntime20Scenarios.test_14_to_20_owner_leave_sla_escalation_notif_recovery_no_dup_downstream_and_prod_guards)
-- FAIL: test_f82_max_retries_3_caps_collector_at_4_calls_and_transitions_retry_exhausted (test_sp09_findings_repro.TestSP09FindingsF81ToF83.test_f82_max_retries_3_caps_collector_at_4_calls_and_transitions_retry_exhausted)
-- FAIL: test_f83_expired_lease_fails_verify_fencing_token_and_blocks_atomic_late_write (test_sp09_findings_repro.TestSP09FindingsF81ToF83.test_f83_expired_lease_fails_verify_fencing_token_and_blocks_atomic_late_write)
-- FAIL: test_01_f84_crash_between_alert_commit_and_incident_never_loses_incident_on_restart (test_sp10_findings_f84_f88.TestSP10TransactionalIntegrityAndConcurrency.test_01_f84_crash_between_alert_commit_and_incident_never_loses_incident_on_restart)
-- FAIL: test_02_f84_crash_at_outbox_boundary_and_mid_commit_reconciles_without_duplicates (test_sp10_findings_f84_f88.TestSP10TransactionalIntegrityAndConcurrency.test_02_f84_crash_at_outbox_boundary_and_mid_commit_reconciles_without_duplicates)
-- FAIL: test_01_f89_delivery_status_http503_dryrun_multibatch_fallback_timeout_reconcile (test_sp11_findings_f89_f91.TestSP11FindingsF89F91.test_01_f89_delivery_status_http503_dryrun_multibatch_fallback_timeout_reconcile)
-- FAIL: test_02_f90_priority_escalation_p3_to_p1_p3_to_p2_p2_to_p1_repeat_and_no_auto_downgrade (test_sp11_findings_f89_f91.TestSP11FindingsF89F91.test_02_f90_priority_escalation_p3_to_p1_p3_to_p2_p2_to_p1_repeat_and_no_auto_downgrade)
-- FAIL: test_03_f91_fail_closed_recovery_verifier_and_runtime_integration (test_sp11_findings_f89_f91.TestSP11FindingsF89F91.test_03_f91_fail_closed_recovery_verifier_and_runtime_integration)
-- FAIL: test_04_crash_and_restart_after_escalation_before_outbox_and_deploy_kit_presence (test_sp11_e2e_and_16dq_parity.TestSP11E2EAnd16DQParity.test_04_crash_and_restart_after_escalation_before_outbox_and_deploy_kit_presence)
-- FAIL: test_01_all_16_dq_dimensions_x_6_states_full_live_e2e (test_sp12_16dq_e2e_matrix.TestSP12SixteenDQFullE2EMatrix.test_01_all_16_dq_dimensions_x_6_states_full_live_e2e)
+| ID | Mức | Vị trí và điều kiện tái hiện | Hành động |
+|---|---|---|---|
+| R1 | Cao | `sp07_config_and_scheduler.py:1603-1605` rule_spec active_upstream_incidents_override có thể thay số sự cố upstream đo thực bằng giá trị nhập, chưa có guard PROD tại nhánh này. | Cấm override trong PROD hoặc tách thành simulation có provenance, test cấu hình bất hợp lệ |
+| R2 | Cao | `sp07_config_and_scheduler.py:1401-1423` fetchall lịch sử monitor trước kỳ hiện tại, không có giới hạn query; lịch sử dài/rerun nhiều sẽ tăng thời gian/RAM. | Index, lịch sử chuẩn theo kỳ/version, bounded query và scale test |
+| R3 | Trung bình | `om_spm05_service.py:1170` grid join monitor hiện tại; nếu thay cấu hình monitor thì cần phân biệt kết quả lịch sử theo phiên bản. | Persist identity/version mỗi observation, thêm test thay nguồn/cấu hình, backfill |
+| R4 | Trung bình | `sp12_dq_collectors.py:1137-1182` còn rule_defaults; chưa kiểm chứng mapping từng ngưỡng tới chính sách Q-xx đã duyệt. | Không đồng nhất default kỹ thuật với quyết định nghiệp vụ, quản lý qua policy có version; thiếu tiêu chí bắt buộc => insufficient |
+| R5 | Cao | `om_spm05_service.py:1867` gateway tổ chức legacy có chọn explicit nhưng UI hiện dùng danh sách personal. | Hoàn thiện selection và policy phân quyền, tách vault người dùng khỏi secret hạ tầng |
+| R6 | Cao | `static/spm05/ai_advisor_view.js`, `sp12a_llm_vault_and_providers.py`: không chạy browser mới vì thiếu binary /usr/lib/chromium/chromium; contract provider không chứng minh inference thật. | Test desktop/laptop, stream/cancel, pin/scroll; live provider với key do người dùng cấp trong UI, không đưa key vào mã/log |
+| R7 | Cao | Chưa đo trên OpenMetadata DEV, PostgreSQL production, CSDL ngoài SQLite thực, chưa kiểm chứng IAM/SSO, secret lifecycle, deployment và phục hồi ở hạ tầng đích. | Stage tích hợp DEV tách riêng, bảo toàn chế độ chỉ đọc/PII/HITL; thu evidence theo connector thực tế |
+
+Không tự phê duyệt pilot/production; không chứng thực đầy đủ mọi rule và mọi Q-xx. 360 test là bằng chứng hồi quy tại workspace, không phải giấy nghiệm thu hạ tầng. GitHub Actions là một cổng riêng cần xác nhận.

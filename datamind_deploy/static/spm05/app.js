@@ -144,6 +144,11 @@
 
   function navigate(view, params) {
     params = params || {};
+    if (state.currentView === "incident_detail" && (view !== "incident_detail" ||
+        (params.incidentId && params.incidentId !== state.currentIncidentId))) {
+      if (window.AiAdvisorView) window.AiAdvisorView.abortActiveStream();
+      state.activeConversationId = null;
+    }
     state.currentView = view;
     if (view === "my_workspace" || view === "incident_center") state.lastListView = view;
     if (params.incidentId) state.currentIncidentId = params.incidentId;

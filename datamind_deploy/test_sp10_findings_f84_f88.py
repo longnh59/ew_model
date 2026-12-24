@@ -11,6 +11,8 @@ và cạnh tranh đa worker trên lease/commit/PostgreSQL (F-81, F-83).
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -73,6 +75,7 @@ class TestSP10TransactionalIntegrityAndConcurrency(unittest.TestCase):
                 })
 
                 # Tiêm lỗi crash ngay tại ranh giới tạo incident (giả lập tiến trình bị kill sau khi ghi run!)
+                warm_history(svc1, "MON-F84", "2026-12-21", lambda d,k,n: _seed_warn_or_fail_table(src_db,d,k,n))
                 def _crash_on_incident(*args, **kwargs):
                     raise RuntimeError("SIMULATED_CRASH_BEFORE_INCIDENT_CREATED")
 
@@ -134,6 +137,7 @@ class TestSP10TransactionalIntegrityAndConcurrency(unittest.TestCase):
                 })
 
                 # Tiêm crash ngay khi gọi outbox.create_and_enqueue (sau khi incident + scheduler_run đã commit)
+                warm_history(svc1, "MON-OB", "2026-12-21", lambda d,k,n: _seed_warn_or_fail_table(src_db,d,k,n))
                 def _crash_outbox(*args, **kwargs):
                     raise RuntimeError("SIMULATED_CRASH_BEFORE_OUTBOX_ENQUEUE")
 

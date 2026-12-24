@@ -1375,7 +1375,7 @@ class SP07MonitoringScheduler:
             "warning": f"Tài sản {asset_fqn} chưa có owner trên OpenMetadata — chuyển hàng đợi đội {team_id}",
         }
 
-    def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any], *, observed_for: str | None = None, eligible: bool = True) -> dict[str, Any]:
+    def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any], *, observed_for: str | None = None, eligible: bool = True, baseline_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         cfg = monitor.get("config") or {}
         dq = sp12_col.resolve_dq_code(monitor)
         if observed_for:
@@ -1389,6 +1389,13 @@ class SP07MonitoringScheduler:
                 sort_keys=True, default=str).encode()).hexdigest()
             collected["baseline_fingerprint"] = fingerprint
             collected["baseline_eligible"] = eligible
+            if baseline_snapshot:
+                if baseline_snapshot.get("fingerprint") != fingerprint:
+                    collected = {**collected, "status": "INSUFFICIENT_DATA", "observed_value": None,
+                                 "detail": "Cấu hình hoặc nguồn đã thay đổi so với baseline gốc"}
+                else:
+                    collected["verified_history"] = baseline_snapshot.get("points") or []
+                return sp12_col.evaluate_dq_via_real_engine(monitor=monitor, collected=collected, det_params=det_params)
             history = {}
             rejected = set()
             with self.service._lock:
@@ -1975,6 +1982,8 @@ class SP07MonitoringScheduler:
             "threshold_text": evaluated["threshold_text"],
             "baseline": evaluated.get("baseline"),
             "baseline_fingerprint": collected.get("baseline_fingerprint"),
+            "baseline_snapshot": {"fingerprint": collected.get("baseline_fingerprint"),
+                                  "points": evaluated.get("baseline_snapshot", [])} if evaluated.get("baseline") else None,
             "source": collected.get("source"),
             "dialect": collected.get("dialect", "sqlite"),
             "conn_id": (mon.get("config") or {}).get("conn_id"),

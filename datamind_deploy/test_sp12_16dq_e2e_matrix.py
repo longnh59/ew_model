@@ -22,6 +22,8 @@ Ngoài ra kiểm thử:
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
@@ -382,7 +384,7 @@ class TestSP12SixteenDQFullE2EMatrix(unittest.TestCase):
 
         specs: list[dict] = [
             {"dq": "DQ-01", "table": "raw_giao_dich", "col": "", "metric": "freshness_lag", "rule": {"warn_lag_min": 60.0, "fail_lag_min": 180.0}},
-            {"dq": "DQ-02", "table": "raw_giao_dich", "col": "", "metric": "row_count", "rule": {"allow_low_volume_detection": True}, "extra": {"baseline_history": [100.0] * 14}},
+            {"dq": "DQ-02", "table": "raw_giao_dich", "col": "", "metric": "row_count", "rule": {"allow_low_volume_detection": True}},
             {"dq": "DQ-03", "table": "raw_giao_dich", "col": "so_dinh_danh", "metric": "null_rate", "rule": {}},
             {"dq": "DQ-04", "table": "raw_giao_dich", "col": "order_id", "metric": "dup_rate", "rule": {"warn_threshold": 0.005, "fail_threshold": 0.02}},
             {"dq": "DQ-05", "table": "raw_giao_dich", "col": "amount", "metric": "validity_violation_rate", "rule": {"rule_type": "range", "min_val": 0.0, "max_val": 10000.0, "warn_threshold": 0.01, "fail_threshold": 0.05}},
@@ -402,8 +404,18 @@ class TestSP12SixteenDQFullE2EMatrix(unittest.TestCase):
         self.assertEqual(len(specs), 16)
         verified_matrix: dict[str, dict[str, str]] = {}
 
+        with closing(sqlite3.connect(str(self.src_db))) as source:
+            initial_history = source.execute("SELECT * FROM raw_giao_dich WHERE observed_for < ?", ("2026-12-21",)).fetchall()
         for sp in specs:
             dq = sp["dq"]
+            if dq == "DQ-15":
+                # Each dimension has its own source scenario. Restore cross-metric
+                # historical partitions, which MAD fixture setup intentionally changed.
+                with closing(sqlite3.connect(str(self.src_db))) as source:
+                    source.execute("DELETE FROM raw_giao_dich WHERE observed_for < ?", ("2026-12-21",))
+                    if initial_history:
+                        source.executemany("INSERT INTO raw_giao_dich VALUES(" + ",".join("?" for _ in initial_history[0]) + ")", initial_history)
+                    source.commit()
             obs_day = "2026-12-21"
             mon_id = f"MON-LIVE-{dq}"
             mon_down = f"MON-DOWN-{dq}"
@@ -415,14 +427,10 @@ class TestSP12SixteenDQFullE2EMatrix(unittest.TestCase):
                 mon_down, dq, conn_id="CONN-SP12-DOWN", table_name=sp["table"],
                 column_name=sp["col"], metric=sp["metric"], rule_spec=sp["rule"], extra_cfg=sp.get("extra"),
             )
-            # Đảm bảo baseline_history được lưu đúng trong config nếu có
-            if sp.get("extra") and "baseline_history" in sp["extra"]:
-                with self.svc._lock:
-                    r_m = self.svc.con.execute("SELECT config_json FROM spm05_monitor WHERE monitor_id=?", (mon_id,)).fetchone()
-                    c_d = json.loads(r_m["config_json"])
-                    c_d["baseline_history"] = sp["extra"]["baseline_history"]
-                    self.svc.con.execute("UPDATE spm05_monitor SET config_json=? WHERE monitor_id=?", (json.dumps(c_d), mon_id))
-                    self.svc.con.commit()
+            if dq == "DQ-02":
+                warm_history(self.svc, mon_id, obs_day, lambda d,k,n: _seed_partition(self.src_db,d,n_rows=round(n/10),wm_iso=d+"T06:00:00+07:00"), volume=True)
+            elif dq == "DQ-03":
+                warm_history(self.svc, mon_id, obs_day, lambda d,k,n: _seed_partition(self.src_db,d,n_rows=n,null_cnt=k,wm_iso=d+"T06:00:00+07:00"))
 
             def _apply_state(state_name: str, wm_t: str) -> None:
                 if dq == "DQ-01":
@@ -437,13 +445,6 @@ class TestSP12SixteenDQFullE2EMatrix(unittest.TestCase):
                     elif state_name == "recover":
                         _seed_partition(self.src_db, obs_day, n_rows=100, wm_iso="2026-12-22T06:55:00+07:00")
                 elif dq == "DQ-02":
-                    # MAD history = [100]*14 (nhưng MAD cần lịch sử có chút biến thiên để sigma > 0 -> dùng 98..102)
-                    with self.svc._lock:
-                        r_m = self.svc.con.execute("SELECT config_json FROM spm05_monitor WHERE monitor_id=?", (mon_id,)).fetchone()
-                        c_d = json.loads(r_m["config_json"])
-                        c_d["baseline_history"] = [98.0, 100.0, 102.0, 99.0, 101.0, 100.0, 98.0, 101.0, 100.0, 99.0, 102.0, 100.0, 99.0, 101.0]
-                        self.svc.con.execute("UPDATE spm05_monitor SET config_json=? WHERE monitor_id=?", (json.dumps(c_d), mon_id))
-                        self.svc.con.commit()
                     cnt_map = {"healthy": 100, "warn": 94, "fail": 45, "missing": 0, "recover": 100}
                     _seed_partition(self.src_db, obs_day, n_rows=cnt_map[state_name], wm_iso=wm_t)
                 elif dq == "DQ-03":
@@ -567,6 +568,9 @@ class TestSP12SixteenDQFullE2EMatrix(unittest.TestCase):
                 observed_for=obs_day, dq_code=dq, rule_spec=mon_dict["config"].get("rule_spec"),
                 now_dt=self.clock.now(), lineage_context=lctx,
             )
+            if dq in ("DQ-02", "DQ-03"):
+                direct_col["verified_history"] = r_fail["collected"]["verified_history"]
+            direct_col["observed_for"] = obs_day
             direct_eval = sp12_col.evaluate_dq_via_real_engine(
                 monitor=mon_dict, collected=direct_col,
                 det_params=self.svc.config_store.get_section("detector_parameters")["value"],

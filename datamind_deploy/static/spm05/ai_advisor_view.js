@@ -192,6 +192,11 @@
           </select>
           <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
         </div>
+        <div class="row-wrap">
+          <span class="xs muted" id="aiVerifyStatus"></span>
+          <span class="xs muted" id="aiBaselineStatus"></span>
+          <button type="button" class="btn btn-sm is-hidden" id="btnAiLatest">Tin nhắn mới nhất</button>
+        </div>
       </div>
 
       <div class="ai-chat-history" id="aiChatHistory" tabindex="0" aria-label="Lịch sử hội thoại điều tra AI">
@@ -221,9 +226,24 @@
 
     // Giữ vị trí đọc khi người dùng tự cuộn lên đọc lại lịch sử
     let userPinnedUp = false;
+    const latestBtn = panelEl.querySelector("#btnAiLatest");
+    latestBtn.addEventListener("click", function () {
+      userPinnedUp = false;
+      historyEl.scrollTop = historyEl.scrollHeight;
+      latestBtn.classList.add("is-hidden");
+    });
+    const showVerification = function () {
+      const c = conns.find(function (item) { return item.connection_id === selectedConnId; });
+      panelEl.querySelector("#aiVerifyStatus").textContent = c
+        ? "Xác minh: " + (c.inference_status || "UNVERIFIED") : "Chưa cấu hình";
+    };
+    panelEl.querySelector("#aiBaselineStatus").textContent = sysEv && sysEv.baseline
+      ? "Lịch sử: " + sysEv.baseline.count + " kỳ (scheduler)" : "Lịch sử thống kê chưa xác minh";
+    showVerification();
     historyEl.addEventListener("scroll", function () {
       const distFromBottom = historyEl.scrollHeight - historyEl.scrollTop - historyEl.clientHeight;
       userPinnedUp = distFromBottom > 48;
+      latestBtn.classList.toggle("is-hidden", !userPinnedUp);
     });
     const scrollIfNotPinned = function () {
       if (!userPinnedUp) historyEl.scrollTop = historyEl.scrollHeight;
@@ -272,6 +292,7 @@
     if (connSel) connSel.addEventListener("change", function () {
       selectedConnId = connSel.value;
       state.selectedAiConnId = selectedConnId;
+      showVerification();
     });
 
     panelEl.querySelector("#btnAiNewConv").addEventListener("click", async function () {
@@ -352,7 +373,7 @@
 
         while (true) {
           const chunk = await reader.read();
-          if (chunk.done) break;
+          if (chunk.done || ctrl.signal.aborted || !panelEl.isConnected || state.currentIncidentId !== inc.incident_id) break;
           buf += decoder.decode(chunk.value, { stream: true });
           const frames = buf.split("\n\n");
           buf = frames.pop() || "";
@@ -398,7 +419,7 @@
           bodyTarget.textContent = "Lỗi kết nối stream AI: " + (err ? err.message : "Không xác định");
         }
       } finally {
-        _activeAbortController = null;
+        if (_activeAbortController === ctrl) _activeAbortController = null;
         sendBtn.disabled = false;
         stopBtn.classList.add("is-hidden");
         scrollIfNotPinned();

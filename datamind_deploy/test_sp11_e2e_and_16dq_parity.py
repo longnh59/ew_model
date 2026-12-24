@@ -4,6 +4,8 @@ và Crash/Restart tại từng ranh giới ghi.
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
@@ -105,6 +107,7 @@ def evaluate_16_dq_runtime_parity() -> dict:
                 "name_vi": "DQ02 Volume Drop", "column_name": "so_dinh_danh", "conn_id": "CONN-16DQ",
                 "table_name": "tbl_dq02", "metric": "row_count", "mode": "ACTIVE", "available_metrics": ["rows_inserted", "row_count"],
             })
+            warm_history(svc, "MON-DQ02", "2026-12-21", lambda d,k,n: _seed_sqlite_source(src_db,"tbl_dq02",d,total=n,watermark_iso=d+"T06:00:00+07:00"), volume=True)
             r02 = svc.scheduler.run_single_monitor("MON-DQ02", trigger_type="scheduled", now_dt=clock.now())
             matrix.append({"dq_code": "DQ-02", "name": "Volume (row_count)", "runtime_status": "CONNECTED_VERIFIED", "passed": r02["eval_status"] == "FAIL" and bool(r02["incident_id"]), "evidence": f"eval={r02['eval_status']}, inc={r02['incident_id']}"})
 
@@ -115,6 +118,7 @@ def evaluate_16_dq_runtime_parity() -> dict:
                 "name_vi": "DQ03 Null Rate", "column_name": "so_dinh_danh", "conn_id": "CONN-16DQ",
                 "table_name": "tbl_dq03", "metric": "null_rate", "mode": "ACTIVE", "available_metrics": ["null_rate"],
             })
+            warm_history(svc, "MON-DQ03", "2026-12-21", lambda d,k,n: _seed_sqlite_source(src_db,"tbl_dq03",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
             r03 = svc.scheduler.run_single_monitor("MON-DQ03", trigger_type="scheduled", now_dt=clock.now())
             matrix.append({"dq_code": "DQ-03", "name": "Completeness (null_rate)", "runtime_status": "CONNECTED_VERIFIED", "passed": r03["eval_status"] == "FAIL" and bool(r03["incident_id"]), "evidence": f"eval={r03['eval_status']}, inc={r03['incident_id']}"})
 
@@ -293,6 +297,7 @@ class TestSP11E2EAnd16DQParity(unittest.TestCase):
                 })
 
                 # 1. Source (Day 1 WARN) -> Collector -> Engine -> Incident (P3, DELIVERED)
+                warm_history(svc, "MON-E2E", "2026-12-20", lambda d,k,n: _seed_sqlite_source(src_db,"tbl_e2e",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 r1 = svc.scheduler.run_single_monitor("MON-E2E", trigger_type="scheduled", now_dt=d1)
                 inc_id = r1["incident_id"]
                 self.assertEqual(svc.get_incident_detail("sess-admin-sys", inc_id)["incident"]["priority"], "P3")
@@ -393,6 +398,7 @@ class TestSP11E2EAnd16DQParity(unittest.TestCase):
                     "name_vi": "Crash Escalation", "column_name": "so_dinh_danh", "conn_id": "CONN-CR",
                     "table_name": "tbl_cr", "metric": "null_rate", "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
+                warm_history(svc1, "MON-CR", "2026-12-20", lambda d,k,n: _seed_sqlite_source(src_db,"tbl_cr",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 r1 = svc1.scheduler.run_single_monitor("MON-CR", trigger_type="scheduled", now_dt=d1)
                 inc_id = r1["incident_id"]
 
@@ -433,8 +439,8 @@ class TestSP11E2EAnd16DQParity(unittest.TestCase):
             "deploy/monitoring/prometheus-scrape.yml",
             "deploy/monitoring/healthcheck.sh",
             "deploy/backup/backup-policy.conf",
-            "deploy/migrations/004_sp11_up.sql",
-            "deploy/migrations/004_sp11_down.sql",
+            "deploy/migrations/up/004_sp11_up.sql",
+            "deploy/migrations/down/004_sp11_down.sql",
             "deploy/scripts/install.sh",
             "deploy/scripts/preflight.sh",
             "deploy/scripts/start.sh",

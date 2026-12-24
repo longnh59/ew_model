@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
@@ -117,6 +119,7 @@ class TestSP11FindingsF89F91(unittest.TestCase):
                 })
 
                 # 1) Chạy lần 1: kênh chính trả HTTP 503 -> outbox=RETRY_PENDING, incident.notification_status PHẢI là RETRY_PENDING (CẤM DELIVERED!)
+                warm_history(svc, "MON-F89-A", "2026-12-21", lambda d,k,n: _seed_source_table(src_db,"tbl_f89",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 r1 = svc.scheduler.run_single_monitor("MON-F89-A", trigger_type="scheduled", now_dt=clock.now())
                 inc_id = r1["incident_id"]
                 self.assertIsNotNone(inc_id)
@@ -158,6 +161,7 @@ class TestSP11FindingsF89F91(unittest.TestCase):
                     "name_vi": "F89 DryRun", "column_name": "so_dinh_danh", "conn_id": "CONN-F89",
                     "table_name": "tbl_f89", "metric": "null_rate", "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
+                warm_history(svc, "MON-F89-DRY", "2026-12-21", lambda d,k,n: _seed_source_table(src_db,"tbl_f89",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 r_dry = svc.scheduler.run_single_monitor("MON-F89-DRY", trigger_type="scheduled", now_dt=clock.now())
                 did_dry = r_dry["notification"]["delivery_id"]
                 self.assertEqual(svc.outbox.get(did_dry)["state"], dr.DeliveryState.DRY_RUN)
@@ -234,6 +238,7 @@ class TestSP11FindingsF89F91(unittest.TestCase):
                 })
 
                 # Ngày 1: WARN -> tạo incident P3
+                warm_history(svc, "MON-F90-T1", "2026-12-20", lambda d,k,n: _seed_source_table(src_db,"tbl_f90_t1",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 r1 = svc.scheduler.run_single_monitor("MON-F90-T1", trigger_type="scheduled", now_dt=day1)
                 self.assertEqual(r1["eval_status"], "WARN", r1)
                 inc_id = r1["incident_id"]
@@ -289,6 +294,7 @@ class TestSP11FindingsF89F91(unittest.TestCase):
                 svc.con.execute("UPDATE spm05_monitor SET tier=3 WHERE monitor_id='MON-F90-T3'")
                 svc.con.commit()
                 clock.set(day1)
+                warm_history(svc, "MON-F90-T3", "2026-12-20", lambda d,k,n: _seed_source_table(src_db,"tbl_f90_t3",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 rt1 = svc.scheduler.run_single_monitor("MON-F90-T3", trigger_type="scheduled", now_dt=day1)
                 inc_t3 = rt1["incident_id"]
                 self.assertEqual(svc.get_incident_detail("sess-admin-sys", inc_t3)["incident"]["priority"], "P3")
@@ -428,6 +434,7 @@ class TestSP11FindingsF89F91(unittest.TestCase):
                     "name_vi": "F91 Runtime Recovery", "column_name": "so_dinh_danh", "conn_id": "CONN-F91",
                     "table_name": "tbl_f91", "metric": "null_rate", "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
+                warm_history(svc, "MON-F91", "2026-12-21", lambda d,k,n: _seed_source_table(src_db,"tbl_f91",d,null_cnt=k,total=n,watermark_iso=d+"T06:00:00+07:00"))
                 run = svc.scheduler.run_single_monitor("MON-F91", trigger_type="scheduled", now_dt=clock.now())
                 inc_id = run["incident_id"]
 

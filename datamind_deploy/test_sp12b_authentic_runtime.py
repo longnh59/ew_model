@@ -1,6 +1,9 @@
 """SP-12B regression cases. SQLite data generated independently at run time.
 The loopback and patched provider tests are contract tests only."""
 import datetime as dt
+import os
+import json
+import re
 import random
 import secrets
 import sqlite3
@@ -34,6 +37,21 @@ class TestSP12BAuthenticity(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error_code"], "INFERENCE_CHALLENGE_FAILED")
         self.assertNotEqual(a.list_my_connections(u)["connections"][0]["inference_status"], "INFERENCE_VERIFIED")
+        for case in ("wrong_nonce", "wrong_sum", "missing_field"):
+            def challenge(*args, **kwargs):
+                prompt = kwargs["messages"][-1]["content"]
+                nonce = re.search(r"\[([0-9A-F]{8})\]", prompt).group(1)
+                numbers = re.search(r"tổng của (\d+) \+ (\d+)", prompt)
+                total = int(numbers.group(1)) + int(numbers.group(2))
+                ans = {"nonce": nonce, "sum": total}
+                if case == "wrong_nonce": ans["nonce"] = "INVALID"
+                if case == "wrong_sum": ans["sum"] += 1
+                if case == "missing_field": del ans["sum"]
+                return {**response(), "content": json.dumps(ans)}
+            with patch("sp12a_personal_ai_service.llm_mod.call_provider_chat", side_effect=challenge):
+                negative = a.test_my_connection(u, cid, level="inference", confirm_cost=True)
+            self.assertFalse(negative["ok"], case)
+            self.assertEqual(negative["error_code"], "INFERENCE_CHALLENGE_FAILED")
         x = a._prepare_chat_call(u, "INC-003", prompt_text="initial question", connection_id=cid)
         with self.assertRaises(LLMProviderError):
             a._prepare_chat_call(u, "INC-001", prompt_text="new question", connection_id=cid,
@@ -65,18 +83,20 @@ class TestSP12BAuthenticity(unittest.TestCase):
             self.assertEqual(segments({"segment_col":"area","expected_segments":["East","West"]})["observed_value"], 0)
 
     def test_dynamic_real_baseline(self):
-        seed = secrets.randbits(32)
+        seed = int(os.environ["SP12B_QA_SEED"]) if os.environ.get("SP12B_QA_SEED") else secrets.randbits(32)
         rng = random.Random(seed)
         print("SP12B dynamic seed =", seed)
+        table = f"txns_{seed:x}"
+        mon = f"MON-NEW-{seed:x}"
         src = self.h.tmp_dir / "new.sqlite"
         u = "sess-admin-sys"
         today = dt.date.today()-dt.timedelta(days=1)
         self.svc.upsert_db_connection(u, dict(conn_id="CONN-NEW", name="new", db_type="sqlite", path=str(src), read_only=True))
-        self.svc.save_monitor(u,dict(monitor_id="MON-NEW",asset_fqn="dwh.banking.raw_banking_t02",
+        self.svc.save_monitor(u,dict(monitor_id=mon,asset_fqn="dwh.banking.raw_banking_t02",
             alert_code="DQ03-T01",name_vi="new",column_name="so_dinh_danh",conn_id="CONN-NEW",
-            table_name="txns",metric="null_rate",mode="ACTIVE",available_metrics=["null_rate"]))
+            table_name=table,metric="null_rate",mode="ACTIVE",available_metrics=["null_rate"]))
         with closing(sqlite3.connect(src)) as c:
-            c.execute("CREATE TABLE txns(observed_for, so_dinh_danh, updated_at)")
+            c.execute(f"CREATE TABLE {table}(observed_for, so_dinh_danh, updated_at)")
             c.commit()
             for i in range(11):
                 day = (today-dt.timedelta(days=10-i)).isoformat()
@@ -84,8 +104,8 @@ class TestSP12BAuthenticity(unittest.TestCase):
                 k = n//4 if i==10 else int(n*rng.uniform(.018,.022))
                 vals = [(day,None if j<k else f"ID{j}",day+"T06:00:00+07:00") for j in range(n)]
                 rng.shuffle(vals)
-                c.executemany("INSERT INTO txns VALUES(?,?,?)", vals); c.commit()
-                r = self.svc.scheduler.run_single_monitor("MON-NEW", observed_for=day, force_rerun=True)
+                c.executemany(f"INSERT INTO {table} VALUES(?,?,?)", vals); c.commit()
+                r = self.svc.scheduler.run_single_monitor(mon, observed_for=day, force_rerun=True)
                 self.assertAlmostEqual(r["collected"]["observed_value"], k/n, places=6)
                 if i < 10:
                     self.assertEqual(r["eval_status"], "INSUFFICIENT_DATA")
@@ -94,3 +114,17 @@ class TestSP12BAuthenticity(unittest.TestCase):
                     self.assertEqual(r["evaluated"]["baseline"]["count"],10)
                     self.assertEqual(r["eval_status"],"FAIL",r)
                     self.assertTrue(r["incident_id"])
+
+
+        # An unobserved period must not be colored PASS, and the observed
+        # incident period must use the actual scheduler measurement.
+        health = self.svc.get_data_health(u)
+        cells = [c for row in health["grid"]["rows"] if row["asset_fqn"]=="dwh.banking.raw_banking_t02" for c in row["cells"]]
+        observed = next(c for c in cells if c["date"] == today.isoformat())
+        self.assertEqual(observed["status"], "FAIL")
+        self.assertAlmostEqual(observed["observed_value"], k/n, places=6)
+        self.assertTrue(any(c["status"]=="NOT_EVALUATED" and c["observed_value"] is None for c in cells))
+        # Rerun of same day cannot enter its own training set.
+        again = self.svc.scheduler.run_single_monitor(mon, observed_for=today.isoformat(), force_rerun=True)
+        self.assertEqual(again["evaluated"]["baseline"]["count"], 10)
+        self.assertEqual(again["incident_id"], r["incident_id"])

@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -243,6 +245,7 @@ class TestSP09FindingsF81ToF83(unittest.TestCase):
                 self.assertGreaterEqual(len(aud), 1, "Phải ghi nhận cảnh báo vận hành khi RETRY_EXHAUSTED")
 
                 # Phục hồi nguồn và thực hiện phục hồi có kiểm soát (reset_retry_state) -> đánh giá thành công
+                warm_history(svc, "MON-F82", "2026-12-21", lambda d,k,n: _seed_day_table(src_f82,d,k,n))
                 _seed_day_table(src_f82, "2026-12-21", null_cnt=80)
                 svc.scheduler.reset_retry_state("MON-F82", "2026-12-21", actor_id="usr_ops_core", reason="Nguồn đã phục hồi sau bảo trì")
                 r_rec = svc.scheduler.run_single_monitor("MON-F82", trigger_type="scheduled", observed_for="2026-12-21", now_dt=clock.now())
@@ -272,6 +275,7 @@ class TestSP09FindingsF81ToF83(unittest.TestCase):
                     "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
                 # 1. Worker A lấy lease TTL=30s
+                warm_history(svc_a, "MON-F83", "2026-12-21", lambda d,k,n: _seed_day_table(src_f83,d,k,n))
                 lease_a = svc_a.scheduler.lease_mgr.acquire_monitor_lease("MON-F83", "2026-12-21", worker_id="worker-A", lease_ttl_s=30, now_dt=clock.now())
                 self.assertTrue(lease_a["acquired"])
                 tok_a = lease_a["fencing_token"]

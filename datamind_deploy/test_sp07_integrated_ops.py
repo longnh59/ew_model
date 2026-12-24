@@ -7,6 +7,8 @@ Tuân thủ AGENTS.md (T-01..T-03, R-18, R-24):
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -137,6 +139,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 self.assertEqual(code, 201, mon_res)
 
                 # Bước 2, 3, 4, 5: Scheduler thu thập -> dq_ew.Engine phát hiện FAIL -> Sinh sự cố -> Giao đúng người phụ trách
+                warm_history(svc, "MON-SP07-LIVE-NULL", "2026-12-20", lambda d,k,n: _create_test_source_sqlite(ext_src_db,observed_for=d,null_count=k,total_rows=n))
                 code, run_res = _http_json(base_url, "POST", "/api/v2/scheduler/run", token="sess-de-bank", body={
                     "observed_for": "2026-12-20",
                     "monitor_ids": ["MON-SP07-LIVE-NULL"],
@@ -277,6 +280,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                     "column_name": "so_dinh_danh", "conn_id": "CONN-EDGE", "table_name": "txn_core_banking",
                     "metric": "null_rate", "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
+                warm_history(svc, "MON-EDGE-LOW", "2026-12-20", lambda d,k,n: _create_test_source_sqlite(src_db,observed_for=d,null_count=k,total_rows=n))
                 r_low = svc.scheduler.run_single_monitor("MON-EDGE-LOW", trigger_type="manual", observed_for="2026-12-20")
                 self.assertEqual(r_low["eval_status"], "INSUFFICIENT_DATA")
                 self.assertIsNone(r_low["incident_id"])
@@ -338,7 +342,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 self.assertEqual(r_sched2["status"], "SKIPPED_IDEMPOTENT")
 
                 # 6. SP-12A: LLM mất kết nối (HTTP 503) -> trả lỗi PROVIDER_UNAVAILABLE tường minh (KHÔNG fallback giả!)
-                ai_fb = svc.diagnose_with_ai("sess-admin-sys", r_no_own["incident_id"], prompt_text="Phân tích khi LLM 503")
+                ai_fb = svc.diagnose_with_ai("sess-admin-sys", r_no_own["incident_id"], prompt_text="Phân tích khi LLM 503", connection_id="organization_gateway")
                 self.assertEqual(ai_fb["status_code"], 503)
                 self.assertEqual(ai_fb["error_code"], "PROVIDER_UNAVAILABLE")
 

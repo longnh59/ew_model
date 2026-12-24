@@ -843,15 +843,18 @@ class PersonalAIService:
         conn_rec = self.svc.config_store.get_connection(conn_id) if conn_id else None
         dialect = (conn_rec["config"].get("db_type") if conn_rec else "sqlite") or "sqlite"
         tbl_short = orig_ev.get("table_name") or inc["asset_fqn"].split(".")[-1]
+        period = orig_ev.get("observed_for") or orig_ev.get("partition_date")
         readonly_sql = self.svc.config_store.connector.generate_readonly_inspection_sql(
             db_type=dialect, schema="", table=tbl_short, column=orig_ev.get("column_name") or "",
-            observed_for=str(orig_ev.get("observed_for") or "2026-12-20"), metric=inc["metric"],
-        )
+            observed_for=str(period), metric=inc["metric"],
+        ) if conn_rec and period else None
 
         missing_info = [
             "Nhật ký thực thi chi tiết (job log / stacktrace) trên cụm ETL nguồn chưa được đồng bộ vào EW.",
             "Chưa có xác nhận từ chủ sở hữu nguồn về thay đổi lịch trình hoặc triển khai bản vá mới nhất.",
         ]
+        if not readonly_sql:
+            missing_info.append("Thiếu kỳ quan sát hoặc cấu hình nguồn để sinh SQL kiểm tra có căn cứ.")
         if not pipeline_runs:
             missing_info.append("Chưa có lịch sử chạy scheduler gần đây cho monitor này.")
         if not inc.get("remeasure_evidence"):

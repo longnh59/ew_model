@@ -100,6 +100,10 @@ def validate_structured_rule_spec(dq_code: str, rule_spec: dict[str, Any] | None
         rtype = str(spec.get("rule_type") or "range").lower()
         if rtype not in ("range", "enum", "format", "regex", "business_rule", "conditional_required"):
             raise ValueError(f"DQ-05 rule_type không hợp lệ: '{rtype}'")
+        if rtype == "enum" and (not isinstance(spec.get("allowed_values"), list) or not spec["allowed_values"]):
+            raise ValueError("DQ-05 enum yêu cầu danh mục allowed_values")
+        if rtype == "format" and spec.get("format_name") not in BUILTIN_FORMAT_REGEX:
+            raise ValueError("DQ-05 format yêu cầu tên định dạng hợp lệ")
         if rtype == "regex":
             pat = str(spec.get("pattern") or "")
             if not pat or len(pat) > 200:
@@ -125,6 +129,10 @@ def validate_structured_rule_spec(dq_code: str, rule_spec: dict[str, Any] | None
         mode = str(spec.get("drift_mode") or "categorical").lower()
         if mode not in ("categorical", "numeric_bins"):
             raise ValueError(f"DQ-08 drift_mode không hợp lệ: '{mode}'")
+        if mode == "numeric_bins":
+            edges = spec.get("bin_edges")
+            if not isinstance(edges, list) or not edges or any(not isinstance(x, (int, float)) or not math.isfinite(x) for x in edges) or any(a >= b for a,b in zip(edges,edges[1:])):
+                raise ValueError("DQ-08 numeric_bins yêu cầu bin_edges hữu hạn, tăng nghiêm ngặt")
     return spec
 
 
@@ -361,7 +369,7 @@ def build_pushdown_sql_preview(
                 params.append(float(spec["max_val"]))
             fail_cond = f"({qc} IS NULL OR " + (" OR ".join(conds) if conds else "1=0") + ")"
         elif rtype == "enum":
-            vals = list(spec.get("allowed_values") or ["ACTIVE", "CLOSED"])
+            vals = list(spec["allowed_values"])
             ph = ",".join([p] * len(vals))
             fail_cond = f"({qc} IS NULL OR {qc} NOT IN ({ph}))"
             params.extend(vals)
@@ -450,7 +458,7 @@ def build_pushdown_sql_preview(
         qc = qid_checked(column or str(spec.get("column") or "channel"), adapter, "column")
         mode = str(spec.get("drift_mode") or "categorical").lower()
         if mode == "numeric_bins":
-            edges = [float(x) for x in (spec.get("bin_edges") or [0.0, 100.0, 500.0, 1000.0])]
+            edges = [float(x) for x in spec["bin_edges"]]
             cases = []
             params_b: list[Any] = []
             for idx, e in enumerate(edges):
@@ -512,7 +520,7 @@ def build_pushdown_sql_preview(
             f"COALESCE(SUM({amt_c}), 0.0) AS rev, "
             f"SUM(CASE WHEN {st_c} = {p} THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS fr, "
             f"MAX({wm_col}) AS wm "
-            f"FROM {qt} WHERE {qp} <= {p} GROUP BY {qp} ORDER BY {qp} ASC",
+            f"FROM {qt} WHERE {qp} <= {p} GROUP BY {qp} ORDER BY {qp} DESC",
             (fail_v, observed_for),
         )
 
@@ -962,14 +970,14 @@ def collect_and_compute_dq_on_connection(
 
     # --- DQ-15: Cross-Metric Correlation (volume, null_rate, revenue, failure_rate theo business_date) ---
     if dq_code == "DQ-15":
-        rows = _query_many(con, sql, params, row_limit=500)
+        rows = list(reversed(_query_many(con, sql, params, row_limit=500)))
         min_days = int(spec.get("min_history_days", 5))
-        if len(rows) < min_days:
+        if len(rows) < min_days or str(_row_val(rows[-1], 0)) != observed_for:
             wm_l = str(_row_val(rows[-1], 5, "wm") or "") if rows else ""
             return {
                 "ok": True, "status": "INSUFFICIENT_DATA", "observed_value": None, "denominator": len(rows),
                 "watermark": wm_l, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
-                "detail": f"Cold-start DQ-15: chỉ có {len(rows)}/{min_days} ngày lịch sử theo business_date",
+                "detail": f"DQ-15: thiếu kỳ hiện tại hoặc lịch sử ({len(rows)}/{min_days})",
             }
         vols = [float(_row_val(r, 1, "vol") or 0.0) for r in rows]
         nrs = [float(_row_val(r, 2, "nr") or 0.0) for r in rows]
@@ -983,7 +991,7 @@ def collect_and_compute_dq_on_connection(
         rel_ratio_dev = abs(cur_ratio - med_rat) / max(abs(med_rat), 1e-6)
         r_hist = _pearson_corr(vols[:-1], revs[:-1])
         r_all = _pearson_corr(vols, revs)
-        corr_drift = abs((r_hist or 0.0) - (r_all or 0.0))
+        corr_drift = abs(r_hist - r_all) if r_hist is not None and r_all is not None else 0.0
         fail_jump = max(0.0, frs[-1] - st.median(frs[:-1]))
         null_jump = max(0.0, nrs[-1] - st.median(nrs[:-1]))
         composite_drift = round(max(rel_ratio_dev, corr_drift, fail_jump * 5.0, null_jump * 5.0), 6)
@@ -1144,9 +1152,12 @@ def evaluate_dq_via_real_engine(
         if dq_code in ("DQ-02", "DQ-03"):
             method = "MAD"
             # Chỉ scheduler cấp các điểm đã thu thực tế, có kỳ và denominator.
-            history_points = collected.get("verified_history") or []
-            baseline = {"source": "scheduler_run", "count": len(history_points),
-                        "periods": [p["observed_for"] for p in history_points]}
+            max_points = int(eng.d["max_points"])
+            history_points = (collected.get("verified_history") or [])[-max_points * 7:]
+            used = history_points[-max_points:]
+            baseline = {"source": "scheduler_run", "count": len(used),
+                        "periods": [p["observed_for"] for p in used],
+                        "training_count": len(history_points)}
             if len(history_points) < 10:
                 return {"status": "INSUFFICIENT_DATA", "observed_value": float(val),
                         "denominator": n, "threshold_text": "Chưa đủ 10 điểm lịch sử thực",
@@ -1162,7 +1173,7 @@ def evaluate_dq_via_real_engine(
                 "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
                 "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": direction, "min_n": 10, "min_denominator": 30},
             }
-            exp_rng = [round(min(history), 4), round(max(history), 4)]
+            exp_rng = [round(min(p["value"] for p in used), 4), round(max(p["value"] for p in used), 4)]
             th_txt = f"MAD ({dq_code}) lịch sử {exp_rng[0]}–{exp_rng[1]}"
             use_denom = None if dq_code == "DQ-02" else n
         else:
@@ -1205,7 +1216,7 @@ def evaluate_dq_via_real_engine(
         pt = dict(eng.con.execute("SELECT rowid, * FROM metric_point WHERE rowid=?", (pid,)).fetchone())
         evals = eng.evaluate(pt)
         res = evals[0] if evals else {"status": "INSUFFICIENT_DATA", "detail": "no_eval"}
-        st_final = res["status"]
+        st_final = "INSUFFICIENT_DATA" if res["status"] == "SKIP" else res["status"]
     finally:
         eng.con.close()
 
@@ -1220,4 +1231,5 @@ def evaluate_dq_via_real_engine(
         "method": method,
         "engine_raw": res,
         "baseline": baseline if method == "MAD" else None,
+        "baseline_snapshot": history_points if method == "MAD" else None,
     }

@@ -6,6 +6,8 @@ Tuân thủ AGENTS.md (T-01..T-03, R-18, R-24, R-25):
 """
 from __future__ import annotations
 
+from sp12b_test_fixtures import warm_history
+
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -69,6 +71,7 @@ class TestSP08ContinuousRuntime20Scenarios(unittest.TestCase):
                 svc.update_config_section("sess-admin-sys", "scheduler_and_maintenance", {**sched_cfg, "retry_backoff_base_s": 10}, reason="SP-08 test backoff")
 
                 # 01 & 02: Chạy liên tục 32 ngày (qua 31/12/2026 -> 01/01/2027)
+                warm_history(svc, "MON-DAILY", "2026-12-14", lambda d,k,n: _seed_partition(src_db,d,k,n))
                 evaluated_periods = []
                 for day_offset in range(32):
                     exec_dt = datetime(2026, 12, 15, 7, 0, tzinfo=TZ_VN) + timedelta(days=day_offset)
@@ -85,7 +88,7 @@ class TestSP08ContinuousRuntime20Scenarios(unittest.TestCase):
                         r = svc.scheduler.run_single_monitor("MON-DAILY", trigger_type="scheduled", now_dt=late_dt)
                         self.assertEqual(r["status"], "ALERT_FAIL")
                     else:
-                        _seed_partition(src_db, expected_d1, null_cnt=19)  # Bình thường 1.9% -> PASS
+                        _seed_partition(src_db, expected_d1, null_cnt=(19, 20, 21, 20)[day_offset % 4])  # Normal varied source data
                         r = svc.scheduler.run_single_monitor("MON-DAILY", trigger_type="scheduled", now_dt=exec_dt)
                         self.assertEqual(r["status"], "PASS", f"Ngày {expected_d1} phải PASS, nhận {r}")
                     evaluated_periods.append(r["observed_for"])
@@ -141,6 +144,7 @@ class TestSP08ContinuousRuntime20Scenarios(unittest.TestCase):
                 self.assertEqual(r_pend["status"], "RETRY_PENDING")
                 # Sau backoff + nguồn phục hồi (dữ liệu sạch 20/1000) -> PASS
                 _seed_partition(src_db, "2026-12-20", null_cnt=20)
+                warm_history(svc_a, "MON-REL", "2026-12-20", lambda d,k,n: _seed_partition(src_db,d,k,n))
                 clock.advance(seconds=15)
                 r_rec = svc_a.scheduler.run_single_monitor("MON-REL", trigger_type="scheduled", now_dt=clock.now())
                 self.assertEqual(r_rec["status"], "PASS")
@@ -248,6 +252,7 @@ class TestSP08ContinuousRuntime20Scenarios(unittest.TestCase):
                     "conn_id": "CONN-OPS", "table_name": "txn_continuous", "metric": "null_rate",
                     "mode": "ACTIVE", "available_metrics": ["null_rate"],
                 })
+                warm_history(svc, "MON-OPS", "2026-12-20", lambda d,k,n: _seed_partition(src_db,d,k,n))
                 r1 = svc.scheduler.run_single_monitor("MON-OPS", trigger_type="manual", observed_for="2026-12-20", now_dt=clock.now())
                 self.assertEqual(r1["status"], "ALERT_FAIL")
                 inc_id = r1["incident_id"]

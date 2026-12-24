@@ -25,6 +25,7 @@ for _p in (str(ROOT / "dq_ew"), str(ROOT / "datamind_deploy"), str(ROOT)):
         sys.path.insert(0, _p)
 
 from engine import Engine
+from sp12b_test_fixtures import warm_history
 import om_spm05_service as svc_mod
 import sp08_runtime_core as sp08_core
 from sp10_recovery_verifier import verify_incident_recovery
@@ -202,6 +203,9 @@ def run_three_track_runtime_parity(*, seed: int = EVAL_SEEDS[0]) -> dict[str, An
                 })
                 if save_res.get("status_code") not in (200, 201):
                     raise RuntimeError(f"Không lưu được monitor {mon_id}: {save_res}")
+                if pc["metric"] in ("row_count", "null_rate"):
+                    warm_history(svc, mon_id, obs_date, lambda d,k,n: _seed_parity_sqlite_table(
+                        src_db, pc["table"], d, total=n, null_cnt=k, ts_iso=d+"T06:00:00+07:00"), volume=pc["metric"]=="row_count")
                 # Chạy lần 1 (tạo incident + outbox thật) và chạy lại scheduled lần 2 (kiểm chứng duplicate THỰC TẾ trong DB!)
                 r_c1 = svc.scheduler.run_single_monitor(mon_id, trigger_type="scheduled", now_dt=clock.now())
                 _ = svc.scheduler.run_single_monitor(mon_id, trigger_type="scheduled", now_dt=clock.now())

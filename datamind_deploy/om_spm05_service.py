@@ -1092,32 +1092,22 @@ class SPM05OperatorService:
                 if i["incident_status"] != "RESOLVED":
                     open_by_asset.setdefault(i["asset_fqn"], []).append(i)
 
+            today = self.clock.now().date()
+            days = [(today - timedelta(days=i)).isoformat() for i in reversed(range(1, 15))]
             assets = []
+            history = self._observed_asset_history(days[0])
             for fqn, a in sorted(self.fixture["assets"].items()):
-                if not self.iam.domain_in_scope(user, a["domain"]):
-                    continue
-                if domain_filter and a["domain"] != domain_filter:
+                if not self.iam.domain_in_scope(user, a["domain"]) or (domain_filter and a["domain"] != domain_filter):
                     continue
                 a_incs = open_by_asset.get(fqn, [])
-                if any(x["confidence"] == "INSUFFICIENT" for x in a_incs):
-                    st = "INSUFFICIENT_DATA"
-                elif any(x["priority"] == "P1" for x in a_incs):
-                    st = "FAIL"
-                elif a_incs:
-                    st = "WARN"
-                elif a["domain"] == "telecom" and a["name"].endswith("t08"):
-                    st = "MAINTENANCE"
-                elif a["name"].endswith("t10") and a["domain"] != "telecom":
-                    st = "NOT_EVALUATED"
-                else:
-                    st = "PASS"
-                assets.append({
-                    **a,
-                    "status": st,
+                cells = [self._health_cell(fqn, d, history) for d in days]
+                # Daily status is a measured run result, independent of incident closure.
+                st = cells[-1]["status"]
+                assets.append({**a, "status": st,
                     "open_incident_count": len(a_incs),
                     "p1_count": sum(1 for x in a_incs if x["priority"] == "P1"),
                     "data_product": self.iam.domains_by_id.get(a["domain"], {}).get("data_product", ""),
-                    "sparkline": self._synthetic_90d_series(fqn, days=14),
+                    "sparkline": [c["observed_value"] for c in cells if c["observed_value"] is not None] if len({mid for f,_,mid in history if f == fqn}) == 1 else [],
                 })
 
             # Tổng hợp theo Domain (tỷ lệ thành phần rõ tử/mẫu — không tạo điểm số không công thức!)
@@ -1128,7 +1118,7 @@ class SPM05OperatorService:
                     continue
                 d_assets = [a for a in assets if a["domain"] == did]
                 d_open = [i for i in incs if i["domain"] == did and i["incident_status"] != "RESOLVED"]
-                evaluated = [a for a in d_assets if a["status"] not in ("NOT_EVALUATED", "UNKNOWN")]
+                evaluated = [a for a in d_assets if a["status"] in ("PASS", "WARN", "FAIL")]
                 passing = [a for a in evaluated if a["status"] == "PASS"]
                 domains_summary.append({
                     **d_obj,
@@ -1145,51 +1135,20 @@ class SPM05OperatorService:
                     "p1_incidents": sum(1 for i in d_open if i["priority"] == "P1"),
                 })
 
-            # Tổng hợp theo 16 DQ dimensions
+            # Incident counts and actual measurement status have different semantics.
             dim_summary = []
+            scoped_fqns = {a["fqn"] for a in assets}
             for code in op_sum.ALL_16_DQ_DIMENSIONS:
                 d_incs = [i for i in incs if i["dq_code"] == code and i["incident_status"] != "RESOLVED"]
-                dim_summary.append({
-                    "dq_code": code,
-                    "open_count": len(d_incs),
-                    "p1_count": sum(1 for i in d_incs if i["priority"] == "P1"),
-                    "status": "FAIL" if any(i["priority"] == "P1" for i in d_incs) else ("WARN" if d_incs else "PASS"),
-                })
+                states = [v["status"] for (fqn, period, _), v in history.items()
+                          if fqn in scoped_fqns and period == days[-1] and v["dq_code"] == code]
+                dim_summary.append({"dq_code":code, "open_count":len(d_incs),
+                    "p1_count":sum(1 for i in d_incs if i["priority"]=="P1"),
+                    "status":self._aggregate_health_status(states)})
 
-            # Airflow-style Grid (14 ngày gần nhất x 14 bảng trọng yếu, phủ ĐỦ 9 trạng thái tách biệt!)
-            grid_dates = [(datetime(2026, 12, 7) + timedelta(days=i)).strftime("%m-%d") for i in range(14)]
-            grid_rows = []
-            for idx, a in enumerate(assets[:16]):
-                cells = []
-                for c_idx, d_lbl in enumerate(grid_dates):
-                    if c_idx == 13:
-                        cst = a["status"]
-                    elif (idx + c_idx) % 19 == 0:
-                        cst = "SHADOW"
-                    elif (idx + c_idx) % 17 == 0:
-                        cst = "MAINTENANCE"
-                    elif (idx + c_idx) % 13 == 0:
-                        cst = "SKIP"
-                    elif (idx + c_idx) % 11 == 0:
-                        cst = "INSUFFICIENT_DATA"
-                    elif (idx + c_idx) % 23 == 0:
-                        cst = "NOT_EVALUATED"
-                    elif (idx + c_idx) % 29 == 0:
-                        cst = "UNKNOWN"
-                    elif (idx + c_idx) % 9 == 0:
-                        cst = "WARN"
-                    elif a["status"] == "FAIL" and c_idx >= 12:
-                        cst = "FAIL"
-                    else:
-                        cst = "PASS"
-                    cells.append({
-                        "date": f"2026-{d_lbl}",
-                        "status": cst,
-                        "asset_fqn": a["fqn"],
-                        "observed_value": None if cst in ("NOT_EVALUATED", "INSUFFICIENT_DATA", "UNKNOWN", "SKIP") else round(0.015 + (0.06 if cst == "FAIL" else 0.0), 4),
-                        "detail": f"{a['name']} kỳ 2026-{d_lbl}: trạng thái {cst}",
-                    })
-                grid_rows.append({"asset_fqn": a["fqn"], "name": a["name"], "domain": a["domain"], "tier": a["tier"], "cells": cells})
+            grid_dates = days
+            grid_rows = [{"asset_fqn": a["fqn"], "name": a["name"], "domain": a["domain"], "tier": a["tier"],
+                          "cells": [self._health_cell(a["fqn"], d, history) for d in days]} for a in assets[:16]]
 
             return {
                 "status_code": 200,
@@ -1200,10 +1159,56 @@ class SPM05OperatorService:
                 "grid": {"dates": grid_dates, "rows": grid_rows},
             }
 
-    def _synthetic_90d_series(self, fqn, days=90):
-        seed = int(hashlib.md5(fqn.encode("utf-8")).hexdigest()[:8], 16)
-        rng = random.Random(seed)
-        return [round(10000 + rng.uniform(-350, 350), 1) for _ in range(days)]
+    @staticmethod
+    def _aggregate_health_status(states):
+        # A period with any known failed monitor is not healthy.
+        for status in ("FAIL", "WARN", "INSUFFICIENT_DATA", "UNKNOWN", "MAINTENANCE", "SHADOW", "SKIP", "NOT_EVALUATED"):
+            if status in states:
+                return status
+        return "PASS" if states and all(v == "PASS" for v in states) else "NOT_EVALUATED"
+
+    def _observed_asset_history(self, start_date):
+        history = {}
+        rows = self.con.execute(
+            "SELECT m.asset_fqn, m.monitor_id, m.config_json, r.observed_for, r.status, r.details_json "
+            "FROM sp07_scheduler_run r JOIN spm05_monitor m ON r.monitor_id=m.monitor_id "
+            "WHERE r.observed_for>=? AND r.finished_at IS NOT NULL ORDER BY r.finished_at, r.run_id",
+            (start_date,))
+        for row in rows:
+            cfg = json.loads(row["config_json"] or "{}")
+            details = json.loads(row["details_json"] or "{}")
+            col = details.get("collected") or {}
+            ev = details.get("evaluated") or {}
+            status = str(row["status"])
+            if status.startswith("ALERT_"):
+                status = status[6:]
+            elif status.startswith("SHADOW_"):
+                status = "SHADOW"
+            elif status == "SUPPRESSED_MAINTENANCE":
+                status = "MAINTENANCE"
+            elif status.startswith("SKIPPED") or status == "WAITING_SETTLE":
+                # A scheduling/idempotency skip cannot replace an existing measurement.
+                key = (row["asset_fqn"], row["observed_for"], row["monitor_id"])
+                if key in history:
+                    continue
+                status = "SKIP"
+            elif status not in ("PASS", "WARN", "FAIL", "INSUFFICIENT_DATA"):
+                status = "UNKNOWN"
+            # Do not show synthetic lab observations as verified live metrics.
+            if not cfg.get("conn_id") and status in ("PASS", "WARN", "FAIL"):
+                status = "UNKNOWN"
+            history[(row["asset_fqn"], row["observed_for"], row["monitor_id"])] = {
+                "status":status, "observed_value": col.get("observed_value") if cfg.get("conn_id") and col.get("ok") else None,
+                "metric":cfg.get("metric"), "dq_code":col.get("dq_code") or cfg.get("dq_code"),
+            }
+        return history
+
+    def _health_cell(self, fqn, period, history):
+        vals = [v for (asset, day, _), v in history.items() if asset == fqn and day == period]
+        status = self._aggregate_health_status([v["status"] for v in vals])
+        return {"date":period, "asset_fqn":fqn, "status":status,
+                "observed_value": vals[0]["observed_value"] if len(vals) == 1 else None,
+                "detail":f"{fqn} kỳ {period}: {status} ({len(vals)} monitor đã ghi nhận)"}
 
     def get_asset_detail(self, session_id, fqn):
         asset = self.fixture["assets"].get(fqn)
@@ -1218,12 +1223,12 @@ class SPM05OperatorService:
             dashboards = [d for d in dns if self.fixture["assets"].get(d, {}).get("asset_type") == "dashboard"]
             incs = [self._row_to_incident(r) for r in self.con.execute("SELECT * FROM spm05_incident WHERE asset_fqn=? ORDER BY detected_at DESC", (fqn,)).fetchall()]
             mons = [dict(r) for r in self.con.execute("SELECT * FROM spm05_monitor WHERE asset_fqn=?", (fqn,)).fetchall()]
-            vals90 = self._synthetic_90d_series(fqn, days=90)
-            history_90d = [
-                {"date": (datetime(2026, 9, 22) + timedelta(days=i)).strftime("%Y-%m-%d"),
-                 "value": v, "status": "FAIL" if (i == 89 and any(x["incident_status"] != "RESOLVED" for x in incs)) else "PASS"}
-                for i, v in enumerate(vals90)
-            ]
+            today = self.clock.now().date()
+            days = [(today-timedelta(days=i)).isoformat() for i in reversed(range(90))]
+            history = self._observed_asset_history(days[0])
+            history_90d = [{"date": d, "value": cell["observed_value"], "status": cell["status"]}
+                          for d in days for cell in [self._health_cell(fqn, d, history)]
+                          if cell["observed_value"] is not None] if len({mid for f,_,mid in history if f == fqn}) == 1 else []
             owner_info = self.lineage.resolve_owner(fqn)
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=fqn,
@@ -1597,7 +1602,7 @@ class SPM05OperatorService:
                         now_dt=self.clock.now() if getattr(self, "clock", None) else None,
                         lineage_context=lin_ctx,
                     )
-                ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params, observed_for=obs_for)
+                ev = self.scheduler._evaluate_collected_metric(mon_dict, collected, det_params, observed_for=obs_for, baseline_snapshot=orig_ev.get("baseline_snapshot"))
                 rem_status = ev["status"]
                 rem_ev = {
                     **{k: v for k, v in ev.items() if k != "engine_raw"},
