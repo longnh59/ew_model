@@ -19,7 +19,7 @@
         API.get("/api/v2/governance"),
         API.get("/api/v2/config/center"),
         API.get("/api/v2/operations/status"),
-        API.get("/api/v2/setup-wizard").catch(function () { return { steps: [], completed_count: 0, total_steps: 10 }; }),
+        API.get("/api/v2/setup-wizard"),
       ]);
       const secs = cc.sections || {};
       const canManage = !!cc.can_manage;
@@ -42,6 +42,7 @@
 
       if (subTab === "wizard") {
         const wSteps = wiz.steps || [];
+        const sources = ((wSteps.find(function (s) { return s.step === 3; }) || {}).detail || {}).connections || [];
         body = `
           <div class="stack-md">
             <section class="card stack-sm">
@@ -52,7 +53,16 @@
                 </div>
                 <span class="badge badge-info">Tiến độ: ${UI.esc(wiz.completed_count || 0)}/${UI.esc(wiz.total_steps || 10)} bước</span>
               </div>
-              <div id="wizStatusBanner" class="stack-sm"></div>
+              <div class="row-wrap">
+                <span class="badge badge-info">${wiz.production_mode ? "Catalog máy chủ" : "Demo · Chưa kết nối OM thật"}</span>
+                <label for="wizSource">Nguồn kiểm tra bước 3</label>
+                <select id="wizSource" class="select"><option value="">Chọn kết nối</option>
+                  ${sources.map(function (c) { return `<option value="${UI.esc(c.conn_id)}">${UI.esc(c.conn_id)} · ${UI.esc(c.db_type)}</option>`; }).join("")}
+                </select>
+                <button type="button" id="wizPersonalAI" class="btn btn-sm">Kết nối AI cá nhân</button>
+              </div>
+              <div class="row-wrap">${[["om","OpenMetadata"],["iam","Phân quyền"],["db","Thêm nguồn"],["notify","Cổng AI tổ chức"]].map(function (x) { return `<button type="button" class="btn btn-sm" data-wiz-tab="${x[0]}">${x[1]}</button>`; }).join("")}</div>
+              <div id="wizStatusBanner" class="stack-sm" role="status"></div>
               <div class="table-wrap">
                 <table class="data-table">
                   <thead>
@@ -698,6 +708,11 @@
       });
 
       // Tab 8: Config Rollback
+      const personal = container.querySelector("#wizPersonalAI");
+      if (personal) personal.addEventListener("click", function () { navigate("personal_ai_settings"); });
+      container.querySelectorAll("[data-wiz-tab]").forEach(function (btn) {
+        btn.addEventListener("click", function () { renderConfigCenter(container, state, navigate, {tab: btn.dataset.wizTab}); });
+      });
       container.querySelectorAll("[data-wiz-run]").forEach(function (b) {
         b.addEventListener("click", async function () {
           const stepNo = Number(b.dataset.wizRun);
@@ -706,7 +721,12 @@
           b.textContent = "Đang kiểm tra...";
           const banner = container.querySelector("#wizStatusBanner");
           try {
-            const res = await API.post(`/api/v2/setup-wizard/step/${stepNo}`, { dry_run: true });
+            const payload = {};
+            if (stepNo === 3) {
+              payload.conn_id = container.querySelector("#wizSource").value;
+              if (!payload.conn_id) throw new Error("Chọn kết nối nguồn trước khi kiểm tra.");
+            }
+            const res = await API.post(`/api/v2/setup-wizard/step/${stepNo}`, payload);
             UI.showToast(`Bước ${stepNo}: Đã xác nhận thành công`, "success");
             if (banner) {
               banner.innerHTML = `<div class="badge badge-pass">Bước ${UI.esc(stepNo)} hoàn tất (${UI.esc(res.wizard && res.wizard.completed_count)}/${UI.esc(res.wizard && res.wizard.total_steps)})</div>`;

@@ -37,10 +37,12 @@ class Doc(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.full = engine.Engine()
+        cls.addClassCleanup(cls.full.con.close)
         simulate.simulate(cls.full, inject="all")
         cls.full.replay(auto_label=True)
         cls.s_full = cls.full.summary()
         cls.clean = engine.Engine()
+        cls.addClassCleanup(cls.clean.con.close)
         simulate.simulate(cls.clean, inject="none")
         cls.clean.replay(auto_label=True)
         cls.s_clean = cls.clean.summary()
@@ -54,6 +56,7 @@ class Doc(unittest.TestCase):
         self.assertAlmostEqual(z, 20.9, delta=0.1)
         self.assertEqual(status, "FAIL")
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         null_history(e)
         r = res(push(e, "raw_giao_dich", "null_rate", MON, 0.073, "so_dinh_danh", numerator=73e3, denominator=1e6),
                 "LW06.raw.so_dinh_danh.null")
@@ -61,6 +64,7 @@ class Doc(unittest.TestCase):
 
     def test_T2_eta_vi_du_1(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         night = MON + timedelta(days=1)
         out = []
         for hhmm, loaded, rate in (("01:30", 10.08e6, 8400), ("02:30", 37.8e6, 6700), ("03:30", 63e6, 7100)):
@@ -94,6 +98,7 @@ class Doc(unittest.TestCase):
     def test_T4_psi(self):
         self.assertAlmostEqual(detect.psi({"a": 45, "b": 35, "c": 20}, {"a": 60, "b": 30, "c": 10}), 0.120, delta=0.005)
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         for w in range(4, 0, -1):
             push(e, "raw_giao_dich", "category_distribution", MON - timedelta(weeks=w), None, "loai_giao_dich",
                  payload={"a": 60, "b": 30, "c": 10})
@@ -108,6 +113,7 @@ class Doc(unittest.TestCase):
 
     def test_T6_close_excludes(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         null_history(e)
         before, _ = e.history(e.mon_by_id["LW06.raw.so_dinh_danh.null"],
                               {"table_name": "raw_giao_dich", "column_name": "so_dinh_danh", "metric": "null_rate",
@@ -122,6 +128,7 @@ class Doc(unittest.TestCase):
 
     def test_T7_lineage(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         raw = res(push(e, "raw_giao_dich", "job_status", MON, 0), "LP01.raw.job_status")
         stg = res(push(e, "stg_giao_dich", "job_status", MON, 0), "LP01.stg.job_status")
         mart = res(push(e, "mart_bao_cao_ngay", "recon_diff", MON, 0.03, "so_tien", hh=6, mm=10), "DQ06.mart.recon_so_tien")
@@ -151,6 +158,7 @@ class Doc(unittest.TestCase):
 
     def test_T11_shadow(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         null_history(e, 3)
         r = res(push(e, "raw_giao_dich", "null_rate", MON, 0.073, "so_dinh_danh", numerator=73e3, denominator=1e6),
                 "LW06.raw.so_dinh_danh.null")
@@ -158,6 +166,7 @@ class Doc(unittest.TestCase):
 
     def test_T12_schema_reset(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         null_history(e)
         cols = dict(simulate.SCHEMA_RAW)
         push(e, "raw_giao_dich", "schema_snapshot", MON - timedelta(days=1), None, hh=5, mm=30, payload=cols)

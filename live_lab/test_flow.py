@@ -64,6 +64,7 @@ def _make_sample_lab(tmp_dir):
 class FlowFixTests(unittest.TestCase):
     def test_FIX02_clamp_future_timestamps(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         future_dt = datetime.now(TZ_VN) + timedelta(days=3)
         future_iso = future_dt.isoformat(timespec="seconds")
         with self.assertLogs("dq_ew", level="WARNING") as cm:
@@ -85,6 +86,7 @@ class FlowFixTests(unittest.TestCase):
     def test_incident_attach_window(self):
         """FIX-01: chuỗi bất thường cùng monitor kéo dài vượt max_attach_periods tạo ra từ 2 sự cố gốc trở lên."""
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         base = datetime(2026, 11, 1, 5, 52, 0, tzinfo=TZ_VN)
         for i in range(6):  # 6 ngày liên tiếp > max_attach_periods (2)
             d = (base + timedelta(days=i)).date()
@@ -206,6 +208,7 @@ class FlowFixTests(unittest.TestCase):
     def test_FIX03_suggest_close_and_overdue_rules(self):
         """FIX-03: mặc định QF-02/QF-03 trống không chạy; khi cấu hình sẽ bật cờ suggest_close/overdue và không tự đóng."""
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         e.d["ack_sla_minutes"] = e.d["resolve_sla_minutes"] = None  # kiểm tra trạng thái tắt luật
         # Mở 1 sự cố P1 (raw_giao_dich job_status=0) vào 2026-11-01T05:52:00+07:00
         e.ingest({"table_name": "raw_giao_dich", "metric": "job_status",

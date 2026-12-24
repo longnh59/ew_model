@@ -167,6 +167,12 @@ class TestSP06UxAiGatewayAndServerOps(unittest.TestCase):
                 return exc.code, raw
 
     def test_01_ai_gateway_loopback_pii_block_evidence_grounding_and_fallback(self):
+        _, listed = self._req("GET", "/api/v2/me/ai-connections", "sess-de-bank")
+        self.assertTrue(listed["organization_gateway_available"])
+        self.assertNotIn(self.gw_url, json.dumps(listed))
+        code, missed = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Kiểm tra"})
+        self.assertEqual(code, 412)
+        self.assertFalse(self.gw_state.received_payloads)
         # 1. Gọi AI Gateway hợp lệ qua loopback -> lọc tổng hợp, băm actor, giữ evidence thật & bỏ evidence ảo
         c, res = self._req("POST", "/api/v2/incidents/INC-003/ai-diagnose", "sess-de-bank", {"prompt_text": "Phân tích lỗi tỷ lệ NULL", "connection_id": "organization_gateway"})
         self.assertEqual(c, 200)

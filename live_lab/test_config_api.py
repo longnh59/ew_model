@@ -164,6 +164,7 @@ class ConfigApiTests(unittest.TestCase):
                 store.set_policy("ack_sla_minutes", {"P1": 15}, actor="tester")
                 self.assertEqual(store.list_audit(1)[0]["entity"], "policy")
                 e = engine.Engine(cfg_dir=store.cfg_dir)
+                self.addCleanup(e.con.close)
                 self.assertEqual(e.d["ack_sla_minutes"], {"P1": 15})
             finally:
                 store.con.close()

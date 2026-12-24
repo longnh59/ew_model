@@ -119,6 +119,7 @@ class TestSPM04PipelineAndContract(unittest.TestCase):
 
         # Chạy qua Engine thật
         eng = Engine()
+        self.addCleanup(eng.con.close)
         mon = {"monitor_id": "M.CONTRACT", "met_id": "MET-DC", "alert_codes": "DQ-16", "table_name": "raw_giao_dich",
                "column_name": "", "metric": "data_contract", "segment_key": "", "method": "DQ_CONTRACT",
                "seasonality": "none", "severity": "Cao", "tiers": "1|2", "consecutive_n": "1", "params": {}}

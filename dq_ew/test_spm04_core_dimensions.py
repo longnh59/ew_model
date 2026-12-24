@@ -67,6 +67,7 @@ class TestSPM04CoreDimensions(unittest.TestCase):
 
         # Tích hợp thật qua dq_ew.Engine + kiểm tra rollback khi cờ spm04.dq_core_dimensions=False
         eng_off = Engine()
+        self.addCleanup(eng_off.con.close)
         mon = {"monitor_id": "M.CONS", "met_id": "MET-C", "alert_codes": "DQ-06", "table_name": "raw_giao_dich",
                "column_name": "", "metric": "consistency_check", "segment_key": "", "method": "DQ_CONSISTENCY",
                "seasonality": "none", "severity": "Cao", "tiers": "1|2", "consecutive_n": "1", "params": {}}
@@ -81,6 +82,7 @@ class TestSPM04CoreDimensions(unittest.TestCase):
         self.assertEqual(res_off[0]["status"], "SKIP")
 
         eng_on = Engine()
+        self.addCleanup(eng_on.con.close)
         eng_on.d["spm04"]["dq_core_dimensions"] = True
         eng_on.monitors.append(mon)
         eng_on.by_key[("raw_giao_dich", "", "consistency_check")].append(mon)

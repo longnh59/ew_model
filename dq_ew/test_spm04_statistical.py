@@ -111,6 +111,7 @@ class TestSPM04StatisticalDQ(unittest.TestCase):
 
     def test_04_real_engine_wiring_and_rollback_flag(self):
         eng = Engine()
+        self.addCleanup(eng.con.close)
         mon = {"monitor_id": "M.CROSS", "met_id": "MET-CM", "alert_codes": "DQ-15", "table_name": "raw_giao_dich",
                "column_name": "", "metric": "cross_metric", "segment_key": "", "method": "DQ_CROSS_METRIC",
                "seasonality": "none", "severity": "Cao", "tiers": "1|2", "consecutive_n": "1", "params": {}}

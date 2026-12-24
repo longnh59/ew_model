@@ -50,6 +50,7 @@ class Extensions(unittest.TestCase):
 
         # Kiểm tra tích hợp trong Engine._eval với method=HOLT_WINTERS và STL
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         base_day = MON - timedelta(days=42)
         for t, val in enumerate(series):
             d = base_day + timedelta(days=t)
@@ -102,6 +103,7 @@ class Extensions(unittest.TestCase):
 
         # Kiểm tra ràng buộc chỉ Tier 1 trong Engine
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         self.assertEqual(e.check_multivariate("dim_dvhc", str(MON))["status"], "SKIP")
 
     def test_T16_ml_cross_series_cold_start(self):
@@ -197,6 +199,7 @@ class Extensions(unittest.TestCase):
 
     def test_T19_incident_four_state_lifecycle(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": str(MON),
                   "collected_at": f"{MON + timedelta(days=1)}T05:52:00{TZ}", "value": 0})
         e.finalize()
@@ -246,6 +249,7 @@ class Extensions(unittest.TestCase):
 
         # 2. Kiểm tra write_run sinh dashboard.html hợp lệ
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": str(MON),
                   "collected_at": f"{MON + timedelta(days=1)}T05:52:00{TZ}", "value": 0})
         e.replay()
@@ -258,6 +262,7 @@ class Extensions(unittest.TestCase):
 
     def test_T22_lineage_period_window_and_incident_separation(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         # Sự cố gốc trên raw ngày 01/11 (chưa đóng)
         e.ingest({"table_name": "raw_giao_dich", "metric": "job_status", "observed_for": "2026-11-01",
                   "collected_at": "2026-11-02T05:00:00+07:00", "value": 0})
@@ -272,6 +277,7 @@ class Extensions(unittest.TestCase):
 
     def test_T23_settle_window_blocks_statistical_allows_static(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         # Nạp đủ 6 thứ Hai cho null_rate
         for w in range(6, 0, -1):
             d = MON - timedelta(weeks=w)
@@ -301,6 +307,7 @@ class Extensions(unittest.TestCase):
                 encoding="utf-8",
             )
             e = engine.Engine(cfg_dir=td)
+            self.addCleanup(e.con.close)
             for w in range(6, 0, -1):
                 d = MON - timedelta(weeks=w)
                 e.ingest({"table_name": "raw_giao_dich", "column_name": "so_dinh_danh", "metric": "null_rate",

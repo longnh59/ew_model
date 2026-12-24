@@ -19,6 +19,7 @@ COPY datamind_deploy/requirements.txt /opt/ew_model/requirements.txt
 RUN pip install --no-cache-dir -r /opt/ew_model/requirements.txt
 
 COPY dq_ew /opt/ew_model/dq_ew
+COPY live_lab/static/fonts /opt/ew_model/live_lab/static/fonts
 COPY datamind_deploy /opt/ew_model/datamind_deploy
 COPY deploy /opt/ew_model/deploy
 

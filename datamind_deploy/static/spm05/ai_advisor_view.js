@@ -102,7 +102,10 @@
     abortActiveStream();
     panelEl.innerHTML = `<div class="ai-drawer-header"><strong>Trợ lý AI điều tra</strong></div><div class="ai-chat-history">${UI.skeletonBlock(4)}</div>`;
 
+    const sessionAtRender = API.getSession();
     let conns = [];
+    const org = "organization_gateway";
+    let hasOrg = false;
     let convs = [];
     let sysEv = null;
     try {
@@ -112,6 +115,7 @@
         API.get(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/system-evidence`),
       ]);
       conns = (cData.connections || []).filter(function (c) { return c.enabled; });
+      hasOrg = cData.organization_gateway_available === true;
       convs = cvData.conversations || [];
       sysEv = seData;
       state.aiConnections = conns;
@@ -125,15 +129,24 @@
       evLookup[f.evidence_id] = f.text;
     });
 
-    let activeConv = convs.find(function (c) { return c.conversation_id === state.activeConversationId; }) || convs[0] || null;
-    state.activeConversationId = activeConv ? activeConv.conversation_id : null;
+    let activeConv = null;
     let selectedConnId = state.selectedAiConnId && conns.some(function (c) { return c.connection_id === state.selectedAiConnId; })
       ? state.selectedAiConnId
       : (conns[0] ? conns[0].connection_id : "");
+    if (hasOrg && state.selectedAiConnId === org) selectedConnId = org;
+    const usingOrg = selectedConnId === org;
+    const matching = convs.filter(function (c) { return c.connection_id === selectedConnId; });
+    activeConv = matching.find(function (c) { return c.conversation_id === state.activeConversationId; }) || matching[0] || null;
+    state.activeConversationId = activeConv ? activeConv.conversation_id : null;
+    if (usingOrg) {
+      activeConv = null;
+      state.activeConversationId = null;
+    }
     state.selectedAiConnId = selectedConnId;
-    const hasConfiguredAi = conns.length > 0;
+    const hasConfiguredAi = !!selectedConnId;
 
     const renderMessagesHtml = function (msgs) {
+      if (usingOrg) return '<div class="state-box">Cổng AI tổ chức · Mỗi câu hỏi được gửi riêng cùng bằng chứng tổng hợp. Lịch sử cá nhân không được gửi.</div>';
       if (!hasConfiguredAi) {
         return `
           <div class="ai-unconfigured-box" id="aiUnconfiguredState">
@@ -179,16 +192,17 @@
             <span class="badge badge-info">Chỉ đọc</span>
           </div>
           <div class="row-wrap">
-            <button type="button" class="btn btn-sm" id="btnAiNewConv" ${hasConfiguredAi ? "" : "disabled"} title="Tạo hội thoại mới">+ Mới</button>
+            <button type="button" class="btn btn-sm" id="btnAiNewConv" ${hasConfiguredAi && !usingOrg ? "" : "disabled"} title="Tạo hội thoại mới">+ Mới</button>
             <button type="button" class="btn btn-sm" id="btnAiClearConv" title="Xóa hội thoại hiện tại" ${activeConv ? "" : "disabled"}>Xóa</button>
             <button type="button" class="btn btn-sm" id="btnAiFullscreen" title="Mở rộng / Thu nhỏ toàn màn hình">Toàn màn hình</button>
           </div>
         </div>
         <div class="ai-drawer-controls">
-          <select class="select" id="aiDrawerConnSelect" aria-label="Chọn kết nối và model AI cá nhân" ${hasConfiguredAi ? "" : "disabled"}>
-            ${hasConfiguredAi ? conns.map(function (c) {
+          <select class="select" id="aiDrawerConnSelect" aria-label="Chọn kết nối AI" ${hasConfiguredAi || hasOrg ? "" : "disabled"}>
+            ${conns.length ? conns.map(function (c) {
               return `<option value="${UI.esc(c.connection_id)}" ${c.connection_id === selectedConnId ? "selected" : ""}>${UI.esc(c.name)} (${UI.esc(c.provider_id)} · ${UI.esc(c.model_id || "chưa chọn model")})</option>`;
             }).join("") : '<option value="">Chưa kết nối mô hình AI</option>'}
+            ${hasOrg ? `<option value="organization_gateway" ${usingOrg ? "selected" : ""}>Cổng AI tổ chức</option>` : ""}
           </select>
           <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
         </div>
@@ -235,7 +249,7 @@
     });
     const showVerification = function () {
       const c = conns.find(function (item) { return item.connection_id === selectedConnId; });
-      panelEl.querySelector("#aiVerifyStatus").textContent = c
+      panelEl.querySelector("#aiVerifyStatus").textContent = usingOrg ? "Cổng tổ chức · Theo từng câu hỏi" : c
         ? "Xác minh: " + (c.inference_status || "UNVERIFIED") : "Chưa cấu hình";
     };
     panelEl.querySelector("#aiBaselineStatus").textContent = sysEv && sysEv.baseline
@@ -292,9 +306,9 @@
 
     if (connSel) connSel.addEventListener("change", function () {
       abortActiveStream();
-      selectedConnId = connSel.value;
-      state.selectedAiConnId = selectedConnId;
-      showVerification();
+      state.selectedAiConnId = connSel.value;
+      state.activeConversationId = null;
+      renderSidePanel(panelEl, inc, state, navigate, refreshFn);
     });
 
     panelEl.querySelector("#btnAiNewConv").addEventListener("click", async function () {
@@ -334,10 +348,10 @@
 
     const sendPrompt = async function (text) {
       const q = String(text || "").trim();
-      if (!q || !hasConfiguredAi || sendBtn.disabled) return;
+      if (!q || !hasConfiguredAi || sendBtn.disabled || sessionAtRender !== API.getSession()) return;
       abortActiveStream();
 
-      const chosenConn = conns.find(function (c) { return c.connection_id === selectedConnId; });
+      const chosenConn = usingOrg ? {provider_id: "Cổng AI tổ chức"} : conns.find(function (c) { return c.connection_id === selectedConnId; });
       if (!chosenConn) return;
       appendMsgNode("ai-msg ai-msg-user", "Bạn", `<div>${UI.esc(q)}</div>`);
       promptInp.value = "";
@@ -359,6 +373,20 @@
       try {
         const headers = { "Content-Type": "application/json", "Accept": "text/event-stream" };
         if (API.getSession()) headers["Authorization"] = "Bearer " + API.getSession();
+        if (usingOrg) {
+          headers.Accept = "application/json";
+          const response = await fetch(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-diagnose`, {
+            method: "POST", headers, signal: ctrl.signal,
+            body: JSON.stringify({prompt_text: q, connection_id: org}),
+          });
+          const result = await response.json();
+          if (ctrl.signal.aborted || !panelEl.isConnected || API.getSession() !== sessionAtRender) return;
+          if (!response.ok || !result.advice || !result.advice.content) {
+            throw new Error(result.error || "Cổng AI không trả về nội dung.");
+          }
+          bodyTarget.innerHTML = renderSafeMarkdown(result.advice.content, evLookup);
+          return;
+        }
         const resp = await fetch(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-chat/stream`, {
           method: "POST",
           headers: headers,

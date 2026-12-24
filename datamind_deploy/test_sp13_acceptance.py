@@ -67,3 +67,20 @@ class TestAcceptance(unittest.TestCase):
         adapter.execute_ddl("-- comment; ignored\nSELECT config_json ? 'password' FROM example;")
         raw.cursor.return_value.execute.assert_called_once_with("SELECT config_json ? 'password' FROM example")
         self.assertEqual(runtime.translate_sqlite_sql_to_postgres("SELECT ?"), "SELECT %s")
+
+    def test_sp14_source_and_shadow_guards(self):
+        h = harness.TestSP12ARealLLMAndPersonalWorkspace()
+        h.setUp()
+        self.addCleanup(h.tearDown)
+        u = "sess-admin-sys"
+        svc = h.svc
+        self.assertFalse(svc.execute_setup_wizard_step(u, 3, {})["ok"])
+        with patch.object(svc.config_store, "test_saved_connection", return_value={"ok": False, "verification_status": "UNVERIFIED"}):
+            src = svc.config_store.list_connections()[0]["conn_id"]
+            self.assertFalse(svc.execute_setup_wizard_step(u, 3, {"conn_id": src})["ok"])
+        self.assertFalse(svc.get_setup_wizard_state(u)["steps"][2]["ready"])
+        active = svc.con.execute("SELECT monitor_id FROM spm05_monitor WHERE mode='ACTIVE' LIMIT 1").fetchone()[0]
+        with patch.object(svc.scheduler, "run_single_monitor") as run:
+            self.assertFalse(svc.execute_setup_wizard_step(u, 7, {"monitor_id": active})["ok"])
+            run.assert_not_called()
+        self.assertFalse(svc.list_my_ai_connections(u)["organization_gateway_available"])

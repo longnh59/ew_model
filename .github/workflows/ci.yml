@@ -82,3 +82,10 @@ jobs:
           done
           export EW_PG16_TEST_DSN="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:55432/postgres"
           python -W default -m unittest test_sp11_pg16_integration -v
+          python -W default -m unittest sp14_pg_backend -v
+          export EW_PG_PASSWORD="$POSTGRES_PASSWORD" OM_BASE_URL="https://om.invalid" DQ_OIDC_ISSUER="https://idp.invalid" DQ_OIDC_AUDIENCE="ewdev"
+          export DQ_OIDC_HS256_SECRET="$(openssl rand -hex 32)" DQ_PII_SALT="$(openssl rand -hex 32)" EW_AI_VAULT_MASTER_KEY="$(openssl rand -hex 32)" OM_BOT_TOKEN="$(openssl rand -hex 24)"
+          cd ..
+          docker compose -f deploy/docker/compose.dev.yml config --quiet
+          docker compose -f deploy/docker/compose.dev.yml build web
+          docker run --rm --network host -e EW_PG16_TEST_DSN -w /opt/ew_model/datamind_deploy ew-model-dev:local python -W default -m unittest sp14_pg_backend -v

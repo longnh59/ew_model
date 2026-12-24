@@ -4,6 +4,7 @@ Chạy: python web_app.py --port 8765
 Mở trình duyệt: http://127.0.0.1:8765
 """
 import argparse
+import atexit
 import difflib
 import hmac
 import json
@@ -75,6 +76,7 @@ LOG_FILE = LAB_DIR / "scheduler_log.jsonl"
 UI_FILE = LAB_DIR / "ui_template.html"
 
 STORE = config_store.ConfigStore(CFG_DB, CFG_DIR)
+atexit.register(STORE.con.close)
 DEFAULT_ACTOR = os.environ.get("DQ_DEFAULT_ACTOR", "").strip()
 _LAST_INC_REFRESH_SIG = None
 

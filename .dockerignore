@@ -1,0 +1,12 @@
+.git
+**/.env
+**/.env.*
+**/*.db*
+**/*.sqlite*
+**/*.key
+**/*.pem
+**/__pycache__
+**/.demo_data
+**/*.log
+**/runs
+**/outbox

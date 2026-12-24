@@ -1,0 +1,59 @@
+name: ew-dev
+x-runtime: &runtime
+  image: ew-model-dev:local
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  environment:
+    EW_PRODUCTION_MODE: "true"
+    EW_STORAGE_BACKEND: postgresql
+    EW_NOTIFICATION_DRY_RUN: "true"
+    DQ_PG_DSN: "host=postgres port=5432 dbname=ewdev user=ewdev"
+    PGPASSWORD: ${EW_PG_PASSWORD:?missing EW_PG_PASSWORD}
+    OM_BASE_URL: ${OM_BASE_URL:?missing OM_BASE_URL}
+    OM_BOT_TOKEN: ${OM_BOT_TOKEN:?missing OM_BOT_TOKEN}
+    DQ_OIDC_ISSUER: ${DQ_OIDC_ISSUER:?missing DQ_OIDC_ISSUER}
+    DQ_OIDC_AUDIENCE: ${DQ_OIDC_AUDIENCE:?missing DQ_OIDC_AUDIENCE}
+    DQ_OIDC_HS256_SECRET: ${DQ_OIDC_HS256_SECRET:?missing DQ_OIDC_HS256_SECRET}
+    DQ_PII_SALT: ${DQ_PII_SALT:?missing DQ_PII_SALT}
+    EW_AI_VAULT_MASTER_KEY: ${EW_AI_VAULT_MASTER_KEY:?missing EW_AI_VAULT_MASTER_KEY}
+    DQ_AI_GATEWAY_URL: ${DQ_AI_GATEWAY_URL:-}
+    DQ_AI_GATEWAY_ALLOWED_HOSTS: ${DQ_AI_GATEWAY_ALLOWED_HOSTS:-}
+    DQ_AI_GATEWAY_TOKEN: ${DQ_AI_GATEWAY_TOKEN:-}
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ewdev
+      POSTGRES_USER: ewdev
+      POSTGRES_PASSWORD: ${EW_PG_PASSWORD:?missing EW_PG_PASSWORD}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ../migrations/up:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ewdev", "-d", "ewdev"]
+      interval: 5s
+      retries: 20
+  web:
+    <<: *runtime
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:${EW_WEB_PORT:-8766}:8766"]
+  scheduler:
+    <<: *runtime
+    depends_on:
+      web: {condition: service_healthy}
+    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "scheduler", "--production-mode", "--interval-s", "300"]
+    healthcheck:
+      test: ["CMD", "python", "datamind_deploy/sp07_worker_cli.py", "--role", "scheduler", "--production-mode", "--readiness-check"]
+  outbox:
+    <<: *runtime
+    depends_on:
+      web: {condition: service_healthy}
+    command: ["python", "datamind_deploy/sp07_worker_cli.py", "--role", "outbox-worker", "--production-mode", "--interval-s", "15"]
+    healthcheck:
+      test: ["CMD", "python", "datamind_deploy/sp07_worker_cli.py", "--role", "outbox-worker", "--production-mode", "--readiness-check"]
+volumes:
+  data:

@@ -78,6 +78,7 @@ class TestSPM04BusinessReconciliation(unittest.TestCase):
 
         # Chạy qua Engine thật
         eng = Engine()
+        self.addCleanup(eng.con.close)
         mon = {"monitor_id": "M.RECON", "met_id": "MET-17", "alert_codes": "DQ-11", "table_name": "mart_bao_cao_ngay",
                "column_name": "so_tien", "metric": "recon_decimal", "segment_key": "", "method": "DQ_RECONCILIATION",
                "seasonality": "none", "severity": "Cao", "tiers": "1|2", "consecutive_n": "1", "params": {}}

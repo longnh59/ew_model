@@ -417,7 +417,7 @@ class SPM05OperatorService:
         ai_state_dir = pathlib.Path(self.db_path).parent if (self.db_path and self.db_path != ":memory:") else None
         self.personal_ai = sp12a_ai.PersonalAIService(
             self, state_dir=ai_state_dir, production_mode=self.production_mode,
-            allow_ephemeral_key_in_prod=(allow_local_sqlite_in_prod or rest_iam_catalog is not None),
+            allow_ephemeral_key_in_prod=(allow_local_sqlite_in_prod or self.store.backend_type == "sqlite"),
         )
 
     def _apply_live_config_to_runtime(self):
@@ -1020,8 +1020,8 @@ class SPM05OperatorService:
             "user": user,
             "navigation": nav,
             "demo": ident,
-            "domains": list(iam.DOMAINS),
-            "teams": list(iam.TEAMS),
+            "domains": list(self.iam.domains_by_id.values()),
+            "teams": list(self.iam.teams_by_id.values()),
         }
 
     # ==========================================================
@@ -1116,7 +1116,7 @@ class SPM05OperatorService:
 
             # Tổng hợp theo Domain (tỷ lệ thành phần rõ tử/mẫu — không tạo điểm số không công thức!)
             domains_summary = []
-            for d_obj in iam.DOMAINS:
+            for d_obj in self.iam.domains_by_id.values():
                 did = d_obj["id"]
                 if not self.iam.domain_in_scope(user, did):
                     continue
@@ -1382,7 +1382,7 @@ class SPM05OperatorService:
                 "audit_timeline": audit,
                 "allowed_actions": allowed_actions,
                 "assignable_users": assignable_users,
-                "assignable_teams": list(iam.TEAMS),
+                "assignable_teams": [t for t in self.iam.teams_by_id.values() if self.iam.domain_in_scope(user, t["domain"])],
             }
 
     def _build_incident_chart(self, inc):
@@ -1416,7 +1416,7 @@ class SPM05OperatorService:
 
     def _save_idempotency(self, idem_key, resp):
         if idem_key:
-            self.con.execute("INSERT OR REPLACE INTO spm05_idempotency VALUES(?,?,?)",
+            self.con.execute("INSERT INTO spm05_idempotency VALUES(?,?,?) ON CONFLICT(idem_key) DO UPDATE SET response_json=excluded.response_json, created_at=excluded.created_at",
                              (idem_key, json.dumps(resp, ensure_ascii=False), _now_iso()))
 
     def claim_or_assign_incident(self, session_id, incident_id, *, assignee_id, assignee_type="user", expected_version=None, idempotency_key=None):
@@ -1876,12 +1876,12 @@ class SPM05OperatorService:
                     prompt_text=prompt_text or "Phân tích sự cố này dựa trên bằng chứng hệ thống",
                     actor_id=auth["user"]["user_id"],
                 )
-                if not gw_res.get("ok"):
+                if not gw_res.get("ok") or not str(gw_res.get("summary") or "").strip():
                     return {
                         "status_code": 503,
                         "ok": False,
                         "error_code": "PROVIDER_UNAVAILABLE",
-                        "error": str(gw_res.get("fallback_reason") or "AI Gateway không khả dụng — không tự sinh câu trả lời giả"),
+                        "error": "Cổng AI tổ chức không trả về kết quả hợp lệ. Hãy kiểm tra cấu hình hoặc thử lại.",
                     }
                 skey = f"AI-{uuid.uuid4().hex[:10]}"
                 resp_obj = {
@@ -2780,7 +2780,7 @@ class SPM05OperatorService:
             shadow_mons = [m for m in mons if m["mode"] == "SHADOW"]
             active_mons = [m for m in mons if m["mode"] == "ACTIVE"]
             owner_audit = []
-            for m in mons[:30]:
+            for m in mons:
                 rt = self.scheduler._resolve_owner_routing(m["asset_fqn"], m["domain"], m.get("owner_id"), m.get("team_id"))
                 owner_audit.append({
                     "monitor_id": m["monitor_id"],
@@ -2794,13 +2794,15 @@ class SPM05OperatorService:
 
             def _step_obj(no: int, code: str, title: str, auto_ok: bool, summary: str, detail: dict):
                 sv = saved.get(str(no)) or {}
-                status = sv.get("status") or ("COMPLETED" if auto_ok else "PENDING")
+                status = sv.get("status") or ("COMPLETED" if auto_ok and not self.production_mode else "PENDING")
+                if self.production_mode and ((not auto_ok and no != 10) or not sv.get("sp14_checked")) and status == "COMPLETED":
+                    status = "PENDING"
                 return {
                     "step": no,
                     "code": code,
                     "title": title,
                     "status": status,
-                    "ready": bool(status == "COMPLETED" or auto_ok),
+                    "ready": status == "COMPLETED",
                     "summary": sv.get("summary") or summary,
                     "last_error": sv.get("last_error"),
                     "updated_at": sv.get("updated_at"),
@@ -2816,10 +2818,10 @@ class SPM05OperatorService:
                           {"users_count": len(self.iam.users_by_id), "teams_count": len(self.iam.teams_by_id), "q26_status": "OPEN_CONFIGURABLE"}),
                 _step_obj(3, "source_db", "3. Kết nối CSDL nguồn", len(conns) > 0,
                           f"{len(conns)} kết nối chỉ đọc đã khai báo (hỗ trợ 7 dialect)",
-                          {"connections_count": len(conns), "connections": [{"conn_id": c["conn_id"], "db_type": c["db_type"], "status": c["status"]} for c in conns[:10]]}),
+                          {"connections_count": len(conns), "connections": [{"conn_id": c["conn_id"], "db_type": c["db_type"], "status": c["status"]} for c in conns]}),
                 _step_obj(4, "domain_tables", "4. Chọn Domain và bảng", len(self.fixture["assets"]) > 0,
-                          f"{len(iam.DOMAINS)} domain · {len(self.fixture['assets'])} tài sản dữ liệu",
-                          {"domains_count": len(iam.DOMAINS), "assets_count": len(self.fixture["assets"])}),
+                          f"{len(self.iam.domains_by_id)} domain · {len(self.fixture['assets'])} tài sản dữ liệu",
+                          {"domains_count": len(self.iam.domains_by_id), "assets_count": len(self.fixture["assets"])}),
                 _step_obj(5, "monitor_template", "5. Chọn monitor template", len(mons) > 0,
                           f"{len(self.catalog_doc['templates'])} mẫu (16 nhóm DQ) · {len(mons)} monitor đã tạo",
                           {"templates_count": len(self.catalog_doc["templates"]), "monitors_count": len(mons)}),
@@ -2841,11 +2843,14 @@ class SPM05OperatorService:
             ]
             completed_steps = sum(1 for s in steps[:9] if s["ready"])
             steps[9]["detail"]["prerequisites_met"] = f"{completed_steps}/9"
-            steps[9]["detail"]["can_activate_production"] = bool(completed_steps == 9 and rdy.get("ready") and self.store.backend_type == "postgresql")
+            steps[9]["detail"]["can_activate_production"] = False  # Pending governance approvals cannot be inferred from checks.
+            if not self.production_mode and steps[0]["status"] == "COMPLETED":
+                steps[0]["summary"] = "Demo · Chỉ kiểm tra cấu hình, chưa kết nối OpenMetadata."
             if steps[9]["status"] != "COMPLETED" and completed_steps == 9:
                 steps[9]["summary"] = f"Đạt 9/9 bước nền (lưu ý: storage={self.store.backend_type}, chờ phê duyệt Q-26/Q-58/Q-59 để bật Production)."
             return {
                 "status_code": 200,
+                "production_mode": self.production_mode,
                 "current_step": cur_step,
                 "completed_count": sum(1 for s in steps if s["ready"]),
                 "total_steps": 10,
@@ -2879,7 +2884,13 @@ class SPM05OperatorService:
                 "bot_token_ref": str(body.get("bot_token_ref") or "env:OM_BOT_TOKEN").strip(),
                 "expected_om_version": str(body.get("expected_om_version") or "1.5.4").strip(),
             }
-            pf = om_preflight.run_om_preflight(om_cfg, dry_run=bool(body.get("dry_run", True)), allow_external=False)
+            if self.production_mode:
+                # Probe only the catalog already bound to the server, never a URL submitted by a client.
+                if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog) or not self.iam.last_synced_at:
+                    return {"status_code": 409, "error": "Chưa đồng bộ được OpenMetadata trên máy chủ."}
+                pf = {"ok": True, "mode": "SERVER_CATALOG", "last_sync": self.iam.last_synced_at}
+            else:
+                pf = om_preflight.run_om_preflight(om_cfg, dry_run=True, allow_external=False)
             result = pf
             if not pf["ok"]:
                 err_msg = "; ".join(pf["config_validation"]["errors"]) or pf.get("overall_status", "Preflight OM thất bại")
@@ -2891,7 +2902,7 @@ class SPM05OperatorService:
                 "roles_mapped": len(rest_iam_mod.OM_TO_EW_ROLE_MAP),
                 "q26_policy": "OPEN_CONFIGURABLE",
             }
-            if result["users_synced"] == 0:
+            if result["users_synced"] == 0 or not result["teams_synced"] or not result["roles_mapped"]:
                 err_msg = "Chưa có người dùng nào được đồng bộ từ OpenMetadata."
         elif step_no == 3:
             # Kiểm tra kết nối CSDL nguồn (hoặc test 1 conn_id chỉ định)
@@ -2902,11 +2913,13 @@ class SPM05OperatorService:
                 if not rec:
                     err_msg = f"Không tìm thấy kết nối CSDL '{conn_id}'."
                 else:
-                    result = self.config_store.connector.test_connection(rec["config"])
-                    if not result.get("ok") and result.get("verification_status") != "UNVERIFIED":
+                    probe = self.config_store.test_saved_connection(conn_id)
+                    result = {k: probe.get(k) for k in ("ok", "verification_status", "latency_ms")}
+                    result["conn_id"] = conn_id
+                    if not result.get("ok") or result.get("verification_status") not in ("VERIFIED_REMOTE", "VERIFIED_LOCAL"):
                         err_msg = result.get("error") or "Kiểm tra kết nối CSDL thất bại."
             elif conns:
-                result = {"connections_checked": len(conns), "connections": [c["conn_id"] for c in conns]}
+                err_msg = "Hãy chọn một kết nối để kiểm tra trực tiếp."
             else:
                 err_msg = "Chưa có kết nối CSDL nguồn nào — hãy khai báo ít nhất 1 kết nối chỉ đọc."
         elif step_no == 4:
@@ -2924,8 +2937,9 @@ class SPM05OperatorService:
             else:
                 result = {"alert_code": tpl["alert_code"], "dq_dimension": tpl["dq_dimension"], "detector": tpl["detector"], "required_metrics": tpl["required_metrics"]}
         elif step_no == 6:
-            t1_sla = int(body.get("tier_1_sla_minutes") or 30)
-            t2_sla = int(body.get("tier_2_sla_minutes") or 60)
+            current = self.config_store.get_section("tier_sla")["value"]
+            t1_sla = int(body.get("tier_1_sla_minutes", current["tier_1"]["sla_minutes"]))
+            t2_sla = int(body.get("tier_2_sla_minutes", current["tier_2"]["sla_minutes"]))
             if not (5 <= t1_sla <= 1440) or not (5 <= t2_sla <= 2880):
                 err_msg = "Giá trị SLA phải nằm trong khoảng hợp lệ (5..1440 phút cho Tier 1, 5..2880 phút cho Tier 2)."
             else:
@@ -2935,7 +2949,9 @@ class SPM05OperatorService:
                     "tier_1": {**cur_sla.get("tier_1", {}), "sla_minutes": t1_sla},
                     "tier_2": {**cur_sla.get("tier_2", {}), "sla_minutes": t2_sla},
                 }
-                if "manage_config" in actor["permissions"]:
+                if new_sla != cur_sla and "manage_config" not in actor["permissions"]:
+                    return {"status_code": 403, "error": "Không có quyền cập nhật SLA."}
+                if new_sla != cur_sla:
                     self.config_store.update_section("tier_sla", new_sla, actor_id=actor["user_id"], reason=str(body.get("reason") or "Thiết lập SLA qua Setup Wizard bước 6"))
                 result = {"tier_sla": new_sla}
         elif step_no == 7:
@@ -2943,14 +2959,15 @@ class SPM05OperatorService:
             mid = str(body.get("monitor_id") or "").strip()
             if not mid:
                 row = self.con.execute("SELECT monitor_id FROM spm05_monitor WHERE mode='SHADOW' LIMIT 1").fetchone()
-                if not row:
-                    row = self.con.execute("SELECT monitor_id FROM spm05_monitor LIMIT 1").fetchone()
                 mid = row["monitor_id"] if row else ""
-            if not mid:
+            shadow = self.con.execute("SELECT domain FROM spm05_monitor WHERE monitor_id=? AND mode='SHADOW'", (mid,)).fetchone()
+            if not shadow or not self.iam.domain_in_scope(actor, shadow["domain"]):
                 err_msg = "Chưa có monitor nào để chạy thử chế độ SHADOW."
             else:
                 run_res = self.scheduler.run_single_monitor(mid, trigger_type="manual", actor_id=actor["user_id"])
                 result = {"monitor_id": mid, "run_status": run_res.get("status"), "eval_status": run_res.get("eval_status"), "observed_for": run_res.get("observed_for")}
+                if self.production_mode and result["run_status"] not in ("SHADOW_PASS", "SHADOW_FAIL", "SHADOW_WARN"):
+                    err_msg = "Chưa có kết quả đánh giá SHADOW hợp lệ."
         elif step_no == 8:
             notif_cfg = self.config_store.get_section("notification_escalation")["value"]
             result = {
@@ -2978,15 +2995,18 @@ class SPM05OperatorService:
                 "prerequisites_passed": f"{prereq_ok}/9",
                 "readiness": rdy,
                 "storage_backend": self.store.backend_type,
-                "production_activation_allowed": bool(prereq_ok == 9 and rdy.get("ready") and self.store.backend_type == "postgresql"),
+                "production_activation_allowed": False,
                 "pending_governance_approvals": ["Q-26", "Q-58", "Q-59", "F-85_PRIORITY_POLICY", "F-88_TTL"],
             }
-            if prereq_ok < 9:
+            if not rdy.get("ready"):
+                err_msg = "Máy chủ chưa sẵn sàng."
+            elif prereq_ok < 9:
                 err_msg = f"Mới đạt {prereq_ok}/9 bước tiền điều kiện — cần hoàn tất các bước trước khi kích hoạt."
 
         with self._lock:
             cur_step, saved = self._load_wizard_saved_steps()
             saved[str(step_no)] = {
+                "sp14_checked": True,
                 "status": "ERROR" if err_msg else "COMPLETED",
                 "last_error": err_msg,
                 "summary": err_msg or f"Đã kiểm tra & xác nhận bước {step_no} thành công.",

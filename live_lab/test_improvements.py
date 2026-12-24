@@ -113,6 +113,7 @@ class ShortWindowModelTests(unittest.TestCase):
 
     def test_05_dow_fallback_after_7_days_but_shadow_with_3_points(self):
         e = engine.Engine()
+        self.addCleanup(e.con.close)
         for i in range(8):
             _push(e, "raw_giao_dich", "null_rate", BASE + timedelta(days=i), 0.02 + 0.0005 * (i % 3),
                   "so_dinh_danh", numerator=2e4, denominator=1e6)
@@ -122,6 +123,7 @@ class ShortWindowModelTests(unittest.TestCase):
         self.assertIn("cold-start-pooled", r["detail"])
 
         e2 = engine.Engine()
+        self.addCleanup(e2.con.close)
         for i in range(3):
             _push(e2, "raw_giao_dich", "null_rate", BASE + timedelta(days=i), 0.02, "so_dinh_danh",
                   numerator=2e4, denominator=1e6)
