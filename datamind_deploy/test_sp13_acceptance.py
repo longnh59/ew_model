@@ -54,3 +54,12 @@ class TestAcceptance(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertFalse(r["checks"]["sync_users"]["ok"])
         self.assertFalse(r["checks"]["incremental_sync"]["ok"])
+
+    def test_postgres_jsonb_ddl(self):
+        import sp08_runtime_core as runtime
+        from unittest.mock import MagicMock
+        raw = MagicMock()
+        adapter = runtime.PostgresConnectionAdapter(raw)
+        adapter.execute_ddl("-- comment; ignored\nSELECT config_json ? 'password' FROM example;")
+        raw.cursor.return_value.execute.assert_called_once_with("SELECT config_json ? 'password' FROM example")
+        self.assertEqual(runtime.translate_sqlite_sql_to_postgres("SELECT ?"), "SELECT %s")

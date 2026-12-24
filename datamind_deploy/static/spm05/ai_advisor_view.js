@@ -138,7 +138,7 @@
         return `
           <div class="ai-unconfigured-box" id="aiUnconfiguredState">
             <strong>Chưa kết nối mô hình AI</strong>
-            <p class="small muted">Tài khoản của bạn chưa thiết lập nhà cung cấp LLM. Hệ thống KHÔNG tự sinh câu trả lời AI giả hay chạy fallback lập trình sẵn.</p>
+            <p class="small muted">Thiết lập LLM để hỏi AI hoặc xem số liệu đã đo.</p>
             <div class="row-wrap">
               <button type="button" class="btn btn-primary" id="btnCtaSetupAi">Thiết lập AI</button>
               <button type="button" class="btn" id="btnViewSystemEvidenceOnly">Xem Bằng chứng hệ thống</button>

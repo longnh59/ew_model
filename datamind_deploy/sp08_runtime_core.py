@@ -339,7 +339,7 @@ def _split_sql_statements(script: str) -> list[str]:
     return stmts
 
 
-def translate_sqlite_sql_to_postgres(sql: str) -> str:
+def translate_sqlite_sql_to_postgres(sql: str, *, bind_parameters: bool = True) -> str:
     """Chuyển đổi câu lệnh SQL tham số hóa sang cú pháp PostgreSQL chuẩn (%s, BIGSERIAL, không dùng SQLite rowid)."""
     import re as _re
     out_chars: list[str] = []
@@ -358,7 +358,7 @@ def translate_sqlite_sql_to_postgres(sql: str) -> str:
             else:
                 in_single = False
                 out_chars.append(ch)
-        elif ch == "?" and not in_single:
+        elif ch == "?" and not in_single and bind_parameters:
             out_chars.append("%s")
         else:
             out_chars.append(ch)
@@ -432,7 +432,7 @@ class PostgresConnectionAdapter:
         cur = self._raw.cursor()
         try:
             for stmt in stmts:
-                pg_stmt = translate_sqlite_sql_to_postgres(stmt)
+                pg_stmt = translate_sqlite_sql_to_postgres(stmt, bind_parameters=False)
                 cur.execute(pg_stmt)
                 executed += 1
         finally:
