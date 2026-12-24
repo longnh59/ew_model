@@ -262,11 +262,18 @@
     sel.addEventListener("change", function () {
       bootstrapWithSession(sel.value, false).catch(function (err) { UI.showToast(err.message, "error"); });
     });
-    const savedSess = localStorage.getItem("spm05_session") || "sess-de-bank";
+    const savedSess = localStorage.getItem("spm05_session");
     try {
-      await bootstrapWithSession(savedSess, true);
-    } catch (_err) {
-      await bootstrapWithSession("sess-de-bank", true);
+      if (savedSess) {
+        await bootstrapWithSession(savedSess, true);
+      } else {
+        const health = await API.get("/healthz");
+        await bootstrapWithSession(health.offline_only === true ? "sess-de-bank" : "", true);
+      }
+    } catch (err) {
+      localStorage.removeItem("spm05_session");
+      API.setSession("");
+      UI.showToast("Không thể mở phiên. Hãy đăng nhập lại qua OpenMetadata. " + err.message, "error");
     }
   }
 

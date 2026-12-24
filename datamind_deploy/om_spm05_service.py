@@ -1582,12 +1582,12 @@ class SPM05OperatorService:
                         watch_fqns = list(set([fqn] + list(up_fqns or [])))
                         ph = ",".join(["?"] * len(watch_fqns))
                         r_cnt = self.con.execute(
-                            f"SELECT COUNT(*) AS c FROM spm05_incident WHERE asset_fqn IN ({ph}) AND incident_status != 'RESOLVED' AND incident_id != ?",
+                            f"SELECT COUNT(*) AS c FROM spm05_incident WHERE asset_fqn IN ({ph}) AND incident_status NOT IN ('RESOLVED','CLOSED') AND incident_id != ?",
                             (*watch_fqns, incident_id),
                         ).fetchone()
                         act_up = int(r_cnt["c"] or 0) if r_cnt else 0
                         rs_m = mon_dict["config"].get("rule_spec") or {}
-                        if "active_upstream_incidents_override" in rs_m:
+                        if not self.production_mode and "active_upstream_incidents_override" in rs_m:
                             act_up = int(rs_m["active_upstream_incidents_override"])
                         lin_ctx = {"downstream_count": len(dn_fqns or []), "active_upstream_incidents": act_up}
                     collected = self.config_store.connector.collect_metric_readonly(
@@ -2106,6 +2106,8 @@ class SPM05OperatorService:
         auth = self.iam.authorize(session_id, "configure_monitor")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        if self.production_mode and isinstance(body.get("rule_spec"), dict) and "active_upstream_incidents_override" in body["rule_spec"]:
+            return {"status_code": 400, "error_code": "SIMULATION_ONLY", "error": "Production chỉ sử dụng số sự cố upstream đo được."}
         asset_fqn = str(body.get("asset_fqn") or "")
         alert_code = str(body.get("alert_code") or "")
         asset = self.fixture["assets"].get(asset_fqn)

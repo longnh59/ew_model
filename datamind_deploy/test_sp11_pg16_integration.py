@@ -74,7 +74,11 @@ class TestSP11Postgres16Readiness(unittest.TestCase):
             for _, up_name, _ in pg_ready.MIGRATION_FILES:
                 store.execute_ddl((mig_dir / up_name).read_text(encoding="utf-8"))
             con.commit()
-            lm = sp08_core.DistributedLeaseManager(store)
+            import threading
+            con.execute("SET search_path TO ops, public")
+            self.assertEqual(int(con.execute("SHOW server_version_num").fetchone()[0]) // 10000, 16)
+            con.commit()
+            lm = sp08_core.DistributedLeaseManager(store, threading.RLock(), sp08_core.InjectableClock())
             l1 = lm.acquire_monitor_lease("MON-PG16-TEST", "2026-12-22", worker_id="pg-w1")
             l2 = lm.acquire_monitor_lease("MON-PG16-TEST", "2026-12-22", worker_id="pg-w2")
             self.assertTrue(l1["acquired"])

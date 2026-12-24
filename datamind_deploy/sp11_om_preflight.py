@@ -195,6 +195,11 @@ def validate_om_integration_config(cfg: dict[str, Any], *, allow_external: bool 
     }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _http_get_json_with_retry(
     url: str,
     *,
@@ -209,7 +214,7 @@ def _http_get_json_with_retry(
         t0 = time.monotonic()
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout_s) as resp:
                 raw = resp.read().decode("utf-8")
                 data = json.loads(raw) if raw else {}
                 ms = round((time.monotonic() - t0) * 1000, 2)
@@ -357,6 +362,8 @@ def run_om_preflight(
     for key, url in endpoint_specs:
         ok_e, code_e, data_e, log_e = _http_get_json_with_retry(url, headers=headers, timeout_s=timeout_s, max_attempts=max_att)
         items = (data_e.get("data") if isinstance(data_e, dict) else None) or []
+        if not isinstance(data_e, dict) or not isinstance(data_e.get("data"), list) or not all(isinstance(x, dict) for x in items):
+            ok_e, items = False, []
         sync_counts[key] = len(items)
         checks[f"sync_{key}"] = {"ok": ok_e, "http_status": code_e, "count": len(items), "attempts": len(log_e)}
         audit_events.append({"step": f"sync_{key}", "ok": ok_e, "count": len(items), "attempts": log_e})
@@ -369,7 +376,8 @@ def run_om_preflight(
     if first_table_fqn:
         lin_url = f"{api_prefix}/lineage/table/name/{urllib.parse.quote(first_table_fqn, safe='')}?upstreamDepth=2&downstreamDepth=2"
         ok_l, code_l, data_l, log_l = _http_get_json_with_retry(lin_url, headers=headers, timeout_s=timeout_s, max_attempts=max_att)
-        edges = (data_l.get("downstreamEdges") or []) + (data_l.get("upstreamEdges") or []) if isinstance(data_l, dict) else []
+        ok_l = ok_l and isinstance(data_l, dict) and all(isinstance(data_l.get(k), list) for k in ("downstreamEdges", "upstreamEdges"))
+        edges = data_l["downstreamEdges"] + data_l["upstreamEdges"] if ok_l else []
         checks["lineage_sync"] = {"ok": ok_l, "http_status": code_l, "sample_fqn": first_table_fqn, "edges_count": len(edges), "attempts": len(log_l)}
         audit_events.append({"step": "lineage_sync", "ok": ok_l, "edges_count": len(edges), "attempts": log_l})
         if not ok_l:
@@ -383,6 +391,8 @@ def run_om_preflight(
         inc_url = f"{api_prefix}/tables?fields=owners,domain&updatedAfter=1700000000000&limit=20"
         ok_i, code_i, data_i, log_i = _http_get_json_with_retry(inc_url, headers=headers, timeout_s=timeout_s, max_attempts=max_att)
         inc_items = (data_i.get("data") if isinstance(data_i, dict) else None) or []
+        if not isinstance(data_i, dict) or not isinstance(data_i.get("data"), list):
+            ok_i, inc_items = False, []
         checks["incremental_sync"] = {"ok": ok_i, "http_status": code_i, "delta_count": len(inc_items), "attempts": len(log_i)}
         audit_events.append({"step": "incremental_sync", "ok": ok_i, "delta_count": len(inc_items), "attempts": log_i})
         if not ok_i:

@@ -179,7 +179,7 @@
             <span class="badge badge-info">Chỉ đọc</span>
           </div>
           <div class="row-wrap">
-            <button type="button" class="btn btn-sm" id="btnAiNewConv" title="Tạo hội thoại mới">+ Mới</button>
+            <button type="button" class="btn btn-sm" id="btnAiNewConv" ${hasConfiguredAi ? "" : "disabled"} title="Tạo hội thoại mới">+ Mới</button>
             <button type="button" class="btn btn-sm" id="btnAiClearConv" title="Xóa hội thoại hiện tại" ${activeConv ? "" : "disabled"}>Xóa</button>
             <button type="button" class="btn btn-sm" id="btnAiFullscreen" title="Mở rộng / Thu nhỏ toàn màn hình">Toàn màn hình</button>
           </div>
@@ -193,6 +193,7 @@
           <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
         </div>
         <div class="row-wrap">
+          <span class="xs muted">${sysEv.offline_only ? "Môi trường demo" : "Nguồn sự cố"} · ${UI.esc(inc.provenance || "Chưa xác định")}</span>
           <span class="xs muted" id="aiVerifyStatus"></span>
           <span class="xs muted" id="aiBaselineStatus"></span>
           <button type="button" class="btn btn-sm is-hidden" id="btnAiLatest">Tin nhắn mới nhất</button>
@@ -290,6 +291,7 @@
     });
 
     if (connSel) connSel.addEventListener("change", function () {
+      abortActiveStream();
       selectedConnId = connSel.value;
       state.selectedAiConnId = selectedConnId;
       showVerification();
@@ -332,10 +334,11 @@
 
     const sendPrompt = async function (text) {
       const q = String(text || "").trim();
-      if (!q || !hasConfiguredAi) return;
+      if (!q || !hasConfiguredAi || sendBtn.disabled) return;
       abortActiveStream();
 
-      const chosenConn = conns.find(function (c) { return c.connection_id === selectedConnId; }) || conns[0];
+      const chosenConn = conns.find(function (c) { return c.connection_id === selectedConnId; });
+      if (!chosenConn) return;
       appendMsgNode("ai-msg ai-msg-user", "Bạn", `<div>${UI.esc(q)}</div>`);
       promptInp.value = "";
       sendBtn.disabled = true;
@@ -458,15 +461,13 @@
       </div>
       <div class="form-group">
         <label for="planSteps">Các bước thực hiện (mỗi dòng 1 bước — chỉ đọc, không tự chạy SQL ghi)</label>
-        <textarea class="textarea" id="planSteps">1. Kiểm tra bằng chứng gốc và sao lưu snapshot phân vùng
-2. Nạp bù phân vùng dữ liệu sạch trên luồng ETL chuẩn
-3. Chạy đo lại độc lập và xác nhận phục hồi downstream</textarea>
+        <textarea class="textarea" id="planSteps" placeholder="Nhập các bước dựa trên bằng chứng của sự cố"></textarea>
       </div>
       <div class="form-group">
         <label for="planRollback">Phương án Rollback (bắt buộc)</label>
-        <input class="input" id="planRollback" value="Khôi phục snapshot phân vùng trước thao tác trong vòng 5 phút">
+        <input class="input" id="planRollback" placeholder="Mô tả điều kiện và cách khôi phục">
       </div>
-      <label class="small"><input type="checkbox" id="planSubmitNow" checked> Gửi phê duyệt ngay (PENDING_APPROVAL)</label>
+      <label class="small"><input type="checkbox" id="planSubmitNow"> Gửi phê duyệt ngay (PENDING_APPROVAL)</label>
     `, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" id="btnSavePlan">Lưu kế hoạch</button>`);
 
     modal.querySelector("#btnSavePlan").addEventListener("click", async function () {

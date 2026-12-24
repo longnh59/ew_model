@@ -1600,7 +1600,7 @@ class SP07MonitoringScheduler:
                     ).fetchall()
                 active_up = sum(1 for r in open_rows if str(r[0]) in up_set)
                 # Hỗ trợ ngưỡng nguồn mở rộng từ rule_spec (nếu cấu hình kiểm tra upstream cụ thể)
-                if "active_upstream_incidents_override" in rule_spec:
+                if not self.service.production_mode and "active_upstream_incidents_override" in rule_spec:
                     active_up = int(rule_spec["active_upstream_incidents_override"])
                 lineage_ctx = {"downstream_count": len(dn_list or []), "active_upstream_incidents": active_up}
             collected: dict[str, Any]

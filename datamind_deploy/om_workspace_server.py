@@ -474,7 +474,7 @@ def _v2_my_ai_conns_test(svc, m, body, headers, query):
         _extract_session_id(headers, query),
         m.group("id"),
         level=str(body.get("level") or "connection"),
-        confirm_cost=bool(body.get("confirm_cost", False)),
+        confirm_cost=body.get("confirm_cost") is True,
     )
     return r.get("status_code", 200), r
 

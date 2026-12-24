@@ -922,6 +922,7 @@ class PersonalAIService:
                 "status_code": 200,
                 "label": "Bằng chứng hệ thống (Engine thống kê — KHÔNG phải AI)",
                 "is_ai_generated": False,
+                "offline_only": not self.svc.production_mode,
                 "incident_id": incident_id,
                 "observed_facts": ctx["observed_facts"],
                 "metric_observation": ctx["metric_observation"],

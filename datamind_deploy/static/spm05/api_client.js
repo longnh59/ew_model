@@ -4,9 +4,11 @@
 
   const _inFlight = new Map();
   const _cache = new Map();
+  let generation = 0;
   let _sessionId = "";
 
   function setSession(sid) {
+    generation += 1;
     _sessionId = String(sid || "");
     _cache.clear();
   }
@@ -20,7 +22,9 @@
   }
 
   async function request(method, path, body, opts) {
-    const lockKey = (opts && opts.lockKey) || (method !== "GET" ? method + ":" + path : null);
+    const epoch = generation;
+    const key = (opts && opts.lockKey) || (method !== "GET" ? method + ":" + path : null);
+    const lockKey = key && epoch + ":" + key;
     if (lockKey && _inFlight.has(lockKey)) {
       return _inFlight.get(lockKey);
     }
@@ -35,6 +39,7 @@
     const promise = (async function () {
       const resp = await fetch(path, fetchOpts);
       const text = await resp.text();
+      if (generation !== epoch) throw new Error("Phiên đã thay đổi");
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch (_e) { data = { error: text }; }
       if (!resp.ok) {
@@ -48,7 +53,8 @@
 
     if (lockKey) {
       _inFlight.set(lockKey, promise);
-      promise.finally(function () { _inFlight.delete(lockKey); });
+      const release = function () { _inFlight.delete(lockKey); };
+      promise.then(release, release);
     }
     return promise;
   }

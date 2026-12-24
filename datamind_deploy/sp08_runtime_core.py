@@ -309,6 +309,11 @@ def _split_sql_statements(script: str) -> list[str]:
     i = 0
     n = len(script)
     while i < n:
+        if not in_single and script.startswith("--", i):
+            end = script.find("\n", i)
+            if end < 0:
+                break
+            i = end
         ch = script[i]
         if ch == "'" and not in_single:
             in_single = True
@@ -698,7 +703,7 @@ class DistributedLeaseManager:
             with self.store.atomic_transaction() as tx:
                 row = tx.execute(f"SELECT * FROM sp08_worker_lease WHERE lease_key=?{lock_suffix}", (lease_key,)).fetchone()
                 if row is not None and row["state"] == "HELD":
-                    existing_exp = datetime.fromisoformat(row["lease_expires_at"])
+                    existing_exp = datetime.fromisoformat(str(row["lease_expires_at"]))
                     if existing_exp.tzinfo is None:
                         existing_exp = existing_exp.replace(tzinfo=TZ_VN)
                     if existing_exp > cur_dt and row["worker_id"] != worker_id:
