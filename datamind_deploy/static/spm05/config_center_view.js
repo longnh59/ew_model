@@ -734,7 +734,7 @@
             <h2 class="card-title">Kết nối đã khai báo (${sources.length})</h2>
             <span class="xs muted">Tách bạch 5 trạng thái kỹ thuật · Quyền chỉ đọc</span>
           </div>
-          ${sources.length ? `<div class="table-wrap"><table class="data-table">
+          ${sources.length ? `<div class="table-wrap"><table class="data-table sources-table">
             <thead><tr>
               <th scope="col">Kết nối</th>
               <th scope="col">Hệ CSDL</th>
@@ -755,7 +755,7 @@
                 : (file ? "Chưa kiểm tra" : "Chưa xác minh truy cập")));
               return `<tr>
                 <td><strong>${UI.esc(c.name)}</strong><div class="mono xs muted">${id}${c.linked_mappings_count ? ` · ${UI.esc(c.linked_mappings_count)} ánh xạ OM` : ""}</div></td>
-                <td>${UI.esc(c.db_type)}<div class="mono xs muted">${UI.esc(address)}</div></td>
+                <td>${UI.esc(c.db_type)}<div class="mono xs muted source-addr" title="${UI.esc(address)}">${UI.esc(address)}</div></td>
                 <td class="xs">${UI.esc(c.config_status || "CONFIG_VALID")} · ${c.driver_installed ? "Driver sẵn sàng" : "Thiếu driver"}</td>
                 <td data-source-status>${accBadge}</td>
                 <td class="xs">${UI.esc(c.discovery_status || "—")} · ${UI.esc(c.last_measurement_status || "NOT_MEASURED")}</td>

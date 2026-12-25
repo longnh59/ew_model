@@ -1047,12 +1047,31 @@ table.data-table tbody tr:hover { background: var(--surface-hover); }
 .toast-container {
   position: fixed;
   bottom: var(--sp-5);
-  right: var(--sp-5);
+  left: var(--sp-5);
+  right: auto;
   z-index: 60;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
   max-width: 380px;
+}
+
+.sources-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.sources-table td,
+.sources-table th {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.source-addr {
+  max-width: 240px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .toast {

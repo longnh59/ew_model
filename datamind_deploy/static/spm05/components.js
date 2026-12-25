@@ -57,12 +57,24 @@
     SIMULATED: { cls: "badge-info", glyph: "▷", label: "Đã mô phỏng (Dry-run)" },
     VERIFIED: { cls: "badge-pass", glyph: "✓", label: "Đã xác minh" },
     CANCELLED: { cls: "badge-unknown", glyph: "–", label: "Đã hủy" },
+    PENDING: { cls: "badge-not-eval", glyph: "○", label: "Chưa chạy" },
+    QUEUED: { cls: "badge-info", glyph: "⧗", label: "Đang xếp hàng" },
+    RUNNING: { cls: "badge-info", glyph: "▸", label: "Đang thực thi" },
+    WAITING_MANUAL: { cls: "badge-warn", glyph: "⧗", label: "Chờ xác nhận thủ công" },
+    AWAITING_MANUAL_CONFIRMATION: { cls: "badge-warn", glyph: "⧗", label: "Đang chờ xác nhận" },
+    MANUAL_CONFIRMED: { cls: "badge-pass", glyph: "✓", label: "Đã xác nhận thủ công" },
+    EXECUTED: { cls: "badge-pass", glyph: "✓", label: "Đã thực hiện" },
+    PRECHECK_OK: { cls: "badge-pass", glyph: "✓", label: "Đủ điều kiện (Dry-run)" },
+    COMPLETED: { cls: "badge-pass", glyph: "✓", label: "Hoàn thành" },
+    BLOCKED: { cls: "badge-fail", glyph: "✕", label: "Bị chặn" },
+    UNVERIFIED: { cls: "badge-warn", glyph: "?", label: "Chưa xác minh" },
+    NEEDS_RECONCILE: { cls: "badge-warn", glyph: "↻", label: "Cần đối soát" },
   };
 
   function statusBadge(status, customLabel) {
     const key = String(status || "UNKNOWN").toUpperCase();
     const meta = STATUS_META[key] || { cls: "badge-unknown", glyph: "?", label: status || "Không xác định" };
-    return `<span class="badge ${meta.cls}" title="${esc(key)}"><span aria-hidden="true">${meta.glyph}</span><span>${esc(customLabel || meta.label)}</span></span>`;
+    return `<span class="badge ${meta.cls}" data-status="${esc(key)}" title="${esc(key)}"><span aria-hidden="true">${meta.glyph}</span><span>${esc(customLabel || meta.label)}</span></span>`;
   }
 
   function priorityBadge(priority) {

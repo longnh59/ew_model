@@ -660,16 +660,7 @@
 
   function renderStepStatusBadge(st) {
     const s = String(st || "UNKNOWN").toUpperCase();
-    if (s === "COMPLETED" || s === "EXECUTED" || s === "MANUAL_CONFIRMED" || s === "PRECHECK_OK") {
-      return UI.statusBadge("PASS", s);
-    }
-    if (s === "FAILED" || s === "BLOCKED") {
-      return UI.statusBadge("FAIL", s);
-    }
-    if (s === "NEEDS_RECONCILE" || s === "WAITING_MANUAL" || s === "AWAITING_MANUAL_CONFIRMATION" || s === "UNVERIFIED") {
-      return UI.statusBadge("WARN", s);
-    }
-    return UI.statusBadge("INFO", s);
+    return UI.statusBadge(s);
   }
 
   function renderPlanStepItem(st) {
@@ -694,11 +685,12 @@
           const canSubmit = act.propose_plan && (pl.state === "DRAFT" || pl.state === "PROPOSED");
           const canEdit = act.propose_plan && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED";
           const canSim = (perms.indexOf("simulate_plan") >= 0) && pl.state === "APPROVED";
+          const canVerify = (perms.indexOf("remeasure_incident") >= 0 || perms.indexOf("approve_plan") >= 0) && (pl.state === "SIMULATED" || pl.state === "APPROVED") && inc.incident_status !== "RESOLVED";
           const canRunReal = canExec && (pl.state === "APPROVED" || pl.state === "SIMULATED") && inc.incident_status !== "RESOLVED";
           const shortHash = pl.canonical_hash ? String(pl.canonical_hash).slice(0, 12) : "—";
           const shortAppHash = pl.approved_hash ? String(pl.approved_hash).slice(0, 12) : "Chưa duyệt";
           const srcInfo = [pl.source_kind || "MANUAL", pl.source_model || "", pl.source_message_id || pl.source_request_id || ""].filter(Boolean).join(" · ");
-          return `<article class="card stack-sm" data-plan-card="${UI.esc(pl.plan_id)}">
+          return `<article class="card stack-sm" data-plan-card="${UI.esc(pl.plan_id)}" data-plan-id="${UI.esc(pl.plan_id)}" data-plan-state="${UI.esc(pl.state)}" data-plan-version="${UI.esc(pl.version || 1)}">
             <div class="card-header">
               <strong>${UI.esc(pl.plan_id)} (v${UI.esc(pl.version || 1)}) · ${UI.esc(pl.title)}</strong>
               ${UI.statusBadge(pl.state)}
@@ -727,6 +719,7 @@
               ${canApprove ? `<button type="button" class="btn btn-sm btn-danger" data-plan-act="reject" data-plan-id="${UI.esc(pl.plan_id)}">Từ chối</button>` : ""}
               ${canSim ? `<button type="button" class="btn btn-sm" data-plan-act="simulate" data-plan-id="${UI.esc(pl.plan_id)}">Chạy thử Dry-Run</button>` : ""}
               ${canRunReal ? `<button type="button" class="btn btn-sm btn-primary" data-plan-execute="${UI.esc(pl.plan_id)}">Chạy tác vụ đã duyệt</button>` : ""}
+              ${canVerify && pl.state === "SIMULATED" ? `<button type="button" class="btn btn-sm" data-plan-act="verify" data-plan-id="${UI.esc(pl.plan_id)}">Xác minh phục hồi</button>` : ""}
               ${(pl.state === "PENDING_APPROVAL" && isProposer) ? `<span class="xs muted">Chính sách tách người lập &amp; người duyệt: chuyển sang Data Owner để duyệt.</span>` : ""}
             </div>
           </article>`;
@@ -771,10 +764,15 @@
           const canCancel = (r.status === "QUEUED" || r.status === "RUNNING" || r.status === "WAITING_MANUAL");
           const canReconcile = r.status === "NEEDS_RECONCILE";
           const canRetry = (r.status === "FAILED" || r.status === "UNVERIFIED" || r.status === "BLOCKED");
-          return `<div class="card stack-sm" data-run-card="${UI.esc(r.run_id)}">
+          const stepsList = r.steps_result || [];
+          const totalN = ev.total_steps || stepsList.length;
+          const doneN = ev.completed_steps != null ? ev.completed_steps : stepsList.filter(function (s) { return s.status === "EXECUTED" || s.status === "MANUAL_CONFIRMED" || s.status === "PRECHECK_OK"; }).length;
+          const progText = ev.progress_text || `${doneN}/${totalN}`;
+          return `<div class="card stack-sm" data-run-card="${UI.esc(r.run_id)}" data-run-id="${UI.esc(r.run_id)}" data-run-status="${UI.esc(r.status)}">
             <div class="row-wrap">
               <strong class="mono xs">${UI.esc(r.run_id)}</strong>
               ${renderStepStatusBadge(r.status)}
+              <span class="badge badge-info mono" data-run-progress="${UI.esc(progText)}">Tiến độ: ${UI.esc(progText)}</span>
               <span class="badge badge-info mono">${UI.esc(r.mode)} · v${UI.esc(r.plan_version)} · #${UI.esc(r.attempt_count || 1)}</span>
             </div>
             <div class="xs muted">
@@ -791,8 +789,8 @@
             </div>` : ""}
             ${evIds.length ? `<div class="xs"><strong>Evidence IDs:</strong> <span class="mono">${UI.esc(evIds.join(", "))}</span></div>` : ""}
             ${unvDns.length ? `<div class="xs muted"><strong>Downstream chưa xác minh (${unvDns.length}):</strong> ${UI.esc(unvDns.join(", "))}</div>` : ""}
-            <ul class="xs">${(r.steps_result || []).map(function (sr) {
-              return `<li><strong>${UI.esc(sr.step_id || "")} ${UI.esc(sr.tool_code)}</strong> ${renderStepStatusBadge(sr.status)} <span class="mono muted">${UI.esc(sr.started_at || "")} &rarr; ${UI.esc(sr.finished_at || "")}</span><br>${UI.esc(sr.detail || "")}</li>`;
+            <ul class="xs">${stepsList.map(function (sr) {
+              return `<li data-step-id="${UI.esc(sr.step_id || "")}" data-step-status="${UI.esc(sr.status || "")}"><strong>${UI.esc(sr.step_id || "")} ${UI.esc(sr.tool_code)}</strong> ${renderStepStatusBadge(sr.status)} <span class="mono muted">${UI.esc(sr.started_at || "Chờ")} &rarr; ${UI.esc(sr.finished_at || "Chưa xong")}</span><br>${UI.esc(sr.detail || "")}</li>`;
             }).join("")}</ul>
             <div class="row-wrap">
               ${canManual ? `<button type="button" class="btn btn-sm btn-primary" data-run-confirm="${UI.esc(r.run_id)}" data-step-id="${UI.esc(awaitingStep.step_id || "")}">Xác nhận bước thủ công</button>` : ""}
