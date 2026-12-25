@@ -163,6 +163,10 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
     finally:
         c_vw.close()
 
+    def _open_ai_tab(page):
+        page.locator('[data-switch-tab="ai"]').click()
+        page.locator('[data-switch-tab="ai"][aria-selected="true"]').wait_for()
+
     # 3. Full E2E workflow trên các browser context tách biệt hoàn toàn:
     # DE lập -> Owner từ chối -> DE sửa v2 -> Owner duyệt -> Ops chạy -> WAITING_MANUAL (0/2)
     # -> Ops xác nhận manual -> Agent tự resume bước 2 (2/2) -> kiểm chứng toast không che nút Hủy!
@@ -172,9 +176,7 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
     try:
         p_de.goto(base + "/#/incident/INC-003")
         p_de.locator("#aiUnconfiguredState").wait_for()
-        tab_ai = p_de.locator('[role="tab"]').filter(has_text="AI")
-        tab_ai.first.click()
-        assert tab_ai.first.get_attribute("aria-selected") == "true"
+        _open_ai_tab(p_de)
 
         p_de.locator("#btnTabNewPlan").click()
         p_de.locator("#planTitle").fill("PW SP18.2 Resume Plan")
@@ -187,47 +189,48 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         plan_id = card_de.get_attribute("data-plan-id")
         assert plan_id
         card_de.locator('[data-plan-act="submit"]').click()
-        p_de.locator(f'[data-plan-id="{plan_id}"][data-plan-state="PENDING_APPROVAL"]').wait_for()
-        assert "Chờ phê duyệt" in p_de.locator(f'[data-plan-id="{plan_id}"] [data-status="PENDING_APPROVAL"]').inner_text()
+        p_de.locator(f'[data-plan-card="{plan_id}"][data-plan-state="PENDING_APPROVAL"]').wait_for()
+        assert "Chờ phê duyệt" in p_de.locator(f'[data-plan-card="{plan_id}"] [data-status="PENDING_APPROVAL"]').inner_text()
 
         # Owner từ chối v1
         p_own.goto(base + "/#/incident/INC-003")
-        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
-        card_own = p_own.locator(f'[data-plan-id="{plan_id}"]')
+        _open_ai_tab(p_own)
+        card_own = p_own.locator(f'[data-plan-card="{plan_id}"]')
         card_own.locator('[data-plan-act="reject"]').click()
         p_own.locator("#rejReason").fill("Cần ghi rõ điều kiện dừng")
         p_own.locator("#btnConfirmRej").click()
-        p_own.locator(f'[data-plan-id="{plan_id}"][data-plan-state="REJECTED"]').wait_for()
+        p_own.locator(f'[data-plan-card="{plan_id}"][data-plan-state="REJECTED"]').wait_for()
         assert "Đã từ chối" in card_own.locator('[data-status="REJECTED"]').inner_text()
 
         # DE chỉnh sửa v2 giữ 2 bước: manual_review + remeasure_monitor_period
         p_de.reload()
-        p_de.locator('[role="tab"]').filter(has_text="AI").first.click()
-        p_de.locator(f'[data-plan-id="{plan_id}"] [data-plan-edit]').click()
+        _open_ai_tab(p_de)
+        p_de.locator(f'[data-plan-card="{plan_id}"] [data-plan-edit]').click()
         p_de.locator("#edPlanSteps").fill("manual_review | Chờ xác nhận thủ công bước 1\nremeasure_monitor_period | Đo lại chất lượng dữ liệu")
         p_de.locator("#edPlanStop").fill("Dừng nếu nguồn mất kết nối hoặc lệch ngưỡng")
         p_de.locator("#btnEdSubmitApprove").click()
-        p_de.locator(f'[data-plan-id="{plan_id}"][data-plan-version="2"][data-plan-state="PENDING_APPROVAL"]').wait_for()
+        p_de.locator(f'[data-plan-card="{plan_id}"][data-plan-version="2"][data-plan-state="PENDING_APPROVAL"]').wait_for()
 
         # Owner phê duyệt v2
         p_own.reload()
-        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
-        p_own.locator(f'[data-plan-id="{plan_id}"] [data-plan-act="approve"]').click()
-        p_own.locator(f'[data-plan-id="{plan_id}"][data-plan-state="APPROVED"]').wait_for()
-        assert "Đã phê duyệt" in p_own.locator(f'[data-plan-id="{plan_id}"] [data-status="APPROVED"]').inner_text()
+        _open_ai_tab(p_own)
+        p_own.locator(f'[data-plan-card="{plan_id}"] [data-plan-act="approve"]').click()
+        p_own.locator(f'[data-plan-card="{plan_id}"][data-plan-state="APPROVED"]').wait_for()
+        assert "Đã phê duyệt" in p_own.locator(f'[data-plan-card="{plan_id}"] [data-status="APPROVED"]').inner_text()
 
         # Ops chạy Dry-Run -> SIMULATED
         p_ops.goto(base + "/#/incident/INC-003")
-        p_ops.locator('[role="tab"]').filter(has_text="AI").first.click()
-        p_ops.locator(f'[data-plan-id="{plan_id}"] [data-plan-act="simulate"]').click()
-        p_ops.locator(f'[data-plan-id="{plan_id}"][data-plan-state="SIMULATED"]').wait_for()
+        _open_ai_tab(p_ops)
+        p_ops.locator(f'[data-plan-card="{plan_id}"] [data-plan-act="simulate"]').click()
+        p_ops.locator(f'[data-plan-card="{plan_id}"][data-plan-state="SIMULATED"]').wait_for()
 
         # Ops chạy tác vụ thật -> WAITING_MANUAL (0/2, S1 awaiting, S2 pending, KHÔNG báo Hoàn thành!)
-        p_ops.locator(f'[data-plan-id="{plan_id}"] [data-plan-execute]').click()
-        with p_ops.expect_response(lambda r: r.url.endswith(f"/plans/{plan_id}/execute")) as ex1_resp:
+        p_ops.locator(f'[data-plan-card="{plan_id}"] [data-plan-execute]').click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plans/{plan_id}/execute")) as ex1_resp, \
+                p_ops.expect_response(lambda r: r.url.endswith("/api/v2/incidents/INC-003") and r.request.method == "GET"):
             p_ops.locator("[data-confirm-ok]").click()
         assert ex1_resp.value.status == 200, ex1_resp.value.status
-        p_ops.locator(f'[data-plan-id="{plan_id}"] [data-plan-detail]').click()
+        p_ops.locator(f'[data-plan-card="{plan_id}"] [data-plan-detail]').click()
         run_card = p_ops.locator("[data-run-status='WAITING_MANUAL']").first
         run_card.wait_for()
         run_id = run_card.get_attribute("data-run-id")
@@ -260,14 +263,16 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         assert resumed.locator("[data-run-progress]").get_attribute("data-run-progress") == "1/2"
         assert "Thất bại" in resumed.locator('[data-status="FAILED"]').first.inner_text()
         p_ops.screenshot(path="sp13-sp18-plans.png", full_page=True)
+        print("SP18.3 Flow 1 Ops PASS: exact FAILED (1/2)")
 
         # Owner thử kiểm chứng kế hoạch khi dữ liệu vẫn FAIL -> HTTP 400, giữ nguyên SIMULATED!
         p_own.reload()
-        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        _open_ai_tab(p_own)
         with p_own.expect_response(lambda r: r.url.endswith(f"/plans/{plan_id}/transition")) as v_fail:
-            p_own.locator(f'[data-plan-id="{plan_id}"] [data-plan-act="verify"]').click()
+            p_own.locator(f'[data-plan-card="{plan_id}"] [data-plan-act="verify"]').click()
         assert v_fail.value.status == 400, v_fail.value.status
-        assert p_own.locator(f'[data-plan-id="{plan_id}"]').get_attribute("data-plan-state") == "SIMULATED"
+        assert p_own.locator(f'[data-plan-card="{plan_id}"]').get_attribute("data-plan-state") == "SIMULATED"
+        print("SP18.3 Flow 1 Owner PASS: verify blocked HTTP 400, stayed SIMULATED")
 
         # Flow 2 (Dữ liệu ĐÃ PHỤC HỒI + F-104 External Reconcile -> Manual -> Remeasure -> Owner VERIFIED)
         import json as _json
@@ -299,20 +304,21 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
 
         # Owner duyệt plan 2 trên UI
         p_own.reload()
-        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
-        p_own.locator(f'[data-plan-id="{pid2}"] [data-plan-act="approve"]').click()
-        p_own.locator(f'[data-plan-id="{pid2}"][data-plan-state="APPROVED"]').wait_for()
+        _open_ai_tab(p_own)
+        p_own.locator(f'[data-plan-card="{pid2}"] [data-plan-act="approve"]').click()
+        p_own.locator(f'[data-plan-card="{pid2}"][data-plan-state="APPROVED"]').wait_for()
 
         # Ops Dry-Run -> SIMULATED -> Thực thi -> NEEDS_RECONCILE (0/3)
         p_ops.reload()
-        p_ops.locator('[role="tab"]').filter(has_text="AI").first.click()
-        p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-act="simulate"]').click()
-        p_ops.locator(f'[data-plan-id="{pid2}"][data-plan-state="SIMULATED"]').wait_for()
-        p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-execute]').click()
-        with p_ops.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/execute")) as ex2_resp:
+        _open_ai_tab(p_ops)
+        p_ops.locator(f'[data-plan-card="{pid2}"] [data-plan-act="simulate"]').click()
+        p_ops.locator(f'[data-plan-card="{pid2}"][data-plan-state="SIMULATED"]').wait_for()
+        p_ops.locator(f'[data-plan-card="{pid2}"] [data-plan-execute]').click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/execute")) as ex2_resp, \
+                p_ops.expect_response(lambda r: r.url.endswith("/api/v2/incidents/INC-003") and r.request.method == "GET"):
             p_ops.locator("[data-confirm-ok]").click()
         assert ex2_resp.value.status == 200, ex2_resp.value.status
-        p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-detail]').click()
+        p_ops.locator(f'[data-plan-card="{pid2}"] [data-plan-detail]').click()
         rec_card = p_ops.locator("[data-run-status='NEEDS_RECONCILE']").first
         rec_card.wait_for()
         run_id2 = rec_card.get_attribute("data-run-id")
@@ -332,6 +338,7 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         assert after_rec.locator("[data-run-progress]").get_attribute("data-run-progress") == "1/3"
         assert after_rec.locator('[data-step-id="S2"][data-step-status="AWAITING_MANUAL_CONFIRMATION"]').count() == 1
         assert after_rec.locator('[data-step-id="S3"][data-step-status="PENDING"]').count() == 1
+        print("SP18.3 Flow 2 reconcile PASS: NEEDS_RECONCILE(0/3) -> WAITING_MANUAL(1/3)")
 
         # Ops xác nhận S2 -> Agent tự chạy S3 -> CHÍNH XÁC COMPLETED (3/3), handler gọi đúng 1 lần!
         after_rec.locator('[data-run-confirm][data-step-id="S2"]').click()
@@ -345,24 +352,26 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         assert done_card.locator('[data-step-id="S1"][data-step-status="EXECUTED"]').count() == 1
         assert done_card.locator('[data-step-id="S2"][data-step-status="MANUAL_CONFIRMED"]').count() == 1
         assert pw_job_calls["n"] == 1, pw_job_calls
+        print("SP18.3 Flow 2 confirm PASS: COMPLETED (3/3), handler called once")
 
         # Owner kiểm chứng khi chưa xác minh downstream -> HTTP 400 DOWNSTREAM_UNRESOLVED
         p_own.reload()
-        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        _open_ai_tab(p_own)
         with p_own.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/transition")) as v_dn:
-            p_own.locator(f'[data-plan-id="{pid2}"] [data-plan-act="verify"]').click()
+            p_own.locator(f'[data-plan-card="{pid2}"] [data-plan-act="verify"]').click()
         assert v_dn.value.status == 400 and v_dn.value.json().get("error_code") == "DOWNSTREAM_UNRESOLVED"
 
         # Xác nhận đủ downstream trên INC-003 -> Owner kiểm chứng -> HTTP 200 VERIFIED ("Đã xác minh")!
         inc3 = svc.get_incident_detail("sess-own-bank", "INC-003")["incident"]
         dns3 = [d["fqn"] for d in inc3["downstreams"]]
-        svc.con.execute("UPDATE spm05_incident SET verified_downstreams_json=? WHERE incident_id='INC-003'", (_json.dumps(dns3),))
-        svc.con.commit()
+        with svc._lock:
+            svc.con.execute("UPDATE spm05_incident SET verified_downstreams_json=? WHERE incident_id='INC-003'", (_json.dumps(dns3),))
+            svc.con.commit()
         with p_own.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/transition")) as v_ok:
-            p_own.locator(f'[data-plan-id="{pid2}"] [data-plan-act="verify"]').click()
+            p_own.locator(f'[data-plan-card="{pid2}"] [data-plan-act="verify"]').click()
         assert v_ok.value.status == 200, v_ok.value.status
-        p_own.locator(f'[data-plan-id="{pid2}"][data-plan-state="VERIFIED"]').wait_for()
-        assert "Đã xác minh" in p_own.locator(f'[data-plan-id="{pid2}"] [data-status="VERIFIED"]').inner_text()
+        p_own.locator(f'[data-plan-card="{pid2}"][data-plan-state="VERIFIED"]').wait_for()
+        assert "Đã xác minh" in p_own.locator(f'[data-plan-card="{pid2}"] [data-status="VERIFIED"]').inner_text()
         p_own.screenshot(path="sp13-sp18-3-reconcile-verified.png", full_page=True)
         assert not (e_de or e_own or e_ops), (e_de, e_own, e_ops)
         print("SP18.3 Playwright PASS: Flow 1 exact FAILED(1/2) & Owner blocked 400; Flow 2 NEEDS_RECONCILE(0/3) -> WAITING_MANUAL(1/3) -> COMPLETED(3/3) -> Owner VERIFIED(200)")
