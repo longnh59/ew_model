@@ -1358,6 +1358,17 @@ class SPM05OperatorService:
                 pl["evidence_refs"] = json.loads(pl.pop("evidence_refs_json") or "[]")
                 sim = pl.pop("simulation_result_json")
                 pl["simulation_result"] = json.loads(sim) if sim else None
+                rev = self.sp18_plans.get_latest_revision(pl["plan_id"])
+                if rev:
+                    pl["version"] = rev["version"]
+                    pl["canonical_hash"] = rev.get("canonical_hash")
+                    pl["approved_hash"] = rev.get("approved_hash")
+                    pl["approved_version"] = rev.get("approved_version")
+                    pl["approved_at"] = rev.get("approved_at")
+                    pl["source_kind"] = rev.get("source_kind") or "MANUAL"
+                    pl["source_message_id"] = rev.get("source_message_id")
+                    pl["stop_conditions"] = rev.get("stop_conditions") or ""
+                    pl["steps"] = rev.get("steps") or pl["steps"]
             ai_hist = [dict(r) for r in self.con.execute("SELECT * FROM spm05_ai_session WHERE incident_id=? ORDER BY created_at DESC", (incident_id,)).fetchall()]
             for ah in ai_hist:
                 ah["response"] = json.loads(ah.pop("response_json") or "{}")

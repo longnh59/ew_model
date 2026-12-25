@@ -10,3 +10,6 @@
    - Đã bổ sung `check_sp17_sp18_playwright` trong `sp13_browser.py` dùng `browser.new_context()` độc lập cho từng vai trò (`admin`, `mgr-exec`, `de-bank`, `own-bank`, `ops-core`).
 4. **Hạng mục UX chuyển tiếp (`live_lab` -> Operator Workspace):**
    - Xem Backlog `MIG-01..MIG-05` trong [../LIVE_LAB_VS_WORKSPACE_MATRIX.md](../LIVE_LAB_VS_WORKSPACE_MATRIX.md) (heatmap 3 tầng, bộ lọc nhanh `db_type`, chi tiết phân đoạn 34 tỉnh, lưới Airflow-style Grid dùng dữ liệu `sp07_scheduler_run`).
+5. **Ghi nhận từ QA Chrome thực tế (`http://127.0.0.1:8765`, ảnh `evidence/screenshots/sp18_1_plan_execution.png`):**
+   - **Đã sửa ngay:** Thẻ tóm tắt kế hoạch trước đó hiển thị `Hash hiện tại: — · Hash đã duyệt: Chưa duyệt` trong khi drawer chi tiết hiển thị đúng `Approved Hash`. Đã bổ sung join thông tin `sp18_plan_revision` trong `get_incident_detail`.
+   - **Ghi nhận polish nhỏ (không chặn nghiệp vụ):** (a) Toast góc dưới phải đè nhẹ lên cạnh phải nút `Hủy tác vụ` khi drawer đang mở; (b) bảng kết nối tại `/#/sources` có cuộn ngang nhẹ ở viewport `1366x820` khi đường dẫn SQLite cục bộ dài; (c) đổi danh tính trên `#identitySelect` luôn điều hướng về `#/my_workspace` (hành vi an toàn để tránh lộ trang domain cũ).
