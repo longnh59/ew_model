@@ -224,7 +224,9 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
 
         # Ops chạy tác vụ thật -> WAITING_MANUAL (0/2, S1 awaiting, S2 pending, KHÔNG báo Hoàn thành!)
         p_ops.locator(f'[data-plan-id="{plan_id}"] [data-plan-execute]').click()
-        p_ops.locator("[data-confirm-ok]").click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plans/{plan_id}/execute")) as ex1_resp:
+            p_ops.locator("[data-confirm-ok]").click()
+        assert ex1_resp.value.status == 200, ex1_resp.value.status
         p_ops.locator(f'[data-plan-id="{plan_id}"] [data-plan-detail]').click()
         run_card = p_ops.locator("[data-run-status='WAITING_MANUAL']").first
         run_card.wait_for()
@@ -248,7 +250,9 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
 
         # Ops xác nhận bước thủ công S1 -> Agent TỰ ĐỘNG resume S2 trên dữ liệu CÒN LỖI -> CHÍNH XÁC FAILED (1/2)!
         run_card.locator("[data-run-confirm]").click()
-        p_ops.locator("[data-confirm-ok]").click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plan-runs/{run_id}/confirm-manual")) as cm1_resp:
+            p_ops.locator("[data-confirm-ok]").click()
+        assert cm1_resp.value.status == 200, cm1_resp.value.status
         resumed = p_ops.locator(f'[data-run-id="{run_id}"]')
         resumed.locator('[data-step-id="S1"][data-step-status="MANUAL_CONFIRMED"]').wait_for()
         resumed.locator('[data-step-id="S2"][data-step-status="FAILED"]').wait_for()
@@ -305,7 +309,9 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-act="simulate"]').click()
         p_ops.locator(f'[data-plan-id="{pid2}"][data-plan-state="SIMULATED"]').wait_for()
         p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-execute]').click()
-        p_ops.locator("[data-confirm-ok]").click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/execute")) as ex2_resp:
+            p_ops.locator("[data-confirm-ok]").click()
+        assert ex2_resp.value.status == 200, ex2_resp.value.status
         p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-detail]').click()
         rec_card = p_ops.locator("[data-run-status='NEEDS_RECONCILE']").first
         rec_card.wait_for()
@@ -317,7 +323,9 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
 
         # Ops bấm Đối soát S1 -> PHẢI dừng WAITING_MANUAL (1/3), KHÔNG được COMPLETED!
         rec_card.locator('[data-run-reconcile][data-step-id="S1"]').click()
-        p_ops.locator("[data-confirm-ok]").click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plan-runs/{run_id2}/reconcile")) as rec2_resp:
+            p_ops.locator("[data-confirm-ok]").click()
+        assert rec2_resp.value.status == 200, rec2_resp.value.status
         after_rec = p_ops.locator(f'[data-run-id="{run_id2}"]')
         after_rec.locator('[data-step-id="S1"][data-step-status="EXECUTED"]').wait_for()
         assert after_rec.get_attribute("data-run-status") == "WAITING_MANUAL", after_rec.inner_text()
@@ -327,7 +335,9 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
 
         # Ops xác nhận S2 -> Agent tự chạy S3 -> CHÍNH XÁC COMPLETED (3/3), handler gọi đúng 1 lần!
         after_rec.locator('[data-run-confirm][data-step-id="S2"]').click()
-        p_ops.locator("[data-confirm-ok]").click()
+        with p_ops.expect_response(lambda r: r.url.endswith(f"/plan-runs/{run_id2}/confirm-manual")) as cm2_resp:
+            p_ops.locator("[data-confirm-ok]").click()
+        assert cm2_resp.value.status == 200, cm2_resp.value.status
         done_card = p_ops.locator(f'[data-run-id="{run_id2}"]')
         done_card.locator('[data-step-id="S3"][data-step-status="EXECUTED"]').wait_for()
         assert done_card.get_attribute("data-run-status") == "COMPLETED", done_card.inner_text()
