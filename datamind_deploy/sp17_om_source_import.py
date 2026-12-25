@@ -91,9 +91,11 @@ CREATE TABLE IF NOT EXISTS sp17_source_verification_log (
 CREATE INDEX IF NOT EXISTS ix_sp17_verlog_conn ON sp17_source_verification_log(conn_id, verified_at);
 """
 
-SP17_PG_SCHEMA_SQL = SP17_SCHEMA_SQL.replace(
-    "audit_id INTEGER PRIMARY KEY AUTOINCREMENT",
-    "audit_id BIGSERIAL PRIMARY KEY",
+SP17_PG_SCHEMA_SQL = (
+    SP17_SCHEMA_SQL
+    .replace("audit_id INTEGER PRIMARY KEY AUTOINCREMENT", "audit_id BIGSERIAL PRIMARY KEY")
+    .replace("ok INTEGER NOT NULL", "ok BOOLEAN NOT NULL")
+    .replace("driver_installed INTEGER NOT NULL DEFAULT 0", "driver_installed BOOLEAN NOT NULL DEFAULT FALSE")
 )
 
 

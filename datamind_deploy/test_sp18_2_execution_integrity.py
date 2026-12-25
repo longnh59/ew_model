@@ -363,6 +363,97 @@ class TestSP182ExecutionIntegrity(unittest.TestCase):
             folder = up_dir if ref.endswith("_up.sql") else dn_dir
             self.assertTrue((folder / ref).is_file(), f"sp14_pg_backend.py references missing migration: {ref}")
 
+    def test_f101_psycopg2_cursor_only_and_sp17_pg_boolean_ddl(self):
+        """Hồi quy 2 lỗi PG16 thật: (1) SP17_PG_SCHEMA_SQL dùng BOOLEAN cho ok/driver_installed,
+        (2) sp12_dq_collectors dùng .cursor() tương thích DB-API 2.0 thuần (psycopg2 không có .execute())."""
+        import sp17_om_source_import as sp17_mod
+        import sp12_dq_collectors as sp12_mod
+
+        self.assertIn("ok BOOLEAN NOT NULL", sp17_mod.SP17_PG_SCHEMA_SQL)
+        self.assertIn("driver_installed BOOLEAN NOT NULL DEFAULT FALSE", sp17_mod.SP17_PG_SCHEMA_SQL)
+
+        src_con = sqlite3.connect(":memory:")
+        self.addCleanup(src_con.close)
+        src_con.execute(
+            "CREATE TABLE orders_live (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_email TEXT, observed_for TEXT, updated_at TEXT)"
+        )
+        for i in range(50):
+            src_con.execute(
+                "INSERT INTO orders_live(customer_email, observed_for, updated_at) VALUES(?,?,?)",
+                (None if i < 12 else f"u{i}@example.invalid", "2026-12-23", "2026-12-23T06:05:00+07:00"),
+            )
+        src_con.commit()
+
+        class _CursorOnlyCur:
+            def __init__(self, inner):
+                self._inner = inner
+                self._res = None
+
+            def execute(self, sql, params=()):
+                if "?" in sql:
+                    raise AssertionError(f"Unconverted SQLite placeholder '?' in PostgreSQL SQL: {sql}")
+                q = sql.replace("%s", "?").replace('"ew_pg16_src".', "")
+                if "information_schema.columns" in q.lower():
+                    # Giả lập metadata cột kiểu PostgreSQL
+                    self._rows = [
+                        ("id", "integer", "NO", None),
+                        ("customer_email", "text", "YES", None),
+                        ("observed_for", "text", "YES", None),
+                        ("updated_at", "text", "YES", None),
+                    ]
+                    self._res = None
+                else:
+                    self._res = self._inner.execute(q, params)
+                    self._rows = None
+
+            def fetchmany(self, n):
+                if self._rows is not None:
+                    return self._rows[:n]
+                return self._res.fetchmany(n)
+
+            def fetchall(self):
+                if self._rows is not None:
+                    return list(self._rows)
+                return self._res.fetchall()
+
+            def close(self):
+                pass
+
+        class _CursorOnlyPGConn:
+            def cursor(self):
+                return _CursorOnlyCur(src_con)
+
+        pg_conn = _CursorOnlyPGConn()
+        self.assertFalse(hasattr(pg_conn, "execute"))
+
+        res_dq03 = sp12_mod.collect_and_compute_dq_on_connection(
+            pg_conn,
+            dialect="postgresql",
+            conn_id="pg-live",
+            dq_code="DQ-03",
+            table="orders_live",
+            column="customer_email",
+            metric="null_rate",
+            observed_for="2026-12-23",
+            schema="ew_pg16_src",
+        )
+        self.assertTrue(res_dq03["ok"], res_dq03)
+        self.assertEqual(res_dq03["denominator"], 50)
+        self.assertAlmostEqual(float(res_dq03["observed_value"]), 0.24, places=4)
+
+        res_dq09 = sp12_mod.collect_and_compute_dq_on_connection(
+            pg_conn,
+            dialect="postgresql",
+            conn_id="pg-live",
+            dq_code="DQ-09",
+            table="orders_live",
+            observed_for="2026-12-23",
+            schema="ew_pg16_src",
+            rule_spec={"baseline_schema": {"id": {"type": "INTEGER", "nullable": False}, "customer_email": {"type": "TEXT", "nullable": True}}},
+        )
+        self.assertTrue(res_dq09["ok"], res_dq09)
+        self.assertIn("customer_email", res_dq09["schema_snapshot"])
+
     # ==========================================================
     # F-102: Progress Metadata & Stable Browser Selectors
     # ==========================================================

@@ -263,21 +263,24 @@ def _table_schema_snapshot(con: Any, dialect: str, adapter: Any, table: str, sch
             }
         return snap
     if dialect == "duckdb":
-        rows = con.execute(
+        rows = _exec_fetch(
+            con,
             "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position",
             (table,),
-        ).fetchall()
+        )
     elif dialect == "oracle":
-        rows = con.execute(
+        rows = _exec_fetch(
+            con,
             "SELECT column_name, data_type, nullable, data_default FROM all_tab_columns WHERE owner = UPPER(:1) AND table_name = UPPER(:2) ORDER BY column_id",
             (schema or "PUBLIC", table),
-        ).fetchall()
+        )
     else:
         p = adapter.param_token
-        rows = con.execute(
+        rows = _exec_fetch(
+            con,
             f"SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = {p} AND table_name = {p} ORDER BY ordinal_position",
             (schema or "public", table),
-        ).fetchall()
+        )
     snap = {}
     for r in rows:
         cname = str(r[0])
@@ -289,15 +292,27 @@ def _table_schema_snapshot(con: Any, dialect: str, adapter: Any, table: str, sch
     return snap
 
 
+def _exec_fetch(con: Any, sql: str, params: tuple[Any, ...] = (), *, row_limit: int | None = None) -> list[Any]:
+    """Thực thi truy vấn tương thích cả sqlite3/duckdb (con.execute) và DB-API 2.0 thuần (psycopg2/pymysql/oracledb/pyodbc chỉ có con.cursor())."""
+    if hasattr(con, "execute"):
+        cur = con.execute(sql, params)
+        return list(cur.fetchmany(row_limit) if row_limit is not None else cur.fetchall())
+    cur = con.cursor()
+    try:
+        cur.execute(sql, params)
+        return list(cur.fetchmany(row_limit) if row_limit is not None else cur.fetchall())
+    finally:
+        if hasattr(cur, "close"):
+            cur.close()
+
+
 def _query_one(con: Any, sql: str, params: tuple[Any, ...], row_limit: int = 1000) -> Any:
-    cur = con.execute(sql, params)
-    rows = cur.fetchmany(row_limit)
+    rows = _exec_fetch(con, sql, params, row_limit=row_limit)
     return rows[0] if rows else None
 
 
 def _query_many(con: Any, sql: str, params: tuple[Any, ...], row_limit: int = 10000) -> list[Any]:
-    cur = con.execute(sql, params)
-    return list(cur.fetchmany(row_limit))
+    return _exec_fetch(con, sql, params, row_limit=row_limit)
 
 
 def _row_val(row: Any, idx: int, key: str | None = None) -> Any:
@@ -611,7 +626,7 @@ def collect_and_compute_dq_on_connection(
         # Lấy watermark từ bảng nếu có, mặc định measured_at
         wm_val = measured_at
         try:
-            qt = qid_checked(table, adapter, "table")
+            qt = adapter.qualified_table(schema, table) if (schema and d != "sqlite") else qid_checked(table, adapter, "table")
             wm_col = qid_checked(str(spec.get("watermark_col") or "updated_at"), adapter, "watermark_col")
             r_wm = _query_one(con, f"SELECT MAX({wm_col}) FROM {qt}", (), row_limit=1)
             if r_wm and r_wm[0]:
@@ -693,7 +708,7 @@ def collect_and_compute_dq_on_connection(
 
         # Kiểm tra allowed_values qua aggregate push-down
         p_tok = "?" if d in ("sqlite", "duckdb") else adapter.param_token
-        qt = qid_checked(table, adapter, "table")
+        qt = adapter.qualified_table(schema, table) if (schema and d != "sqlite") else qid_checked(table, adapter, "table")
         qp = qid_checked(partition_col, adapter, "partition_col")
         for col_name, allowed in (spec.get("allowed_values") or {}).items():
             if col_name in curr_schema and allowed:

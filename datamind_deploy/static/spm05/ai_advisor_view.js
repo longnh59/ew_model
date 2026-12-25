@@ -664,6 +664,9 @@
 
   function renderStepStatusBadge(st) {
     const s = String(st || "UNKNOWN").toUpperCase();
+    if (s === "FAILED") {
+      return `<span class="badge badge-danger" data-status="FAILED">✕ Thất bại</span>`;
+    }
     return UI.statusBadge(s);
   }
 
