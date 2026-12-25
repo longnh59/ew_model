@@ -370,12 +370,12 @@ class TestSP181ExecutionCorrectness(unittest.TestCase):
     def test_system_info_and_ai_integrity_guards(self):
         """Kiểm tra system_info (SP-18.1, branch, SHA, DEMO) và các nguyên tắc AI (không trả giả khi chưa cấu hình)."""
         si = self.svc.system_info
-        self.assertEqual(si["app_version"], "SP-18.2")
+        self.assertEqual(si["app_version"], "SP-18.3")
         self.assertEqual(si["runtime_mode"], "DEMO")
         self.assertIn("git_branch", si)
         self.assertIn("git_sha", si)
-        self.assertEqual(self.svc.check_health()["system_info"]["app_version"], "SP-18.2")
-        self.assertEqual(self.svc.get_bootstrap("sess-de-bank")["system_info"]["app_version"], "SP-18.2")
+        self.assertEqual(self.svc.check_health()["system_info"]["app_version"], "SP-18.3")
+        self.assertEqual(self.svc.get_bootstrap("sess-de-bank")["system_info"]["app_version"], "SP-18.3")
         # AI chưa cấu hình -> trả 412 AI_NOT_CONFIGURED (không tự fallback giả / không hardcode confidence!)
         ai_res = self.svc.diagnose_with_ai("sess-de-bank", "INC-003", prompt_text="Phân tích nguyên nhân")
         self.assertEqual(ai_res["status_code"], 412)

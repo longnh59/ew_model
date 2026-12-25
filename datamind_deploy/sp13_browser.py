@@ -115,10 +115,11 @@ def check_sources(browser, base, tmp):
     page.close()
 
 
-def check_sp17_sp18_playwright(browser, base, tmp):
-    """SP-18.2 Playwright trực tiếp với browser context độc lập theo từng vai trò (Admin/DE/Owner/Ops/Manager).
-    Dùng selector ổn định data-plan-id/data-plan-state/data-run-status/data-step-status/data-status
-    và kiểm tra đồng thời trạng thái backend + nhãn tiếng Việt trên giao diện.
+def check_sp17_sp18_playwright(browser, base, tmp, svc):
+    """SP-18.3 Playwright trực tiếp với browser context độc lập theo từng vai trò (Admin/DE/Owner/Ops/Manager).
+    - Flow 1 (dữ liệu CÒN LỖI): khẳng định chính xác FAILED (1/2), Owner verify bị chặn HTTP 400.
+    - Flow 2 (dữ liệu ĐÃ PHỤC HỒI + External Reconcile): NEEDS_RECONCILE (0/3) -> WAITING_MANUAL (1/3)
+      -> COMPLETED (3/3) -> Owner kiểm chứng VERIFIED (HTTP 200).
     """
     def _new_role_page(session_id):
         ctx = browser.new_context(viewport={"width": 1366, "height": 820})
@@ -137,7 +138,7 @@ def check_sp17_sp18_playwright(browser, base, tmp):
     c_adm, p_adm, e_adm = _new_role_page("sess-admin-sys")
     try:
         sys_txt = p_adm.locator("#systemBuildInfo").inner_text()
-        assert "SP-18.2" in sys_txt and "DEMO" in sys_txt, sys_txt
+        assert "SP-18.3" in sys_txt and "DEMO" in sys_txt, sys_txt
         p_adm.goto(base + "/#/sources")
         p_adm.locator("#newDatabase").click()
         p_adm.locator("#dbName").wait_for()
@@ -245,17 +246,116 @@ def check_sp17_sp18_playwright(browser, base, tmp):
             )
             assert not overlap, f"Toast overlaps cancel button: toast={toast_box}, cancel={cancel_box}"
 
-        # Ops xác nhận bước thủ công -> Agent TỰ ĐỘNG resume bước 2 -> 2/2!
+        # Ops xác nhận bước thủ công S1 -> Agent TỰ ĐỘNG resume S2 trên dữ liệu CÒN LỖI -> CHÍNH XÁC FAILED (1/2)!
         run_card.locator("[data-run-confirm]").click()
         p_ops.locator("[data-confirm-ok]").click()
         resumed = p_ops.locator(f'[data-run-id="{run_id}"]')
         resumed.locator('[data-step-id="S1"][data-step-status="MANUAL_CONFIRMED"]').wait_for()
-        resumed.locator('[data-step-id="S2"]:not([data-step-status="PENDING"])').wait_for()
-        assert "2/2" in resumed.locator("[data-run-progress]").inner_text() or resumed.get_attribute("data-run-status") == "FAILED"
-        assert resumed.get_attribute("data-run-status") in ("COMPLETED", "FAILED", "UNVERIFIED")
+        resumed.locator('[data-step-id="S2"][data-step-status="FAILED"]').wait_for()
+        assert resumed.get_attribute("data-run-status") == "FAILED", resumed.inner_text()
+        assert resumed.locator("[data-run-progress]").get_attribute("data-run-progress") == "1/2"
+        assert "Thất bại" in resumed.locator('[data-status="FAILED"]').first.inner_text()
         p_ops.screenshot(path="sp13-sp18-plans.png", full_page=True)
+
+        # Owner thử kiểm chứng kế hoạch khi dữ liệu vẫn FAIL -> HTTP 400, giữ nguyên SIMULATED!
+        p_own.reload()
+        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        with p_own.expect_response(lambda r: r.url.endswith(f"/plans/{plan_id}/transition")) as v_fail:
+            p_own.locator(f'[data-plan-id="{plan_id}"] [data-plan-act="verify"]').click()
+        assert v_fail.value.status == 400, v_fail.value.status
+        assert p_own.locator(f'[data-plan-id="{plan_id}"]').get_attribute("data-plan-state") == "SIMULATED"
+
+        # Flow 2 (Dữ liệu ĐÃ PHỤC HỒI + F-104 External Reconcile -> Manual -> Remeasure -> Owner VERIFIED)
+        import json as _json
+        pw_job_calls = {"n": 0}
+        def _pw_ext_handler(_ctx):
+            pw_job_calls["n"] += 1
+            svc.set_demo_source_state("sess-de-bank", "INC-003", "fully_fixed_pass")
+            return {"ok": False, "status": "UNKNOWN_OUTCOME", "external_job_id": "PW-EXT-01", "detail": "Mất phản hồi sau khi job PW-EXT-01 chạy"}
+        svc.sp18_plans.register_isolated_job(
+            "JOB_PW_RECON",
+            description_vi="Job đối soát Playwright SP-18.3",
+            handler=_pw_ext_handler,
+            reconciler=lambda eid: {"completed": eid == "PW-EXT-01", "detail": "Đối soát PW-EXT-01 hoàn tất"},
+            enabled=True,
+        )
+        cr2 = svc.create_action_plan("sess-de-bank", "INC-003", {
+            "title": "PW SP18.3 Reconcile Verified Plan",
+            "steps": [
+                {"tool_code": "rerun_isolated_registered_job", "params": {"job_code": "JOB_PW_RECON", "partition_date": "2026-12-20"}, "label": "Chạy job cô lập"},
+                {"tool_code": "manual_review", "label": "Xác nhận thủ công S2"},
+                {"tool_code": "remeasure_monitor_period", "label": "Đo lại PASS S3"},
+            ],
+            "rollback_plan": "Khôi phục phân vùng cô lập",
+            "stop_conditions": "Dừng khi lỗi kết nối",
+            "submit_for_approval": True,
+        })
+        assert cr2["status_code"] == 201, cr2
+        pid2 = cr2["plan_id"]
+
+        # Owner duyệt plan 2 trên UI
+        p_own.reload()
+        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        p_own.locator(f'[data-plan-id="{pid2}"] [data-plan-act="approve"]').click()
+        p_own.locator(f'[data-plan-id="{pid2}"][data-plan-state="APPROVED"]').wait_for()
+
+        # Ops Dry-Run -> SIMULATED -> Thực thi -> NEEDS_RECONCILE (0/3)
+        p_ops.reload()
+        p_ops.locator('[role="tab"]').filter(has_text="AI").first.click()
+        p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-act="simulate"]').click()
+        p_ops.locator(f'[data-plan-id="{pid2}"][data-plan-state="SIMULATED"]').wait_for()
+        p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-execute]').click()
+        p_ops.locator("[data-confirm-ok]").click()
+        p_ops.locator(f'[data-plan-id="{pid2}"] [data-plan-detail]').click()
+        rec_card = p_ops.locator("[data-run-status='NEEDS_RECONCILE']").first
+        rec_card.wait_for()
+        run_id2 = rec_card.get_attribute("data-run-id")
+        assert rec_card.locator("[data-run-progress]").get_attribute("data-run-progress") == "0/3"
+        assert rec_card.locator('[data-step-id="S1"][data-step-status="NEEDS_RECONCILE"]').count() == 1
+        assert rec_card.locator('[data-step-id="S2"][data-step-status="PENDING"]').count() == 1
+        assert rec_card.locator('[data-step-id="S3"][data-step-status="PENDING"]').count() == 1
+
+        # Ops bấm Đối soát S1 -> PHẢI dừng WAITING_MANUAL (1/3), KHÔNG được COMPLETED!
+        rec_card.locator('[data-run-reconcile][data-step-id="S1"]').click()
+        p_ops.locator("[data-confirm-ok]").click()
+        after_rec = p_ops.locator(f'[data-run-id="{run_id2}"]')
+        after_rec.locator('[data-step-id="S1"][data-step-status="EXECUTED"]').wait_for()
+        assert after_rec.get_attribute("data-run-status") == "WAITING_MANUAL", after_rec.inner_text()
+        assert after_rec.locator("[data-run-progress]").get_attribute("data-run-progress") == "1/3"
+        assert after_rec.locator('[data-step-id="S2"][data-step-status="AWAITING_MANUAL_CONFIRMATION"]').count() == 1
+        assert after_rec.locator('[data-step-id="S3"][data-step-status="PENDING"]').count() == 1
+
+        # Ops xác nhận S2 -> Agent tự chạy S3 -> CHÍNH XÁC COMPLETED (3/3), handler gọi đúng 1 lần!
+        after_rec.locator('[data-run-confirm][data-step-id="S2"]').click()
+        p_ops.locator("[data-confirm-ok]").click()
+        done_card = p_ops.locator(f'[data-run-id="{run_id2}"]')
+        done_card.locator('[data-step-id="S3"][data-step-status="EXECUTED"]').wait_for()
+        assert done_card.get_attribute("data-run-status") == "COMPLETED", done_card.inner_text()
+        assert done_card.locator("[data-run-progress]").get_attribute("data-run-progress") == "3/3"
+        assert done_card.locator('[data-step-id="S1"][data-step-status="EXECUTED"]').count() == 1
+        assert done_card.locator('[data-step-id="S2"][data-step-status="MANUAL_CONFIRMED"]').count() == 1
+        assert pw_job_calls["n"] == 1, pw_job_calls
+
+        # Owner kiểm chứng khi chưa xác minh downstream -> HTTP 400 DOWNSTREAM_UNRESOLVED
+        p_own.reload()
+        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        with p_own.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/transition")) as v_dn:
+            p_own.locator(f'[data-plan-id="{pid2}"] [data-plan-act="verify"]').click()
+        assert v_dn.value.status == 400 and v_dn.value.json().get("error_code") == "DOWNSTREAM_UNRESOLVED"
+
+        # Xác nhận đủ downstream trên INC-003 -> Owner kiểm chứng -> HTTP 200 VERIFIED ("Đã xác minh")!
+        inc3 = svc.get_incident_detail("sess-own-bank", "INC-003")["incident"]
+        dns3 = [d["fqn"] for d in inc3["downstreams"]]
+        svc.con.execute("UPDATE spm05_incident SET verified_downstreams_json=? WHERE incident_id='INC-003'", (_json.dumps(dns3),))
+        svc.con.commit()
+        with p_own.expect_response(lambda r: r.url.endswith(f"/plans/{pid2}/transition")) as v_ok:
+            p_own.locator(f'[data-plan-id="{pid2}"] [data-plan-act="verify"]').click()
+        assert v_ok.value.status == 200, v_ok.value.status
+        p_own.locator(f'[data-plan-id="{pid2}"][data-plan-state="VERIFIED"]').wait_for()
+        assert "Đã xác minh" in p_own.locator(f'[data-plan-id="{pid2}"] [data-status="VERIFIED"]').inner_text()
+        p_own.screenshot(path="sp13-sp18-3-reconcile-verified.png", full_page=True)
         assert not (e_de or e_own or e_ops), (e_de, e_own, e_ops)
-        print("SP17/SP18.2 Playwright PASS: isolated contexts, Vietnamese labels, data-state selectors, 0/2 -> confirm -> auto-resume S2, no toast overlap")
+        print("SP18.3 Playwright PASS: Flow 1 exact FAILED(1/2) & Owner blocked 400; Flow 2 NEEDS_RECONCILE(0/3) -> WAITING_MANUAL(1/3) -> COMPLETED(3/3) -> Owner VERIFIED(200)")
     finally:
         c_de.close()
         c_own.close()
@@ -273,7 +373,7 @@ if __name__ == "__main__":
                 for w, h in [(1366, 768), (1920, 1080)]:
                     check(browser, f"http://127.0.0.1:{httpd.server_port}", w, h)
                 check_sources(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
-                check_sp17_sp18_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
+                check_sp17_sp18_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", tmp, svc)
                 # SP-14: Kiểm tra chọn cổng tổ chức. Không dùng câu trả lời mẫu làm bằng chứng inference.
                 from test_sp06_ux_ai_ops import _MockAIGatewayState, _start_mock_ai_gateway, gw_mod
                 state = _MockAIGatewayState()

@@ -317,6 +317,51 @@ class BackendPG(unittest.TestCase):
                 ex100 = svc1.execute_action_plan(tok_ops, p100["plan_id"], {"confirm_execution": True})
                 self.assertEqual(ex100["run"]["status"], "BLOCKED")
                 self.assertEqual(ex100["run"]["steps_result"][0].get("error_code"), "CROSS_PERIOD_REMEASURE_REJECTED")
+
+                # F-104: External (UNKNOWN_OUTCOME) -> Manual -> Remeasure persisted across restart on PG16
+                f104_calls = {"n": 0}
+                def _pg_ext_handler(_ctx):
+                    f104_calls["n"] += 1
+                    return {"ok": False, "status": "UNKNOWN_OUTCOME", "external_job_id": "PG16-EXT-1", "detail": "PG16 timeout after submit"}
+                svc1.sp18_plans.register_isolated_job("JOB_PG16_RECON", description_vi="PG16 F-104", handler=_pg_ext_handler, enabled=True)
+                p104 = svc1.create_action_plan(tok_de, inc_id, {
+                    "title": "PG16 F-104 Ext->Manual->Remeasure",
+                    "steps": [
+                        {"tool_code": "rerun_isolated_registered_job", "params": {"job_code": "JOB_PG16_RECON", "partition_date": "2026-12-23"}, "label": "Ext PG16"},
+                        {"tool_code": "manual_review", "label": "Manual S2"},
+                        {"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2026-12-23"}, "label": "Remeasure S3"},
+                    ],
+                    "rollback_plan": "Restore",
+                    "submit_for_approval": True,
+                })
+                self.assertEqual(p104.get("status_code"), 201, p104)
+                pid104 = p104["plan_id"]
+                svc1.transition_action_plan(tok_own, pid104, "approve", expected_version=1, reason="Approve F104")
+                ex104 = svc1.execute_action_plan(tok_ops, pid104, {"confirm_execution": True})
+                run104 = ex104["run"]["run_id"]
+                self.assertEqual(ex104["run"]["status"], "NEEDS_RECONCILE")
+                self.assertEqual(ex104["run"]["evidence"]["progress_text"], "0/3")
+                self.assertEqual([s["status"] for s in ex104["run"]["steps_result"]], ["NEEDS_RECONCILE", "PENDING", "PENDING"])
+                self.assertEqual(f104_calls["n"], 1)
+
+                # F-105: Manual S1 -> Manual S2 -> Auto S3 persisted across restart on PG16
+                p105 = svc1.create_action_plan(tok_de, inc_id, {
+                    "title": "PG16 F-105 Manual S1->S2->S3",
+                    "steps": [
+                        {"tool_code": "manual_review", "label": "M1"},
+                        {"tool_code": "manual_review", "label": "M2"},
+                        {"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2026-12-23"}, "label": "A3"},
+                    ],
+                    "rollback_plan": "Restore",
+                    "submit_for_approval": True,
+                })
+                self.assertEqual(p105.get("status_code"), 201, p105)
+                pid105 = p105["plan_id"]
+                svc1.transition_action_plan(tok_own, pid105, "approve", expected_version=1, reason="Approve F105")
+                ex105 = svc1.execute_action_plan(tok_ops, pid105, {"confirm_execution": True})
+                run105 = ex105["run"]["run_id"]
+                self.assertEqual(ex105["run"]["status"], "WAITING_MANUAL")
+                self.assertEqual(ex105["run"]["evidence"]["progress_text"], "0/3")
             finally:
                 svc1.close()
 
@@ -326,12 +371,69 @@ class BackendPG(unittest.TestCase):
                 svc2._refresh_fixture_from_rest_catalog()
                 self.assertIsNone(svc2.sp18_plans.claim_next_run(worker_id="pg16-w2", target_run_id=run96))
                 self.assertEqual(svc2.list_plan_runs(tok_ops, pid96)["runs"][0]["status"], "BLOCKED")
-                # Resume F-99 after full restart on PG16
+
+                # Strict F-99 assertions after restart on PG16 (exact status, observed_for, observed_value, evidence_id, run_id)
                 cf99 = svc2.confirm_manual_plan_step(tok_ops, run99, {"step_id": "S1", "note": "PG16 post-restart confirm"})
                 self.assertEqual(cf99["status_code"], 200, cf99)
-                self.assertEqual(len(cf99["run"]["steps_result"]), 2)
-                self.assertEqual(cf99["run"]["steps_result"][0]["status"], "MANUAL_CONFIRMED")
-                self.assertNotEqual(cf99["run"]["steps_result"][1]["status"], "PENDING")
+                r99_end = cf99["run"]
+                self.assertEqual(r99_end["status"], "FAILED", r99_end)
+                self.assertEqual(r99_end["evidence"]["progress_text"], "1/2")
+                self.assertEqual(r99_end["steps_result"][0]["status"], "MANUAL_CONFIRMED")
+                self.assertEqual(r99_end["steps_result"][1]["status"], "FAILED")
+                s2_ev = r99_end["steps_result"][1]["evidence"]
+                self.assertEqual(s2_ev["observed_for"], "2026-12-23")
+                self.assertAlmostEqual(float(s2_ev["observed_value"]), 0.24, places=3)
+                self.assertTrue(str(s2_ev["evidence_id"]).startswith(f"EV-{inc_id}-REM-"), s2_ev)
+                self.assertEqual(s2_ev["run_id"], run99)
+                self.assertEqual(s2_ev["incident_id"], inc_id)
+                self.assertEqual(s2_ev["monitor_id"], mon_id)
+                self.assertEqual(s2_ev["plan_id"], pid99)
+
+                # Strict F-104 assertions after restart on PG16
+                svc2.sp18_plans.register_isolated_job(
+                    "JOB_PG16_RECON",
+                    description_vi="PG16 F-104",
+                    handler=_pg_ext_handler,
+                    reconciler=lambda eid: {"completed": eid == "PG16-EXT-1", "detail": "PG16 reconciled OK"},
+                    enabled=True,
+                )
+                rec104 = svc2.reconcile_plan_run(tok_ops, run104, step_id="S1")
+                self.assertEqual(rec104["status_code"], 200, rec104)
+                self.assertTrue(rec104["reconciled"])
+                self.assertEqual(rec104["run"]["status"], "WAITING_MANUAL", rec104["run"])
+                self.assertEqual(rec104["run"]["evidence"]["progress_text"], "1/3")
+                self.assertEqual([s["status"] for s in rec104["run"]["steps_result"]], ["EXECUTED", "AWAITING_MANUAL_CONFIRMATION", "PENDING"])
+                cf104 = svc2.confirm_manual_plan_step(tok_ops, run104, {"step_id": "S2", "note": "PG16 S2 confirm"})
+                self.assertEqual(cf104["status_code"], 200, cf104)
+                r104_end = cf104["run"]
+                self.assertEqual(r104_end["status"], "FAILED", r104_end)
+                self.assertEqual(r104_end["evidence"]["progress_text"], "2/3")
+                self.assertEqual([s["status"] for s in r104_end["steps_result"]], ["EXECUTED", "MANUAL_CONFIRMED", "FAILED"])
+                s3_ev104 = r104_end["steps_result"][2]["evidence"]
+                self.assertEqual(s3_ev104["observed_for"], "2026-12-23")
+                self.assertAlmostEqual(float(s3_ev104["observed_value"]), 0.24, places=3)
+                self.assertTrue(str(s3_ev104["evidence_id"]).startswith(f"EV-{inc_id}-REM-"), s3_ev104)
+                self.assertEqual(s3_ev104["run_id"], run104)
+                self.assertEqual(f104_calls["n"], 1)
+
+                # Strict F-105 assertions on PG16
+                c105_miss = svc2.confirm_manual_plan_step(tok_ops, run105, {"note": "Missing step_id"})
+                self.assertEqual(c105_miss["status_code"], 400, c105_miss)
+                self.assertEqual(c105_miss.get("error_code"), "MISSING_STEP_ID")
+                c105_early = svc2.confirm_manual_plan_step(tok_ops, run105, {"step_id": "S2", "note": "Too early"})
+                self.assertEqual(c105_early["status_code"], 409, c105_early)
+                self.assertEqual(c105_early.get("error_code"), "MANUAL_STEP_NOT_AWAITING")
+                c105_s1 = svc2.confirm_manual_plan_step(tok_ops, run105, {"step_id": "S1", "note": "Confirm S1"})
+                self.assertEqual(c105_s1["status_code"], 200, c105_s1)
+                self.assertEqual(c105_s1["run"]["status"], "WAITING_MANUAL")
+                self.assertEqual(c105_s1["run"]["evidence"]["progress_text"], "1/3")
+                c105_dup = svc2.confirm_manual_plan_step(tok_ops, run105, {"step_id": "S1", "note": "Dup S1"})
+                self.assertEqual(c105_dup["status_code"], 409, c105_dup)
+                self.assertEqual(c105_dup.get("error_code"), "STEP_ALREADY_CONFIRMED")
+                r105_cur = svc2.list_plan_runs(tok_ops, pid105)["runs"][0]
+                self.assertEqual(r105_cur["status"], "WAITING_MANUAL")
+                self.assertEqual([s["status"] for s in r105_cur["steps_result"]], ["MANUAL_CONFIRMED", "AWAITING_MANUAL_CONFIRMATION", "PENDING"])
+
                 self.assertEqual(svc2.system_info["runtime_mode"], "DEV")
             finally:
                 svc2.close()
