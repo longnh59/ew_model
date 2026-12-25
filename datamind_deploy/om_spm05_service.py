@@ -46,6 +46,7 @@ import sp08_runtime_core as sp08_core
 import sp11_om_preflight as om_preflight
 import sp12_dq_collectors as sp12_col
 import sp12a_personal_ai_service as sp12a_ai
+import sp17_om_source_import as sp17_mod
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
@@ -419,6 +420,7 @@ class SPM05OperatorService:
             self, state_dir=ai_state_dir, production_mode=self.production_mode,
             allow_ephemeral_key_in_prod=(allow_local_sqlite_in_prod or self.store.backend_type == "sqlite"),
         )
+        self.sp17_sources = sp17_mod.SP17OpenMetadataSourceManager(self)
 
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
@@ -2096,13 +2098,48 @@ class SPM05OperatorService:
                     d["history"] = json.loads(d.pop("history_json") or "[]")
                     mons.append(d)
             assets = [a for a in self.fixture["assets"].values() if self.iam.domain_in_scope(user, a["domain"])]
+            # SP-17: Bổ sung tài sản đã nhập từ OpenMetadata (sp17_om_source_mapping) trong phạm vi domain
+            seen_fqns = {a.get("fqn") for a in assets}
+            mappings = self.sp17_sources.list_mappings_for_user(user)
+            for mp in mappings:
+                if mp.get("status") == "ROLLED_BACK":
+                    continue
+                if mp["fqn"] not in seen_fqns:
+                    assets.append({
+                        "asset_id": mp["om_entity_id"],
+                        "fqn": mp["fqn"],
+                        "name": mp["physical_table"] or mp["table_name"],
+                        "type": "table",
+                        "domain": mp["domain"] or "banking",
+                        "tier": 3,
+                        "owners": mp["owners"],
+                        "owner_status": "ACTIVE_OWNER" if mp["owners"] else "MISSING_OWNER",
+                        "team_id": f"team_{mp['domain']}" if mp["domain"] else None,
+                        "source": "SP17_OM_IMPORT",
+                        "mapping_id": mp["mapping_id"],
+                        "conn_id": mp["conn_id"],
+                        "schema_name": mp["physical_schema"],
+                        "table_name": mp["physical_table"],
+                    })
+                    seen_fqns.add(mp["fqn"])
+            # SP-17 (#5): KHÔNG trả cấu hình kết nối thô (host/path/password_env/dsn_env) cho vai chỉ được chọn nguồn!
+            can_manage = "manage_governance" in user["permissions"]
+            ver_logs = self.sp17_sources._latest_verifications_by_conn()
+            last_meas = self.sp17_sources._latest_measurement_by_conn()
+            safe_conns = [
+                sp17_mod.sanitize_connection_for_role(
+                    c, can_manage=can_manage, ver_log=ver_logs.get(c["conn_id"]), last_meas=last_meas.get(c["conn_id"])
+                )
+                for c in self.config_store.list_connections()
+            ]
             return {
                 "status_code": 200,
                 "monitors": mons,
                 "templates": self.catalog_doc["templates"],
                 "dimensions": list(op_sum.ALL_16_DQ_DIMENSIONS),
                 "assets": assets,
-                "connections": self.config_store.list_connections(),
+                "connections": safe_conns,
+                "mappings": [m for m in mappings if m.get("status") != "ROLLED_BACK"],
                 "dialect_matrix": sp12_col.get_dialect_support_matrix(),
                 "can_configure": "configure_monitor" in user["permissions"],
                 "can_activate": "activate_monitor" in user["permissions"],
@@ -2117,11 +2154,49 @@ class SPM05OperatorService:
             return {"status_code": 400, "error_code": "SIMULATION_ONLY", "error": "Production chỉ sử dụng số sự cố upstream đo được."}
         asset_fqn = str(body.get("asset_fqn") or "")
         alert_code = str(body.get("alert_code") or "")
+        mapping_id = str(body.get("mapping_id") or "").strip()
         asset = self.fixture["assets"].get(asset_fqn)
+        mapped_rec = self.sp17_sources.get_mapping(mapping_id) if mapping_id else self.sp17_sources.get_mapping_by_fqn(asset_fqn)
+        if mapping_id and not mapped_rec:
+            return {"status_code": 400, "error": f"Không tìm thấy mapping nguồn '{mapping_id}'"}
+        if mapping_id and mapped_rec and mapped_rec["status"] == "ROLLED_BACK":
+            return {"status_code": 400, "error": f"Mapping '{mapping_id}' đã bị rollback — không thể tạo monitor mới"}
+        if not asset and mapped_rec:
+            asset = {
+                "asset_id": mapped_rec["om_entity_id"],
+                "fqn": mapped_rec["fqn"],
+                "name": mapped_rec["physical_table"] or mapped_rec["table_name"],
+                "type": "table",
+                "domain": mapped_rec["domain"] or "banking",
+                "tier": 3,
+                "owners": mapped_rec["owners"],
+                "owner_status": "ACTIVE_OWNER" if mapped_rec["owners"] else "MISSING_OWNER",
+                "team_id": f"team_{mapped_rec['domain']}" if mapped_rec["domain"] else None,
+            }
         if not asset:
             return {"status_code": 400, "error": f"Chưa chọn tài sản hợp lệ: {asset_fqn}"}
         if not self.iam.domain_in_scope(auth["user"], asset["domain"]):
             return {"status_code": 403, "error": f"Bạn không có quyền cấu hình cho domain {asset['domain']}"}
+        # SP-17: Xác thực chéo conn_id / mapping_id / schema / table_name / timezone
+        req_conn_id = str(body.get("conn_id") or "").strip()
+        req_table = str(body.get("table_name") or "").strip()
+        req_schema = str(body.get("schema_name") or "").strip()
+        req_tz = str(body.get("timezone") or "Asia/Ho_Chi_Minh").strip()
+        if req_conn_id and not self.config_store.get_connection(req_conn_id):
+            return {"status_code": 400, "error": f"Kết nối nguồn '{req_conn_id}' không tồn tại trong Connection Registry"}
+        if mapped_rec and mapping_id:
+            if asset_fqn and mapped_rec["fqn"] != asset_fqn:
+                return {"status_code": 400, "error": f"Sai mapping: '{mapping_id}' thuộc '{mapped_rec['fqn']}', không khớp '{asset_fqn}'"}
+            if req_conn_id and mapped_rec.get("conn_id") and req_conn_id != mapped_rec["conn_id"]:
+                return {"status_code": 400, "error": f"Sai mapping: '{mapping_id}' gắn kết nối '{mapped_rec['conn_id']}', không khớp '{req_conn_id}'"}
+            if req_table and mapped_rec.get("physical_table") and req_table != mapped_rec["physical_table"]:
+                return {"status_code": 400, "error": f"Sai mapping: bảng vật lý của '{mapping_id}' là '{mapped_rec['physical_table']}', không khớp '{req_table}'"}
+        if req_table and not sp17_mod.IDENT_RE.match(req_table):
+            return {"status_code": 400, "error": f"Tên bảng vật lý không hợp lệ: '{req_table}'"}
+        if req_schema and not sp17_mod.IDENT_RE.match(req_schema):
+            return {"status_code": 400, "error": f"Tên schema không hợp lệ: '{req_schema}'"}
+        if req_tz not in ("Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore"):
+            return {"status_code": 400, "error": f"Múi giờ chưa được hỗ trợ: '{req_tz}'"}
         tpl = next((t for t in self.catalog_doc["templates"] if t["alert_code"] == alert_code), None)
         if not tpl:
             return {"status_code": 400, "error": f"Không tìm thấy mẫu cảnh báo {alert_code}"}
@@ -2207,7 +2282,10 @@ class SPM05OperatorService:
             "grace_period_min": body.get("grace_period_min") or 0,
             "available_metrics": body.get("available_metrics") or tpl["required_metrics"],
             "conn_id": body.get("conn_id") or "",
+            "mapping_id": body.get("mapping_id") or "",
+            "schema_name": body.get("schema_name") or "",
             "table_name": body.get("table_name") or asset["name"],
+            "timezone": body.get("timezone") or "Asia/Ho_Chi_Minh",
             "metric": body.get("metric") or (tpl["required_metrics"][0] if tpl.get("required_metrics") else "null_rate"),
             "partition_col": body.get("partition_col") or "observed_for",
             "watermark_col": body.get("watermark_col") or "updated_at",
@@ -2490,25 +2568,72 @@ class SPM05OperatorService:
             self.con.commit()
         return {"status_code": 201, "connection": rec}
 
-    def test_db_connection(self, session_id, conn_id):
+    def test_db_connection(self, session_id, conn_id, *, live_access=False):
         auth = self.iam.authorize(session_id, "view_governance")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         try:
-            res = self.config_store.test_saved_connection(conn_id)
+            res = self.config_store.test_saved_connection(conn_id, live_access=bool(live_access))
+        except KeyError as exc:
+            return {"status_code": 404, "error": str(exc)}
+        conn = self.config_store.get_connection(conn_id)
+        if conn:
+            vid = self.sp17_sources.record_verification(
+                conn_id=conn_id,
+                conn_cfg=conn["config"],
+                result=res,
+                actor_id=auth["user"]["user_id"],
+                mode="live_access" if live_access else res.get("mode", "config_check"),
+            )
+            res["verify_id"] = vid
+            with self._lock:
+                self._audit(
+                    auth["user"]["user_id"], auth["user"]["role"],
+                    "test_db_live_access" if live_access else "test_db_config",
+                    "db_connection", conn_id, "all",
+                    None, res.get("verification_status", "UNVERIFIED"),
+                    f"Kiểm tra {'truy cập thật' if live_access else 'cấu hình'} kết nối {conn_id}: ok={res.get('ok')}",
+                )
+                self.con.commit()
+        return {"status_code": 200, **res}
+
+    def discover_db_connection(self, session_id, conn_id, *, schema_filter="", search="", limit=50, offset=0, live_access=False):
+        # SP-17: cho phép Data Engineer (configure_monitor) khám phá bảng trên nguồn đã được Admin duyệt
+        a_gov = self.iam.authorize(session_id, "view_governance")
+        a_mon = self.iam.authorize(session_id, "configure_monitor")
+        if not a_gov["allowed"] and not a_mon["allowed"]:
+            return {"status_code": a_gov["status_code"], "error": a_gov["reason"]}
+        try:
+            res = self.config_store.discover_saved_connection(
+                conn_id,
+                schema_filter=schema_filter,
+                search=search,
+                limit=limit,
+                offset=offset,
+                live_access=bool(live_access),
+            )
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}
         return {"status_code": 200, **res}
 
-    def discover_db_connection(self, session_id, conn_id):
-        auth = self.iam.authorize(session_id, "view_governance")
-        if not auth["allowed"]:
-            return {"status_code": auth["status_code"], "error": auth["reason"]}
-        try:
-            res = self.config_store.discover_saved_connection(conn_id)
-        except KeyError as exc:
-            return {"status_code": 404, "error": str(exc)}
-        return {"status_code": 200, **res}
+    # SP-17 APIs: OpenMetadata-First Source Import & Mapping
+    def get_sources_overview(self, session_id):
+        return self.sp17_sources.get_sources_overview(session_id)
+
+    def browse_om_catalog(self, session_id, *, level="table", service_name="", database_name="", schema_name="", search="", page=1, page_size=20):
+        return self.sp17_sources.browse_om_catalog(
+            session_id, level=level, service_name=service_name, database_name=database_name,
+            schema_name=schema_name, search=search, page=page, page_size=page_size,
+        )
+
+    def preview_om_import(self, session_id, body):
+        return self.sp17_sources.preview_om_import(session_id, body)
+
+    def commit_om_import(self, session_id, body):
+        return self.sp17_sources.commit_om_import(session_id, body)
+
+    def rollback_om_mapping(self, session_id, mapping_id, *, reason=""):
+        return self.sp17_sources.rollback_mapping(session_id, mapping_id, reason=reason)
 
     def get_scheduler_status(self, session_id):
         auth = self.iam.authorize(session_id, "view_monitors")

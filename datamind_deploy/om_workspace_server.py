@@ -358,13 +358,59 @@ def _v2_db_upsert(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
-def _v2_db_test(svc, m, _body, headers, query):
-    r = svc.test_db_connection(_extract_session_id(headers, query), m.group("id"))
+def _v2_db_test(svc, m, body, headers, query):
+    r = svc.test_db_connection(
+        _extract_session_id(headers, query), m.group("id"),
+        live_access=bool(body.get("live_access", False)),
+    )
     return r.get("status_code", 200), r
 
 
-def _v2_db_discover(svc, m, _body, headers, query):
-    r = svc.discover_db_connection(_extract_session_id(headers, query), m.group("id"))
+def _v2_db_discover(svc, m, body, headers, query):
+    r = svc.discover_db_connection(
+        _extract_session_id(headers, query), m.group("id"),
+        schema_filter=str(body.get("schema") or (query.get("schema") or [""])[0] or ""),
+        search=str(body.get("search") or (query.get("search") or [""])[0] or ""),
+        limit=int(body.get("limit") or (query.get("limit") or ["50"])[0] or 50),
+        offset=int(body.get("offset") or (query.get("offset") or ["0"])[0] or 0),
+        live_access=bool(body.get("live_access", False)),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_sources_overview(svc, _m, _body, headers, query):
+    r = svc.get_sources_overview(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_sources_om_catalog(svc, _m, _body, headers, query):
+    r = svc.browse_om_catalog(
+        _extract_session_id(headers, query),
+        level=(query.get("level") or ["table"])[0],
+        service_name=(query.get("service_name") or [""])[0],
+        database_name=(query.get("database_name") or [""])[0],
+        schema_name=(query.get("schema_name") or [""])[0],
+        search=(query.get("search") or [""])[0],
+        page=int((query.get("page") or ["1"])[0] or 1),
+        page_size=int((query.get("page_size") or ["20"])[0] or 20),
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_sources_om_preview(svc, _m, body, headers, query):
+    r = svc.preview_om_import(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_sources_om_commit(svc, _m, body, headers, query):
+    r = svc.commit_om_import(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_sources_mapping_rollback(svc, m, body, headers, query):
+    r = svc.rollback_om_mapping(
+        _extract_session_id(headers, query), m.group("id"), reason=str(body.get("reason") or ""),
+    )
     return r.get("status_code", 200), r
 
 
@@ -567,6 +613,11 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/config/databases$"), _v2_db_upsert),
     ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/test$"), _v2_db_test),
     ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/discover$"), _v2_db_discover),
+    ("GET", re.compile(r"^/api/v2/sources$"), _v2_sources_overview),
+    ("GET", re.compile(r"^/api/v2/sources/om-catalog$"), _v2_sources_om_catalog),
+    ("POST", re.compile(r"^/api/v2/sources/om-import/preview$"), _v2_sources_om_preview),
+    ("POST", re.compile(r"^/api/v2/sources/om-import/commit$"), _v2_sources_om_commit),
+    ("POST", re.compile(r"^/api/v2/sources/mappings/(?P<id>[A-Za-z0-9_-]+)/rollback$"), _v2_sources_mapping_rollback),
     ("GET", re.compile(r"^/api/v2/scheduler/status$"), _v2_scheduler_status),
     ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
     ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),

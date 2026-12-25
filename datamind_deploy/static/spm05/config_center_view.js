@@ -655,73 +655,135 @@
     }
   }
 
-  // Danh mục OM và kết nối thu thập có vòng đời và quyền khác nhau.
+  // SP-17: Nguồn dữ liệu ưu tiên OpenMetadata (OM Source Picker + Conflict Preview + 6 trạng thái tách bạch + RBAC tối thiểu hóa)
   async function renderSources(container, state, navigate) {
     const perms = state.user.permissions || [];
-    const governance = perms.includes("view_governance");
-    const monitor = perms.includes("configure_monitor");
     const page = document.createElement("div");
     page.className = "stack-md";
     page.innerHTML = UI.skeletonBlock(3);
     container.replaceChildren(page);
     const find = selector => page.querySelector(selector);
     try {
-      const data = governance ? await API.get("/api/v2/config/center") :
-        (monitor ? await API.get("/api/v2/monitors") : {});
+      const data = await API.get("/api/v2/sources");
       if (!page.isConnected) return;
-      const manage = governance && data.can_manage;
-      const sources = data.db_connections || data.connections || [];
+      const pFlags = data.permissions || {};
+      const manage = !!pFlags.can_manage;
+      const monitor = !!pFlags.can_monitor || perms.includes("configure_monitor");
+      const canDiscover = !!pFlags.can_discover;
+      const governance = perms.includes("view_governance");
+      const sources = data.connections || [];
+      const mappings = data.mappings || [];
       const drivers = data.supported_dialects || [];
-      const om = data.om_runtime;
-      const omState = !om ? "" : !om.connected ? "Chưa dùng OpenMetadata REST" :
-        (om.last_synced_at ? "Đồng bộ gần nhất · " + om.last_synced_at : "Đã cấu hình REST · Chưa có mốc đồng bộ");
+      const cat = data.catalog || {};
+      const omModeLabel = cat.catalog_mode === "OM_REST_LIVE" ? "OM REST" :
+        (cat.catalog_mode === "UNREACHABLE" ? "Mất kết nối OM" :
+        (cat.catalog_mode === "OFFLINE_FIXTURE" ? "Catalog Offline Demo" : cat.catalog_mode || "Chưa cấu hình"));
+      const omState = cat.last_synced_at
+        ? `${omModeLabel} · Đồng bộ: ${cat.last_synced_at}${cat.is_stale ? " (Dữ liệu cũ)" : ""}`
+        : `${omModeLabel} · ${cat.environment_label || "Chưa có mốc đồng bộ"}`;
+
       page.innerHTML = `
         <div class="page-header">
-          <div><h1>Nguồn dữ liệu</h1><p class="page-subtitle">Chọn cơ sở dữ liệu để EW đọc và đo chất lượng.</p></div>
-          ${manage ? '<button type="button" class="btn btn-primary" id="newDatabase" aria-expanded="false" aria-controls="dbForm">+ Thêm database</button>' : ""}
+          <div>
+            <h1>Nguồn dữ liệu</h1>
+            <p class="page-subtitle">Ưu tiên chọn tài sản từ OpenMetadata, liên kết kết nối chỉ đọc được duyệt và tạo giám sát chính xác.</p>
+          </div>
+          <div class="row-wrap">
+            ${manage ? '<button type="button" class="btn btn-primary" id="btnOpenOmImport" aria-expanded="false" aria-controls="omImportPanel">Nhập từ OpenMetadata</button>' : ""}
+            ${manage ? '<button type="button" class="btn" id="newDatabase" aria-expanded="false" aria-controls="dbForm">Thêm thủ công</button>' : ""}
+          </div>
         </div>
         <div class="grid-2">
           <section class="card stack-sm">
-            <h2 class="card-title">OpenMetadata · Danh mục</h2>
-            <p class="small">Đồng bộ bảng, chủ sở hữu và quan hệ dữ liệu. Kết nối truy vấn và mật khẩu không được nhập tự động.</p>
-            ${om ? `<div class="row-wrap"><span class="small muted">${UI.esc(omState)}</span>
-              <button type="button" class="btn btn-sm" id="sourceCatalog">Xem cấu hình OpenMetadata</button></div>` : ""}
+            <div class="card-header">
+              <h2 class="card-title">OpenMetadata · Danh mục</h2>
+              ${UI.statusBadge(cat.catalog_mode === "OM_REST_LIVE" && !cat.is_stale ? "PASS" : (cat.catalog_mode === "UNREACHABLE" ? "FAIL" : "WARN"), omModeLabel)}
+            </div>
+            <p class="small">Chỉ đọc metadata định danh (Service, Database, Schema, Table, Owner, Domain). Không bao giờ tự nhập mật khẩu hay cấu hình bí mật từ OpenMetadata.</p>
+            <div class="row-wrap">
+              <span class="small muted">${UI.esc(omState)}</span>
+              ${governance ? '<button type="button" class="btn btn-sm" id="sourceCatalog">Xem cấu hình OpenMetadata</button>' : ""}
+            </div>
+            ${cat.remediation_hint_vi ? `<div class="xs muted">${UI.esc(cat.remediation_hint_vi)}</div>` : ""}
           </section>
           <section class="card stack-sm">
             <h2 class="card-title">EW · Kết nối chỉ đọc</h2>
-            <p class="small" id="sourceAccess">${manage ? "Thêm database có sẵn rồi chọn Tạo giám sát. SQLite và DuckDB hỗ trợ kiểm tra truy cập và khám phá bảng." :
-              "Chỉ quản trị viên có quyền thêm database. Hãy gửi tên nguồn, hệ CSDL và bảng cần đo cho quản trị viên. Không gửi mật khẩu."}</p>
-            ${!manage && state.identities.length ? '<p class="small muted">Trong demo, chọn Quản trị hệ thống ở danh sách danh tính để thêm nguồn.</p>' : ""}
+            <p class="small" id="sourceAccess">${manage ? "Thêm kết nối chỉ đọc hoặc liên kết tài sản từ OpenMetadata rồi bấm Tạo giám sát. SQLite và DuckDB kiểm tra tệp cục bộ; 5 CSDL máy chủ tách kiểm tra cấu hình khỏi Kiểm tra truy cập thật." :
+              "Chỉ quản trị viên có quyền thêm database hoặc nhập nguồn. Hãy gửi tên nguồn, hệ CSDL và bảng cần đo cho quản trị viên. Không gửi mật khẩu."}</p>
+            ${!manage && state.identities.length ? '<p class="small muted">Trong demo, chọn Quản trị hệ thống ở danh sách danh tính để thêm hoặc nhập nguồn.</p>' : ""}
           </section>
         </div>
+        ${manage ? omImportPanelHtml(sources) : ""}
         ${manage ? databaseForm(drivers) : ""}
-        ${governance || monitor ? `<section class="card stack-sm">
-          <h2 class="card-title">Kết nối đã khai báo (${sources.length})</h2>
+        <section class="card stack-sm">
+          <div class="card-header">
+            <h2 class="card-title">Kết nối đã khai báo (${sources.length})</h2>
+            <span class="xs muted">Tách bạch 5 trạng thái kỹ thuật · Quyền chỉ đọc</span>
+          </div>
           ${sources.length ? `<div class="table-wrap"><table class="data-table">
-            <thead><tr><th scope="col">Kết nối</th><th scope="col">Hệ CSDL</th><th scope="col">Kiểm tra gần nhất</th><th scope="col">Thao tác</th></tr></thead>
+            <thead><tr>
+              <th scope="col">Kết nối</th>
+              <th scope="col">Hệ CSDL</th>
+              <th scope="col">Cấu hình / Driver</th>
+              <th scope="col">Truy cập gần nhất</th>
+              <th scope="col">Khám phá / Đo gần nhất</th>
+              <th scope="col">Thao tác</th>
+            </tr></thead>
             <tbody>${sources.map(c => {
               const cfg = c.config || {};
-              const address = governance ? (cfg.path || [cfg.host, cfg.port].filter(Boolean).join(":") + "/" + cfg.database) : "";
-              const file = ["sqlite", "duckdb"].includes(c.db_type);
+              const address = manage ? (cfg.path || [cfg.host, cfg.port].filter(Boolean).join(":") + (cfg.database ? "/" + cfg.database : "")) : "Đã ẩn theo quyền";
+              const file = !!c.is_file_db;
               const id = UI.esc(c.conn_id);
-              const tested = file && c.last_tested_at && c.status !== "CONFIGURED";
+              const accBadge = c.access_status === "VERIFIED_LOCAL" || c.access_status === "VERIFIED_REMOTE"
+                ? UI.statusBadge("PASS", file ? "Thành công" : "Truy cập thật OK")
+                : (c.access_status === "ACCESS_FAILED" ? UI.statusBadge("FAIL", "Thất bại")
+                : (c.access_status === "UNVERIFIED_MISSING_DRIVER" ? UI.statusBadge("WARN", "Thiếu driver")
+                : (file ? "Chưa kiểm tra" : "Chưa xác minh truy cập")));
               return `<tr>
-                <td><strong>${UI.esc(c.name)}</strong><div class="mono xs muted">${id}</div></td>
+                <td><strong>${UI.esc(c.name)}</strong><div class="mono xs muted">${id}${c.linked_mappings_count ? ` · ${UI.esc(c.linked_mappings_count)} ánh xạ OM` : ""}</div></td>
                 <td>${UI.esc(c.db_type)}<div class="mono xs muted">${UI.esc(address)}</div></td>
-                <td data-source-status>${tested ? UI.statusBadge(c.status === "CONNECTED" ? "PASS" : "FAIL", c.status === "CONNECTED" ? "Thành công" : "Thất bại") : (file ? "Chưa kiểm tra" : "Chưa xác minh truy cập")}</td>
+                <td class="xs">${UI.esc(c.config_status || "CONFIG_VALID")} · ${c.driver_installed ? "Driver sẵn sàng" : "Thiếu driver"}</td>
+                <td data-source-status>${accBadge}</td>
+                <td class="xs">${UI.esc(c.discovery_status || "—")} · ${UI.esc(c.last_measurement_status || "NOT_MEASURED")}</td>
                 <td><div class="row-wrap">
-                  ${governance ? `<button type="button" class="btn btn-sm" data-db-test="${id}">${file ? "Kiểm tra" : "Kiểm tra cấu hình"}</button>
-                    ${file ? `<button type="button" class="btn btn-sm" data-db-disc="${id}">Khám phá bảng</button>` : ""}` : ""}
-                  ${monitor ? `<button type="button" class="btn btn-sm" data-db-monitor="${id}">Tạo giám sát</button>` : ""}
+                  ${governance ? `<button type="button" class="btn btn-sm" data-db-test="${id}">${file ? "Kiểm tra" : "Kiểm tra cấu hình"}</button>` : ""}
+                  ${manage && !file ? `<button type="button" class="btn btn-sm" data-db-live-test="${id}">Kiểm tra truy cập thật</button>` : ""}
+                  ${canDiscover && (file || (c.driver_installed && c.db_type === "postgresql")) ? `<button type="button" class="btn btn-sm" data-db-disc="${id}">Khám phá bảng</button>` : ""}
+                  ${monitor ? `<button type="button" class="btn btn-sm btn-primary" data-db-monitor="${id}">Tạo giám sát</button>` : ""}
                 </div></td></tr>`;
-            }).join("")}</tbody></table></div>` : UI.emptyState("Chưa có kết nối", manage ? "Chọn Thêm database để bắt đầu." : "Liên hệ quản trị viên để khai báo nguồn.")}
+            }).join("")}</tbody></table></div>` : UI.emptyState("Chưa có kết nối", manage ? "Chọn Thêm thủ công hoặc Nhập từ OpenMetadata để bắt đầu." : "Liên hệ quản trị viên để khai báo nguồn.")}
           <div id="dbActionResult" role="status" tabindex="-1"></div>
-        </section>` : ""}
+        </section>
+        <section class="card stack-sm">
+          <div class="card-header">
+            <h2 class="card-title">Ánh xạ tài sản OpenMetadata (${mappings.filter(m => m.status !== "ROLLED_BACK").length})</h2>
+            <span class="xs muted">Lọc theo phạm vi domain của vai trò hiện tại</span>
+          </div>
+          ${mappings.filter(m => m.status !== "ROLLED_BACK").length ? `<div class="table-wrap"><table class="data-table">
+            <thead><tr>
+              <th scope="col">Tài sản (FQN)</th><th scope="col">Domain / Owner</th>
+              <th scope="col">Kết nối EW</th><th scope="col">Bảng vật lý</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th>
+            </tr></thead>
+            <tbody>${mappings.filter(m => m.status !== "ROLLED_BACK").map(m => `<tr>
+              <td class="mono xs"><strong>${UI.esc(m.fqn)}</strong><div class="muted">OM ID: ${UI.esc(m.om_entity_id)} · v${UI.esc(m.version)}</div></td>
+              <td class="xs">${UI.esc(m.domain || "—")}<div class="muted">${UI.esc((m.owners || []).join(", ") || "Thiếu owner")}</div></td>
+              <td class="mono xs">${UI.esc(m.conn_id || "—")}</td>
+              <td class="mono xs">${UI.esc([m.physical_schema, m.physical_table].filter(Boolean).join("."))}</td>
+              <td>${UI.statusBadge(m.status === "LINKED" ? "PASS" : "WARN", m.status)}</td>
+              <td><div class="row-wrap">
+                ${monitor ? `<button type="button" class="btn btn-sm btn-primary" data-map-monitor="${UI.esc(m.mapping_id)}">Tạo giám sát</button>` : ""}
+                ${manage ? `<button type="button" class="btn btn-sm btn-danger" data-map-rollback="${UI.esc(m.mapping_id)}">Rollback</button>` : ""}
+              </div></td></tr>`).join("")}</tbody></table></div>` : UI.emptyState("Chưa có ánh xạ OpenMetadata", manage ? "Nhấn Nhập từ OpenMetadata để chọn bảng và liên kết với kết nối EW." : "Quản trị viên chưa nhập ánh xạ nguồn trong phạm vi domain của bạn.")}
+        </section>
         ${governance ? `<details class="card"><summary>Hệ CSDL và trình điều khiển (${drivers.length})</summary>
           ${drivers.map(d => `<p class="small">${UI.esc(d.label)} · ${UI.esc((d.driver_modules || []).join(", ") || "stdlib")} · ${d.driver_installed ? "Đã cài" : "Chưa cài"}</p>`).join("")}
         </details>` : ""}`;
-      if (om) find("#sourceCatalog").addEventListener("click", () => navigate("governance", {tab: "om"}));
-      if (manage) bindDatabaseForm(page, drivers, () => renderSources(container, state, navigate));
+
+      if (governance && find("#sourceCatalog")) find("#sourceCatalog").addEventListener("click", () => navigate("governance", {tab: "om"}));
+      if (manage) {
+        bindDatabaseForm(page, drivers, () => renderSources(container, state, navigate));
+        bindOmImportPanel(page, sources, () => renderSources(container, state, navigate));
+      }
       page.querySelectorAll("[data-db-monitor]").forEach(b => b.addEventListener("click", () => {
         const source = sources.find(c => c.conn_id === b.dataset.dbMonitor);
         state.wizard = state.newWizard();
@@ -729,34 +791,228 @@
         state.wizard.db_type = source.db_type;
         navigate("monitor_config", {tab: "wizard"});
       }));
+      page.querySelectorAll("[data-map-monitor]").forEach(b => b.addEventListener("click", () => {
+        const m = mappings.find(x => x.mapping_id === b.dataset.mapMonitor);
+        if (!m) return;
+        const src = sources.find(c => c.conn_id === m.conn_id);
+        state.wizard = state.newWizard();
+        state.wizard.conn_id = m.conn_id || "";
+        state.wizard.db_type = src ? src.db_type : "sqlite";
+        state.wizard.mapping_id = m.mapping_id;
+        state.wizard.asset_fqn = m.fqn;
+        state.wizard.schema_name = m.physical_schema || m.schema_name || "";
+        state.wizard.table_name = m.physical_table || m.table_name || "";
+        state.wizard.step = 2;
+        navigate("monitor_config", {tab: "wizard"});
+      }));
+      page.querySelectorAll("[data-map-rollback]").forEach(b => b.addEventListener("click", () => {
+        const mid = b.dataset.mapRollback;
+        UI.confirmDialog("Rollback ánh xạ OpenMetadata", `Thu hồi ánh xạ ${mid}? Các monitor hiện có không bị tự động xóa.`, async () => {
+          try {
+            await API.post(`/api/v2/sources/mappings/${encodeURIComponent(mid)}/rollback`, {reason: "Rollback từ màn Nguồn dữ liệu"});
+            UI.showToast(`Đã rollback ánh xạ ${mid}`, "success");
+            renderSources(container, state, navigate);
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Rollback");
+      }));
+
       let latest = 0;
-      page.querySelectorAll("[data-db-test], [data-db-disc]").forEach(b => b.addEventListener("click", async () => {
-        const id = b.dataset.dbTest || b.dataset.dbDisc;
-        const action = b.dataset.dbTest ? "test" : "discover";
-        const out = find("#dbActionResult");
-        const seq = ++latest;
-        b.disabled = true;
-        out.textContent = "Đang truy vấn " + id + "…";
-        try {
-          const r = await API.post("/api/v2/config/databases/" + encodeURIComponent(id) + "/" + action, {});
-          if (action === "test" && ["sqlite", "duckdb"].includes(r.db_type)) b.closest("tr").querySelector("[data-source-status]").textContent = r.ok ? "Thành công" : "Thất bại";
-          if (seq !== latest) return;
-          if (!r.ok) out.textContent = id + " · " + (r.error || r.message || "Không truy cập được nguồn");
-          else if (action === "test") out.textContent = id + " · " + (r.message || "Thành công") + " · " + r.latency_ms + " ms";
-          else out.innerHTML = `<strong>${UI.esc(id)} · ${r.tables.length} bảng</strong>
-            <div class="table-wrap"><table class="data-table"><thead><tr><th>Bảng</th><th>Số dòng</th><th>Cột</th></tr></thead>
-            <tbody>${r.tables.map(t => `<tr><td>${UI.esc(t.table)}</td><td>${UI.esc(t.row_count)}</td>
-              <td>${UI.esc((t.columns || []).map(c => c.name).join(", "))}</td></tr>`).join("")}</tbody></table></div>`;
-        } catch (err) {
-          if (seq === latest) out.textContent = id + " · " + err.message;
-        } finally {
-          b.disabled = false;
-          if (seq === latest && page.isConnected) out.focus();
+      page.querySelectorAll("[data-db-test], [data-db-live-test], [data-db-disc]").forEach(b => b.addEventListener("click", async () => {
+        const isLive = !!b.dataset.dbLiveTest;
+        const id = b.dataset.dbTest || b.dataset.dbLiveTest || b.dataset.dbDisc;
+        const action = (b.dataset.dbTest || b.dataset.dbLiveTest) ? "test" : "discover";
+        const execCall = async () => {
+          const out = find("#dbActionResult");
+          const seq = ++latest;
+          b.disabled = true;
+          out.textContent = "Đang truy vấn " + id + "…";
+          try {
+            const payload = action === "test" ? {live_access: isLive} : {limit: 50, offset: 0, live_access: isLive};
+            const r = await API.post("/api/v2/config/databases/" + encodeURIComponent(id) + "/" + action, payload);
+            if (action === "test" && (["sqlite", "duckdb"].includes(r.db_type) || isLive)) {
+              b.closest("tr").querySelector("[data-source-status]").textContent = r.ok ? "Thành công" : "Thất bại";
+            }
+            if (seq !== latest) return;
+            if (!r.ok) out.textContent = id + " · " + (r.error || r.message || "Không truy cập được nguồn");
+            else if (action === "test") out.textContent = id + " · " + (r.message || "Thành công") + " · " + r.latency_ms + " ms";
+            else out.innerHTML = `<strong>${UI.esc(id)} · ${(r.tables || []).length}/${UI.esc(r.total != null ? r.total : (r.tables || []).length)} bảng</strong>
+              <div class="table-wrap"><table class="data-table"><thead><tr><th>Schema</th><th>Bảng</th><th>Số dòng</th><th>Cột</th>${monitor ? "<th>Thao tác</th>" : ""}</tr></thead>
+              <tbody>${(r.tables || []).map(t => `<tr><td class="mono xs">${UI.esc(t.schema || "main")}</td><td>${UI.esc(t.table)}</td><td>${t.row_count == null ? "—" : UI.esc(t.row_count)}</td>
+                <td>${UI.esc((t.columns || []).map(c => c.name).join(", "))}</td>
+                ${monitor ? `<td><button type="button" class="btn btn-sm" data-disc-monitor-conn="${UI.esc(id)}" data-disc-monitor-schema="${UI.esc(t.schema || "main")}" data-disc-monitor-table="${UI.esc(t.table)}">Tạo giám sát</button></td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+            out.querySelectorAll("[data-disc-monitor-table]").forEach(mb => mb.addEventListener("click", () => {
+              const src = sources.find(c => c.conn_id === mb.dataset.discMonitorConn);
+              state.wizard = state.newWizard();
+              state.wizard.conn_id = mb.dataset.discMonitorConn;
+              state.wizard.db_type = src ? src.db_type : "sqlite";
+              state.wizard.schema_name = mb.dataset.discMonitorSchema;
+              state.wizard.table_name = mb.dataset.discMonitorTable;
+              state.wizard.step = 2;
+              navigate("monitor_config", {tab: "wizard"});
+            }));
+          } catch (err) {
+            if (seq === latest) out.textContent = id + " · " + err.message;
+          } finally {
+            b.disabled = false;
+            if (seq === latest && page.isConnected) out.focus();
+          }
+        };
+        if (isLive) {
+          UI.confirmDialog("Xác nhận kiểm tra truy cập thật", `Mở kết nối chỉ đọc tới máy chủ của '${id}' và chạy truy vấn SELECT 1?`, execCall, "Kiểm tra thật");
+        } else {
+          await execCall();
         }
       }));
     } catch (err) {
       page.innerHTML = UI.errorState(err.message);
     }
+  }
+
+  function omImportPanelHtml(sources) {
+    return `<section class="card stack-sm is-hidden" id="omImportPanel" aria-label="Trình nhập tài sản từ OpenMetadata">
+      <div class="card-header">
+        <h2 class="card-title">Nhập từ OpenMetadata (Chỉ đọc metadata)</h2>
+        <button type="button" class="btn btn-sm" id="omImportClose">Đóng</button>
+      </div>
+      <div class="grid-3">
+        <div class="form-group">
+          <label for="omPickConn">Kết nối EW chỉ đọc liên kết</label>
+          <select class="select" id="omPickConn">
+            <option value="">Chọn kết nối đã khai báo</option>
+            ${sources.map(c => `<option value="${UI.esc(c.conn_id)}">${UI.esc(c.name)} (${UI.esc(c.db_type)})</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="omPickSearch">Tìm kiếm bảng / FQN / domain</label>
+          <input class="input" id="omPickSearch" placeholder="Ví dụ: banking, orders...">
+        </div>
+        <div class="form-group">
+          <label for="omPickService">Lọc Service</label>
+          <select class="select" id="omPickService"><option value="">Tất cả Service</option></select>
+        </div>
+      </div>
+      <div class="row-wrap">
+        <button type="button" class="btn btn-sm" id="omBrowseBtn">Tải danh sách từ OM</button>
+        <button type="button" class="btn btn-sm" id="omPrevPage" disabled>Trang trước</button>
+        <span class="xs muted" id="omPageMeta">Chưa tải</span>
+        <button type="button" class="btn btn-sm" id="omNextPage" disabled>Trang sau</button>
+      </div>
+      <div id="omPickerList" class="stack-sm"></div>
+      <div id="omImportPreview" class="stack-sm" role="status"></div>
+      <div class="row-wrap">
+        <button type="button" class="btn" id="omPreviewBtn" disabled>Xem trước thay đổi &amp; xung đột</button>
+        <button type="button" class="btn btn-primary" id="omCommitBtn" disabled>Xác nhận nhập</button>
+      </div>
+    </section>`;
+  }
+
+  function bindOmImportPanel(page, sources, reload) {
+    const get = id => page.querySelector("#" + id);
+    const panel = get("omImportPanel");
+    const openBtn = get("btnOpenOmImport");
+    if (!panel || !openBtn) return;
+    let curPage = 1;
+    let lastPreview = null;
+    const selected = new Map();
+
+    const toggle = async open => {
+      panel.classList.toggle("is-hidden", !open);
+      openBtn.setAttribute("aria-expanded", String(open));
+      if (open) {
+        await loadServices();
+        await loadTables(1);
+        get("omPickSearch").focus();
+      }
+    };
+    async function loadServices() {
+      try {
+        const res = await API.get("/api/v2/sources/om-catalog?level=service&page=1&page_size=50");
+        const sel = get("omPickService");
+        sel.innerHTML = '<option value="">Tất cả Service</option>' + (res.items || []).map(s => `<option value="${UI.esc(s.service_name)}">${UI.esc(s.service_name)} (${UI.esc(s.table_count)})</option>`).join("");
+      } catch (_err) { /* lỗi hiển thị ở loadTables */ }
+    }
+    async function loadTables(p) {
+      curPage = p;
+      const listEl = get("omPickerList");
+      const metaEl = get("omPageMeta");
+      const q = encodeURIComponent(get("omPickSearch").value.trim());
+      const svc = encodeURIComponent(get("omPickService").value);
+      listEl.innerHTML = UI.skeletonBlock(2);
+      try {
+        const res = await API.get(`/api/v2/sources/om-catalog?level=table&page=${p}&page_size=10&search=${q}&service_name=${svc}`);
+        const items = res.items || [];
+        metaEl.textContent = `Trang ${res.page} · ${items.length}/${res.total} bảng · ${res.catalog ? res.catalog.catalog_mode : ""}`;
+        get("omPrevPage").disabled = res.page <= 1;
+        get("omNextPage").disabled = !res.has_more;
+        if (!items.length) {
+          listEl.innerHTML = UI.emptyState("Không có bảng phù hợp", "Thử đổi từ khóa tìm kiếm hoặc Service.");
+          return;
+        }
+        listEl.innerHTML = `<div class="table-wrap"><table class="data-table">
+          <thead><tr><th>Chọn</th><th>FQN</th><th>Domain / Owner</th><th>Liên kết</th></tr></thead>
+          <tbody>${items.map(it => {
+            const checked = selected.has(it.om_entity_id) ? "checked" : "";
+            return `<tr>
+              <td><input type="checkbox" data-om-pick="${UI.esc(it.om_entity_id)}" ${checked} aria-label="Chọn ${UI.esc(it.fqn)}"></td>
+              <td class="mono xs"><strong>${UI.esc(it.fqn)}</strong><div class="muted">${UI.esc(it.service_name)} · ${UI.esc(it.schema_name)}</div></td>
+              <td class="xs">${UI.esc(it.domain || "—")}<div class="muted">${UI.esc((it.owners || []).join(", ") || "Thiếu owner")}</div></td>
+              <td>${UI.statusBadge(it.link_state === "LINKED" ? "PASS" : (it.link_state === "NOT_LINKED" ? "INFO" : "WARN"), it.link_state)}</td>
+            </tr>`;
+          }).join("")}</tbody></table></div>`;
+        listEl.querySelectorAll("[data-om-pick]").forEach(cb => cb.addEventListener("change", () => {
+          const item = items.find(x => x.om_entity_id === cb.dataset.omPick);
+          if (cb.checked && item) selected.set(item.om_entity_id, item);
+          else selected.delete(cb.dataset.omPick);
+          get("omPreviewBtn").disabled = selected.size === 0 || !get("omPickConn").value;
+          lastPreview = null;
+          get("omCommitBtn").disabled = true;
+        }));
+      } catch (err) {
+        metaEl.textContent = "Lỗi kết nối catalog";
+        listEl.innerHTML = `<div class="inline-error">${UI.esc(err.message)} — Bạn có thể đóng khung này và chọn Thêm thủ công.</div>`;
+      }
+    }
+
+    openBtn.addEventListener("click", () => toggle(panel.classList.contains("is-hidden")));
+    get("omImportClose").addEventListener("click", () => toggle(false));
+    get("omBrowseBtn").addEventListener("click", () => loadTables(1));
+    get("omPickService").addEventListener("change", () => loadTables(1));
+    get("omPickConn").addEventListener("change", () => { get("omPreviewBtn").disabled = selected.size === 0 || !get("omPickConn").value; });
+    get("omPrevPage").addEventListener("click", () => loadTables(Math.max(1, curPage - 1)));
+    get("omNextPage").addEventListener("click", () => loadTables(curPage + 1));
+
+    get("omPreviewBtn").addEventListener("click", async () => {
+      const box = get("omImportPreview");
+      try {
+        const r = await API.post("/api/v2/sources/om-import/preview", {
+          conn_id: get("omPickConn").value,
+          entities: Array.from(selected.values()),
+        });
+        lastPreview = r;
+        const sm = r.summary || {};
+        box.innerHTML = `<div class="badge badge-info">Xem trước: ${sm.new_count} mới · ${sm.no_change_count} không đổi · ${sm.rename_count} đổi tên · ${sm.conflict_count} xung đột</div>
+          <ul class="small">${(r.items || []).map(x => `<li><strong>${UI.esc(x.action)}</strong> — <span class="mono">${UI.esc(x.fqn)}</span>: ${UI.esc(x.message)}</li>`).join("")}</ul>`;
+        get("omCommitBtn").disabled = !!r.has_blocking_conflicts;
+      } catch (err) {
+        box.innerHTML = `<div class="inline-error">${UI.esc(err.message)}</div>`;
+      }
+    });
+
+    get("omCommitBtn").addEventListener("click", () => {
+      if (!lastPreview) return;
+      UI.confirmDialog("Xác nhận lưu ánh xạ OpenMetadata", `Lưu ${selected.size} ánh xạ vào kết nối '${get("omPickConn").value}'?`, async () => {
+        try {
+          const r = await API.post("/api/v2/sources/om-import/commit", {
+            conn_id: get("omPickConn").value,
+            entities: Array.from(selected.values()),
+            expected_versions: lastPreview.expected_versions,
+            confirmed: true,
+          });
+          UI.showToast(`Đã nhập ${r.summary.imported_count} nguồn từ OpenMetadata`, "success");
+          await reload();
+        } catch (err) { UI.showToast(err.message, "error"); }
+      }, "Xác nhận nhập");
+    });
   }
 
   function databaseForm(drivers) {

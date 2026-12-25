@@ -25,6 +25,9 @@ OM_API_PATHS = {
     "system_version": "/system/version",
     "tables_list": "/tables",
     "table_by_name": "/tables/name/{fqn}",
+    "database_services_list": "/services/databaseServices",
+    "databases_list": "/databases",
+    "database_schemas_list": "/databaseSchemas",
     "lineage_by_table_name": "/lineage/table/name/{fqn}",
     "users_list": "/users",
     "user_by_name": "/users/name/{name}",
@@ -275,6 +278,24 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             "edges": edges,
             "nodes": list(nodes_by_id.values()),
         }
+
+    def fetch_database_services(self, page_size=100, fields="owners,domains"):
+        """SP-17: Lấy danh sách Database Service từ OM (CHỈ ĐỌC metadata, KHÔNG yêu cầu connection/bí mật)."""
+        return self._paginate(api_path("database_services_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
+
+    def fetch_databases(self, service=None, page_size=100, fields="owners,domains,service"):
+        """SP-17: Lấy danh sách Database từ OM có phân trang (KHÔNG yêu cầu trường chứa bí mật)."""
+        qs = {"fields": fields, "limit": str(page_size)}
+        if service:
+            qs["service"] = service
+        return self._paginate(api_path("databases_list"), qs, page_size=page_size)
+
+    def fetch_database_schemas(self, database=None, page_size=100, fields="owners,domains,database,service"):
+        """SP-17: Lấy danh sách Schema từ OM có phân trang."""
+        qs = {"fields": fields, "limit": str(page_size)}
+        if database:
+            qs["database"] = database
+        return self._paginate(api_path("database_schemas_list"), qs, page_size=page_size)
 
     def fetch_tables_raw(self, database_schema=None, page_size=100, fields="owners,tags,columns,extension,tableConstraints,database,service", updated_after=None):
         qs = {"fields": fields, "limit": str(page_size)}

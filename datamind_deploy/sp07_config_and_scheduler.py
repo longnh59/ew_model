@@ -540,8 +540,15 @@ class MultiDBConnector:
         con.set_progress_handler(_guard, 2000)
         return con
 
-    def test_connection(self, conn_cfg: dict[str, Any]) -> dict[str, Any]:
-        """Kiểm tra kết nối chỉ đọc thực trên SQLite; báo UNVERIFIED trung thực với dialect chưa có driver."""
+    def test_connection(self, conn_cfg: dict[str, Any], *, live_access: bool = False) -> dict[str, Any]:
+        """Kiểm tra kết nối CSDL CHỈ ĐỌC.
+
+        SP-16/SP-17 (RB-06):
+        - Mặc định (`live_access=False`): với SQLite/DuckDB đọc tệp cục bộ thật; với 5 CSDL máy chủ
+          chỉ kiểm tra tham số cấu hình (`mode='dry_run_ready'`, `ok=False`, `verification_status='UNVERIFIED'`).
+        - Chỉ khi người có quyền chủ động chọn `live_access=True`: mới mở kết nối chỉ đọc thực tế qua
+          driver DB-API, chạy `SELECT 1` (Oracle: `SELECT 1 FROM DUAL`) và đóng tài nguyên trong `finally`.
+        """
         reject_plaintext_secrets(conn_cfg)
         db_type = str(conn_cfg.get("db_type") or "").lower()
         adapter = db_adapters.get_adapter(db_type)
@@ -614,52 +621,124 @@ class MultiDBConnector:
                 "ok": False,
                 "db_type": db_type,
                 "verification_status": "UNVERIFIED",
+                "mode": "missing_driver",
                 "driver_installed": False,
                 "required_drivers": list(adapter.driver_modules),
                 "dry_run_sql": sample_sql,
                 "error": f"UNVERIFIED: Driver {list(adapter.driver_modules)} chưa cài đặt trong môi trường hiện tại.",
                 "latency_ms": round((time.monotonic() - t0) * 1000, 2),
             }
-        # RB-06: với CSDL máy chủ, adapter mặc định chỉ kiểm tra tham số.
-        res = db_adapters.test_connection({**conn_cfg, "database_name": conn_cfg.get("database", "")})
-        return {
-            "ok": False, "db_type": db_type, "verification_status": "UNVERIFIED",
-            "mode": res.get("mode", "invalid"), "detail": res, "driver_installed": True,
-            "error": res.get("error") or "Cấu hình hợp lệ. Chưa kết nối tới máy chủ CSDL.",
-            "latency_ms": round((time.monotonic() - t0) * 1000, 2),
-        }
+        # SP-16/SP-17 (RB-06): mặc định chỉ kiểm tra cấu hình, không tự kết nối máy chủ từ xa.
+        if not live_access:
+            res = db_adapters.test_connection({**conn_cfg, "database_name": conn_cfg.get("database", "")})
+            return {
+                "ok": False,
+                "db_type": db_type,
+                "verification_status": "UNVERIFIED",
+                "mode": res.get("mode", "invalid"),
+                "detail": res,
+                "driver_installed": True,
+                "error": res.get("error") or "Cấu hình hợp lệ. Chưa kết nối tới máy chủ CSDL (chọn Kiểm tra truy cập thật để xác minh).",
+                "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+            }
+        # SP-17: Người có quyền chủ động yêu cầu Kiểm tra truy cập thật (chỉ đọc + timeout + đóng tài nguyên)
+        timeout_s = max(0.5, min(30.0, float(conn_cfg.get("query_timeout_s", 5.0))))
+        probe_sql = "SELECT 1 FROM DUAL" if db_type == "oracle" else "SELECT 1"
+        try:
+            with closing(self._open_remote_readonly_connection(db_type, conn_cfg, timeout_s)) as con:
+                cur = con.cursor() if hasattr(con, "cursor") else None
+                try:
+                    if cur is not None:
+                        cur.execute(probe_sql)
+                        row = cur.fetchone()
+                    else:
+                        qr = con.query(probe_sql)
+                        row = qr.result_rows[0] if getattr(qr, "result_rows", None) else None
+                finally:
+                    if cur is not None and hasattr(cur, "close"):
+                        cur.close()
+            ok = bool(row and row[0] == 1)
+            return {
+                "ok": ok,
+                "db_type": db_type,
+                "verification_status": "VERIFIED_REMOTE" if ok else "UNVERIFIED",
+                "mode": "live_access_verified" if ok else "live_access_failed",
+                "driver_installed": True,
+                "read_only": True,
+                "probe_sql": probe_sql,
+                "message": f"Truy vấn chỉ đọc thật ({probe_sql}) trên {db_type} thành công." if ok else "Truy vấn kiểm tra không trả giá trị kỳ vọng.",
+                "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "db_type": db_type,
+                "verification_status": "UNVERIFIED",
+                "mode": "live_access_failed",
+                "driver_installed": True,
+                "read_only": True,
+                "error": f"Không truy cập được {db_type} ({type(exc).__name__}): {str(exc)[:220]}",
+                "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+            }
 
-    def discover_schemas_and_tables(self, conn_cfg: dict[str, Any]) -> dict[str, Any]:
-        """Khám phá schema, bảng và cột bằng truy vấn chỉ đọc."""
+    def discover_schemas_and_tables(
+        self,
+        conn_cfg: dict[str, Any],
+        *,
+        schema_filter: str = "",
+        search: str = "",
+        limit: int = 50,
+        offset: int = 0,
+        live_access: bool = False,
+    ) -> dict[str, Any]:
+        """Khám phá schema, bảng và cột bằng metadata chỉ đọc có phân trang (tránh quét toàn bảng trên CSDL máy chủ)."""
         db_type = str(conn_cfg.get("db_type") or "").lower()
         adapter = db_adapters.get_adapter(db_type)
+        lim = max(1, min(200, int(limit or 50)))
+        off = max(0, int(offset or 0))
+        q_search = str(search or "").strip().lower()
+        sch_filter = str(schema_filter or "").strip()
+
         if db_type == "sqlite":
             try:
                 with closing(self._open_sqlite_readonly(conn_cfg["path"], float(conn_cfg.get("query_timeout_s", 5.0)))) as con:
                     rows = con.execute(
                         "SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
                     ).fetchall()
-                    tables = []
+                    matched = []
                     for r in rows:
                         tname = str(r["name"])
                         if not IDENT_RE.match(tname):
                             continue
+                        if q_search and q_search not in tname.lower():
+                            continue
+                        if sch_filter and sch_filter != "main":
+                            continue
+                        matched.append((tname, r["type"]))
+                    total = len(matched)
+                    page_rows = matched[off : off + lim]
+                    tables = []
+                    for tname, rtype in page_rows:
                         qt = adapter.qid(tname)
                         cols = [
                             {"name": str(c["name"]), "type": str(c["type"] or "TEXT"), "nullable": not bool(c["notnull"])}
                             for c in con.execute(f"PRAGMA table_info({qt})").fetchall()
                         ]
                         cnt = int(con.execute(f"SELECT COUNT(*) FROM {qt}").fetchone()[0])
-                        tables.append({"schema": "main", "table": tname, "type": r["type"], "row_count": cnt, "columns": cols})
+                        tables.append({"schema": "main", "table": tname, "type": rtype, "row_count": cnt, "columns": cols})
                 return {
                     "ok": True,
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
                     "schemas": ["main"],
                     "tables": tables,
+                    "total": total,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": (off + lim) < total,
                 }
             except Exception as exc:
-                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": []}
+                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": [], "total": 0, "limit": lim, "offset": off, "has_more": False}
 
         if db_type == "duckdb" and _is_driver_installed("duckdb"):
             try:
@@ -669,31 +748,104 @@ class MultiDBConnector:
                         "SELECT table_schema, table_name, table_type FROM information_schema.tables "
                         "WHERE table_schema NOT IN ('information_schema','pg_catalog') ORDER BY table_schema, table_name"
                     ).fetchall()
-                    tables = []
                     schemas_set: set[str] = set()
+                    matched = []
                     for sch, tname, ttype in rows:
                         if not IDENT_RE.match(str(tname)):
                             continue
                         schemas_set.add(str(sch))
+                        if sch_filter and str(sch) != sch_filter:
+                            continue
+                        if q_search and q_search not in str(tname).lower() and q_search not in str(sch).lower():
+                            continue
+                        matched.append((str(sch), str(tname), str(ttype)))
+                    total = len(matched)
+                    tables = []
+                    for sch, tname, ttype in matched[off : off + lim]:
                         cols_r = con.execute(
                             "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
                             "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
-                            (str(sch), str(tname)),
+                            (sch, tname),
                         ).fetchall()
                         cols = [{"name": str(c[0]), "type": str(c[1]), "nullable": str(c[2]).upper() != "NO"} for c in cols_r]
-                        qt = adapter.qid(str(tname))
-                        qs = adapter.qid(str(sch))
+                        qt = adapter.qid(tname)
+                        qs = adapter.qid(sch)
                         cnt = int(con.execute(f"SELECT COUNT(*) FROM {qs}.{qt}").fetchone()[0])
-                        tables.append({"schema": str(sch), "table": str(tname), "type": str(ttype), "row_count": cnt, "columns": cols})
+                        tables.append({"schema": sch, "table": tname, "type": ttype, "row_count": cnt, "columns": cols})
                 return {
                     "ok": True,
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
                     "schemas": sorted(schemas_set) or ["main"],
                     "tables": tables,
+                    "total": total,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": (off + lim) < total,
                 }
             except Exception as exc:
-                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": []}
+                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": [], "total": 0, "limit": lim, "offset": off, "has_more": False}
+
+        if live_access and db_type == "postgresql" and _is_driver_installed("postgresql"):
+            timeout_s = max(0.5, min(30.0, float(conn_cfg.get("query_timeout_s", 5.0))))
+            try:
+                with closing(self._open_remote_readonly_connection(db_type, conn_cfg, timeout_s)) as con:
+                    with closing(con.cursor()) as cur:
+                        cur.execute(
+                            "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+                            "WHERE table_schema NOT IN ('information_schema','pg_catalog') ORDER BY table_schema, table_name"
+                        )
+                        rows = cur.fetchall()
+                        schemas_set: set[str] = set()
+                        matched = []
+                        for sch, tname, ttype in rows:
+                            s_str, t_str = str(sch), str(tname)
+                            if not IDENT_RE.match(t_str):
+                                continue
+                            schemas_set.add(s_str)
+                            if sch_filter and s_str != sch_filter:
+                                continue
+                            if q_search and q_search not in t_str.lower() and q_search not in s_str.lower():
+                                continue
+                            matched.append((s_str, t_str, str(ttype)))
+                        total = len(matched)
+                        tables = []
+                        for sch, tname, ttype in matched[off : off + lim]:
+                            cur.execute(
+                                "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+                                "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+                                (sch, tname),
+                            )
+                            cols = [
+                                {"name": str(c[0]), "type": str(c[1]), "nullable": str(c[2]).upper() != "NO"}
+                                for c in cur.fetchall()
+                            ]
+                            tables.append({"schema": sch, "table": tname, "type": ttype, "row_count": None, "columns": cols})
+                return {
+                    "ok": True,
+                    "db_type": db_type,
+                    "verification_status": "VERIFIED_REMOTE",
+                    "schemas": sorted(schemas_set) or [conn_cfg.get("schema") or "public"],
+                    "tables": tables,
+                    "total": total,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": (off + lim) < total,
+                    "note": "Khám phá metadata qua information_schema (không quét toàn bảng).",
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "db_type": db_type,
+                    "verification_status": "UNVERIFIED",
+                    "schemas": [conn_cfg.get("schema") or "public"],
+                    "tables": [],
+                    "total": 0,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": False,
+                    "error": f"Không khám phá được PostgreSQL ({type(exc).__name__}): {str(exc)[:220]}",
+                }
 
         return {
             "ok": False,
@@ -701,6 +853,10 @@ class MultiDBConnector:
             "verification_status": "UNVERIFIED",
             "schemas": [conn_cfg.get("schema") or "public"],
             "tables": [],
+            "total": 0,
+            "limit": lim,
+            "offset": off,
+            "has_more": False,
             "dry_run_schema_sql": adapter.build_schema_sql(conn_cfg.get("schema") or "public", "<table_name>"),
             "error": f"UNVERIFIED: Dialect '{db_type}' chưa có kết nối thực cục bộ; hiển thị SQL khám phá dry-run.",
         }
@@ -1115,22 +1271,36 @@ class SP07ConfigCenterStore:
         installed = _is_driver_installed(cfg["db_type"])
         ver_status = "VERIFIED_LOCAL" if (cfg["db_type"] == "sqlite" and installed) else "UNVERIFIED"
         now = _now_iso()
+        import sp17_om_source_import as sp17_mod
+        new_fp = sp17_mod.compute_connection_fingerprint(cfg)
         with self._lock:
+            existing = self.con.execute("SELECT config_json, status, verification_status, last_tested_at, last_error FROM sp07_db_connection WHERE conn_id=?", (cid,)).fetchone()
+            status_val = "CONFIGURED"
+            tested_at = None
+            last_err = None
+            if existing:
+                old_cfg = json.loads(existing["config_json"] or "{}")
+                if sp17_mod.compute_connection_fingerprint(old_cfg) == new_fp:
+                    status_val = existing["status"]
+                    ver_status = existing["verification_status"]
+                    tested_at = existing["last_tested_at"]
+                    last_err = existing["last_error"]
             self.con.execute(
                 "INSERT INTO sp07_db_connection(conn_id, name, db_type, config_json, status, verification_status, last_tested_at, last_error, created_by, updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(conn_id) DO UPDATE SET name=excluded.name, db_type=excluded.db_type, config_json=excluded.config_json, "
-                "verification_status=excluded.verification_status, updated_at=excluded.updated_at",
-                (cid, cfg["name"], cfg["db_type"], json.dumps(cfg, ensure_ascii=False), "CONFIGURED", ver_status, None, None, actor_id, now),
+                "status=excluded.status, verification_status=excluded.verification_status, last_tested_at=excluded.last_tested_at, "
+                "last_error=excluded.last_error, updated_at=excluded.updated_at",
+                (cid, cfg["name"], cfg["db_type"], json.dumps(cfg, ensure_ascii=False), status_val, ver_status, tested_at, last_err, actor_id, now),
             )
             self.con.commit()
             return self.get_connection(cid)
 
-    def test_saved_connection(self, conn_id: str) -> dict[str, Any]:
+    def test_saved_connection(self, conn_id: str, *, live_access: bool = False) -> dict[str, Any]:
         conn = self.get_connection(conn_id)
         if not conn:
             raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
-        res = self.connector.test_connection(conn["config"])
+        res = self.connector.test_connection(conn["config"], live_access=bool(live_access))
         if res.get("mode") == "dry_run_ready":
             return {"conn_id": conn_id, **res}
         now = _now_iso()
@@ -1142,11 +1312,30 @@ class SP07ConfigCenterStore:
             self.con.commit()
         return {"conn_id": conn_id, **res}
 
-    def discover_saved_connection(self, conn_id: str) -> dict[str, Any]:
+    def discover_saved_connection(
+        self,
+        conn_id: str,
+        *,
+        schema_filter: str = "",
+        search: str = "",
+        limit: int = 50,
+        offset: int = 0,
+        live_access: bool = False,
+    ) -> dict[str, Any]:
         conn = self.get_connection(conn_id)
         if not conn:
             raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
-        return {"conn_id": conn_id, **self.connector.discover_schemas_and_tables(conn["config"])}
+        return {
+            "conn_id": conn_id,
+            **self.connector.discover_schemas_and_tables(
+                conn["config"],
+                schema_filter=schema_filter,
+                search=search,
+                limit=limit,
+                offset=offset,
+                live_access=bool(live_access),
+            ),
+        }
 
 
 class SP07MonitoringScheduler:

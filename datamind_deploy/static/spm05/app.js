@@ -4,9 +4,9 @@
 
   function newWizard() {
     return {
-      step: 1, conn_id: "", db_type: "sqlite", asset_fqn: "", table_name: "", discovered_tables: [],
+      step: 1, conn_id: "", db_type: "sqlite", mapping_id: "", schema_name: "", asset_fqn: "", table_name: "", discovered_tables: [],
       dq_code: "DQ-03", alert_code: "", name_vi: "", column_name: "", partition_col: "observed_for",
-      watermark_col: "updated_at", batch_type: "D-1", baseline_days: 30, threshold: "", consecutive_n: 1,
+      watermark_col: "updated_at", timezone: "Asia/Ho_Chi_Minh", batch_type: "D-1", baseline_days: 30, threshold: "", consecutive_n: 1,
       min_sample_size: 30, rule_spec: {}, metrics_csv: null, preview: null,
     };
   }

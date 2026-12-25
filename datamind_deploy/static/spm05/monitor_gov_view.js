@@ -730,10 +730,12 @@
       });
       const runPreviewCall = async function () {
         const av = (wiz.metrics_csv || "").split(",").map(function (x) { return x.trim(); }).filter(Boolean);
-        wiz.preview = await API.post("/api/v2/monitors/preview", {
+        const r = await API.post("/api/v2/monitors/preview", {
           asset_fqn: wiz.asset_fqn, alert_code: wiz.alert_code, conn_id: wiz.conn_id, db_type: wiz.db_type,
-          rule_spec: wiz.rule_spec, available_metrics: av,
+          mapping_id: wiz.mapping_id || "", schema_name: wiz.schema_name || "", table_name: wiz.table_name || "",
+          timezone: wiz.timezone || "Asia/Ho_Chi_Minh", rule_spec: wiz.rule_spec, available_metrics: av,
         });
+        wiz.preview = r;
       };
       const prevBtn = container.querySelector("#wizPrev");
       if (prevBtn) prevBtn.addEventListener("click", function () { captureStepInputs(); wiz.step = Math.max(1, wiz.step - 1); renderMonitorConfig(container, state, navigate, { tab: "wizard" }); });
@@ -757,7 +759,8 @@
         try {
           const r = await API.post("/api/v2/monitors", {
             asset_fqn: wiz.asset_fqn, alert_code: wiz.alert_code, name_vi: wiz.name_vi,
-            conn_id: wiz.conn_id, table_name: wiz.table_name, column_name: wiz.column_name,
+            conn_id: wiz.conn_id, mapping_id: wiz.mapping_id || "", schema_name: wiz.schema_name || "",
+            table_name: wiz.table_name, column_name: wiz.column_name, timezone: wiz.timezone || "Asia/Ho_Chi_Minh",
             partition_col: wiz.partition_col, watermark_col: wiz.watermark_col, batch_type: wiz.batch_type,
             threshold: wiz.threshold, consecutive_n: wiz.consecutive_n, rule_spec: wiz.rule_spec,
             available_metrics: av, mode: modeVal,
