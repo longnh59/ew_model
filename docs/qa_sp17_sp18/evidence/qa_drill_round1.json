@@ -1,0 +1,204 @@
+{
+  "run_id": "QA-20261225044855-CEF4",
+  "seed": 672660,
+  "oracle": {
+    "table_name": "qa_orders_2660",
+    "fault_date": "2026-12-25",
+    "numerator_null": 24,
+    "denominator_rows": 200,
+    "expected_null_rate": 0.12,
+    "baseline_null_rates": [
+      0.01,
+      0.015,
+      0.01,
+      0.01,
+      0.015,
+      0.01,
+      0.005,
+      0.01,
+      0.005,
+      0.01,
+      0.015,
+      0.01,
+      0.01,
+      0.005
+    ],
+    "expected_duplicate_extra": 3,
+    "expected_source_amount": 30000.0,
+    "expected_target_amount": 27000.0,
+    "expected_recon_diff": 3000.0,
+    "small_sample_n": 5
+  },
+  "counts": {
+    "PASS": 8,
+    "FAIL": 5,
+    "BLOCKED": 2
+  },
+  "cases": [
+    {
+      "case_id": "A-01",
+      "role": "Administrator",
+      "condition": "OM REST fixture (2 pages, dup table name, secret field)",
+      "action": "GET /api/v2/sources/om-catalog",
+      "independent_expected": "3 tables across 2 pages, secret stripped",
+      "actual": "HTTP 200, total=3, secret_dropped=True",
+      "status": "PASS",
+      "evidence": "CONTRACT_PASS (OM DEV live = BLOCKED)",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "A-02",
+      "role": "Administrator",
+      "condition": "OM unreachable (503)",
+      "action": "GET /api/v2/sources/om-catalog",
+      "independent_expected": "HTTP 503 UNREACHABLE + manual fallback hint",
+      "actual": "HTTP 503 state=UNREACHABLE",
+      "status": "PASS",
+      "evidence": "om_fixture_503",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "A-03",
+      "role": "Administrator",
+      "condition": "Wrong SQLite path",
+      "action": "test CONN-SQLITE-DC98F",
+      "independent_expected": "ok=False",
+      "actual": "ok=False",
+      "status": "PASS",
+      "evidence": "wrong_path_test",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "A-04",
+      "role": "Administrator",
+      "condition": "PG16 no local driver/server",
+      "action": "test CONN-POSTGRESQL-92EA1",
+      "independent_expected": "ok=False, UNVERIFIED",
+      "actual": "ok=False, status=UNVERIFIED",
+      "status": "BLOCKED",
+      "evidence": "No local psycopg/PG16 container; unit mock PASS, CI sp13-postgres handles live PG16",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "A-05",
+      "role": "Administrator",
+      "condition": "Fresh SQLite source",
+      "action": "register -> test -> discover",
+      "independent_expected": "ok=True, discovers generated table",
+      "actual": "test_ok=True, tables=4",
+      "status": "PASS",
+      "evidence": "conn_id=CONN-SQLITE-5F8F3",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "A-06",
+      "role": "Data Engineer",
+      "condition": "Minimized view & wrong mapping check",
+      "action": "GET /api/v2/sources + bad preview",
+      "independent_expected": "No host/password_env leak, bad mapping HTTP 400",
+      "actual": "no_leak=True, bad_mapping_http=403",
+      "status": "FAIL",
+      "evidence": "rbac_source_minimization",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "B-01",
+      "role": "Data Platform Ops",
+      "condition": "Controlled NULL fault (24/200 = 0.12)",
+      "action": "Run monitor MON-7028C8 on 2026-12-25",
+      "independent_expected": "null_rate=0.12, runtime incident created",
+      "actual": "HTTP 200, status=INSUFFICIENT_DATA, observed=0.12, inc=None",
+      "status": "FAIL",
+      "evidence": "seed=672660",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "B-02",
+      "role": "Data Steward",
+      "condition": "Small sample (n=5)",
+      "action": "Run monitor on qa_small_sample",
+      "independent_expected": "Not falsely PASS",
+      "actual": "status=INSUFFICIENT_DATA",
+      "status": "PASS",
+      "evidence": "small_sample_guard",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "B-03",
+      "role": "Manager / QA IAM",
+      "condition": "Requires B-01 runtime incident",
+      "action": "Skipped because B-01 had no incident_id",
+      "independent_expected": "Incident exists",
+      "actual": "None",
+      "status": "FAIL",
+      "evidence": "B-01",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "C-01",
+      "role": "Data Engineer",
+      "condition": "No LLM key / gateway configured",
+      "action": "POST ai-diagnose",
+      "independent_expected": "HTTP 412 AI_NOT_CONFIGURED (no fake answer)",
+      "actual": "HTTP 412, code=AI_NOT_CONFIGURED",
+      "status": "PASS",
+      "evidence": "no_fake_ai",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "C-02",
+      "role": "Data Engineer",
+      "condition": "Commercial Live LLM Provider",
+      "action": "Dynamic nonce + 2 evidence prompts",
+      "independent_expected": "INFERENCE_VERIFIED with real provider request_id",
+      "actual": "No provider API key / cost approval in workspace",
+      "status": "BLOCKED",
+      "evidence": "Honest BLOCKED per Prompt 2 rule #1",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "C-03",
+      "role": "Engineer / Owner",
+      "condition": "Draft dedup, self-approve block, reject, edit v3, stale 409, approve v3",
+      "action": "Manual HITL lifecycle",
+      "independent_expected": "dedup=True, self=403, reject=REJECTED, stale=409, approve=APPROVED",
+      "actual": "dedup=True, self=403, rej=REJECTED, stale=409, ap=APPROVED",
+      "status": "PASS",
+      "evidence": "plan_id=PLAN-BB78D3",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "D-01",
+      "role": "Data Platform Ops",
+      "condition": "Approved plan v3",
+      "action": "dry-run -> block shortcut verify -> execute read-only tools",
+      "independent_expected": "dry-run COMPLETED, verify blocked 400, exec COMPLETED",
+      "actual": "dry=COMPLETED, verify_http=400, exec=COMPLETED",
+      "status": "PASS",
+      "evidence": "run_id=RUN-796D55BA, trace_id=TRC-1C35117530",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "D-02",
+      "role": "Engineer / Steward",
+      "condition": "Fail -> repair source (QA harness) -> remeasure -> manual close",
+      "action": "remeasure(fail) -> block close -> remeasure(pass) -> close",
+      "independent_expected": "early_close=400, no auto-close, manual_close=RESOLVED",
+      "actual": "rem_fail=FAIL, early_close=400, rem_pass=FAIL, auto_closed=False, final=None",
+      "status": "FAIL",
+      "evidence": "incident_id=INC-003",
+      "severity": "INFO"
+    },
+    {
+      "case_id": "D-03",
+      "role": "Auditor",
+      "condition": "Full restart persistence",
+      "action": "Reopen DB & compare incident/plan/runs",
+      "independent_expected": "RESOLVED, plan v3, >=2 runs preserved",
+      "actual": "inc=IN_PROGRESS, ver=3, runs=2",
+      "status": "FAIL",
+      "evidence": "post_restart_audit",
+      "severity": "INFO"
+    }
+  ]
+}

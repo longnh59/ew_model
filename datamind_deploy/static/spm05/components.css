@@ -492,11 +492,11 @@ table.data-table tbody tr:hover { background: var(--surface-hover); }
 /* Tabs */
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-1);
   border-bottom: 1px solid var(--border);
   margin-bottom: var(--sp-4);
-  overflow-x: auto;
 }
 
 .tab-btn {

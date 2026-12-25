@@ -314,7 +314,7 @@
           <div class="stack-md">
             <div class="tabs" role="tablist">
               ${tabs.map(function (t) {
-                return `<button type="button" role="tab" class="tab-btn ${tab === t[0] ? "active" : ""}" data-switch-tab="${t[0]}">${UI.esc(t[1])}</button>`;
+                return `<button type="button" role="tab" aria-selected="${tab === t[0] ? "true" : "false"}" class="tab-btn ${tab === t[0] ? "active" : ""}" data-switch-tab="${t[0]}">${UI.esc(t[1])}</button>`;
               }).join("")}
             </div>
             ${tabBody}

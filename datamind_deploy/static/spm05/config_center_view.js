@@ -975,6 +975,9 @@
 
     openBtn.addEventListener("click", () => toggle(panel.classList.contains("is-hidden")));
     get("omImportClose").addEventListener("click", () => toggle(false));
+    panel.addEventListener("keydown", ev => {
+      if (ev.key === "Escape") { toggle(false); openBtn.focus(); }
+    });
     get("omBrowseBtn").addEventListener("click", () => loadTables(1));
     get("omPickService").addEventListener("change", () => loadTables(1));
     get("omPickConn").addEventListener("change", () => { get("omPreviewBtn").disabled = selected.size === 0 || !get("omPickConn").value; });
@@ -1072,6 +1075,9 @@
     updateDriver();
     add.addEventListener("click", () => toggle(true));
     get("dbCancel").addEventListener("click", () => toggle(false));
+    form.addEventListener("keydown", ev => {
+      if (ev.key === "Escape") { toggle(false); }
+    });
     get("dbType").addEventListener("change", updateDriver);
     form.addEventListener("submit", event => {
       event.preventDefault();

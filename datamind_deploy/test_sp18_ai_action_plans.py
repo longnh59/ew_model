@@ -268,5 +268,16 @@ class TestSP18AiActionPlans(unittest.TestCase):
             th.join(timeout=5)
 
 
+    def test_05_bug_ux_01_02_regressions(self):
+        """Hồi quy BUG-UX-01 (aria-selected + tab wrap) và BUG-UX-02 (Escape đóng form inline nguồn)."""
+        inc_js = (HERE / "static" / "spm05" / "incident_view.js").read_text(encoding="utf-8")
+        self.assertIn('aria-selected="${tab === t[0] ? "true" : "false"}"', inc_js)
+        css = (HERE / "static" / "spm05" / "components.css").read_text(encoding="utf-8")
+        tabs_block = css.split(".tabs {", 1)[1].split("}", 1)[0]
+        self.assertIn("flex-wrap: wrap", tabs_block)
+        cfg_js = (HERE / "static" / "spm05" / "config_center_view.js").read_text(encoding="utf-8")
+        self.assertEqual(cfg_js.count('ev.key === "Escape"'), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
