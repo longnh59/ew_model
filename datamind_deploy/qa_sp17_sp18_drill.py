@@ -208,9 +208,9 @@ def run_drill(write_reports: bool = True) -> dict:
             # Role 1: Platform / Security Lead -> system_info & unauthenticated check
             c_h, h_body, _ = http_json(base, "GET", "/healthz")
             si = h_body.get("system_info") or {}
-            ok_sys = c_h == 200 and si.get("app_version") == "SP-18.2" and si.get("runtime_mode") == "DEMO" and si.get("git_sha")
+            ok_sys = c_h == 200 and si.get("app_version") == "SP-18.3" and si.get("runtime_mode") == "DEMO" and si.get("git_sha")
             add_case("QA-SYS-01", "SystemInfo", "R01_PlatformSecurity", "PASS" if ok_sys else "FAIL",
-                     "SP-18.2 + DEMO + branch + sha", f"{c_h} {si}", "GET /healthz")
+                     "SP-18.3 + DEMO + branch + sha", f"{c_h} {si}", "GET /healthz")
 
             c_unauth, _, _ = http_json(base, "GET", "/api/v2/bootstrap", token=None)
             add_case("QA-SEC-01", "Unauthenticated", "R01_PlatformSecurity", "PASS" if c_unauth == 401 else "FAIL",

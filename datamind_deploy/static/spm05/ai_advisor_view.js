@@ -767,9 +767,10 @@
           const evIds = ev.evidence_ids || [];
           const unvDns = ev.unverified_downstreams || [];
           const awaitingStep = (r.steps_result || []).find(function (s) { return s.status === "AWAITING_MANUAL_CONFIRMATION"; });
+          const reconcileStep = (r.steps_result || []).find(function (s) { return s.status === "NEEDS_RECONCILE"; });
           const canManual = r.status === "WAITING_MANUAL" && awaitingStep;
-          const canCancel = (r.status === "QUEUED" || r.status === "RUNNING" || r.status === "WAITING_MANUAL");
-          const canReconcile = r.status === "NEEDS_RECONCILE";
+          const canCancel = (r.status === "QUEUED" || r.status === "RUNNING" || r.status === "WAITING_MANUAL" || r.status === "NEEDS_RECONCILE");
+          const canReconcile = r.status === "NEEDS_RECONCILE" && reconcileStep;
           const canRetry = (r.status === "FAILED" || r.status === "UNVERIFIED" || r.status === "BLOCKED");
           const stepsList = r.steps_result || [];
           const totalN = ev.total_steps || stepsList.length;
@@ -802,7 +803,7 @@
             <div class="row-wrap">
               ${canManual ? `<button type="button" class="btn btn-sm btn-primary" data-run-confirm="${UI.esc(r.run_id)}" data-step-id="${UI.esc(awaitingStep.step_id || "")}">Xác nhận bước thủ công</button>` : ""}
               ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-run-cancel="${UI.esc(r.run_id)}">Hủy tác vụ</button>` : ""}
-              ${canReconcile ? `<button type="button" class="btn btn-sm btn-primary" data-run-reconcile="${UI.esc(r.run_id)}">Đối soát</button>` : ""}
+              ${canReconcile ? `<button type="button" class="btn btn-sm btn-primary" data-run-reconcile="${UI.esc(r.run_id)}" data-step-id="${UI.esc(reconcileStep.step_id || "")}">Đối soát</button>` : ""}
               ${canRetry ? `<button type="button" class="btn btn-sm" data-run-retry="${UI.esc(r.run_id)}">Thử lại</button>` : ""}
             </div>
           </div>`;
@@ -841,9 +842,10 @@
     drawerEl.querySelectorAll("[data-run-reconcile]").forEach(function (b) {
       b.addEventListener("click", function () {
         const rid = b.dataset.runReconcile;
-        UI.confirmDialog("Đối soát trạng thái job ngoài", `Đối soát trạng thái thực tế của lần chạy '${rid}' mà không chạy lặp?`, async function () {
+        const sid = b.dataset.stepId || "";
+        UI.confirmDialog("Đối soát trạng thái job ngoài", `Đối soát trạng thái thực tế bước '${sid || "cần đối soát"}' của lần chạy '${rid}' mà không chạy lặp?`, async function () {
           try {
-            await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/reconcile`, {});
+            await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/reconcile`, { step_id: sid });
             UI.showToast(`Đã đối soát ${rid}`, "success");
             await openPlanRunsDrawer(pid, refreshFn);
             if (typeof refreshFn === "function") refreshFn();

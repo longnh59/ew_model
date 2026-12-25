@@ -84,7 +84,7 @@ def _resolve_system_info(production_mode: bool) -> dict:
     else:
         runtime_mode = "DEMO"
     return {
-        "app_version": "SP-18.2",
+        "app_version": "SP-18.3",
         "ui_edition": "OpenMetadata-First Operator Workspace (Official)",
         "git_branch": branch,
         "git_sha": sha,
@@ -2086,7 +2086,14 @@ class SPM05OperatorService:
             req_perm = perm_map.get(action)
             if not req_perm:
                 return {"status_code": 400, "error": f"Thao tác kế hoạch không hợp lệ: {action}"}
-            auth = self.iam.authorize(session_id, req_perm, domain=pl["domain"])
+            if action == "verify":
+                auth = self.iam.authorize(session_id, "remeasure_incident", domain=pl["domain"])
+                if not auth["allowed"]:
+                    auth_own = self.iam.authorize(session_id, "approve_plan", domain=pl["domain"])
+                    if auth_own["allowed"]:
+                        auth = auth_own
+            else:
+                auth = self.iam.authorize(session_id, req_perm, domain=pl["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
             user = auth["user"]
@@ -2192,16 +2199,19 @@ class SPM05OperatorService:
                     if used_other:
                         return {"status_code": 400, "error_code": "EVIDENCE_PLAN_MISMATCH", "error": f"Bằng chứng '{rem_ev.get('evidence_id')}' đã được dùng để xác minh kế hoạch '{used_other['plan_id']}'."}
                     rem_ts = sp18_mod.parse_iso_ts(rem_ev.get("measured_at"))
-                    cutoffs = [sp18_mod.parse_iso_ts(rev.get("created_at")), sp18_mod.parse_iso_ts(rev.get("approved_at"))]
+                    plan_cutoffs = [sp18_mod.parse_iso_ts(rev.get("created_at")), sp18_mod.parse_iso_ts(rev.get("approved_at"))]
                     lr = self.con.execute(
-                        "SELECT started_at FROM sp18_execution_run WHERE plan_id=? AND plan_version=? AND mode='REAL_EXECUTION' AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1",
+                        "SELECT run_id, started_at FROM sp18_execution_run WHERE plan_id=? AND plan_version=? AND mode='REAL_EXECUTION' AND started_at IS NOT NULL ORDER BY started_at DESC LIMIT 1",
                         (plan_id, int(rev["version"])),
                     ).fetchone()
-                    if lr:
-                        cutoffs.append(sp18_mod.parse_iso_ts(lr["started_at"]))
-                    valid_cutoffs = [c for c in cutoffs if c is not None]
-                    if rem_ts is None or (valid_cutoffs and rem_ts <= max(valid_cutoffs)):
+                    valid_plan_cutoffs = [c for c in plan_cutoffs if c is not None]
+                    if rem_ts is None or (valid_plan_cutoffs and rem_ts <= max(valid_plan_cutoffs)):
                         return {"status_code": 400, "error_code": "STALE_PRE_PLAN_EVIDENCE", "error": "Bằng chứng PASS được tạo TRƯỚC phương án hoặc lần xử lý — bắt buộc đo lại mới sau xử lý."}
+                    if lr:
+                        lr_ts = sp18_mod.parse_iso_ts(lr["started_at"])
+                        same_run = bool(rem_ev.get("run_id") and str(rem_ev["run_id"]) == str(lr["run_id"]))
+                        if lr_ts is not None and (rem_ts < lr_ts if same_run else rem_ts <= lr_ts):
+                            return {"status_code": 400, "error_code": "STALE_PRE_PLAN_EVIDENCE", "error": "Bằng chứng PASS được tạo TRƯỚC phương án hoặc lần xử lý — bắt buộc đo lại mới sau xử lý."}
                 ver_res = verify_incident_recovery(
                     original_evidence=(inc or {}).get("original_evidence") or {},
                     remeasure_observation=rem_ev,
@@ -2292,8 +2302,8 @@ class SPM05OperatorService:
     def retry_plan_run(self, session_id, run_id):
         return self.sp18_plans.retry_run(session_id, run_id)
 
-    def reconcile_plan_run(self, session_id, run_id):
-        return self.sp18_plans.reconcile_run(session_id, run_id)
+    def reconcile_plan_run(self, session_id, run_id, *, step_id=""):
+        return self.sp18_plans.reconcile_run(session_id, run_id, step_id=step_id)
 
     # ==========================================================
     # API 6: Monitor Wizard (6 Steps, 32 Templates, 16 DQ) & Governance (Agent 7)

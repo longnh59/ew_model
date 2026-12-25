@@ -282,8 +282,8 @@ def _v2_plan_run_cancel(svc, m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
-def _v2_plan_run_reconcile(svc, m, _body, headers, query):
-    r = svc.reconcile_plan_run(_extract_session_id(headers, query), m.group("id"))
+def _v2_plan_run_reconcile(svc, m, body, headers, query):
+    r = svc.reconcile_plan_run(_extract_session_id(headers, query), m.group("id"), step_id=str((body or {}).get("step_id") or ""))
     return r.get("status_code", 200), r
 
 
