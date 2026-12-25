@@ -47,6 +47,7 @@ import sp11_om_preflight as om_preflight
 import sp12_dq_collectors as sp12_col
 import sp12a_personal_ai_service as sp12a_ai
 import sp17_om_source_import as sp17_mod
+import sp18_ai_plans_and_executor as sp18_mod
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
@@ -421,6 +422,7 @@ class SPM05OperatorService:
             allow_ephemeral_key_in_prod=(allow_local_sqlite_in_prod or self.store.backend_type == "sqlite"),
         )
         self.sp17_sources = sp17_mod.SP17OpenMetadataSourceManager(self)
+        self.sp18_plans = sp18_mod.SP18PlanAndExecutorService(self)
 
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
@@ -1977,41 +1979,68 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, "propose_plan", domain=inc["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            if inc["incident_status"] in ("RESOLVED", "CLOSED"):
+                return {"status_code": 400, "error": f"Sự cố {incident_id} đã {inc['incident_status']} — không thể tạo kế hoạch mới."}
+
+            idem_key = str(body.get("idempotency_key") or "").strip() or None
+            if idem_key:
+                dup = self.con.execute("SELECT * FROM sp18_plan_revision WHERE idempotency_key=? ORDER BY version DESC LIMIT 1", (idem_key,)).fetchone()
+                if dup:
+                    return {"status_code": 200, "deduplicated": True, "plan_id": dup["plan_id"], "state": dup["state"], "version": dup["version"], "canonical_hash": dup["canonical_hash"]}
+
             title = str(body.get("title") or "").strip()
             rollback_plan = str(body.get("rollback_plan") or "").strip()
-            steps = body.get("steps") or []
-            if not title or not rollback_plan or not steps:
+            raw_steps = body.get("steps") or []
+            submit_now = bool(body.get("submit_for_approval"))
+            # SP-18: Mặc định rõ ràng khi propose_now=False -> DRAFT thật (không bắt rollback khi lưu nháp sớm nếu caller ghi rõ draft)
+            is_draft = (not submit_now) and (body.get("propose_now", True) is False)
+            if not title or not raw_steps or (not is_draft and not rollback_plan):
                 return {"status_code": 400, "error": "Bắt buộc nhập tiêu đề, các bước thực hiện và phương án rollback"}
-            # Chặn SQL ghi dữ liệu trong kế hoạch
-            joined_steps = " ".join(str(s) for s in steps).upper()
+            try:
+                norm_steps = sp18_mod.normalize_steps(raw_steps)
+            except ValueError as exc:
+                return {"status_code": 400, "error": str(exc)}
+            joined_steps = " ".join(json.dumps(s, ensure_ascii=False) for s in norm_steps).upper()
             for kw in ("DROP TABLE", "DELETE FROM", "TRUNCATE TABLE", "UPDATE ", "ALTER TABLE"):
                 if kw in joined_steps:
                     return {"status_code": 400, "error": f"Cấm câu lệnh SQL thay đổi dữ liệu nguồn ({kw.strip()}) trong luồng SP-M05"}
 
-            init_state = "PENDING_APPROVAL" if body.get("submit_for_approval") else ("PROPOSED" if body.get("propose_now", True) else "DRAFT")
+            init_state = "PENDING_APPROVAL" if submit_now else ("PROPOSED" if body.get("propose_now", True) else "DRAFT")
             pid = f"PLAN-{uuid.uuid4().hex[:6].upper()}"
             now = _now_iso()
-            self.con.execute(
-                "INSERT INTO spm05_plan VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, incident_id, title, str(body.get("summary") or title), inc["asset_fqn"], inc["domain"],
-                 str(body.get("risk_level") or "MEDIUM"), json.dumps(steps, ensure_ascii=False),
-                 json.dumps(body.get("evidence_refs") or [inc["original_evidence"].get("evidence_id", "")]),
-                 str(body.get("success_criteria") or "Đo lại độc lập đạt PASS và đủ downstream"),
-                 rollback_plan, auth["user"]["user_id"], None, init_state, None, None, now, now),
-            )
+            ev_refs = list(body.get("evidence_refs") or [inc["original_evidence"].get("evidence_id", "")])
+            rev = {
+                "plan_id": pid, "version": 1, "incident_id": incident_id, "asset_fqn": inc["asset_fqn"],
+                "domain": inc["domain"], "title": title, "summary": str(body.get("summary") or title),
+                "hypothesis": str(body.get("hypothesis") or ""), "risk_level": str(body.get("risk_level") or "MEDIUM").upper(),
+                "owner_id": inc.get("owner_id"),
+                "scope": {"asset_fqn": inc["asset_fqn"], "domain": inc["domain"], "monitor_id": inc["monitor_id"], "observed_for": str((inc.get("original_evidence") or {}).get("observed_for") or "")},
+                "preconditions": list(body.get("preconditions") or []),
+                "steps": norm_steps, "evidence_refs": ev_refs,
+                "success_criteria": str(body.get("success_criteria") or "Đo lại độc lập đạt PASS và đủ downstream"),
+                "stop_conditions": str(body.get("stop_conditions") or "Dừng ngay khi lỗi kết nối hoặc sai lệch vượt ngưỡng"),
+                "rollback_plan": rollback_plan, "source_kind": "MANUAL", "state": init_state,
+                "proposer_id": auth["user"]["user_id"], "approver_id": None, "approved_version": None,
+                "approved_hash": None, "decision_reason": None, "idempotency_key": idem_key,
+                "created_at": now, "updated_at": now,
+            }
+            rev["canonical_hash"] = sp18_mod.canonical_plan_hash(rev)
+            self.sp18_plans._insert_revision(rev)
+            self.sp18_plans._sync_legacy_plan_table(rev)
             self.con.execute("UPDATE spm05_incident SET approval_status=?, version=version+1 WHERE incident_id=?",
                              (init_state, incident_id))
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "create_action_plan", "plan", pid, inc["domain"],
-                        None, init_state, f"Lập kế hoạch cho {incident_id}: {title}")
+                        None, init_state, f"Lập kế hoạch v1 cho {incident_id}: {title}")
             self.con.commit()
-            return {"status_code": 201, "plan_id": pid, "state": init_state}
+            return {"status_code": 201, "plan_id": pid, "state": init_state, "version": 1, "canonical_hash": rev["canonical_hash"]}
 
-    def transition_action_plan(self, session_id, plan_id, action, *, reason=""):
-        """Vòng đời kế hoạch 8 trạng thái: DRAFT -> PROPOSED -> PENDING_APPROVAL -> APPROVED/REJECTED -> SIMULATED -> VERIFIED / CANCELLED."""
+    def transition_action_plan(self, session_id, plan_id, action, *, reason="", expected_version=None, expected_hash=None):
+        """Vòng đời kế hoạch SP-M05/SP-18: kiểm tra version/hash (409), tách người lập/người duyệt, dry-run thật, chặn verify giả."""
         with self._lock:
             row = self.con.execute("SELECT * FROM spm05_plan WHERE plan_id=?", (plan_id,)).fetchone()
             if not row:
                 return {"status_code": 404, "error": f"Không tìm thấy kế hoạch {plan_id}"}
+            rev = self.sp18_plans.ensure_revision_for_legacy_plan(plan_id)
             pl = dict(row)
             perm_map = {
                 "submit": "propose_plan",
@@ -2029,6 +2058,17 @@ class SPM05OperatorService:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
             user = auth["user"]
 
+            inc_row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (pl["incident_id"],)).fetchone()
+            inc = self._row_to_incident(inc_row) if inc_row else None
+            if inc and inc["incident_status"] in ("RESOLVED", "CLOSED") and action not in ("cancel",):
+                return {"status_code": 400, "error": f"Sự cố {pl['incident_id']} đã {inc['incident_status']} — không được thay đổi trạng thái kế hoạch."}
+
+            # Kiểm tra xung đột phiên bản / hash đồng thời (HTTP 409)
+            if rev and expected_version is not None and int(expected_version) != int(rev["version"]):
+                return {"status_code": 409, "error_code": "PLAN_VERSION_CONFLICT", "error": f"Xung đột phiên bản: kế hoạch hiện ở v{rev['version']}, bạn đang xem v{expected_version}."}
+            if rev and expected_hash and str(expected_hash) != str(rev["canonical_hash"]):
+                return {"status_code": 409, "error_code": "PLAN_HASH_CONFLICT", "error": "Nội dung kế hoạch đã thay đổi so với bản băm đã xem."}
+
             # Nguyên tắc tách người lập và người duyệt (ngay cả Administrator cũng không tự duyệt kế hoạch của chính mình!)
             if action in ("approve", "reject") and pl["proposer_id"] == user["user_id"]:
                 return {"status_code": 403, "error": "Chính sách tách người lập và người duyệt: không được tự phê duyệt/từ chối kế hoạch do chính bạn tạo"}
@@ -2036,16 +2076,23 @@ class SPM05OperatorService:
             cur = pl["state"]
             sim_json = pl["simulation_result_json"]
             approver = pl["approver_id"]
+            approved_ver = rev["approved_version"] if rev else None
+            approved_hash = rev["approved_hash"] if rev else None
 
             if action == "submit":
                 if cur not in ("DRAFT", "PROPOSED"):
                     return {"status_code": 400, "error": f"Không thể gửi duyệt từ trạng thái {cur}"}
+                if rev and (not str(rev.get("rollback_plan") or "").strip() or not str(rev.get("stop_conditions") or "").strip() or not rev.get("steps")):
+                    return {"status_code": 400, "error": "Bắt buộc bổ sung đầy đủ Các bước, Điều kiện dừng và Phương án rollback trước khi gửi duyệt."}
                 nxt = "PENDING_APPROVAL"
             elif action == "approve":
                 if cur != "PENDING_APPROVAL":
                     return {"status_code": 400, "error": f"Chỉ phê duyệt kế hoạch đang PENDING_APPROVAL (hiện tại {cur})"}
                 nxt = "APPROVED"
                 approver = user["user_id"]
+                if rev:
+                    approved_ver = int(rev["version"])
+                    approved_hash = rev["canonical_hash"]
             elif action == "reject":
                 if cur != "PENDING_APPROVAL":
                     return {"status_code": 400, "error": f"Chỉ từ chối kế hoạch đang PENDING_APPROVAL (hiện tại {cur})"}
@@ -2055,31 +2102,107 @@ class SPM05OperatorService:
                 approver = user["user_id"]
             elif action == "simulate":
                 if cur != "APPROVED":
-                    return {"status_code": 400, "error": "Chỉ được chạy mô phỏng Dry-Run sau khi kế hoạch đã được phê duyệt (APPROVED)"}
-                nxt = "SIMULATED"
-                sim_json = json.dumps({
-                    "mode": "DRY_RUN_SIMULATION_ONLY",
-                    "source_mutated": False,
-                    "executed_at": _now_iso(),
-                    "summary": "Mô phỏng dry-run thành công: kiểm tra đầy đủ bước & phương án rollback, không ghi dữ liệu nguồn.",
-                }, ensure_ascii=False)
+                    return {"status_code": 400, "error": "Chỉ được chạy thử Dry-Run sau khi kế hoạch đã được phê duyệt (APPROVED)"}
+                # SP-18: Chạy Dry-Run kiểm tra điều kiện THẬT qua SP18BoundedExecutor (thay thế hoàn toàn tóm tắt cố định!)
+                enq = self.sp18_plans.enqueue_execution(
+                    session_id, plan_id, mode="DRY_RUN",
+                    expected_version=expected_version, expected_hash=expected_hash, run_immediately=True,
+                )
+                if enq.get("status_code") not in (200, 202):
+                    return enq
+                run_obj = enq.get("run") or {}
+                nxt = "SIMULATED" if run_obj.get("status") == "COMPLETED" else cur
+                sim_ev = run_obj.get("evidence") or {}
+                return {
+                    "status_code": 200 if run_obj.get("status") == "COMPLETED" else 400,
+                    "plan_id": plan_id,
+                    "state": nxt,
+                    "run": run_obj,
+                    "simulation_result": sim_ev,
+                    "error": run_obj.get("error_clean"),
+                }
             elif action == "verify":
                 if cur != "SIMULATED":
-                    return {"status_code": 400, "error": "Cần hoàn tất mô phỏng SIMULATED trước khi xác minh"}
+                    return {"status_code": 400, "error": "Cần hoàn tất bước Dry-Run kiểm tra điều kiện trước khi xác minh"}
+                # SP-18: CHẶN đi tắt SIMULATED -> VERIFIED! Bắt buộc có đo lại độc lập đạt RECOVERED qua verify_incident_recovery!
+                rem_ev = (inc or {}).get("remeasure_evidence")
+                if not rem_ev:
+                    return {"status_code": 400, "error_code": "MISSING_REMEASUREMENT", "error": "Không thể xác minh phục hồi chỉ từ Dry-Run — bắt buộc đo lại độc lập trên nguồn thực."}
+                ver_res = verify_incident_recovery(
+                    original_evidence=(inc or {}).get("original_evidence") or {},
+                    remeasure_observation=rem_ev,
+                    policy=self._recovery_policy_for_incident(inc),
+                )
+                if ver_res["recovery_state"] != RecoveryState.RECOVERED:
+                    return {
+                        "status_code": 400,
+                        "error_code": ver_res["reason_code"],
+                        "recovery_verification": ver_res,
+                        "error": f"Chặn đánh dấu VERIFIED ({ver_res['recovery_state']}): {ver_res['detail']}",
+                    }
                 nxt = "VERIFIED"
             else:
                 nxt = "CANCELLED"
 
+            now = _now_iso()
             self.con.execute(
                 "UPDATE spm05_plan SET state=?, approver_id=?, decision_reason=?, simulation_result_json=?, updated_at=? WHERE plan_id=?",
-                (nxt, approver, reason or pl["decision_reason"], sim_json, _now_iso(), plan_id),
+                (nxt, approver, reason or pl["decision_reason"], sim_json, now, plan_id),
             )
+            if rev:
+                self.con.execute(
+                    "UPDATE sp18_plan_revision SET state=?, approver_id=?, approved_version=?, approved_hash=?, decision_reason=?, updated_at=? WHERE plan_id=? AND version=?",
+                    (nxt, approver, approved_ver, approved_hash, reason or pl["decision_reason"], now, plan_id, rev["version"]),
+                )
             self.con.execute("UPDATE spm05_incident SET approval_status=?, version=version+1 WHERE incident_id=?",
                              (nxt, pl["incident_id"]))
             self._audit(user["user_id"], user["role"], f"plan_{action}", "plan", plan_id, pl["domain"],
                         cur, nxt, reason or f"Chuyển kế hoạch {plan_id} sang {nxt}")
             self.con.commit()
-            return {"status_code": 200, "plan_id": plan_id, "state": nxt, "simulation_result": json.loads(sim_json) if sim_json else None}
+            return {
+                "status_code": 200, "plan_id": plan_id, "state": nxt,
+                "version": rev["version"] if rev else 1,
+                "canonical_hash": rev["canonical_hash"] if rev else None,
+                "simulation_result": json.loads(sim_json) if sim_json else None,
+            }
+
+    # SP-18 APIs: AI Drafts, Revisions, Diff, Bounded Execution & Reconciliation
+    def create_plan_draft_from_ai(self, session_id, incident_id, body):
+        return self.sp18_plans.create_draft_from_ai_response(session_id, incident_id, body)
+
+    def get_plan_detail(self, session_id, plan_id):
+        return self.sp18_plans.get_plan_detail_and_diff(session_id, plan_id)
+
+    def update_plan_draft(self, session_id, plan_id, body):
+        return self.sp18_plans.update_plan_draft(session_id, plan_id, body)
+
+    def dry_run_action_plan(self, session_id, plan_id, body):
+        return self.sp18_plans.enqueue_execution(
+            session_id, plan_id, mode="DRY_RUN",
+            expected_version=body.get("expected_version"),
+            expected_hash=body.get("expected_hash"),
+            idempotency_key=body.get("idempotency_key"),
+            run_immediately=bool(body.get("run_immediately", True)),
+        )
+
+    def execute_action_plan(self, session_id, plan_id, body):
+        return self.sp18_plans.enqueue_execution(
+            session_id, plan_id, mode="REAL_EXECUTION",
+            expected_version=body.get("expected_version"),
+            expected_hash=body.get("expected_hash"),
+            confirm_execution=bool(body.get("confirm_execution", False)),
+            idempotency_key=body.get("idempotency_key"),
+            run_immediately=bool(body.get("run_immediately", True)),
+        )
+
+    def list_plan_runs(self, session_id, plan_id):
+        return self.sp18_plans.list_runs_for_plan(session_id, plan_id)
+
+    def cancel_plan_run(self, session_id, run_id):
+        return self.sp18_plans.cancel_run(session_id, run_id)
+
+    def reconcile_plan_run(self, session_id, run_id):
+        return self.sp18_plans.reconcile_run(session_id, run_id)
 
     # ==========================================================
     # API 6: Monitor Wizard (6 Steps, 32 Templates, 16 DQ) & Governance (Agent 7)

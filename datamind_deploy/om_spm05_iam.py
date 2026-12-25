@@ -36,7 +36,7 @@ ROLE_PERMISSIONS = {
     "Data Platform Ops": frozenset({
         "view_workspace", "view_data_health", "view_asset", "view_incidents",
         "claim_incident", "assign_incident", "transfer_team", "use_ai_advisor",
-        "propose_plan", "simulate_plan", "remeasure_incident", "close_incident",
+        "propose_plan", "simulate_plan", "execute_plan", "remeasure_incident", "close_incident",
         "view_monitors", "view_governance", "view_audit", "manage_sync",
     }),
     "Manager": frozenset({
@@ -46,7 +46,7 @@ ROLE_PERMISSIONS = {
     "Administrator": frozenset({
         "view_workspace", "view_data_health", "view_asset", "view_incidents",
         "claim_incident", "assign_incident", "transfer_team", "use_ai_advisor",
-        "propose_plan", "approve_plan", "reject_plan", "remeasure_incident",
+        "propose_plan", "approve_plan", "reject_plan", "simulate_plan", "execute_plan", "remeasure_incident",
         "close_incident", "view_monitors", "configure_monitor", "activate_monitor",
         "view_governance", "manage_governance", "view_audit", "manage_sync",
         "reset_demo",

@@ -145,6 +145,8 @@
     state.selectedAiConnId = selectedConnId;
     const hasConfiguredAi = !!selectedConnId;
 
+    const canProposePlan = !!(state.user && (state.user.permissions || []).indexOf("propose_plan") >= 0 && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED");
+
     const renderMessagesHtml = function (msgs) {
       if (usingOrg) return '<div class="state-box">Cổng AI tổ chức · Mỗi câu hỏi được gửi riêng cùng bằng chứng tổng hợp. Lịch sử cá nhân không được gửi.</div>';
       if (!hasConfiguredAi) {
@@ -167,8 +169,9 @@
       }
       return msgs.map(function (m) {
         const isUser = m.role === "user";
-        const isErr = !!m.error_code && m.error_code !== "CANCELLED";
-        const cls = isErr ? "ai-msg ai-msg-error" : (isUser ? "ai-msg ai-msg-user" : "ai-msg ai-msg-assistant");
+        const isErr = !!m.error_code;
+        const cls = (isErr && m.error_code !== "CANCELLED") ? "ai-msg ai-msg-error" : (isUser ? "ai-msg ai-msg-user" : "ai-msg ai-msg-assistant");
+        const canDraftFromMsg = !isUser && !isErr && canProposePlan && m.message_id && String(m.content || "").trim().length > 0;
         return `
           <article class="${cls}">
             <div class="ai-msg-meta">
@@ -179,6 +182,7 @@
               </span>
             </div>
             ${isUser ? `<div>${UI.esc(m.content)}</div>` : renderSafeMarkdown(m.content, evLookup)}
+            ${canDraftFromMsg ? `<div class="row-wrap"><button type="button" class="btn btn-sm" data-plan-from-msg="${UI.esc(m.message_id)}" data-plan-source-kind="personal_ai">Tạo phương án từ câu trả lời này</button></div>` : ""}
           </article>`;
       }).join("");
     };
@@ -263,8 +267,33 @@
     const scrollIfNotPinned = function () {
       if (!userPinnedUp) historyEl.scrollTop = historyEl.scrollHeight;
     };
+    const bindDraftFromMsgButtons = function (scopeEl) {
+      scopeEl.querySelectorAll("[data-plan-from-msg]").forEach(function (btn) {
+        if (btn.dataset.boundDraft === "1") return;
+        btn.dataset.boundDraft = "1";
+        btn.addEventListener("click", async function () {
+          const sk = btn.dataset.planSourceKind || "personal_ai";
+          const mid = btn.dataset.planFromMsg;
+          btn.disabled = true;
+          try {
+            const payload = { source_kind: sk, idempotency_key: "from-ai-" + mid };
+            if (sk === "organization_gateway") payload.session_key = mid;
+            else payload.message_id = mid;
+            const res = await API.post(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/plans/from-ai`, payload);
+            UI.showToast(`Đã tạo bản nháp ${res.plan_id} (DRAFT v${res.version || 1})`, "success");
+            openPlanEditorModal(res.plan, function () { if (typeof refreshFn === "function") refreshFn("ai"); });
+          } catch (err) {
+            UI.showToast(err.message, "error");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    };
+
     scrollIfNotPinned();
     bindMessageInteractions(historyEl);
+    bindDraftFromMsgButtons(historyEl);
 
     // Kéo thả đổi chiều rộng khung AI (mặc định 420px, kéo 340..680px)
     const handleEl = panelEl.querySelector("#aiResizeHandle");
@@ -385,6 +414,13 @@
             throw new Error(result.error || "Cổng AI không trả về nội dung.");
           }
           bodyTarget.innerHTML = renderSafeMarkdown(result.advice.content, evLookup);
+          if (canProposePlan && result.session_key) {
+            const btnWrap = document.createElement("div");
+            btnWrap.className = "row-wrap";
+            btnWrap.innerHTML = `<button type="button" class="btn btn-sm" data-plan-from-msg="${UI.esc(result.session_key)}" data-plan-source-kind="organization_gateway">Tạo phương án từ câu trả lời này</button>`;
+            assistantArt.appendChild(btnWrap);
+            bindDraftFromMsgButtons(assistantArt);
+          }
           return;
         }
         const resp = await fetch(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-chat/stream`, {
@@ -436,6 +472,13 @@
               state.activeConversationId = evObj.conversation_id || state.activeConversationId;
               bodyTarget.innerHTML = renderSafeMarkdown(m.content || streamedText, evLookup);
               metaRight.innerHTML = `${m.latency_ms != null ? `<span class="mono">${UI.esc(m.latency_ms)}ms</span>` : ""} <button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content || streamedText)}">Sao chép</button>`;
+              if (canProposePlan && m.message_id) {
+                const btnWrap = document.createElement("div");
+                btnWrap.className = "row-wrap";
+                btnWrap.innerHTML = `<button type="button" class="btn btn-sm" data-plan-from-msg="${UI.esc(m.message_id)}" data-plan-source-kind="personal_ai">Tạo phương án từ câu trả lời này</button>`;
+                assistantArt.appendChild(btnWrap);
+                bindDraftFromMsgButtons(assistantArt);
+              }
               bindMessageInteractions(assistantArt);
               const clearBtn = panelEl.querySelector("#btnAiClearConv");
               if (clearBtn) clearBtn.disabled = false;
@@ -473,7 +516,99 @@
     });
   }
 
+  function openPlanEditorModal(plan, onDone) {
+    const stepsText = (plan.steps || []).map(function (st) {
+      if (typeof st === "string") return st;
+      return `${st.tool_code || "manual_review"} | ${st.label || ""}`;
+    }).join("\n");
+    const modal = UI.openModal(`Chỉnh sửa phương án ${plan.plan_id} (v${plan.version} · ${plan.state})`, `
+      <div class="stack-sm">
+        <div class="xs muted">Nguồn: <strong>${UI.esc(plan.source_kind || "MANUAL")}</strong> ${plan.source_message_id ? `(${UI.esc(plan.source_message_id)})` : ""} · Hash: <span class="mono">${UI.esc(String(plan.canonical_hash || "").slice(0, 12))}</span></div>
+        <div class="form-group">
+          <label for="edPlanTitle">Tiêu đề phương án</label>
+          <input class="input" id="edPlanTitle" value="${UI.esc(plan.title || "")}">
+        </div>
+        <div class="form-group">
+          <label for="edPlanHyp">Giả thuyết nguyên nhân (chưa xác minh)</label>
+          <textarea class="textarea" id="edPlanHyp">${UI.esc(plan.hypothesis || "")}</textarea>
+        </div>
+        <div class="form-group">
+          <label for="edPlanRisk">Mức độ rủi ro</label>
+          <select class="select" id="edPlanRisk">
+            <option value="LOW" ${plan.risk_level === "LOW" ? "selected" : ""}>Thấp</option>
+            <option value="MEDIUM" ${plan.risk_level === "MEDIUM" ? "selected" : ""}>Trung bình</option>
+            <option value="HIGH" ${plan.risk_level === "HIGH" ? "selected" : ""}>Cao</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="edPlanSteps">Các bước (định dạng: <code>tool_code | mô tả</code> — chỉ dùng công cụ allowlist)</label>
+          <textarea class="textarea" id="edPlanSteps">${UI.esc(stepsText)}</textarea>
+        </div>
+        <div class="form-group">
+          <label for="edPlanStop">Điều kiện dừng (bắt buộc trước khi gửi duyệt)</label>
+          <input class="input" id="edPlanStop" value="${UI.esc(plan.stop_conditions || "")}" placeholder="Ví dụ: Dừng ngay nếu nguồn mất kết nối hoặc sai lệch tăng">
+        </div>
+        <div class="form-group">
+          <label for="edPlanRollback">Phương án Rollback (bắt buộc trước khi gửi duyệt)</label>
+          <input class="input" id="edPlanRollback" value="${UI.esc(plan.rollback_plan || "")}" placeholder="Mô tả điều kiện và cách khôi phục">
+        </div>
+      </div>
+    `, `<button type="button" class="btn" data-close-modal>Đóng</button>
+        <button type="button" class="btn" id="btnEdSaveDraft">Lưu nháp (DRAFT)</button>
+        <button type="button" class="btn btn-primary" id="btnEdSubmitApprove">Lưu &amp; Gửi duyệt</button>`);
+
+    const parseSteps = function () {
+      const allowed = ["check_registered_source", "remeasure_monitor_period", "verify_downstream_impact", "rerun_isolated_registered_job", "manual_review"];
+      return modal.querySelector("#edPlanSteps").value.split("\n").map(function (ln) {
+        const t = ln.trim();
+        if (!t) return null;
+        if (t.indexOf("|") >= 0) {
+          const parts = t.split("|");
+          const code = parts[0].trim();
+          const lbl = parts.slice(1).join("|").trim();
+          return { tool_code: allowed.indexOf(code) >= 0 && code !== "manual_review" ? code : "", label: lbl || t };
+        }
+        return t;
+      }).filter(Boolean);
+    };
+
+    const doSave = async function (submitAfter) {
+      const b1 = modal.querySelector("#btnEdSaveDraft");
+      const b2 = modal.querySelector("#btnEdSubmitApprove");
+      b1.disabled = true; b2.disabled = true;
+      try {
+        const upd = await API.patch(`/api/v2/plans/${encodeURIComponent(plan.plan_id)}`, {
+          expected_version: plan.version,
+          title: modal.querySelector("#edPlanTitle").value,
+          hypothesis: modal.querySelector("#edPlanHyp").value,
+          risk_level: modal.querySelector("#edPlanRisk").value,
+          steps: parseSteps(),
+          stop_conditions: modal.querySelector("#edPlanStop").value,
+          rollback_plan: modal.querySelector("#edPlanRollback").value,
+        });
+        if (submitAfter) {
+          await API.post(`/api/v2/plans/${encodeURIComponent(plan.plan_id)}/transition`, {
+            action: "submit",
+            expected_version: upd.plan.version,
+            expected_hash: upd.plan.canonical_hash,
+          });
+          UI.showToast(`Đã lưu v${upd.plan.version} và gửi phê duyệt`, "success");
+        } else {
+          UI.showToast(`Đã lưu nháp ${plan.plan_id} v${upd.plan.version} (DRAFT)`, "success");
+        }
+        UI.closeModal();
+        if (typeof onDone === "function") onDone();
+      } catch (err) {
+        UI.showToast(err.message, "error");
+        b1.disabled = false; b2.disabled = false;
+      }
+    };
+    modal.querySelector("#btnEdSaveDraft").addEventListener("click", function () { doSave(false); });
+    modal.querySelector("#btnEdSubmitApprove").addEventListener("click", function () { doSave(true); });
+  }
+
   function openCreatePlanModal(inc, onDone) {
+    const idemKey = "manual-" + inc.incident_id + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
     const modal = UI.openModal("Đề xuất phương án xử lý (HITL)", `
       <div class="form-group">
         <label for="planTitle">Tiêu đề phương án</label>
@@ -492,41 +627,53 @@
         <textarea class="textarea" id="planSteps" placeholder="Nhập các bước dựa trên bằng chứng của sự cố"></textarea>
       </div>
       <div class="form-group">
-        <label for="planRollback">Phương án Rollback (bắt buộc)</label>
+        <label for="planRollback">Phương án Rollback (bắt buộc khi gửi duyệt)</label>
         <input class="input" id="planRollback" placeholder="Mô tả điều kiện và cách khôi phục">
       </div>
-      <label class="small"><input type="checkbox" id="planSubmitNow"> Gửi phê duyệt ngay (PENDING_APPROVAL)</label>
+      <label class="small"><input type="checkbox" id="planSubmitNow"> Gửi phê duyệt ngay (PENDING_APPROVAL) — bỏ chọn để lưu nháp DRAFT</label>
     `, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" id="btnSavePlan">Lưu kế hoạch</button>`);
 
-    modal.querySelector("#btnSavePlan").addEventListener("click", async function () {
+    const saveBtn = modal.querySelector("#btnSavePlan");
+    saveBtn.addEventListener("click", async function () {
       const steps = modal.querySelector("#planSteps").value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean);
+      const submitNow = modal.querySelector("#planSubmitNow").checked;
+      saveBtn.disabled = true;
       try {
         await API.post(`/api/v2/incidents/${inc.incident_id}/plans`, {
           title: modal.querySelector("#planTitle").value,
           risk_level: modal.querySelector("#planRisk").value,
           steps: steps,
           rollback_plan: modal.querySelector("#planRollback").value,
-          submit_for_approval: modal.querySelector("#planSubmitNow").checked,
+          submit_for_approval: submitNow,
+          propose_now: submitNow,
+          idempotency_key: idemKey,
         });
         UI.closeModal();
-        UI.showToast("Đã tạo phương án xử lý HITL", "success");
+        UI.showToast(submitNow ? "Đã gửi phương án xử lý HITL" : "Đã lưu bản nháp DRAFT", "success");
         if (typeof onDone === "function") onDone();
-      } catch (err) { UI.showToast(err.message, "error"); }
+      } catch (err) {
+        UI.showToast(err.message, "error");
+        saveBtn.disabled = false;
+      }
     });
   }
 
   function renderPlansTabHtml(inc, plans, act, user) {
+    const perms = (user && user.permissions) || [];
+    const canExec = perms.indexOf("execute_plan") >= 0;
     return `
       <section class="card stack-md">
         <div class="card-header">
           <h2 class="card-title">Phương án xử lý &amp; Phê duyệt Human-in-the-Loop (${plans.length})</h2>
           ${act.propose_plan ? `<button type="button" class="btn btn-sm btn-primary" id="btnTabNewPlan">+ Tạo phương án mới</button>` : ""}
         </div>
-        ${!plans.length ? UI.emptyState("Chưa có phương án xử lý nào", "Sử dụng Trợ lý AI kết nối thật để điều tra rồi lập phương án gửi Data Owner phê duyệt.") : plans.map(function (pl) {
+        ${!plans.length ? UI.emptyState("Chưa có phương án xử lý nào", "Sử dụng Trợ lý AI kết nối thật để điều tra rồi bấm 'Tạo phương án từ câu trả lời này', hoặc tạo thủ công.") : plans.map(function (pl) {
           const isProposer = pl.proposer_id === user.user_id;
           const canApprove = act.approve_plan && pl.state === "PENDING_APPROVAL" && !isProposer;
           const canSubmit = act.propose_plan && (pl.state === "DRAFT" || pl.state === "PROPOSED");
-          const canSim = (user.permissions.indexOf("simulate_plan") >= 0) && pl.state === "APPROVED";
+          const canEdit = act.propose_plan && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED";
+          const canSim = (perms.indexOf("simulate_plan") >= 0) && pl.state === "APPROVED";
+          const canRunReal = canExec && (pl.state === "APPROVED" || pl.state === "SIMULATED") && inc.incident_status !== "RESOLVED";
           return `<article class="card stack-sm">
             <div class="card-header">
               <strong>${UI.esc(pl.plan_id)} · ${UI.esc(pl.title)}</strong>
@@ -534,14 +681,17 @@
             </div>
             <div class="xs muted">Người đề xuất: <strong>${UI.esc(pl.proposer_id)}</strong> · Người duyệt: <strong>${UI.esc(pl.approver_id || "Chưa duyệt")}</strong> · Rủi ro: ${UI.esc(pl.risk_level)}</div>
             <ol class="small">${(pl.steps || []).map(function (st) { return `<li>${UI.esc(String(st).replace(/^\d+\.\s*/, ""))}</li>`; }).join("")}</ol>
-            <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan)}</div>
+            <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung (cần điền trước khi gửi duyệt)")}</div>
             ${pl.decision_reason ? `<div class="small"><strong>Lý do phê duyệt / từ chối:</strong> ${UI.esc(pl.decision_reason)}</div>` : ""}
             ${pl.simulation_result ? `<div class="badge badge-pass">${UI.esc(pl.simulation_result.summary)}</div>` : ""}
             <div class="row-wrap">
+              <button type="button" class="btn btn-sm" data-plan-detail="${UI.esc(pl.plan_id)}">Chi tiết / Diff / Lần chạy</button>
+              ${canEdit ? `<button type="button" class="btn btn-sm" data-plan-edit="${UI.esc(pl.plan_id)}">Chỉnh sửa</button>` : ""}
               ${canSubmit ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="submit" data-plan-id="${UI.esc(pl.plan_id)}">Gửi phê duyệt</button>` : ""}
               ${canApprove ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="approve" data-plan-id="${UI.esc(pl.plan_id)}">Phê duyệt</button>` : ""}
               ${canApprove ? `<button type="button" class="btn btn-sm btn-danger" data-plan-act="reject" data-plan-id="${UI.esc(pl.plan_id)}">Từ chối</button>` : ""}
               ${canSim ? `<button type="button" class="btn btn-sm" data-plan-act="simulate" data-plan-id="${UI.esc(pl.plan_id)}">Chạy thử Dry-Run</button>` : ""}
+              ${canRunReal ? `<button type="button" class="btn btn-sm btn-primary" data-plan-execute="${UI.esc(pl.plan_id)}">Chạy tác vụ đã duyệt</button>` : ""}
               ${(pl.state === "PENDING_APPROVAL" && isProposer) ? `<span class="xs muted">Chính sách tách người lập &amp; người duyệt: chuyển sang Data Owner để duyệt.</span>` : ""}
             </div>
           </article>`;
@@ -553,6 +703,60 @@
   function bindPlansTab(container, inc, refreshFn) {
     const newBtn = container.querySelector("#btnTabNewPlan");
     if (newBtn) newBtn.addEventListener("click", function () { openCreatePlanModal(inc, refreshFn); });
+    container.querySelectorAll("[data-plan-edit]").forEach(function (btn) {
+      btn.addEventListener("click", async function () {
+        try {
+          const det = await API.get(`/api/v2/plans/${encodeURIComponent(btn.dataset.planEdit)}`);
+          openPlanEditorModal(det.plan, refreshFn);
+        } catch (err) { UI.showToast(err.message, "error"); }
+      });
+    });
+    container.querySelectorAll("[data-plan-detail]").forEach(function (btn) {
+      btn.addEventListener("click", async function () {
+        try {
+          const det = await API.get(`/api/v2/plans/${encodeURIComponent(btn.dataset.planDetail)}`);
+          const pl = det.plan;
+          const diffs = det.diff_from_previous || [];
+          const runs = det.runs || [];
+          UI.openDrawer(
+            `Phương án ${pl.plan_id} (v${pl.version})`,
+            `<div class="stack-sm">
+              <div class="xs muted">Nguồn: <strong>${UI.esc(pl.source_kind)}</strong> · Hash: <span class="mono">${UI.esc(String(pl.canonical_hash || "").slice(0, 16))}</span> · Chat riêng KHÔNG chia sẻ cho người duyệt.</div>
+              <div><strong>Giả thuyết AI (chưa xác minh):</strong><p class="small">${UI.esc(pl.hypothesis || "Không có")}</p></div>
+              <div><strong>Thay đổi so với bản trước (${diffs.length}):</strong>
+                <ul class="xs">${diffs.map(d => `<li><strong>${UI.esc(d.field)}</strong>: ${UI.esc(JSON.stringify(d.before))} &rarr; ${UI.esc(JSON.stringify(d.after))}</li>`).join("") || "<li>Bản đầu tiên</li>"}</ul>
+              </div>
+              <div><strong>Lịch sử lần chạy (${runs.length}):</strong>
+                ${runs.length ? runs.map(r => `<div class="card stack-sm">
+                  <div class="row-wrap"><strong class="mono xs">${UI.esc(r.run_id)}</strong>${UI.statusBadge(r.status === "COMPLETED" ? "PASS" : (r.status === "BLOCKED" || r.status === "NEEDS_RECONCILE" ? "WARN" : r.status), r.mode + " · " + r.status)}</div>
+                  <div class="xs muted">Trace: <span class="mono">${UI.esc(r.trace_id)}</span> · Actor: ${UI.esc(r.actor_id)}${r.external_job_id ? " · Job: " + UI.esc(r.external_job_id) : ""}</div>
+                  ${r.error_clean ? `<div class="xs">${UI.esc(r.error_clean)}</div>` : ""}
+                  <ul class="xs">${(r.steps_result || []).map(sr => `<li><strong>${UI.esc(sr.tool_code)}</strong> [${UI.esc(sr.status)}]: ${UI.esc(sr.detail || "")}</li>`).join("")}</ul>
+                </div>`).join("") : '<p class="xs muted">Chưa có lần chạy nào.</p>'}
+              </div>
+            </div>`
+          );
+        } catch (err) { UI.showToast(err.message, "error"); }
+      });
+    });
+    container.querySelectorAll("[data-plan-execute]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const pid = btn.dataset.planExecute;
+        UI.confirmDialog("Xác nhận chạy tác vụ đã duyệt", `Thực thi kế hoạch '${pid}' đúng phiên bản đã duyệt? (Không tự đóng sự cố sau khi chạy.)`, async function () {
+          try {
+            const det = await API.get(`/api/v2/plans/${encodeURIComponent(pid)}`);
+            const r = await API.post(`/api/v2/plans/${encodeURIComponent(pid)}/execute`, {
+              expected_version: det.plan.version,
+              expected_hash: det.plan.canonical_hash,
+              confirm_execution: true,
+              idempotency_key: "exec-" + pid + "-v" + det.plan.version + "-" + Date.now(),
+            });
+            UI.showToast(`Lần chạy ${(r.run && r.run.run_id) || pid}: ${(r.run && r.run.status) || "OK"}`, (r.run && r.run.status === "COMPLETED") ? "success" : "warn");
+            refreshFn();
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Chạy tác vụ");
+      });
+    });
     container.querySelectorAll("[data-plan-act]").forEach(function (btn) {
       btn.addEventListener("click", async function () {
         const pid = btn.dataset.planId;

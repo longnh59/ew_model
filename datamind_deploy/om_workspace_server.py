@@ -241,7 +241,49 @@ def _v2_plan_transition(svc, m, body, headers, query):
     r = svc.transition_action_plan(
         _extract_session_id(headers, query), m.group("id"),
         str(body.get("action") or ""), reason=str(body.get("reason") or ""),
+        expected_version=body.get("expected_version"),
+        expected_hash=body.get("expected_hash"),
     )
+    return r.get("status_code", 200), r
+
+
+def _v2_incident_plan_from_ai(svc, m, body, headers, query):
+    r = svc.create_plan_draft_from_ai(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_detail(svc, m, _body, headers, query):
+    r = svc.get_plan_detail(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_update(svc, m, body, headers, query):
+    r = svc.update_plan_draft(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_dry_run(svc, m, body, headers, query):
+    r = svc.dry_run_action_plan(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_execute(svc, m, body, headers, query):
+    r = svc.execute_action_plan(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_runs(svc, m, _body, headers, query):
+    r = svc.list_plan_runs(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_run_cancel(svc, m, _body, headers, query):
+    r = svc.cancel_plan_run(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_run_reconcile(svc, m, _body, headers, query):
+    r = svc.reconcile_plan_run(_extract_session_id(headers, query), m.group("id"))
     return r.get("status_code", 200), r
 
 
@@ -591,7 +633,16 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/close$"), _v2_incident_close),
     ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-diagnose$"), _v2_incident_ai),
     ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/plans$"), _v2_incident_create_plan),
+    ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/plans/from-ai$"), _v2_incident_plan_from_ai),
+    ("GET", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)$"), _v2_plan_detail),
+    ("PATCH", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)$"), _v2_plan_update),
+    ("GET", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/revisions$"), _v2_plan_detail),
     ("POST", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/transition$"), _v2_plan_transition),
+    ("POST", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/dry-run$"), _v2_plan_dry_run),
+    ("POST", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/execute$"), _v2_plan_execute),
+    ("GET", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/runs$"), _v2_plan_runs),
+    ("POST", re.compile(r"^/api/v2/plan-runs/(?P<id>[A-Za-z0-9_-]+)/cancel$"), _v2_plan_run_cancel),
+    ("POST", re.compile(r"^/api/v2/plan-runs/(?P<id>[A-Za-z0-9_-]+)/reconcile$"), _v2_plan_run_reconcile),
     ("GET", re.compile(r"^/api/v2/ai/hub$"), _v2_ai_hub),
     ("POST", re.compile(r"^/api/v2/ai/sessions/(?P<id>[A-Za-z0-9_-]+)/feedback$"), _v2_ai_feedback),
     ("GET", re.compile(r"^/api/v2/monitors$"), _v2_monitors_list),
