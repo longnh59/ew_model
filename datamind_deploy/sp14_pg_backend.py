@@ -114,13 +114,13 @@ class BackendPG(unittest.TestCase):
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close(), th.join(timeout=5)))
 
         ad = om_mod.OpenMetadataAdapter(base_url=f"http://127.0.0.1:{srv.server_port}", jwt_token="fixture-token")
-        verifier = rest_iam.StdlibOIDCVerifier(issuer=issuer, audience=audience, hs256_secret=secret)
-        cat = rest_iam.OpenMetadataRestIamCatalog(ad, oidc_verifier=verifier, production_mode=True)
+        verifier = rest_iam.StdlibOIDCVerifier(shared_secret=secret, issuer=issuer, audience=audience)
+        cat = rest_iam.OpenMetadataRestIamCatalog(adapter=ad, oidc_verifier=verifier, production_mode=True)
         cat.role_map.update({
             "Admin": "Administrator",
-            "DataEngineer": "DataEngineer",
-            "DataOwner": "DataOwner",
-            "DataPlatformOps": "DataPlatformOps",
+            "DataEngineer": "Data Engineer",
+            "DataOwner": "Data Owner",
+            "DataPlatformOps": "Data Platform Ops",
         })
         cat.sync_all(page_size=10)
 
@@ -243,13 +243,37 @@ class BackendPG(unittest.TestCase):
                 self.assertEqual(disc["verification_mode"], "LIVE_DB_CONNECTION")
                 self.assertTrue(any(t["table"] == "orders_live" for t in disc["tables"]), disc)
 
+                # Create real runtime incident in production_mode directly from live PG16 ew_pg16_src.orders_live!
+                mon_res = svc1.save_monitor(tok_admin, {
+                    "asset_fqn": "dwh.banking.raw_banking_t02",
+                    "alert_code": "DQ03-T01",
+                    "name_vi": "PG16 Live NULL Monitor",
+                    "conn_id": cid,
+                    "schema_name": "ew_pg16_src",
+                    "table_name": "orders_live",
+                    "column_name": "customer_email",
+                    "partition_col": "observed_for",
+                    "watermark_col": "updated_at",
+                    "available_metrics": ["null_rate"],
+                    "mode": "ACTIVE",
+                })
+                mon_id = mon_res["monitor_id"]
+                base_dt = datetime(2026, 12, 23).date()
+                for off in range(14, 0, -1):
+                    d_s = (base_dt - timedelta(days=off)).strftime("%Y-%m-%d")
+                    svc1.run_single_monitor(tok_admin, mon_id, observed_for=d_s, force_rerun=True)
+                res_fault = svc1.run_single_monitor(tok_admin, mon_id, observed_for="2026-12-23", force_rerun=True)
+                inc_id = res_fault.get("incident_id")
+                self.assertTrue(inc_id, f"Expected real PG16 runtime incident, got {res_fault}")
+
                 # F-96: V1 approved -> enqueue -> edit V2 DRAFT -> blocked after restart
-                p96 = svc1.create_action_plan(tok_de, "INC-003", {
+                p96 = svc1.create_action_plan(tok_de, inc_id, {
                     "title": "PG16 F-96 V1",
                     "steps": [{"tool_code": "manual_review", "label": "Manual"}],
                     "rollback_plan": "Restore",
                     "submit_for_approval": True,
                 })
+                self.assertEqual(p96.get("status_code"), 201, p96)
                 pid96 = p96["plan_id"]
                 svc1.transition_action_plan(tok_own, pid96, "approve", expected_version=1, reason="Approve V1")
                 enq = svc1.execute_action_plan(tok_ops, pid96, {"confirm_execution": True, "run_immediately": False})
@@ -257,15 +281,16 @@ class BackendPG(unittest.TestCase):
                 svc1.update_plan_draft(tok_de, pid96, {"expected_version": 1, "title": "PG16 F-96 V2 Draft"})
 
                 # F-99: manual -> automatic pause persisted across restart on PG16
-                p99 = svc1.create_action_plan(tok_de, "INC-003", {
+                p99 = svc1.create_action_plan(tok_de, inc_id, {
                     "title": "PG16 F-99 Resume",
                     "steps": [
                         {"tool_code": "manual_review", "label": "M1"},
-                        {"tool_code": "remeasure_monitor_period", "label": "A2"},
+                        {"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2026-12-23"}, "label": "A2"},
                     ],
                     "rollback_plan": "Restore",
                     "submit_for_approval": True,
                 })
+                self.assertEqual(p99.get("status_code"), 201, p99)
                 pid99 = p99["plan_id"]
                 svc1.transition_action_plan(tok_own, pid99, "approve", expected_version=1, reason="Approve F99")
                 ex99 = svc1.execute_action_plan(tok_ops, pid99, {"confirm_execution": True})
@@ -273,13 +298,14 @@ class BackendPG(unittest.TestCase):
                 self.assertEqual(ex99["run"]["status"], "WAITING_MANUAL")
                 self.assertEqual(ex99["run"]["evidence"]["progress_text"], "0/2")
 
-                # F-100: cross-period rejected on PG16
-                p100 = svc1.create_action_plan(tok_de, "INC-003", {
+                # F-100: cross-period rejected on PG16 (incident is 2026-12-23, request asks 2026-12-24!)
+                p100 = svc1.create_action_plan(tok_de, inc_id, {
                     "title": "PG16 F-100 Cross Period",
-                    "steps": [{"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2099-01-01"}, "label": "Wrong period"}],
+                    "steps": [{"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2026-12-24"}, "label": "Wrong period"}],
                     "rollback_plan": "Restore",
                     "submit_for_approval": True,
                 })
+                self.assertEqual(p100.get("status_code"), 201, p100)
                 svc1.transition_action_plan(tok_own, p100["plan_id"], "approve", expected_version=1, reason="Approve F100")
                 ex100 = svc1.execute_action_plan(tok_ops, p100["plan_id"], {"confirm_execution": True})
                 self.assertEqual(ex100["run"]["status"], "BLOCKED")

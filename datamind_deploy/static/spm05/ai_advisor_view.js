@@ -516,6 +516,21 @@
     });
   }
 
+  function parseAllowlistSteps(rawText) {
+    const allowed = ["check_registered_source", "remeasure_monitor_period", "verify_downstream_impact", "rerun_isolated_registered_job", "manual_review"];
+    return String(rawText || "").split("\n").map(function (ln) {
+      const t = ln.trim();
+      if (!t) return null;
+      if (t.indexOf("|") >= 0) {
+        const parts = t.split("|");
+        const code = parts[0].trim();
+        const lbl = parts.slice(1).join("|").trim();
+        return { tool_code: allowed.indexOf(code) >= 0 && code !== "manual_review" ? code : "manual_review", label: lbl || t };
+      }
+      return { tool_code: "manual_review", label: t };
+    }).filter(Boolean);
+  }
+
   function openPlanEditorModal(plan, onDone) {
     const stepsText = (plan.steps || []).map(function (st) {
       if (typeof st === "string") return st;
@@ -558,18 +573,7 @@
         <button type="button" class="btn btn-primary" id="btnEdSubmitApprove">Lưu &amp; Gửi duyệt</button>`);
 
     const parseSteps = function () {
-      const allowed = ["check_registered_source", "remeasure_monitor_period", "verify_downstream_impact", "rerun_isolated_registered_job", "manual_review"];
-      return modal.querySelector("#edPlanSteps").value.split("\n").map(function (ln) {
-        const t = ln.trim();
-        if (!t) return null;
-        if (t.indexOf("|") >= 0) {
-          const parts = t.split("|");
-          const code = parts[0].trim();
-          const lbl = parts.slice(1).join("|").trim();
-          return { tool_code: allowed.indexOf(code) >= 0 && code !== "manual_review" ? code : "", label: lbl || t };
-        }
-        return t;
-      }).filter(Boolean);
+      return parseAllowlistSteps(modal.querySelector("#edPlanSteps").value);
     };
 
     const doSave = async function (submitAfter) {
@@ -635,7 +639,7 @@
 
     const saveBtn = modal.querySelector("#btnSavePlan");
     saveBtn.addEventListener("click", async function () {
-      const steps = modal.querySelector("#planSteps").value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean);
+      const steps = parseAllowlistSteps(modal.querySelector("#planSteps").value);
       const submitNow = modal.querySelector("#planSubmitNow").checked;
       saveBtn.disabled = true;
       try {
