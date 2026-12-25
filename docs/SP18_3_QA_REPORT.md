@@ -3,7 +3,8 @@
 - **Nhánh:** `fix/sp18-1-execution-correctness`
 - **Base SHA:** `43fbcb37f50afb8f3c83a93f9a48da813e5b127a`
 - **Phiên bản:** `SP-18.3`
-- **Ghi chú:** Mục GitHub Actions run URL & bảng trạng thái 4 job sẽ được cập nhật chính xác sau khi run mới hoàn tất.
+- **Code SHA đã kiểm chứng CI 4/4 GREEN:** `b48df93cdb2c5f7dd10338fcb18c6c46b2766248`
+- **GitHub Actions Run:** [Run 51766933889](https://github.com/longnh59/ew_model/actions/runs/51766933889) — **4/4 job `completed / success`**
 
 ## 1. Bằng chứng RED → GREEN cho F-104 & F-105
 
@@ -38,7 +39,28 @@ Test suite: [test_sp18_3_execution_integrity.py](file:///C:/Users/longph/.gemini
 - **Playwright (`sp13_browser.py`):** Bỏ hoàn toàn assertion `in ("COMPLETED", "FAILED", "UNVERIFIED")`. Tách 2 luồng xác định:
   - Flow 1 (dữ liệu còn lỗi): `WAITING_MANUAL 0/2` → xác nhận `S1` → **chính xác `FAILED 1/2`** (`Thất bại`), Owner bấm `verify` nhận HTTP **`400`**.
   - Flow 2 (dữ liệu phục hồi + job ngoài): `NEEDS_RECONCILE 0/3` → Ops `Đối soát S1` → **`WAITING_MANUAL 1/3`** → Ops xác nhận `S2` → **chính xác `COMPLETED 3/3`** → Owner bấm `verify` (sau khi đủ downstream) nhận HTTP **`200`** → **`VERIFIED` (`Đã xác minh`)**.
+  - **Sửa strict-mode selector (`b48df93`):** Trên DOM thực tế của `INC-003`, `[data-plan-id="..."]` khớp cả `<article data-plan-card>` lẫn `<button data-plan-act="verify">`. Đã chuẩn hóa toàn bộ selector card sang `[data-plan-card="..."]`, dùng helper `_open_ai_tab` chờ `aria-selected="true"`, chờ `GET /api/v2/incidents/INC-003` refresh xong sau `execute`, và bọc cập nhật SQLite trong `with svc._lock:`.
 
 ## 3. Bộ kiểm thử cục bộ & GitHub Actions
 
-*(Sẽ cập nhật ngay khi 4 suite cục bộ, QA drill và 4 job GitHub Actions hoàn tất.)*
+### 3.1 Kết quả 4 bộ kiểm thử cục bộ (`-W default`, Python `3.12.13` Windows)
+
+| Bộ kiểm thử | Kết quả | Ghi chú |
+|---|---|---|
+| `dq_ew` | **82/82 PASS** | Không thay đổi thuật toán detection/ML |
+| `live_lab` | **63/63 PASS** | Không hồi quy |
+| `datamind_deploy` | **223/223 PASS** | Gồm SP-18.3 (13/13), SP-18.2 (14/14), SP-18.1 (7/7), SP-18 (4/4) — xác nhận lại **38/38 OK in 24.119s** sau sửa `sp13_browser.py` |
+| `benchmarks` | **47/48 local** | 1 lệch SHA-256 trên Windows do checkout LF→CRLF ở `benchmarks/enterprise_dq_v1/scenario_generator.py` (bản LF khớp manifest `5dc9fbcc...`, **48/48 PASS trên Linux CI**) |
+
+### 3.2 QA Drill (`QA-SP18-1-629319`)
+
+- **15 PASS / 0 FAIL / 1 BLOCKED** (`QA-ENV-PG16` cục bộ thiếu driver/Docker) / **1 NOT_CONFIGURED** (`QA-ENV-LLM`, HTTP `412 AI_NOT_CONFIGURED`) / **0 NOT_RUN**.
+
+### 3.3 GitHub Actions — [Run 51766933889](https://github.com/longnh59/ew_model/actions/runs/51766933889) (`b48df93cdb2c5f7dd10338fcb18c6c46b2766248`)
+
+| Job | Kết quả | Thời gian UTC | Phạm vi kiểm chứng |
+|---|---|---|---|
+| `test (3.11)` | **completed / success** | `09:59:58 -> 10:04:41` | 4 bộ kiểm thử (**416/416 PASS**) với `-W default` |
+| `test (3.13)` | **completed / success** | `09:59:57 -> 10:03:55` | 4 bộ kiểm thử (**416/416 PASS**) với `-W default` |
+| `sp13-postgres` | **completed / success** | `09:59:58 -> 10:01:23` | PostgreSQL 16 thật (host + Docker + Compose), migration UP→DOWN→UP, F-96..F-105 strict assertions |
+| `sp13-browser` | **completed / success** | `10:00:09 -> 10:00:47` | Playwright Chromium: Flow 1 (`FAILED 1/2`, Owner blocked `400`) & Flow 2 (`NEEDS_RECONCILE 0/3 -> WAITING_MANUAL 1/3 -> COMPLETED 3/3 -> Owner VERIFIED 200`), artifact `sp13-lab-ui` (`1,855,263` bytes) |
