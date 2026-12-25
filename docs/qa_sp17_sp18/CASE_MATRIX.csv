@@ -1,17 +1,17 @@
 case_id,scenario,role,status,expected,actual,evidence
-QA-SYS-01,SystemInfo,R01_PlatformSecurity,PASS,SP-18.2 + DEMO + branch + sha,"200 {'app_version': 'SP-18.2', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'd29f62ec2766bb14c26c387d6f8d0cab888df437', 'git_short_sha': 'd29f62ec', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",GET /healthz
+QA-SYS-01,SystemInfo,R01_PlatformSecurity,PASS,SP-18.3 + DEMO + branch + sha,"200 {'app_version': 'SP-18.3', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': '43fbcb37f50afb8f3c83a93f9a48da813e5b127a', 'git_short_sha': '43fbcb37', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",GET /healthz
 QA-SEC-01,Unauthenticated,R01_PlatformSecurity,PASS,HTTP 401,HTTP 401,GET /api/v2/bootstrap no token
-QA-A-02,SP17_SQLite_Register,R02_Admin,PASS,201 + conn_id,201 CONN-SQLITE-5E69F,POST /api/v2/config/databases
+QA-A-02,SP17_SQLite_Register,R02_Admin,PASS,201 + conn_id,201 CONN-SQLITE-4E521,POST /api/v2/config/databases
 QA-A-01,SP17_OM_Import,R02_Admin,PASS,catalog 200 + preview 200 + commit 200 (1) + secrets dropped,"cat=200, prev=200, commit=200, imported=1, secret_dropped=True",items=2
-QA-B-01,RealSQLiteIncident,R03_DataEngineer,PASS,Runtime incident from 14 baseline + 12/50 NULL,incident_id=INC-SCH-FD5483,monitor=MON-667091
+QA-B-01,RealSQLiteIncident,R03_DataEngineer,PASS,Runtime incident from 14 baseline + 12/50 NULL,incident_id=INC-SCH-D0AEB8,monitor=MON-76C6F1
 QA-RBAC-01,ReadOnlyAndCrossDomainDeny,R04_ReadOnlyAndCrossDomain,PASS,403 / 403,"mgr_write=403, cross_domain=403",RBAC negative checks
 QA-AI-01,NoFakeAIAndNoDupEvidence,R05_AIAuditor,PASS,412 AI_NOT_CONFIGURED + no dup evidence,"http=412, code=AI_NOT_CONFIGURED, no_dup=True",facts=2
-QA-F96-01,StaleUnapprovedV2Blocked,R06_OwnerAndApprover,PASS,BLOCKED + 0 side effects,"claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",PLAN-E0E0A0
-QA-F97-01,ManualStepConfirmation,R07_OpsCore,PASS,WAITING_MANUAL -> COMPLETED after confirm,"before=WAITING_MANUAL, after=COMPLETED",RUN-8265A662
-QA-F99-01,ManualToAutoResume,R07_OpsCore,PASS,"WAITING_MANUAL(0/2) -> resume S2 -> FAILED (real 12/50 NULL, new evidence_id)","before=WAITING_MANUAL/0/2, after=FAILED/1/2",RUN-011DFF66
-QA-F100-01,CrossPeriodRejection,R07_OpsCore,PASS,BLOCKED + CROSS_PERIOD_REMEASURE_REJECTED,"status=BLOCKED, error_code=CROSS_PERIOD_REMEASURE_REJECTED",RUN-7982479E
-QA-F97-02,RealIsolatedJobAndRemeasure,R07_OpsCore,PASS,"nulls 12->0, exec_count=1, COMPLETED, not auto-closed","nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",RUN-F452D5BC
-QA-F98-01,StalePassAndDownstreamGuard,R08_RecoveryLead,PASS,STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED,"stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",PLAN-756F42
+QA-F96-01,StaleUnapprovedV2Blocked,R06_OwnerAndApprover,PASS,BLOCKED + 0 side effects,"claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",PLAN-DF69BE
+QA-F97-01,ManualStepConfirmation,R07_OpsCore,PASS,WAITING_MANUAL -> COMPLETED after confirm,"before=WAITING_MANUAL, after=COMPLETED",RUN-FC660866
+QA-F99-01,ManualToAutoResume,R07_OpsCore,PASS,"WAITING_MANUAL(0/2) -> resume S2 -> FAILED (real 12/50 NULL, new evidence_id)","before=WAITING_MANUAL/0/2, after=FAILED/1/2",RUN-95CF209D
+QA-F100-01,CrossPeriodRejection,R07_OpsCore,PASS,BLOCKED + CROSS_PERIOD_REMEASURE_REJECTED,"status=BLOCKED, error_code=CROSS_PERIOD_REMEASURE_REJECTED",RUN-C2FCDB37
+QA-F97-02,RealIsolatedJobAndRemeasure,R07_OpsCore,PASS,"nulls 12->0, exec_count=1, COMPLETED, not auto-closed","nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",RUN-C7C91627
+QA-F98-01,StalePassAndDownstreamGuard,R08_RecoveryLead,PASS,STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED,"stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",PLAN-4A86E0
 QA-ENV-LLM,LiveLLMProbe,R10_ExternalEnvQA,NOT_CONFIGURED,"PASS if configured or NOT_CONFIGURED (HTTP 412, zero fake fallback)","HTTP 412 AI_NOT_CONFIGURED (active_connections=False, no fake advice)",GET /api/v2/me/ai-connections + POST /ai-diagnose
 QA-AUD-01,AuditTrailRecorded,R09_PersistenceAudit,PASS,>= 5 audit entries,count=42,GET /api/v2/governance
 QA-RST-01,RestartPersistence,R09_PersistenceAudit,PASS,F-96 BLOCKED & F-97 COMPLETED persisted,"f96=BLOCKED, f97=COMPLETED",spm05_qa.db
