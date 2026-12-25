@@ -163,19 +163,26 @@ class BackendPG(unittest.TestCase):
             self.assertTrue((up_dir / up_f).is_file(), up_f)
             self.assertTrue((down_dir / dn_f).is_file(), dn_f)
 
-        import psycopg2  # type: ignore[import-not-found]
-        with closing(psycopg2.connect(dsn)) as raw_pg:
+        import sp08_runtime_core as sp08_core
+        try:
+            import psycopg as pg_drv  # type: ignore[import-not-found]
+        except ImportError:
+            import psycopg2 as pg_drv  # type: ignore[import-not-found]
+        with closing(pg_drv.connect(dsn)) as raw_pg:
             raw_pg.autocommit = False
             with closing(raw_pg.cursor()) as cur:
-                # 1. Migrations 005 & 006 UP -> DOWN -> UP on REAL PostgreSQL 16
+                # 1. Migrations 005 & 006 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
                 for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql"):
-                    cur.execute((up_dir / fname).read_text(encoding="utf-8"))
+                    for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
+                        cur.execute(stmt)
                 raw_pg.commit()
                 for fname in ("006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
-                    cur.execute((down_dir / fname).read_text(encoding="utf-8"))
+                    for stmt in sp08_core._split_sql_statements((down_dir / fname).read_text(encoding="utf-8")):
+                        cur.execute(stmt)
                 raw_pg.commit()
                 for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql"):
-                    cur.execute((up_dir / fname).read_text(encoding="utf-8"))
+                    for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
+                        cur.execute(stmt)
                 raw_pg.commit()
 
                 # 2. Separate schema ew_pg16_src as LIVE PostgreSQL DATA SOURCE (distinct from EW metadata tables in public!)

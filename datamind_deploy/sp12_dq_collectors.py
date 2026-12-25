@@ -293,13 +293,17 @@ def _table_schema_snapshot(con: Any, dialect: str, adapter: Any, table: str, sch
 
 
 def _exec_fetch(con: Any, sql: str, params: tuple[Any, ...] = (), *, row_limit: int | None = None) -> list[Any]:
-    """Thực thi truy vấn tương thích cả sqlite3/duckdb (con.execute) và DB-API 2.0 thuần (psycopg2/pymysql/oracledb/pyodbc chỉ có con.cursor())."""
-    if hasattr(con, "execute"):
-        cur = con.execute(sql, params)
-        return list(cur.fetchmany(row_limit) if row_limit is not None else cur.fetchall())
-    cur = con.cursor()
+    """Thực thi truy vấn tương thích sqlite3/duckdb và DB-API 2.0 thuần (psycopg3/psycopg2/pymysql/oracledb/pyodbc), đóng cursor chắc chắn."""
+    if not isinstance(con, sqlite3.Connection) and hasattr(con, "cursor"):
+        cur = con.cursor()
+        try:
+            cur.execute(sql, params)
+            return list(cur.fetchmany(row_limit) if row_limit is not None else cur.fetchall())
+        finally:
+            if hasattr(cur, "close"):
+                cur.close()
+    cur = con.execute(sql, params)
     try:
-        cur.execute(sql, params)
         return list(cur.fetchmany(row_limit) if row_limit is not None else cur.fetchall())
     finally:
         if hasattr(cur, "close"):
