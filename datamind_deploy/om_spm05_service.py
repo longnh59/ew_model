@@ -2426,13 +2426,22 @@ class SPM05OperatorService:
         if "Chưa xác định" in str(tpl.get("threshold_source") or ""):
             warnings.append("Ngưỡng mặc định thuộc nhóm câu hỏi Q đang chờ phê duyệt chính thức — khuyến nghị lưu chế độ SHADOW trước")
 
-        # F-73: Backtest 30 ngày từ lịch sử thực trong SQLite có độ phủ thực tế, bỏ hoàn toàn số cố định `2`!
+        # F-73: Backtest 30 ngày từ lịch sử thực trong SQLite (ở production_mode không có synthetic collector -> báo trung thực!)
         bt_metric = required_metrics[0] if required_metrics else ""
-        backtest = self.collector.run_30d_backtest(
-            asset_fqn,
-            metric=bt_metric if not missing_metrics else "",
-            detector=tpl["detector"],
-        )
+        if self.collector is not None:
+            backtest = self.collector.run_30d_backtest(
+                asset_fqn,
+                metric=bt_metric if not missing_metrics else "",
+                detector=tpl["detector"],
+            )
+        else:
+            backtest = {
+                "estimated_alerts_30d": None,
+                "days_available": 0,
+                "insufficient_history": True,
+                "source": "production_no_synthetic_fixture",
+                "note": "Chưa có dữ liệu lịch sử 30 ngày trong chế độ production — khuyến nghị chạy SHADOW để thu thập baseline thực.",
+            }
         if backtest["insufficient_history"]:
             warnings.append(backtest["note"])
         if missing_metrics:
