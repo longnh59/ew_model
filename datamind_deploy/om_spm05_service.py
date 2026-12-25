@@ -84,7 +84,7 @@ def _resolve_system_info(production_mode: bool) -> dict:
     else:
         runtime_mode = "DEMO"
     return {
-        "app_version": "SP-18.1",
+        "app_version": "SP-18.2",
         "ui_edition": "OpenMetadata-First Operator Workspace (Official)",
         "git_branch": branch,
         "git_sha": sha,
@@ -1603,8 +1603,8 @@ class SPM05OperatorService:
             return "ROOT_OK_DOWNSTREAM_FAIL", ("RESOLVED" if keep_resolved else "PENDING_RECOVERY")
         return "FAILED", ("RESOLVED" if keep_resolved else "IN_PROGRESS")
 
-    def _run_remeasure_internal(self, actor_user, incident_id, *, plan_ctx=None, idempotency_key=None):
-        """SP-18.1 (F-97/F-98): Luồng đo lại dùng chung cho API `/remeasure` và worker `remeasure_monitor_period`."""
+    def _run_remeasure_internal(self, actor_user, incident_id, *, plan_ctx=None, idempotency_key=None, requested_observed_for=None):
+        """SP-18.2 (F-97/F-98/F-100): Luồng đo lại dùng chung; từ chối đo lại chéo kỳ (CROSS_PERIOD_REMEASURE_REJECTED)."""
         with self._lock:
             cached = self._check_idempotency(idempotency_key)
             if cached:
@@ -1616,9 +1616,25 @@ class SPM05OperatorService:
             scen = inc["source_scenario"]
             fqn = inc["asset_fqn"]
             orig_ev = inc.get("original_evidence") or {}
+            inc_period = str(orig_ev.get("observed_for") or orig_ev.get("partition_date") or orig_ev.get("period") or "").strip()
+            req_period = str(requested_observed_for or "").strip()
+            if req_period and inc_period and req_period != inc_period:
+                self._audit(
+                    actor_user["user_id"], actor_user["role"], "remeasure_cross_period_rejected", "incident",
+                    incident_id, inc["domain"], inc_period, req_period,
+                    f"Từ chối đo lại chéo kỳ: yêu cầu '{req_period}' != kỳ sự cố '{inc_period}'",
+                )
+                self.con.commit()
+                return {
+                    "status_code": 400,
+                    "error_code": "CROSS_PERIOD_REMEASURE_REJECTED",
+                    "incident_observed_for": inc_period,
+                    "requested_observed_for": req_period,
+                    "error": f"Không hỗ trợ đo lại chéo kỳ: sự cố thuộc kỳ '{inc_period}', không khớp kỳ yêu cầu '{req_period}'.",
+                }
             rec_policy = self._recovery_policy_for_incident(inc)
             now_precise = datetime.now(TZ_VN).isoformat(timespec="microseconds")
-            link_meta = {"incident_id": incident_id}
+            link_meta = {"incident_id": incident_id, "monitor_id": inc["monitor_id"]}
             if plan_ctx:
                 link_meta.update({k: v for k, v in plan_ctx.items() if v is not None})
 
@@ -1799,7 +1815,7 @@ class SPM05OperatorService:
             if not str(verification_note or "").strip():
                 return {"status_code": 400, "error": "Bắt buộc nhập ghi chú xác minh khi đóng sự cố"}
 
-            # F-91: Khi đóng với lý do 'đã sửa', chạy trực tiếp verify_incident_recovery (cùng logic với scheduler/UI/benchmark!)
+            # F-91 & F-100: Khi đóng với lý do 'đã sửa', kiểm tra khớp incident/monitor/kỳ observed_for và verify_incident_recovery
             if close_reason == "đã sửa":
                 rem_ev = inc.get("remeasure_evidence")
                 if not rem_ev or inc["recovery_status"] != "REMEASURED_PASS":
@@ -1807,6 +1823,18 @@ class SPM05OperatorService:
                         "status_code": 400,
                         "reason_code": "MISSING_OR_FAILED_REMEASUREMENT",
                         "error": "Không thể đóng sự cố khi chưa đo lại đạt xác minh phục hồi (tránh đóng chỉ dựa trên kết luận AI)",
+                    }
+                orig_ev = inc.get("original_evidence") or {}
+                inc_period = str(orig_ev.get("observed_for") or orig_ev.get("partition_date") or orig_ev.get("period") or "").strip()
+                rem_period = str(rem_ev.get("observed_for") or rem_ev.get("partition_date") or "").strip()
+                if (rem_ev.get("incident_id") and str(rem_ev["incident_id"]) != str(incident_id)) or \
+                   (rem_ev.get("monitor_id") and str(rem_ev["monitor_id"]) != str(inc["monitor_id"])) or \
+                   (inc_period and rem_period and rem_period != inc_period):
+                    return {
+                        "status_code": 400,
+                        "error_code": "EVIDENCE_PERIOD_MISMATCH",
+                        "reason_code": "EVIDENCE_PERIOD_MISMATCH",
+                        "error": f"Bằng chứng đo lại không khớp sự cố/monitor/kỳ ('{rem_period}' != '{inc_period}').",
                     }
                 req_dns = {d["fqn"] for d in inc["downstreams"]}
                 ver_set = set(verified_downstreams or [])
@@ -2128,12 +2156,32 @@ class SPM05OperatorService:
                     "simulation_result": sim_ev, "error": run_obj.get("error_clean"),
                 }
             elif action == "verify":
-                if cur != "SIMULATED":
+                has_completed_real = False
+                if rev and cur == "APPROVED":
+                    cr = self.con.execute(
+                        "SELECT 1 FROM sp18_execution_run WHERE plan_id=? AND plan_version=? AND mode='REAL_EXECUTION' AND status='COMPLETED' LIMIT 1",
+                        (plan_id, int(rev["version"])),
+                    ).fetchone()
+                    has_completed_real = cr is not None
+                if cur != "SIMULATED" and not has_completed_real:
                     return {"status_code": 400, "error": "Cần hoàn tất bước Dry-Run kiểm tra điều kiện trước khi xác minh"}
-                # SP-18.1 (F-98): Chặn tuyệt đối PASS cũ sinh trước kế hoạch / sai kế hoạch / thiếu downstream!
+                # SP-18.1/18.2 (F-98 & F-100): Chặn PASS cũ, sai kế hoạch, sai kỳ observed_for/monitor/incident hoặc thiếu downstream!
                 rem_ev = (inc or {}).get("remeasure_evidence")
                 if not rem_ev:
                     return {"status_code": 400, "error_code": "MISSING_REMEASUREMENT", "error": "Không thể xác minh phục hồi chỉ từ Dry-Run — bắt buộc đo lại độc lập trên nguồn thực."}
+                orig_ev = (inc or {}).get("original_evidence") or {}
+                inc_period = str(orig_ev.get("observed_for") or orig_ev.get("partition_date") or orig_ev.get("period") or "").strip()
+                rem_period = str(rem_ev.get("observed_for") or rem_ev.get("partition_date") or "").strip()
+                if inc and (
+                    (rem_ev.get("incident_id") and str(rem_ev["incident_id"]) != str(inc["incident_id"]))
+                    or (rem_ev.get("monitor_id") and str(rem_ev["monitor_id"]) != str(inc["monitor_id"]))
+                    or (inc_period and rem_period != inc_period)
+                ):
+                    return {
+                        "status_code": 400,
+                        "error_code": "EVIDENCE_PERIOD_MISMATCH",
+                        "error": f"Bằng chứng đo lại không khớp kỳ/monitor/sự cố (đo '{rem_period}', sự cố '{inc_period}').",
+                    }
                 if rev:
                     if rem_ev.get("plan_id") and (str(rem_ev["plan_id"]) != str(plan_id) or int(rem_ev.get("plan_version") or -1) != int(rev["version"])):
                         return {"status_code": 400, "error_code": "EVIDENCE_PLAN_MISMATCH", "error": "Bằng chứng đo lại thuộc kế hoạch hoặc phiên bản khác."}

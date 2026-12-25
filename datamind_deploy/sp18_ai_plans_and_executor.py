@@ -916,51 +916,77 @@ class SP18PlanAndExecutorService:
                 return None
             return self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (row["run_id"],)).fetchone())
 
-    def execute_run(self, run_id: str, *, worker_id: str, fencing_token: int) -> dict[str, Any]:
-        """F-96 & F-97: Thực thi thật từng bước trên đúng revision đã duyệt, kiểm tra lại trước MỖI bước."""
-        with self._lock:
-            row = self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()
-            if not row:
-                raise KeyError(f"Không tìm thấy run '{run_id}'")
-            run_data = self._row_to_run(row)
-            if str(run_data.get("worker_id") or "") != worker_id or int(run_data.get("fencing_token") or 0) != int(fencing_token):
-                raise RuntimeError("Worker mất quyền sở hữu lease (fencing_token không khớp).")
-            if run_data.get("cancel_requested"):
-                now = _now_iso()
-                self.con.execute("UPDATE sp18_execution_run SET status='CANCELLED', finished_at=?, updated_at=?, error_clean='Đã hủy trước khi thực thi' WHERE run_id=?", (now, now, run_id))
-                self.con.commit()
-                return self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone())
+    def _init_pending_steps(self, plan: dict[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for idx, step in enumerate(plan["steps"]):
+            out.append({
+                "step_id": str(step.get("step_id") or f"S{idx + 1}"),
+                "step_index": idx,
+                "tool_code": str(step.get("tool_code") or "manual_review"),
+                "label": str(step.get("label") or ""),
+                "status": "PENDING",
+                "started_at": None,
+                "finished_at": None,
+                "detail": "Chưa thực hiện",
+            })
+        return out
 
-            ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(
-                run_data, worker_id=worker_id, fencing_token=fencing_token
-            )
-            if not ok_guard or not plan or not inc or not actor_user:
-                return self._finish_run(run_id, worker_id, fencing_token, "BLOCKED", [], {"mode": run_data["mode"], "blocked_reason": guard_msg}, guard_msg, None)
-
-            started_at = _now_iso()
-            self.con.execute("UPDATE sp18_execution_run SET status='RUNNING', started_at=?, updated_at=? WHERE run_id=?", (started_at, started_at, run_id))
-            self.con.commit()
-            run_data["started_at"] = started_at
-
-        mode = run_data["mode"]
-        orig_ev = inc.get("original_evidence") or {}
-        prev_rem = inc.get("remeasure_evidence") or {}
-        before_snapshot = {
-            "incident_status": inc["incident_status"],
-            "recovery_status": inc["recovery_status"],
-            "observed_value": prev_rem.get("observed_value", orig_ev.get("observed_value")),
-            "status": prev_rem.get("status", orig_ev.get("status")),
-            "original_evidence_id": orig_ev.get("evidence_id"),
-            "unverified_downstreams": [d["fqn"] for d in (inc.get("downstreams") or []) if d["fqn"] not in (inc.get("verified_downstreams") or [])],
-            "captured_at": started_at,
+    @staticmethod
+    def _progress_meta(mode: str, steps_res: list[dict[str, Any]], expected_step_count: int) -> dict[str, Any]:
+        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
+        total = max(int(expected_step_count or 0), len(steps_res))
+        completed = sum(1 for s in steps_res if str(s.get("status") or "") in done_set)
+        pending = sum(1 for s in steps_res if str(s.get("status") or "") in ("PENDING", "AWAITING_MANUAL_CONFIRMATION"))
+        waiting_step = next((s.get("step_id") for s in steps_res if s.get("status") == "AWAITING_MANUAL_CONFIRMATION"), None)
+        return {
+            "total_steps": total,
+            "completed_steps": completed,
+            "pending_steps": pending,
+            "progress_text": f"{completed}/{total}",
+            "waiting_step_id": waiting_step,
         }
 
-        results: list[dict[str, Any]] = []
-        evidence_ids: list[str] = []
+    def _execute_steps_loop(
+        self,
+        *,
+        run_id: str,
+        worker_id: str,
+        fencing_token: int,
+        run_data: dict[str, Any],
+        plan: dict[str, Any],
+        inc: dict[str, Any],
+        actor_user: dict[str, Any],
+        results: list[dict[str, Any]],
+        before_snapshot: dict[str, Any],
+        evidence_ids: list[str],
+    ) -> dict[str, Any]:
+        mode = run_data["mode"]
+        orig_ev = inc.get("original_evidence") or {}
         err_msg: str | None = None
-        ext_job_id: str | None = None
+        ext_job_id: str | None = run_data.get("external_job_id")
+        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
 
-        for step in plan["steps"]:
+        # Đảm bảo steps_result luôn có đủ toàn bộ các bước theo kế hoạch
+        if len(results) < len(plan["steps"]):
+            existing_ids = {str(r.get("step_id") or "") for r in results}
+            for idx, step in enumerate(plan["steps"]):
+                sid = str(step.get("step_id") or f"S{idx + 1}")
+                if sid not in existing_ids:
+                    results.append({
+                        "step_id": sid, "step_index": idx,
+                        "tool_code": str(step.get("tool_code") or "manual_review"),
+                        "label": str(step.get("label") or ""),
+                        "status": "PENDING", "started_at": None, "finished_at": None,
+                        "detail": "Chưa thực hiện",
+                    })
+
+        for idx, step in enumerate(plan["steps"]):
+            sid = str(step.get("step_id") or f"S{idx + 1}")
+            st_res = results[idx]
+            # F-99: TUYỆT ĐỐI KHÔNG chạy lại bước đã hoàn tất!
+            if str(st_res.get("status") or "") in done_set:
+                continue
+
             # F-96: Kiểm tra lại quyền, approval, version, hash, incident & fencing token TRƯỚC MỖI BƯỚC!
             with self._lock:
                 cur_row = self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()
@@ -972,18 +998,19 @@ class SP18PlanAndExecutorService:
                 )
                 if cur_rd.get("cancel_requested"):
                     err_msg = "Người vận hành đã hủy tác vụ giữa chừng."
-                    results.append({"step_id": step.get("step_id"), "tool_code": step.get("tool_code"), "status": "CANCELLED", "detail": err_msg, "started_at": _now_iso(), "finished_at": _now_iso()})
+                    st_res.update({"status": "CANCELLED", "detail": err_msg, "finished_at": _now_iso()})
                     break
                 if not ok_step:
                     err_msg = msg_chk
-                    results.append({"step_id": step.get("step_id"), "tool_code": step.get("tool_code"), "status": "BLOCKED", "detail": msg_chk, "started_at": _now_iso(), "finished_at": _now_iso()})
+                    st_res.update({"status": "BLOCKED", "detail": msg_chk, "finished_at": _now_iso()})
                     break
                 inc = inc_fresh or inc
+                orig_ev = inc.get("original_evidence") or {}
 
             t_code = str(step.get("tool_code") or "manual_review")
             params = step.get("params") or {}
             st_start = _now_iso()
-            st_res: dict[str, Any] = {"step_id": step.get("step_id"), "tool_code": t_code, "started_at": st_start}
+            st_res.update({"step_id": sid, "step_index": idx, "tool_code": t_code, "label": str(step.get("label") or ""), "started_at": st_start})
 
             if mode == "DRY_RUN":
                 if t_code == "rerun_isolated_registered_job":
@@ -997,6 +1024,8 @@ class SP18PlanAndExecutorService:
                     )
                     if st_res["status"] == "BLOCKED":
                         err_msg = st_res["detail"]
+                        st_res["finished_at"] = _now_iso()
+                        break
                 elif t_code == "check_registered_source":
                     cid = str(params.get("conn_id") or orig_ev.get("conn_id") or "")
                     conn_ok = bool(cid and self.svc.config_store.get_connection(cid))
@@ -1006,7 +1035,6 @@ class SP18PlanAndExecutorService:
                     st_res["status"] = "PRECHECK_OK"
                     st_res["detail"] = f"Đủ điều kiện chạy bước '{t_code}' trên {inc['asset_fqn']} (dry-run không đổi dữ liệu)."
             else:
-                # F-97: REAL_EXECUTION thực thi thật từng công cụ & phân biệt rõ EXECUTED/FAILED/UNVERIFIED/BLOCKED/NEEDS_RECONCILE/AWAITING_MANUAL_CONFIRMATION!
                 if t_code == "check_registered_source":
                     cid = str(params.get("conn_id") or orig_ev.get("conn_id") or "").strip()
                     tbl = str(params.get("table_name") or orig_ev.get("table_name") or "").strip()
@@ -1037,13 +1065,32 @@ class SP18PlanAndExecutorService:
                         st_res["evidence"] = {"conn_id": cid, "table_name": tbl, "ok": tr.get("ok"), "verification_status": tr.get("verification_status")}
 
                 elif t_code == "remeasure_monitor_period":
-                    obs_target = str(params.get("observed_for") or orig_ev.get("observed_for") or orig_ev.get("partition_date") or "")
+                    req_obs = str(params.get("observed_for") or "").strip() or None
                     rem_resp = self.svc._run_remeasure_internal(
                         actor_user, inc["incident_id"],
                         plan_ctx={"plan_id": run_data["plan_id"], "plan_version": run_data["plan_version"], "run_id": run_id},
+                        requested_observed_for=req_obs,
                     )
+                    if rem_resp.get("error_code") == "CROSS_PERIOD_REMEASURE_REJECTED":
+                        st_res["status"] = "BLOCKED"
+                        st_res["error_code"] = "CROSS_PERIOD_REMEASURE_REJECTED"
+                        st_res["detail"] = str(rem_resp.get("error") or "Từ chối đo lại chéo kỳ.")
+                        st_res["evidence"] = {
+                            "incident_id": inc["incident_id"],
+                            "monitor_id": inc["monitor_id"],
+                            "plan_id": run_data["plan_id"],
+                            "plan_version": run_data["plan_version"],
+                            "run_id": run_id,
+                            "incident_observed_for": rem_resp.get("incident_observed_for"),
+                            "requested_observed_for": rem_resp.get("requested_observed_for"),
+                        }
+                        err_msg = st_res["detail"]
+                        st_res["finished_at"] = _now_iso()
+                        break
+
                     rem_ev = rem_resp.get("remeasure_evidence") or {}
                     ev_id = rem_ev.get("evidence_id")
+                    actual_obs = str(rem_ev.get("observed_for") or rem_ev.get("partition_date") or "").strip()
                     if ev_id:
                         evidence_ids.append(ev_id)
                     r_stat = str(rem_ev.get("status") or rem_ev.get("stat_status") or "UNKNOWN").upper()
@@ -1052,16 +1099,25 @@ class SP18PlanAndExecutorService:
                         st_res["detail"] = str(rem_resp.get("error") or "Nguồn mất kết nối khi đo lại.")
                     elif r_stat == "PASS":
                         st_res["status"] = "EXECUTED"
-                        st_res["detail"] = f"Đo lại thật kỳ '{obs_target}' đạt PASS (evidence={ev_id}, value={rem_ev.get('observed_value')})."
+                        st_res["detail"] = f"Đo lại thật kỳ '{actual_obs}' đạt PASS (evidence={ev_id}, value={rem_ev.get('observed_value')})."
                     elif r_stat in ("INSUFFICIENT_DATA", "SKIP", "UNKNOWN"):
                         st_res["status"] = "UNVERIFIED"
-                        st_res["detail"] = f"Đo lại kỳ '{obs_target}' trả {r_stat} (evidence={ev_id})."
+                        st_res["detail"] = f"Đo lại kỳ '{actual_obs}' trả {r_stat} (evidence={ev_id})."
                     else:
                         st_res["status"] = "FAILED"
-                        st_res["detail"] = f"Đo lại thật kỳ '{obs_target}' vẫn {r_stat} (evidence={ev_id}, value={rem_ev.get('observed_value')})."
+                        st_res["detail"] = f"Đo lại thật kỳ '{actual_obs}' vẫn {r_stat} (evidence={ev_id}, value={rem_ev.get('observed_value')})."
                     st_res["evidence"] = {
-                        "evidence_id": ev_id, "observed_for": obs_target, "status": r_stat,
-                        "observed_value": rem_ev.get("observed_value"), "source": rem_ev.get("source"),
+                        "evidence_id": ev_id,
+                        "incident_id": rem_ev.get("incident_id") or inc["incident_id"],
+                        "monitor_id": rem_ev.get("monitor_id") or inc["monitor_id"],
+                        "plan_id": rem_ev.get("plan_id") or run_data["plan_id"],
+                        "plan_version": rem_ev.get("plan_version") or run_data["plan_version"],
+                        "run_id": rem_ev.get("run_id") or run_id,
+                        "observed_for": actual_obs,
+                        "measured_at": rem_ev.get("measured_at"),
+                        "status": r_stat,
+                        "observed_value": rem_ev.get("observed_value"),
+                        "source": rem_ev.get("source"),
                     }
 
                 elif t_code == "verify_downstream_impact":
@@ -1095,7 +1151,7 @@ class SP18PlanAndExecutorService:
                         st_res["status"] = "BLOCKED"
                         st_res["detail"] = f"BLOCKED: Job cô lập '{jcode}' đang tắt mặc định hoặc chưa có adapter được cấp quyền."
                         err_msg = st_res["detail"]
-                        results.append({**st_res, "finished_at": _now_iso()})
+                        st_res["finished_at"] = _now_iso()
                         break
                     dedup_key = f"{run_data['plan_id']}:v{run_data['plan_version']}:{jcode}:{params.get('partition_date') or ''}"
                     try:
@@ -1110,7 +1166,7 @@ class SP18PlanAndExecutorService:
                             st_res["external_job_id"] = ext_job_id
                             st_res["detail"] = str(jres.get("detail") or "Mất phản hồi sau khi job ngoài đã nhận — cần đối soát trước khi thử lại.")
                             err_msg = st_res["detail"]
-                            results.append({**st_res, "finished_at": _now_iso()})
+                            st_res["finished_at"] = _now_iso()
                             break
                         st_res["status"] = "EXECUTED" if jres.get("ok") else "FAILED"
                         st_res["external_job_id"] = ext_job_id
@@ -1118,25 +1174,42 @@ class SP18PlanAndExecutorService:
                         st_res["evidence"] = jres.get("evidence") or {}
                         if not jres.get("ok"):
                             err_msg = st_res["detail"]
-                            results.append({**st_res, "finished_at": _now_iso()})
+                            st_res["finished_at"] = _now_iso()
                             break
                     except Exception as exc:
                         st_res["status"] = "NEEDS_RECONCILE"
                         st_res["detail"] = f"Lỗi không rõ trạng thái job ngoài ({type(exc).__name__}): {str(exc)[:180]}"
                         err_msg = st_res["detail"]
-                        results.append({**st_res, "finished_at": _now_iso()})
+                        st_res["finished_at"] = _now_iso()
                         break
                 else:
                     st_res["status"] = "AWAITING_MANUAL_CONFIRMATION"
                     st_res["detail"] = f"Chờ người vận hành xác nhận thủ công bước: {step.get('label', '')}"
-                    st_res["finished_at"] = _now_iso()
-                    results.append(st_res)
+                    st_res["finished_at"] = None
+                    # F-99: Lưu checkpoint toàn bộ tiến độ (bao gồm các bước PENDING còn lại) trước khi tạm dừng!
+                    with self._lock:
+                        pm = self._progress_meta(mode, results, len(plan["steps"]))
+                        cp_ev = {**run_data.get("evidence", {}), "mode": mode, "step_count": len(results), **pm, "before_snapshot": before_snapshot, "evidence_ids": list(dict.fromkeys(str(e) for e in evidence_ids if e))}
+                        self.con.execute(
+                            "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                            (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), _now_iso(), run_id, worker_id, int(fencing_token)),
+                        )
+                        self.con.commit()
                     break
 
             st_res["finished_at"] = _now_iso()
-            results.append(st_res)
+            # F-99: Checkpoint ngay sau mỗi bước xong để tránh chạy lặp khi crash/restart
+            with self._lock:
+                pm = self._progress_meta(mode, results, len(plan["steps"]))
+                cp_ev = {**run_data.get("evidence", {}), "mode": mode, "step_count": len(results), **pm, "before_snapshot": before_snapshot, "evidence_ids": list(dict.fromkeys(str(e) for e in evidence_ids if e))}
+                self.con.execute(
+                    "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                    (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), ext_job_id, _now_iso(), run_id, worker_id, int(fencing_token)),
+                )
+                self.con.commit()
 
-        overall = self._aggregate_run_status(mode, results)
+        overall = self._aggregate_run_status(mode, results, len(plan["steps"]))
+        pm = self._progress_meta(mode, results, len(plan["steps"]))
         with self._lock:
             inc_end_row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (run_data["incident_id"],)).fetchone()
             inc_end = self.svc._row_to_incident(inc_end_row) if inc_end_row else inc
@@ -1144,8 +1217,8 @@ class SP18PlanAndExecutorService:
         after_snapshot = {
             "incident_status": inc_end["incident_status"],
             "recovery_status": inc_end["recovery_status"],
-            "observed_value": end_rem.get("observed_value", before_snapshot["observed_value"]),
-            "status": end_rem.get("status", before_snapshot["status"]),
+            "observed_value": end_rem.get("observed_value", before_snapshot.get("observed_value")),
+            "status": end_rem.get("status", before_snapshot.get("status")),
             "latest_evidence_id": end_rem.get("evidence_id"),
             "unverified_downstreams": [d["fqn"] for d in (inc_end.get("downstreams") or []) if d["fqn"] not in (inc_end.get("verified_downstreams") or [])],
             "captured_at": _now_iso(),
@@ -1154,6 +1227,7 @@ class SP18PlanAndExecutorService:
             "mode": mode,
             "source_mutated": False,
             "step_count": len(results),
+            **pm,
             "executed_at": after_snapshot["captured_at"],
             "before_snapshot": before_snapshot,
             "after_snapshot": after_snapshot,
@@ -1161,33 +1235,89 @@ class SP18PlanAndExecutorService:
             "unverified_downstreams": list(dict.fromkeys(after_snapshot["unverified_downstreams"])),
             "blocked_reason": err_msg if overall in ("BLOCKED", "FAILED", "NEEDS_RECONCILE") else None,
             "summary": (
-                f"Dry-run kiểm tra {len(results)} bước: {overall} (không ghi dữ liệu nguồn)."
+                f"Dry-run kiểm tra {pm['progress_text']} bước: {overall} (không ghi dữ liệu nguồn)."
                 if mode == "DRY_RUN"
-                else f"Thực thi {len(results)} bước trên v{run_data['plan_version']}: {overall} (không tự đóng sự cố)."
+                else f"Thực thi {pm['progress_text']} bước trên v{run_data['plan_version']}: {overall} (không tự đóng sự cố)."
             ),
         }
         return self._finish_run(run_id, worker_id, fencing_token, overall, results, evidence_summary, err_msg, ext_job_id)
 
+    def execute_run(self, run_id: str, *, worker_id: str, fencing_token: int) -> dict[str, Any]:
+        """F-96, F-97, F-99 & F-100: Thực thi thật từng bước trên đúng revision đã duyệt, persist đầy đủ PENDING."""
+        with self._lock:
+            row = self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy run '{run_id}'")
+            run_data = self._row_to_run(row)
+            if str(run_data.get("worker_id") or "") != worker_id or int(run_data.get("fencing_token") or 0) != int(fencing_token):
+                raise RuntimeError("Worker mất quyền sở hữu lease (fencing_token không khớp).")
+            if run_data.get("cancel_requested"):
+                now = _now_iso()
+                self.con.execute("UPDATE sp18_execution_run SET status='CANCELLED', finished_at=?, updated_at=?, error_clean='Đã hủy trước khi thực thi' WHERE run_id=?", (now, now, run_id))
+                self.con.commit()
+                return self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone())
+
+            ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(
+                run_data, worker_id=worker_id, fencing_token=fencing_token
+            )
+            if not ok_guard or not plan or not inc or not actor_user:
+                return self._finish_run(run_id, worker_id, fencing_token, "BLOCKED", [], {"mode": run_data["mode"], "blocked_reason": guard_msg}, guard_msg, None)
+
+            started_at = _now_iso()
+            results = self._init_pending_steps(plan)
+            pm = self._progress_meta(run_data["mode"], results, len(plan["steps"]))
+            orig_ev = inc.get("original_evidence") or {}
+            prev_rem = inc.get("remeasure_evidence") or {}
+            before_snapshot = {
+                "incident_status": inc["incident_status"],
+                "recovery_status": inc["recovery_status"],
+                "observed_value": prev_rem.get("observed_value", orig_ev.get("observed_value")),
+                "status": prev_rem.get("status", orig_ev.get("status")),
+                "original_evidence_id": orig_ev.get("evidence_id"),
+                "unverified_downstreams": [d["fqn"] for d in (inc.get("downstreams") or []) if d["fqn"] not in (inc.get("verified_downstreams") or [])],
+                "captured_at": started_at,
+            }
+            init_ev = {"mode": run_data["mode"], **pm, "before_snapshot": before_snapshot, "evidence_ids": []}
+            self.con.execute(
+                "UPDATE sp18_execution_run SET status='RUNNING', started_at=?, steps_result_json=?, evidence_json=?, updated_at=? WHERE run_id=?",
+                (started_at, json.dumps(results, ensure_ascii=False), json.dumps(init_ev, ensure_ascii=False), started_at, run_id),
+            )
+            self.con.commit()
+            run_data["started_at"] = started_at
+            run_data["evidence"] = init_ev
+
+        return self._execute_steps_loop(
+            run_id=run_id, worker_id=worker_id, fencing_token=fencing_token,
+            run_data=run_data, plan=plan, inc=inc, actor_user=actor_user,
+            results=results, before_snapshot=before_snapshot, evidence_ids=[],
+        )
+
     @staticmethod
-    def _aggregate_run_status(mode: str, results: list[dict[str, Any]]) -> str:
-        statuses = {str(r.get("status") or "") for r in results}
+    def _aggregate_run_status(mode: str, results: list[dict[str, Any]], expected_step_count: int | None = None) -> str:
+        statuses = [str(r.get("status") or "") for r in results]
+        s_set = set(statuses)
         if not results:
             return "FAILED"
-        if "BLOCKED" in statuses:
+        if "BLOCKED" in s_set:
             return "BLOCKED"
-        if "NEEDS_RECONCILE" in statuses:
+        if "NEEDS_RECONCILE" in s_set:
             return "NEEDS_RECONCILE"
-        if "CANCELLED" in statuses:
+        if "CANCELLED" in s_set:
             return "CANCELLED"
-        if "FAILED" in statuses:
+        if "FAILED" in s_set:
             return "FAILED"
-        if "AWAITING_MANUAL_CONFIRMATION" in statuses:
+        if "AWAITING_MANUAL_CONFIRMATION" in s_set:
             return "WAITING_MANUAL"
-        if "UNVERIFIED" in statuses:
+        if "UNVERIFIED" in s_set:
             return "UNVERIFIED"
-        if mode == "DRY_RUN" and statuses <= {"PRECHECK_OK"}:
+        if "PENDING" in s_set:
+            return "RUNNING"
+        target_n = int(expected_step_count) if expected_step_count is not None else len(results)
+        if target_n <= 0 or len(results) < target_n:
+            return "UNVERIFIED"
+        if mode == "DRY_RUN" and s_set <= {"PRECHECK_OK"}:
             return "COMPLETED"
-        if mode == "REAL_EXECUTION" and statuses <= {"EXECUTED", "MANUAL_CONFIRMED"}:
+        if mode == "REAL_EXECUTION" and s_set <= {"EXECUTED", "MANUAL_CONFIRMED"}:
             return "COMPLETED"
         return "UNVERIFIED"
 
@@ -1223,7 +1353,8 @@ class SP18PlanAndExecutorService:
             return self._row_to_run(run_row)
 
     def confirm_manual_step(self, session_id: str, run_id: str, *, step_id: str = "", note: str = "") -> dict[str, Any]:
-        """F-97: Cho phép operator xác nhận bước thủ công (WAITING_MANUAL) kèm ghi chú & audit."""
+        """F-99: Xác nhận bước thủ công (WAITING_MANUAL), chống trùng/đồng thời bằng fencing token,
+        kiểm tra lại revision/hash/IAM, sau đó TỰ ĐỘNG resume các bước PENDING còn lại!"""
         with self._lock:
             row = self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()
             if not row:
@@ -1231,32 +1362,91 @@ class SP18PlanAndExecutorService:
             auth = self.svc.iam.authorize(session_id, "execute_plan", domain=row["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
-            if row["status"] != "WAITING_MANUAL":
-                return {"status_code": 400, "error": f"Run '{run_id}' không ở trạng thái WAITING_MANUAL (hiện tại '{row['status']}')."}
             if not str(note or "").strip():
                 return {"status_code": 400, "error": "Bắt buộc nhập ghi chú xác nhận cho bước thủ công."}
+            if row["status"] != "WAITING_MANUAL":
+                return {
+                    "status_code": 409,
+                    "error_code": "MANUAL_CONFIRM_CONFLICT",
+                    "error": f"Run '{run_id}' không còn chờ xác nhận thủ công (trạng thái hiện tại: '{row['status']}').",
+                }
             run_data = self._row_to_run(row)
+            ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(run_data)
+            now_dt = _now_dt()
+            now = now_dt.isoformat(timespec="microseconds")
+            if not ok_guard or not plan or not inc or not actor_user:
+                self.con.execute(
+                    "UPDATE sp18_execution_run SET status='BLOCKED', error_clean=?, finished_at=?, updated_at=? WHERE run_id=? AND status='WAITING_MANUAL'",
+                    (guard_msg, now, now, run_id),
+                )
+                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_blocked_at_manual_resume", "plan_run", run_id, row["domain"], "WAITING_MANUAL", "BLOCKED", guard_msg)
+                self.con.commit()
+                return {
+                    "status_code": 409,
+                    "error_code": "APPROVAL_INVALIDATED",
+                    "error": guard_msg,
+                    "run": self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()),
+                }
+
+            old_fence = int(row["fencing_token"] or 0)
+            new_fence = old_fence + 1
+            resume_worker = f"sp18-resume-{auth['user']['user_id']}"
+            exp_iso = (now_dt + timedelta(seconds=60)).isoformat(timespec="microseconds")
+            cur = self.con.execute(
+                "UPDATE sp18_execution_run SET status='RUNNING', worker_id=?, fencing_token=?, lease_expires_at=?, updated_at=? "
+                "WHERE run_id=? AND status='WAITING_MANUAL' AND fencing_token=?",
+                (resume_worker, new_fence, exp_iso, now, run_id, old_fence),
+            )
+            if int(cur.rowcount or 0) != 1:
+                self.con.rollback()
+                return {
+                    "status_code": 409,
+                    "error_code": "MANUAL_CONFIRM_CONFLICT",
+                    "error": "Xác nhận bị xung đột đồng thời hoặc đã được xử lý trước đó.",
+                }
+
             steps = list(run_data["steps_result"])
             updated = False
-            now = _now_iso()
             for s in steps:
                 if s.get("status") == "AWAITING_MANUAL_CONFIRMATION" and (not step_id or s.get("step_id") == step_id):
                     s["status"] = "MANUAL_CONFIRMED"
+                    s["confirmed_by"] = auth["user"]["user_id"]
+                    s["confirmed_at"] = now
                     s["detail"] = f"Đã xác nhận thủ công bởi {auth['user']['user_id']}: {note.strip()}"
                     s["finished_at"] = now
                     updated = True
                     break
             if not updated:
-                return {"status_code": 400, "error": "Không tìm thấy bước thủ công đang chờ xác nhận."}
-            new_status = self._aggregate_run_status(run_data["mode"], steps)
-            ev = {**run_data["evidence"], "executed_at": now, "summary": f"Xác nhận bước thủ công: {new_status}"}
+                self.con.rollback()
+                return {
+                    "status_code": 409,
+                    "error_code": "MANUAL_STEP_NOT_AWAITING",
+                    "error": "Không tìm thấy bước thủ công đang chờ xác nhận.",
+                }
+
+            ev = dict(run_data.get("evidence") or {})
+            pm = self._progress_meta(run_data["mode"], steps, len(plan["steps"]))
+            ev.update({**pm, "executed_at": now})
             self.con.execute(
-                "UPDATE sp18_execution_run SET status=?, steps_result_json=?, evidence_json=?, finished_at=?, updated_at=? WHERE run_id=?",
-                (new_status, json.dumps(steps, ensure_ascii=False), json.dumps(ev, ensure_ascii=False), now, now, run_id),
+                "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                (json.dumps(steps, ensure_ascii=False), json.dumps(ev, ensure_ascii=False), now, run_id, resume_worker, new_fence),
             )
-            self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_manual_step_confirmed", "plan_run", run_id, row["domain"], "WAITING_MANUAL", new_status, note.strip())
+            self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_manual_step_confirmed", "plan_run", run_id, row["domain"], "WAITING_MANUAL", "RUNNING", note.strip())
             self.con.commit()
-            return {"status_code": 200, "run": self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone())}
+
+            before_snapshot = ev.get("before_snapshot") or {}
+            evidence_ids = list(ev.get("evidence_ids") or [])
+            run_data["evidence"] = ev
+            run_data["worker_id"] = resume_worker
+            run_data["fencing_token"] = new_fence
+            run_data["actor_id"] = actor_user["user_id"]
+
+        resumed_run = self._execute_steps_loop(
+            run_id=run_id, worker_id=resume_worker, fencing_token=new_fence,
+            run_data=run_data, plan=plan, inc=inc, actor_user=actor_user,
+            results=steps, before_snapshot=before_snapshot, evidence_ids=evidence_ids,
+        )
+        return {"status_code": 200, "run": resumed_run}
 
     def retry_run(self, session_id: str, run_id: str) -> dict[str, Any]:
         """Chỉ cho phép retry tác vụ FAILED/BLOCKED/UNVERIFIED trên đúng phiên bản còn hiệu lực; CẤM retry mù NEEDS_RECONCILE!"""
