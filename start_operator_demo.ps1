@@ -1,5 +1,5 @@
 ﻿param(
-    [int]$Port = 8766,
+    [int]$Port = 8765,
     [string]$DbDir = ""
 )
 
@@ -21,11 +21,12 @@ if (-not $py) {
 }
 
 Write-Host "============================================================"
-Write-Host " EW Model SP-M05 — OpenMetadata-First Operator Workspace"
+Write-Host " EW Model SP-18.1 — OpenMetadata-First Operator Workspace"
+Write-Host " (Giao diện vận hành chính thức duy nhất; live_lab chỉ dùng nghiên cứu/test)"
 Write-Host " URL:    http://127.0.0.1:$Port/"
 Write-Host " Health: http://127.0.0.1:$Port/health"
-Write-Host " DB Dir: $DbDir (Persistent SQLite — độc lập với live_lab :8765)"
+Write-Host " DB Dir: $DbDir (Persistent SQLite)"
 Write-Host " Nhấn Ctrl+C để dừng ứng dụng."
 Write-Host "============================================================"
 
-& $py "datamind_deploy\om_workspace_server.py" --mode spm05 --host 127.0.0.1 --port $Port --db-dir $DbDir
+& $py "datamind_deploy\om_workspace_server.py" --mode spm05 --host 127.0.0.1 --port $Port --db-dir $DbDir --enable-scheduler

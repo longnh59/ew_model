@@ -1,23 +1,12 @@
-# UX_FINDINGS — Quan sát UX & Accessibility trên trình duyệt Chrome thật
+# Ghi chú Trải nghiệm Người dùng (UX Findings — SP-18.1)
 
-- **URL:** `http://127.0.0.1:8766/` (Operator Workspace, độc lập với Live Lab cổng `8765`).
-- **Độ phân giải đã kiểm tra:** `1366×768` (Light mode) và `1920×1080` (Dark mode).
-- **Lỗi Console / Network API (`>= 400`):** `0` console error, `0` lỗi API trên tổng `21` request tại `/#/sources` và `34` request tại `/#/incident/INC-003`.
-
-## Bảng đo theo tác vụ & vai trò
-
-| Tác vụ | Vai | Kết quả | Quan sát chính |
-|---|---|---|---|
-| Kiểm tra `/#/sources` chỉ đọc & ẩn bí mật | Data Engineer (`sess-de-bank`) | PASS | Không thấy `#btnOpenOmImport`, `#newDatabase`; cột địa chỉ hiển thị `Đã ẩn theo quyền`; không rò rỉ host hay `password_env` |
-| Mở trình chọn OM từ `/#/sources` | Administrator (`sess-admin-sys`) | PASS | Nút chính `Nhập từ OpenMetadata` và phụ `Thêm thủ công` rõ ràng; tải `Trang 1 · 10/65 bảng · OFFLINE_FIXTURE` |
-| Kiểm tra form PostgreSQL thủ công | Administrator (`sess-admin-sys`) | PASS | Tự điền cổng `5432`, hiện đúng các trường máy chủ và nhãn chỉ nhập tên biến môi trường mật khẩu |
-| Kiểm tra trạng thái AI chưa cấu hình | Administrator (`sess-admin-sys`) | PASS | Hiện `Chưa kết nối mô hình AI`, nút gửi bị khóa, `0` câu trả lời giả |
-| Mở modal `+ Tạo phương án mới` | Administrator (`sess-admin-sys`) | PASS | Checkbox `Gửi phê duyệt ngay` mặc định **bỏ chọn** (`DRAFT`), nhấn `Escape` đóng modal và trả focus đúng về `#btnTabNewPlan` |
-| Đổi giao diện Sáng / Tối | Administrator (`sess-admin-sys`) | PASS | `data-theme="dark"` hiển thị rõ tương phản ở `1920×1080`, không tràn ngang |
-
-## Điểm hạn chế & Cải tiến đã áp dụng
-
-1. **`aria-selected` & cắt tab tại `1366×768`:** Đã sửa trong `incident_view.js` và `components.css` (`flex-wrap: wrap`).
-2. **Đóng form inline bằng `Escape`:** Đã thêm xử lý `Escape` cho `#omImportPanel` và `#dbForm` trong `config_center_view.js`.
-3. **Chưa kiểm chứng trực tiếp bằng người dùng thật:** Các số đo hiện tại đến từ agent mô phỏng vận hành trên trình duyệt thật (Chromium), không thay thế nghiên cứu người dùng thật.
-4. **Zoom 125%/200% & WCAG toàn diện:** Chưa có công cụ đo tự động WCAG đầy đủ trong sandbox -> **KHÔNG tuyên bố đạt WCAG toàn bộ**.
+1. **Thống nhất 1 giao diện chính thức (`http://127.0.0.1:8765`):**
+   - Trước đây `live_lab` chiếm cổng `8765` và Operator Workspace chạy ở `8766` / `8780` gây nhầm lẫn (người dùng mở nhầm `live_lab` cũ và thấy thông báo fallback LLM giả & thanh domain 2 dòng lẻ).
+   - **Đã xử lý:** Chuyển script khởi động mặc định (`start_operator_demo.ps1/.bat/.sh`) và tài liệu sang cổng **`8765`** cho **Operator Workspace**; dừng server demo cũ; bổ sung hiển thị `SP-18.1 · DEMO · branch@short_sha` ở chân thanh sidebar và thẻ **Thông tin hệ thống** tại tab `Quản trị -> 0. Vận hành liên tục`.
+2. **Theo dõi tiến trình Agent (SP-18.1):**
+   - Nâng cấp tab Phương án & Drawer `Chi tiết / Diff / Tiến trình Agent` (`ai_advisor_view.js`) hiển thị rõ: nguồn AI/model/request_id, phiên bản & `canonical_hash`/`approved_hash`, người lập/người duyệt/`approved_at`, bước allowlist có badge `tool_code`, timeline `started_at → finished_at`, badge trạng thái mới, `before_snapshot` vs `after_snapshot`, `evidence_ids`, `unverified_downstreams`, `blocked_reason`, cùng 4 nút có hộp thoại xác nhận R-13: **Xác nhận bước thủ công**, **Hủy tác vụ**, **Đối soát**, **Thử lại**.
+3. **Đưa kiểm thử UI sang Playwright thực (`sp13_browser.py`):**
+   - Đã gỡ test soi chuỗi JS `test_05_bug_ux_01_02_regressions` khỏi `test_sp18_ai_action_plans.py`.
+   - Đã bổ sung `check_sp17_sp18_playwright` trong `sp13_browser.py` dùng `browser.new_context()` độc lập cho từng vai trò (`admin`, `mgr-exec`, `de-bank`, `own-bank`, `ops-core`).
+4. **Hạng mục UX chuyển tiếp (`live_lab` -> Operator Workspace):**
+   - Xem Backlog `MIG-01..MIG-05` trong [../LIVE_LAB_VS_WORKSPACE_MATRIX.md](../LIVE_LAB_VS_WORKSPACE_MATRIX.md) (heatmap 3 tầng, bộ lọc nhanh `db_type`, chi tiết phân đoạn 34 tỉnh, lưới Airflow-style Grid dùng dữ liệu `sp07_scheduler_run`).

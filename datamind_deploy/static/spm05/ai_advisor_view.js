@@ -658,6 +658,27 @@
     });
   }
 
+  function renderStepStatusBadge(st) {
+    const s = String(st || "UNKNOWN").toUpperCase();
+    if (s === "COMPLETED" || s === "EXECUTED" || s === "MANUAL_CONFIRMED" || s === "PRECHECK_OK") {
+      return UI.statusBadge("PASS", s);
+    }
+    if (s === "FAILED" || s === "BLOCKED") {
+      return UI.statusBadge("FAIL", s);
+    }
+    if (s === "NEEDS_RECONCILE" || s === "WAITING_MANUAL" || s === "AWAITING_MANUAL_CONFIRMATION" || s === "UNVERIFIED") {
+      return UI.statusBadge("WARN", s);
+    }
+    return UI.statusBadge("INFO", s);
+  }
+
+  function renderPlanStepItem(st) {
+    if (typeof st === "string") return `<li>${UI.esc(st.replace(/^\d+\.\s*/, ""))}</li>`;
+    const code = st.tool_code || "manual_review";
+    const lbl = st.label || code;
+    return `<li><span class="badge badge-info mono">${UI.esc(code)}</span> ${UI.esc(lbl)}</li>`;
+  }
+
   function renderPlansTabHtml(inc, plans, act, user) {
     const perms = (user && user.permissions) || [];
     const canExec = perms.indexOf("execute_plan") >= 0;
@@ -674,18 +695,32 @@
           const canEdit = act.propose_plan && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED";
           const canSim = (perms.indexOf("simulate_plan") >= 0) && pl.state === "APPROVED";
           const canRunReal = canExec && (pl.state === "APPROVED" || pl.state === "SIMULATED") && inc.incident_status !== "RESOLVED";
-          return `<article class="card stack-sm">
+          const shortHash = pl.canonical_hash ? String(pl.canonical_hash).slice(0, 12) : "—";
+          const shortAppHash = pl.approved_hash ? String(pl.approved_hash).slice(0, 12) : "Chưa duyệt";
+          const srcInfo = [pl.source_kind || "MANUAL", pl.source_model || "", pl.source_message_id || pl.source_request_id || ""].filter(Boolean).join(" · ");
+          return `<article class="card stack-sm" data-plan-card="${UI.esc(pl.plan_id)}">
             <div class="card-header">
-              <strong>${UI.esc(pl.plan_id)} · ${UI.esc(pl.title)}</strong>
+              <strong>${UI.esc(pl.plan_id)} (v${UI.esc(pl.version || 1)}) · ${UI.esc(pl.title)}</strong>
               ${UI.statusBadge(pl.state)}
             </div>
-            <div class="xs muted">Người đề xuất: <strong>${UI.esc(pl.proposer_id)}</strong> · Người duyệt: <strong>${UI.esc(pl.approver_id || "Chưa duyệt")}</strong> · Rủi ro: ${UI.esc(pl.risk_level)}</div>
-            <ol class="small">${(pl.steps || []).map(function (st) { return `<li>${UI.esc(String(st).replace(/^\d+\.\s*/, ""))}</li>`; }).join("")}</ol>
+            <div class="xs muted">
+              Nguồn AI: <strong class="mono">${UI.esc(srcInfo)}</strong> ·
+              Hash hiện tại: <span class="mono">${UI.esc(shortHash)}</span> ·
+              Hash đã duyệt: <span class="mono">${UI.esc(shortAppHash)}</span>
+            </div>
+            <div class="xs muted">
+              Người đề xuất: <strong>${UI.esc(pl.proposer_id)}</strong> ·
+              Người duyệt: <strong>${UI.esc(pl.approver_id || "Chưa duyệt")}</strong>
+              ${pl.approved_at ? ` (${UI.esc(pl.approved_at)})` : ""} ·
+              Rủi ro: ${UI.esc(pl.risk_level)}
+            </div>
+            <ol class="small">${(pl.steps || []).map(renderPlanStepItem).join("")}</ol>
+            ${pl.stop_conditions ? `<div class="small"><strong>Điều kiện dừng:</strong> ${UI.esc(pl.stop_conditions)}</div>` : ""}
             <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung (cần điền trước khi gửi duyệt)")}</div>
             ${pl.decision_reason ? `<div class="small"><strong>Lý do phê duyệt / từ chối:</strong> ${UI.esc(pl.decision_reason)}</div>` : ""}
-            ${pl.simulation_result ? `<div class="badge badge-pass">${UI.esc(pl.simulation_result.summary)}</div>` : ""}
+            ${pl.simulation_result ? `<div class="badge badge-pass">${UI.esc(pl.simulation_result.summary || "Đã chạy Dry-Run")}</div>` : ""}
             <div class="row-wrap">
-              <button type="button" class="btn btn-sm" data-plan-detail="${UI.esc(pl.plan_id)}">Chi tiết / Diff / Lần chạy</button>
+              <button type="button" class="btn btn-sm" data-plan-detail="${UI.esc(pl.plan_id)}">Chi tiết / Diff / Tiến trình Agent</button>
               ${canEdit ? `<button type="button" class="btn btn-sm" data-plan-edit="${UI.esc(pl.plan_id)}">Chỉnh sửa</button>` : ""}
               ${canSubmit ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="submit" data-plan-id="${UI.esc(pl.plan_id)}">Gửi phê duyệt</button>` : ""}
               ${canApprove ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="approve" data-plan-id="${UI.esc(pl.plan_id)}">Phê duyệt</button>` : ""}
@@ -698,6 +733,132 @@
         }).join("")}
       </section>
     `;
+  }
+
+  async function openPlanRunsDrawer(pid, refreshFn) {
+    const det = await API.get(`/api/v2/plans/${encodeURIComponent(pid)}`);
+    const pl = det.plan;
+    const diffs = det.diff_from_previous || [];
+    const runs = det.runs || [];
+    const srcInfo = [pl.source_kind || "MANUAL", pl.source_model || "", pl.source_message_id || pl.source_request_id || ""].filter(Boolean).join(" · ");
+    const drawerHtml = `<div class="stack-sm">
+      <div class="xs muted">
+        Nguồn: <strong class="mono">${UI.esc(srcInfo)}</strong> ·
+        Phiên bản: <strong>v${UI.esc(pl.version)}</strong> ·
+        Hash: <span class="mono">${UI.esc(String(pl.canonical_hash || "").slice(0, 16))}</span> ·
+        Approved Hash: <span class="mono">${UI.esc(pl.approved_hash ? String(pl.approved_hash).slice(0, 16) : "Chưa duyệt")}</span>
+      </div>
+      <div class="xs muted">
+        Người lập: <strong>${UI.esc(pl.proposer_id)}</strong> ·
+        Người duyệt: <strong>${UI.esc(pl.approver_id || "—")}</strong>
+        ${pl.approved_at ? ` · Duyệt lúc: <span class="mono">${UI.esc(pl.approved_at)}</span>` : ""} ·
+        Chat riêng KHÔNG chia sẻ cho người duyệt.
+      </div>
+      <div><strong>Giả thuyết AI (chưa xác minh):</strong><p class="small">${UI.esc(pl.hypothesis || "Không có")}</p></div>
+      <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung")}</div>
+      <div><strong>Thay đổi so với bản trước (${diffs.length}):</strong>
+        <ul class="xs">${diffs.map(function (d) { return `<li><strong>${UI.esc(d.field)}</strong>: ${UI.esc(JSON.stringify(d.before))} &rarr; ${UI.esc(JSON.stringify(d.after))}</li>`; }).join("") || "<li>Bản đầu tiên</li>"}</ul>
+      </div>
+      <div><strong>Lịch sử &amp; tiến trình Agent (${runs.length}):</strong>
+        ${runs.length ? runs.map(function (r) {
+          const ev = r.evidence || {};
+          const bSnap = ev.before_snapshot || null;
+          const aSnap = ev.after_snapshot || null;
+          const evIds = ev.evidence_ids || [];
+          const unvDns = ev.unverified_downstreams || [];
+          const awaitingStep = (r.steps_result || []).find(function (s) { return s.status === "AWAITING_MANUAL_CONFIRMATION"; });
+          const canManual = r.status === "WAITING_MANUAL" && awaitingStep;
+          const canCancel = (r.status === "QUEUED" || r.status === "RUNNING" || r.status === "WAITING_MANUAL");
+          const canReconcile = r.status === "NEEDS_RECONCILE";
+          const canRetry = (r.status === "FAILED" || r.status === "UNVERIFIED" || r.status === "BLOCKED");
+          return `<div class="card stack-sm" data-run-card="${UI.esc(r.run_id)}">
+            <div class="row-wrap">
+              <strong class="mono xs">${UI.esc(r.run_id)}</strong>
+              ${renderStepStatusBadge(r.status)}
+              <span class="badge badge-info mono">${UI.esc(r.mode)} · v${UI.esc(r.plan_version)} · #${UI.esc(r.attempt_count || 1)}</span>
+            </div>
+            <div class="xs muted">
+              Trace: <span class="mono">${UI.esc(r.trace_id)}</span> · Actor: ${UI.esc(r.actor_id)}
+              ${r.external_job_id ? ` · Job: <span class="mono">${UI.esc(r.external_job_id)}</span>` : ""}
+            </div>
+            <div class="xs muted mono">
+              ${UI.esc(r.started_at || "Chờ claim")} &rarr; ${UI.esc(r.finished_at || "Đang chạy / Chờ")}
+            </div>
+            ${ev.blocked_reason || r.error_clean ? `<div class="badge badge-fail">${UI.esc(ev.blocked_reason || r.error_clean)}</div>` : ""}
+            ${(bSnap || aSnap) ? `<div class="grid-2 xs">
+              <div><strong>Trước chạy:</strong> ${bSnap ? UI.esc(`${bSnap.incident_status} / ${bSnap.recovery_status} · val=${bSnap.observed_value ?? "N/A"} (${bSnap.status || "—"})`) : "—"}</div>
+              <div><strong>Sau chạy:</strong> ${aSnap ? UI.esc(`${aSnap.incident_status} / ${aSnap.recovery_status} · val=${aSnap.observed_value ?? "N/A"} (${aSnap.status || "—"})`) : "—"}</div>
+            </div>` : ""}
+            ${evIds.length ? `<div class="xs"><strong>Evidence IDs:</strong> <span class="mono">${UI.esc(evIds.join(", "))}</span></div>` : ""}
+            ${unvDns.length ? `<div class="xs muted"><strong>Downstream chưa xác minh (${unvDns.length}):</strong> ${UI.esc(unvDns.join(", "))}</div>` : ""}
+            <ul class="xs">${(r.steps_result || []).map(function (sr) {
+              return `<li><strong>${UI.esc(sr.step_id || "")} ${UI.esc(sr.tool_code)}</strong> ${renderStepStatusBadge(sr.status)} <span class="mono muted">${UI.esc(sr.started_at || "")} &rarr; ${UI.esc(sr.finished_at || "")}</span><br>${UI.esc(sr.detail || "")}</li>`;
+            }).join("")}</ul>
+            <div class="row-wrap">
+              ${canManual ? `<button type="button" class="btn btn-sm btn-primary" data-run-confirm="${UI.esc(r.run_id)}" data-step-id="${UI.esc(awaitingStep.step_id || "")}">Xác nhận bước thủ công</button>` : ""}
+              ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-run-cancel="${UI.esc(r.run_id)}">Hủy tác vụ</button>` : ""}
+              ${canReconcile ? `<button type="button" class="btn btn-sm btn-primary" data-run-reconcile="${UI.esc(r.run_id)}">Đối soát</button>` : ""}
+              ${canRetry ? `<button type="button" class="btn btn-sm" data-run-retry="${UI.esc(r.run_id)}">Thử lại</button>` : ""}
+            </div>
+          </div>`;
+        }).join("") : '<p class="xs muted">Chưa có lần chạy nào.</p>'}
+      </div>
+    </div>`;
+    UI.openDrawer(`Phương án ${pl.plan_id} (v${pl.version}) · Tiến trình Agent`, drawerHtml);
+    const drawerEl = document.querySelector(".drawer-body") || document.body;
+    drawerEl.querySelectorAll("[data-run-confirm]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const rid = b.dataset.runConfirm;
+        const sid = b.dataset.stepId;
+        UI.confirmDialog("Xác nhận bước thủ công", `Xác nhận đã hoàn tất bước '${sid}' của lần chạy '${rid}'?`, async function () {
+          try {
+            await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/confirm-manual`, { step_id: sid, note: "Đã xác nhận trên giao diện vận hành" });
+            UI.showToast(`Đã xác nhận bước ${sid}`, "success");
+            await openPlanRunsDrawer(pid, refreshFn);
+            if (typeof refreshFn === "function") refreshFn();
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Xác nhận");
+      });
+    });
+    drawerEl.querySelectorAll("[data-run-cancel]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const rid = b.dataset.runCancel;
+        UI.confirmDialog("Hủy tác vụ Agent", `Yêu cầu hủy lần chạy '${rid}'?`, async function () {
+          try {
+            await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/cancel`, {});
+            UI.showToast(`Đã gửi yêu cầu hủy ${rid}`, "warn");
+            await openPlanRunsDrawer(pid, refreshFn);
+            if (typeof refreshFn === "function") refreshFn();
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Hủy tác vụ");
+      });
+    });
+    drawerEl.querySelectorAll("[data-run-reconcile]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const rid = b.dataset.runReconcile;
+        UI.confirmDialog("Đối soát trạng thái job ngoài", `Đối soát trạng thái thực tế của lần chạy '${rid}' mà không chạy lặp?`, async function () {
+          try {
+            await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/reconcile`, {});
+            UI.showToast(`Đã đối soát ${rid}`, "success");
+            await openPlanRunsDrawer(pid, refreshFn);
+            if (typeof refreshFn === "function") refreshFn();
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Đối soát");
+      });
+    });
+    drawerEl.querySelectorAll("[data-run-retry]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        const rid = b.dataset.runRetry;
+        UI.confirmDialog("Thử lại lần chạy Agent", `Tạo lần chạy thử lại cho '${rid}' trên đúng phiên bản đã duyệt?`, async function () {
+          try {
+            await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/retry`, {});
+            UI.showToast(`Đã xếp hàng thử lại từ ${rid}`, "success");
+            await openPlanRunsDrawer(pid, refreshFn);
+            if (typeof refreshFn === "function") refreshFn();
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Thử lại");
+      });
+    });
   }
 
   function bindPlansTab(container, inc, refreshFn) {
@@ -714,28 +875,7 @@
     container.querySelectorAll("[data-plan-detail]").forEach(function (btn) {
       btn.addEventListener("click", async function () {
         try {
-          const det = await API.get(`/api/v2/plans/${encodeURIComponent(btn.dataset.planDetail)}`);
-          const pl = det.plan;
-          const diffs = det.diff_from_previous || [];
-          const runs = det.runs || [];
-          UI.openDrawer(
-            `Phương án ${pl.plan_id} (v${pl.version})`,
-            `<div class="stack-sm">
-              <div class="xs muted">Nguồn: <strong>${UI.esc(pl.source_kind)}</strong> · Hash: <span class="mono">${UI.esc(String(pl.canonical_hash || "").slice(0, 16))}</span> · Chat riêng KHÔNG chia sẻ cho người duyệt.</div>
-              <div><strong>Giả thuyết AI (chưa xác minh):</strong><p class="small">${UI.esc(pl.hypothesis || "Không có")}</p></div>
-              <div><strong>Thay đổi so với bản trước (${diffs.length}):</strong>
-                <ul class="xs">${diffs.map(d => `<li><strong>${UI.esc(d.field)}</strong>: ${UI.esc(JSON.stringify(d.before))} &rarr; ${UI.esc(JSON.stringify(d.after))}</li>`).join("") || "<li>Bản đầu tiên</li>"}</ul>
-              </div>
-              <div><strong>Lịch sử lần chạy (${runs.length}):</strong>
-                ${runs.length ? runs.map(r => `<div class="card stack-sm">
-                  <div class="row-wrap"><strong class="mono xs">${UI.esc(r.run_id)}</strong>${UI.statusBadge(r.status === "COMPLETED" ? "PASS" : (r.status === "BLOCKED" || r.status === "NEEDS_RECONCILE" ? "WARN" : r.status), r.mode + " · " + r.status)}</div>
-                  <div class="xs muted">Trace: <span class="mono">${UI.esc(r.trace_id)}</span> · Actor: ${UI.esc(r.actor_id)}${r.external_job_id ? " · Job: " + UI.esc(r.external_job_id) : ""}</div>
-                  ${r.error_clean ? `<div class="xs">${UI.esc(r.error_clean)}</div>` : ""}
-                  <ul class="xs">${(r.steps_result || []).map(sr => `<li><strong>${UI.esc(sr.tool_code)}</strong> [${UI.esc(sr.status)}]: ${UI.esc(sr.detail || "")}</li>`).join("")}</ul>
-                </div>`).join("") : '<p class="xs muted">Chưa có lần chạy nào.</p>'}
-              </div>
-            </div>`
-          );
+          await openPlanRunsDrawer(btn.dataset.planDetail, refreshFn);
         } catch (err) { UI.showToast(err.message, "error"); }
       });
     });

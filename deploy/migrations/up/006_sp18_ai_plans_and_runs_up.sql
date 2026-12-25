@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS ops.sp18_plan_revision (
     approver_id TEXT,
     approved_version INTEGER,
     approved_hash TEXT,
+    approved_at TIMESTAMPTZ,
+    verified_evidence_id TEXT,
     decision_reason TEXT,
     idempotency_key TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

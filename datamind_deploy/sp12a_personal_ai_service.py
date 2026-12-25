@@ -952,6 +952,17 @@ class PersonalAIService:
                 ),
             })
 
+        # AI Integrity: Khử trùng lặp bằng chứng giữ nguyên thứ tự phát sinh
+        _seen_ev: set[tuple[str, str]] = set()
+        _dedup_facts: list[dict[str, Any]] = []
+        for _fact in observed_facts:
+            _key = (str(_fact.get("evidence_id") or ""), str(_fact.get("text") or ""))
+            if _key in _seen_ev:
+                continue
+            _seen_ev.add(_key)
+            _dedup_facts.append(_fact)
+        observed_facts = _dedup_facts
+
         # Lịch sử sự cố trước đây trên cùng tài sản (chỉ thuộc phạm vi domain của user!)
         prev_rows = self.con.execute(
             "SELECT incident_id, dq_code, priority, incident_status, observed_value, detected_at, close_reason "

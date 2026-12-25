@@ -25,14 +25,14 @@ PoC hoàn chỉnh cho **Engine cảnh báo sớm chất lượng dữ liệu** k
 
 ## Chạy nhanh
 
-### 0. Trải nghiệm SP-M05 OpenMetadata-First Operator Workspace trong 5 phút (http://127.0.0.1:8766/)
+### 0. Giao diện vận hành chính thức — OpenMetadata-First Operator Workspace (SP-18.1, `http://127.0.0.1:8765/`)
 ```powershell
 # Windows (PowerShell hoặc nhấp đúp start_operator_demo.bat):
 .\start_operator_demo.ps1
-# Hoặc chỉ định cổng khác nếu 8766 đang bận:
+# Hoặc chỉ định cổng khác nếu 8765 đang bận:
 .\start_operator_demo.ps1 -Port 8767
-# Mở trình duyệt: http://127.0.0.1:8766/ (Health check: http://127.0.0.1:8766/health)
-# Dừng ứng dụng: nhấn Ctrl+C. Chi tiết 6 vai trò xem docs/SPM05_LOCAL_DEMO_GUIDE.md
+# Mở trình duyệt: http://127.0.0.1:8765/ (Health check: http://127.0.0.1:8765/health)
+# Dừng ứng dụng: nhấn Ctrl+C. Chi tiết xem docs/SPM05_LOCAL_DEMO_GUIDE.md và docs/LIVE_LAB_VS_WORKSPACE_MATRIX.md
 ```
 
 ### 1. Chạy bộ kiểm thử lõi (21 test: T1–T21)
@@ -41,12 +41,13 @@ cd dq_ew
 python -m unittest test_doc test_extensions -v
 ```
 
-### 2. Dựng kho dữ liệu 6 tầng & mở Web UI cấu hình cục bộ
+### 2. [Legacy Research / Regression Only] Phòng lab `live_lab` cục bộ
+> **Lưu ý:** UI `live_lab` đã ngừng phát triển và chỉ giữ lại cho nghiên cứu thuật toán & regression test (`live_lab.test_*`). Giao diện vận hành chính thức duy nhất là **Operator Workspace** ở Mục 0 (`http://127.0.0.1:8765`). Nếu cần mở lab cũ để đối chiếu:
 ```bash
 cd live_lab
 python scheduler.py --mode backfill --days 60
-python web_app.py --port 8765
-# Mở trình duyệt: http://127.0.0.1:8765
+python web_app.py --port 8767
+# Mở trình duyệt: http://127.0.0.1:8767
 ```
 
 ### 3. Đăng ký lịch chạy tự động trên Windows (K-01/K-02, K-03, K-04)

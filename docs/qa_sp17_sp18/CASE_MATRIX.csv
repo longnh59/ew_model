@@ -1,16 +1,16 @@
-case_id,role,condition,action,independent_expected,actual,status,evidence,severity
-A-01,Administrator,"OM REST fixture (2 pages, dup table name, secret field)",GET /api/v2/sources/om-catalog,"3 tables across 2 pages, secret stripped","HTTP 200, total=3, secret_dropped=True",PASS,CONTRACT_PASS (OM DEV live = BLOCKED),INFO
-A-02,Administrator,OM unreachable (503),GET /api/v2/sources/om-catalog,HTTP 503 UNREACHABLE + manual fallback hint,HTTP 503 state=UNREACHABLE,PASS,om_fixture_503,INFO
-A-03,Administrator,Wrong SQLite path,test CONN-SQLITE-416C8,ok=False,ok=False,PASS,wrong_path_test,INFO
-A-04,Administrator,PG16 no local driver/server,test CONN-POSTGRESQL-1D724,"ok=False, UNVERIFIED","ok=False, status=UNVERIFIED",BLOCKED,"No local psycopg/PG16 container; unit mock PASS, CI sp13-postgres handles live PG16",INFO
-A-05,Administrator,Fresh SQLite source,register -> test -> discover,"ok=True, discovers generated table","test_ok=True, tables=4",PASS,conn_id=CONN-SQLITE-0DD0E,INFO
-A-06,Data Engineer,Minimized view & wrong mapping check,GET /api/v2/sources + bad preview,"No host/password_env leak, bad mapping HTTP 400","no_leak=True, bad_mapping_http=400",PASS,rbac_source_minimization,INFO
-B-01,Data Platform Ops,Controlled NULL fault (24/200 = 0.12),14 clean baseline runs + run MON-4F6941 on 2026-12-25,"null_rate=0.12, runtime incident created","HTTP 200, status=ALERT_FAIL, observed=0.12, inc=INC-SCH-4709F5",PASS,seed=545376,INFO
-B-02,Data Steward,Small sample (n=5),Run monitor on qa_small_sample,Not falsely PASS,status=INSUFFICIENT_DATA,PASS,small_sample_guard,INFO
-B-03,Manager / QA IAM,Role & domain boundaries,"GET/POST across Mgr, Tel DE, NoAccess","Mgr GET 200, Mgr POST 403, Tel 403, NoAccess 403","mgr_r=200, mgr_w=403, tel=403, no=403",PASS,iam_matrix,INFO
-C-01,Data Engineer,No LLM key / gateway configured,POST ai-diagnose,HTTP 412 AI_NOT_CONFIGURED (no fake answer),"HTTP 412, code=AI_NOT_CONFIGURED",PASS,no_fake_ai,INFO
-C-02,Data Engineer,Commercial Live LLM Provider,Dynamic nonce + 2 evidence prompts,INFERENCE_VERIFIED with real provider request_id,No provider API key / cost approval in workspace,BLOCKED,Honest BLOCKED per Prompt 2 rule #1,INFO
-C-03,Engineer / Owner,"Draft dedup, self-approve block, reject, edit v3, stale 409, approve v3",Manual HITL lifecycle,"dedup=True, self=403, reject=REJECTED, stale=409, approve=APPROVED","dedup=True, self=403, rej=REJECTED, stale=409, ap=APPROVED",PASS,plan_id=PLAN-697758,INFO
-D-01,Data Platform Ops,Approved plan v3,dry-run -> block shortcut verify -> execute read-only tools,"dry-run COMPLETED, verify blocked 400, exec COMPLETED","dry=COMPLETED, verify_http=400, exec=COMPLETED",PASS,"run_id=RUN-9B964A9B, trace_id=TRC-8944D8D035",INFO
-D-02,Engineer / Steward,Fail -> repair source (QA harness) -> remeasure -> manual close,remeasure(fail) -> block close -> remeasure(pass) -> close,"early_close=400, no auto-close, manual_close=RESOLVED","rem_fail=FAIL, early_close=400, rem_pass=PASS, auto_closed=False, final=RESOLVED",PASS,incident_id=INC-SCH-4709F5,INFO
-D-03,Auditor,Full restart persistence,Reopen DB & compare incident/plan/runs,"RESOLVED, plan v3, >=2 runs preserved","inc=RESOLVED, ver=3, runs=2",PASS,post_restart_audit,INFO
+case_id,scenario,role,status,expected,actual,evidence
+QA-SYS-01,SystemInfo,R01_PlatformSecurity,PASS,SP-18.1 + DEMO + branch + sha,"200 {'app_version': 'SP-18.1', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'b22f1f14fc226a51462f502f42ae4601bd193b88', 'git_short_sha': 'b22f1f14', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",GET /healthz
+QA-SEC-01,Unauthenticated,R01_PlatformSecurity,PASS,HTTP 401,HTTP 401,GET /api/v2/bootstrap no token
+QA-A-02,SP17_SQLite_Register,R02_Admin,PASS,201 + conn_id,201 CONN-SQLITE-027E2,POST /api/v2/config/databases
+QA-A-01,SP17_OM_Import,R02_Admin,PASS,catalog 200 + preview 200 + commit 200 (1) + secrets dropped,"cat=200, prev=200, commit=200, imported=1, secret_dropped=True",items=2
+QA-B-01,RealSQLiteIncident,R03_DataEngineer,PASS,Runtime incident from 14 baseline + 12/50 NULL,incident_id=INC-SCH-D3B16D,monitor=MON-A4A2CF
+QA-RBAC-01,ReadOnlyAndCrossDomainDeny,R04_ReadOnlyAndCrossDomain,PASS,403 / 403,"mgr_write=403, cross_domain=403",RBAC negative checks
+QA-AI-01,NoFakeAIAndNoDupEvidence,R05_AIAuditor,PASS,412 AI_NOT_CONFIGURED + no dup evidence,"http=412, code=AI_NOT_CONFIGURED, no_dup=True",facts=2
+QA-F96-01,StaleUnapprovedV2Blocked,R06_OwnerAndApprover,PASS,BLOCKED + 0 side effects,"claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",PLAN-AE43BB
+QA-F97-01,ManualStepConfirmation,R07_OpsCore,PASS,WAITING_MANUAL -> COMPLETED after confirm,"before=WAITING_MANUAL, after=COMPLETED",RUN-2FFE86DD
+QA-F97-02,RealIsolatedJobAndRemeasure,R07_OpsCore,PASS,"nulls 12->0, exec_count=1, COMPLETED, not auto-closed","nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",RUN-BA4BE989
+QA-F98-01,StalePassAndDownstreamGuard,R08_RecoveryLead,PASS,STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED,"stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",PLAN-152529
+QA-AUD-01,AuditTrailRecorded,R09_PersistenceAudit,PASS,>= 5 audit entries,count=28,GET /api/v2/governance
+QA-RST-01,RestartPersistence,R09_PersistenceAudit,PASS,F-96 BLOCKED & F-97 COMPLETED persisted,"f96=BLOCKED, f97=COMPLETED",spm05_qa.db
+QA-ENV-PG16,LivePostgreSQL16,R10_ExternalEnvQA,BLOCKED,Live PG16 migrations 005/006 & E2E,Docker daemon stopped & psycopg2 not installed locally (wired into CI job sp13-postgres),sp14_pg_backend.py
+QA-ENV-LLM,LiveCommercialLLM,R10_ExternalEnvQA,BLOCKED,Live external LLM inference & streaming,No commercial API key configured locally (zero fake fallback enforced),HTTP 412 AI_NOT_CONFIGURED

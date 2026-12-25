@@ -236,6 +236,13 @@
 
     document.getElementById("demoBannerText").textContent = (boot.demo && boot.demo.banner) || "Đang sử dụng danh tính mô phỏng OpenMetadata";
     document.getElementById("userContextMeta").textContent = `${boot.user.role} · Team: ${(boot.user.teams || []).join(", ") || "Không"} · Domain: ${(boot.user.domains || []).join(", ") || "Không"}`;
+    const sysInfoEl = document.getElementById("systemBuildInfo");
+    if (sysInfoEl && boot.system_info) {
+      const si = boot.system_info;
+      state.systemInfo = si;
+      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${si.git_branch || "unknown"}@${si.git_short_sha || "unknown"}`;
+      sysInfoEl.title = `Branch: ${si.git_branch || "unknown"} | Commit: ${si.git_sha || "unknown"} | Mode: ${si.runtime_mode || "DEMO"}`;
+    }
 
     const sel = document.getElementById("identitySelect");
     if (boot.demo && boot.demo.allow_demo_switch === false) {

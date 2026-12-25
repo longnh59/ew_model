@@ -115,6 +115,106 @@ def check_sources(browser, base, tmp):
     page.close()
 
 
+def check_sp17_sp18_playwright(browser, base, tmp):
+    """SP-18.1 Playwright trực tiếp với browser context độc lập theo từng vai trò (Admin/DE/Owner/Ops/Viewer)."""
+    def _new_role_page(session_id):
+        ctx = browser.new_context(viewport={"width": 1366, "height": 820})
+        page = ctx.new_page()
+        page.set_default_timeout(12000)
+        errs = []
+        page.on("pageerror", lambda e: errs.append(str(e)))
+        page.on("response", lambda r: errs.append(f"{r.status} {r.url}") if r.status >= 500 and "/api/" in r.url else None)
+        page.goto(base + "/")
+        page.evaluate("sid => localStorage.setItem('spm05_session', sid)", session_id)
+        page.reload()
+        page.locator("#systemBuildInfo").wait_for()
+        return ctx, page, errs
+
+    # 1. Admin: Kiểm tra systemBuildInfo & SP-17 Escape đóng form inline nguồn
+    c_adm, p_adm, e_adm = _new_role_page("sess-admin-sys")
+    try:
+        sys_txt = p_adm.locator("#systemBuildInfo").inner_text()
+        assert "SP-18.1" in sys_txt and "DEMO" in sys_txt, sys_txt
+        p_adm.goto(base + "/#/sources")
+        p_adm.locator("#newDatabase").click()
+        p_adm.locator("#dbName").wait_for()
+        p_adm.keyboard.press("Escape")
+        assert p_adm.locator("#dbName").count() == 0 or p_adm.locator("#dbName").is_hidden()
+        assert not e_adm, e_adm
+    finally:
+        c_adm.close()
+
+    # 2. Viewer/Manager read-only: Không thấy nút ghi nguồn
+    c_vw, p_vw, e_vw = _new_role_page("sess-mgr-exec")
+    try:
+        p_vw.goto(base + "/#/sources")
+        p_vw.locator("#sourceAccess").wait_for()
+        assert p_vw.locator("#newDatabase").count() == 0
+        assert not e_vw, e_vw
+    finally:
+        c_vw.close()
+
+    # 3. Data Engineer -> Owner -> Ops Core trên các browser context tách biệt hoàn toàn
+    c_de, p_de, e_de = _new_role_page("sess-de-bank")
+    c_own, p_own, e_own = _new_role_page("sess-own-bank")
+    c_ops, p_ops, e_ops = _new_role_page("sess-ops-core")
+    try:
+        p_de.goto(base + "/#/incident/INC-003")
+        p_de.locator("#aiUnconfiguredState").wait_for()
+        # Mở tab Phương án & kiểm tra aria-selected="true"
+        tab_ai = p_de.locator('[role="tab"]').filter(has_text="AI")
+        tab_ai.first.click()
+        assert tab_ai.first.get_attribute("aria-selected") == "true"
+        p_de.locator("#btnTabNewPlan").click()
+        p_de.locator("#planTitle").fill("PW SP18.1 Draft Plan")
+        p_de.locator("#planSteps").fill("Kiểm tra thủ công bằng chứng trước khi đóng")
+        p_de.locator("#planRollback").fill("Giữ nguyên dữ liệu nguồn")
+        p_de.locator("#btnSavePlan").click()
+        p_de.get_by_text("PW SP18.1 Draft Plan").wait_for()
+
+        # Submit DRAFT -> Owner Reject -> DE edit -> Approve -> Ops execute -> open Runs Drawer
+        card_de = p_de.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan")
+        card_de.locator('[data-plan-act="submit"]').click()
+        p_de.get_by_text("PENDING_APPROVAL").first.wait_for()
+
+        p_own.goto(base + "/#/incident/INC-003")
+        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        card_own = p_own.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan")
+        card_own.locator('[data-plan-act="reject"]').click()
+        p_own.locator("#rejReason").fill("Cần ghi rõ điều kiện dừng")
+        p_own.locator("#btnConfirmRej").click()
+        card_own.get_by_text("REJECTED").wait_for()
+
+        p_de.reload()
+        p_de.locator('[role="tab"]').filter(has_text="AI").first.click()
+        p_de.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan").locator("[data-plan-edit]").click()
+        p_de.locator("#edPlanStop").fill("Dừng nếu nguồn mất kết nối hoặc lệch ngưỡng")
+        p_de.locator("#btnEdSubmitApprove").click()
+        p_de.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan").get_by_text("v2").wait_for()
+
+        p_own.reload()
+        p_own.locator('[role="tab"]').filter(has_text="AI").first.click()
+        p_own.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan").locator('[data-plan-act="approve"]').click()
+        p_own.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan").get_by_text("APPROVED").wait_for()
+
+        p_ops.goto(base + "/#/incident/INC-003")
+        p_ops.locator('[role="tab"]').filter(has_text="AI").first.click()
+        card_ops = p_ops.locator("[data-plan-card]").filter(has_text="PW SP18.1 Draft Plan")
+        card_ops.locator("[data-plan-execute]").click()
+        p_ops.locator("[data-confirm-ok]").click()
+        card_ops.locator("[data-plan-detail]").click()
+        p_ops.locator("[data-run-card]").first.wait_for()
+        drawer_txt = p_ops.locator(".drawer-body").inner_text()
+        assert "Approved Hash:" in drawer_txt and "WAITING_MANUAL" in drawer_txt, drawer_txt
+        p_ops.screenshot(path="sp13-sp18-plans.png", full_page=True)
+        assert not (e_de or e_own or e_ops), (e_de, e_own, e_ops)
+        print("SP17/SP18.1 Playwright PASS: isolated role contexts, Escape, aria-selected, v1 reject -> v2 approve -> WAITING_MANUAL drawer")
+    finally:
+        c_de.close()
+        c_own.close()
+        c_ops.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         svc = SPM05OperatorService(db_path=str(Path(tmp) / "ui.db"))
@@ -126,6 +226,7 @@ if __name__ == "__main__":
                 for w, h in [(1366, 768), (1920, 1080)]:
                     check(browser, f"http://127.0.0.1:{httpd.server_port}", w, h)
                 check_sources(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
+                check_sp17_sp18_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
                 # SP-14: Kiểm tra chọn cổng tổ chức. Không dùng câu trả lời mẫu làm bằng chứng inference.
                 from test_sp06_ux_ai_ops import _MockAIGatewayState, _start_mock_ai_gateway, gw_mod
                 state = _MockAIGatewayState()

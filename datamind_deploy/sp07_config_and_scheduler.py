@@ -563,6 +563,7 @@ class MultiDBConnector:
                     "ok": bool(row and row["ok"] == 1),
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
+                    "verification_mode": "LIVE_DB_CONNECTION",
                     "read_only": True,
                     "table_count": int(tbl_cnt),
                     "latency_ms": round((time.monotonic() - t0) * 1000, 2),
@@ -574,6 +575,7 @@ class MultiDBConnector:
                     "ok": False,
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
+                    "verification_mode": "LIVE_DB_CONNECTION",
                     "error": msg,
                     "latency_ms": round((time.monotonic() - t0) * 1000, 2),
                 }
@@ -582,6 +584,7 @@ class MultiDBConnector:
                     "ok": False,
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
+                    "verification_mode": "LIVE_DB_CONNECTION",
                     "error": str(exc),
                     "latency_ms": round((time.monotonic() - t0) * 1000, 2),
                 }
@@ -598,6 +601,7 @@ class MultiDBConnector:
                     "ok": bool(row and row[0] == 1),
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
+                    "verification_mode": "LIVE_DB_CONNECTION",
                     "read_only": True,
                     "driver_installed": True,
                     "table_count": int(tbl_cnt),
@@ -609,6 +613,7 @@ class MultiDBConnector:
                     "ok": False,
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
+                    "verification_mode": "LIVE_DB_CONNECTION",
                     "driver_installed": True,
                     "error": str(exc),
                     "latency_ms": round((time.monotonic() - t0) * 1000, 2),
@@ -621,6 +626,7 @@ class MultiDBConnector:
                 "ok": False,
                 "db_type": db_type,
                 "verification_status": "UNVERIFIED",
+                "verification_mode": "UNVERIFIED_MISSING_DRIVER",
                 "mode": "missing_driver",
                 "driver_installed": False,
                 "required_drivers": list(adapter.driver_modules),
@@ -635,6 +641,7 @@ class MultiDBConnector:
                 "ok": False,
                 "db_type": db_type,
                 "verification_status": "UNVERIFIED",
+                "verification_mode": "DRY_RUN_CONFIG_ONLY",
                 "mode": res.get("mode", "invalid"),
                 "detail": res,
                 "driver_installed": True,
@@ -646,6 +653,7 @@ class MultiDBConnector:
         probe_sql = "SELECT 1 FROM DUAL" if db_type == "oracle" else "SELECT 1"
         try:
             with closing(self._open_remote_readonly_connection(db_type, conn_cfg, timeout_s)) as con:
+                is_mock_con = "mock" in type(con).__module__.lower() or "fake" in type(con).__name__.lower()
                 cur = con.cursor() if hasattr(con, "cursor") else None
                 try:
                     if cur is not None:
@@ -658,10 +666,12 @@ class MultiDBConnector:
                     if cur is not None and hasattr(cur, "close"):
                         cur.close()
             ok = bool(row and row[0] == 1)
+            vmode = "MOCK_DRIVER" if is_mock_con else "LIVE_DB_CONNECTION"
             return {
                 "ok": ok,
                 "db_type": db_type,
                 "verification_status": "VERIFIED_REMOTE" if ok else "UNVERIFIED",
+                "verification_mode": vmode,
                 "mode": "live_access_verified" if ok else "live_access_failed",
                 "driver_installed": True,
                 "read_only": True,
@@ -674,6 +684,7 @@ class MultiDBConnector:
                 "ok": False,
                 "db_type": db_type,
                 "verification_status": "UNVERIFIED",
+                "verification_mode": "LIVE_DB_CONNECTION",
                 "mode": "live_access_failed",
                 "driver_installed": True,
                 "read_only": True,
@@ -730,6 +741,7 @@ class MultiDBConnector:
                     "ok": True,
                     "db_type": db_type,
                     "verification_status": "VERIFIED_LOCAL",
+                    "verification_mode": "LIVE_DB_CONNECTION",
                     "schemas": ["main"],
                     "tables": tables,
                     "total": total,
@@ -738,7 +750,7 @@ class MultiDBConnector:
                     "has_more": (off + lim) < total,
                 }
             except Exception as exc:
-                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": [], "total": 0, "limit": lim, "offset": off, "has_more": False}
+                return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "verification_mode": "LIVE_DB_CONNECTION", "error": str(exc), "schemas": [], "tables": [], "total": 0, "limit": lim, "offset": off, "has_more": False}
 
         if db_type == "duckdb" and _is_driver_installed("duckdb"):
             try:
@@ -786,17 +798,114 @@ class MultiDBConnector:
             except Exception as exc:
                 return {"ok": False, "db_type": db_type, "verification_status": "VERIFIED_LOCAL", "error": str(exc), "schemas": [], "tables": [], "total": 0, "limit": lim, "offset": off, "has_more": False}
 
-        if live_access and db_type == "postgresql" and _is_driver_installed("postgresql"):
+        remote_meta_specs = {
+            "postgresql": (
+                "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+                "WHERE table_schema NOT IN ('information_schema','pg_catalog') ORDER BY table_schema, table_name",
+                "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+                "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+                "public",
+            ),
+            "mysql_singlestore": (
+                "SELECT table_schema, table_name, table_type FROM information_schema.tables "
+                "WHERE table_schema NOT IN ('information_schema','mysql','performance_schema','sys') ORDER BY table_schema, table_name",
+                "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
+                "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+                "default",
+            ),
+            "sqlserver": (
+                "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES "
+                "WHERE TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA','sys') ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                "dbo",
+            ),
+            "oracle": (
+                "SELECT OWNER, TABLE_NAME, 'BASE TABLE' FROM ALL_TABLES "
+                "WHERE OWNER NOT IN ('SYS','SYSTEM','OUTLN','DBSNMP','XDB') ORDER BY OWNER, TABLE_NAME",
+                "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE FROM ALL_TAB_COLUMNS "
+                "WHERE OWNER = :1 AND TABLE_NAME = :2 ORDER BY COLUMN_ID",
+                "HR",
+            ),
+            "clickhouse": (
+                "SELECT database, name, engine FROM system.tables "
+                "WHERE database NOT IN ('system','information_schema','INFORMATION_SCHEMA') ORDER BY database, name",
+                "SELECT name, type, position FROM system.columns "
+                "WHERE database = %(sch)s AND table = %(tbl)s ORDER BY position",
+                "default",
+            ),
+        }
+        if db_type in remote_meta_specs:
+            installed = _is_driver_installed(db_type)
+            if not installed:
+                return {
+                    "ok": False,
+                    "db_type": db_type,
+                    "verification_status": "UNVERIFIED",
+                    "verification_mode": "UNVERIFIED_MISSING_DRIVER",
+                    "schemas": [conn_cfg.get("schema") or remote_meta_specs[db_type][2]],
+                    "tables": [],
+                    "total": 0,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": False,
+                    "dry_run_schema_sql": adapter.build_schema_sql(conn_cfg.get("schema") or remote_meta_specs[db_type][2], "<table_name>"),
+                    "error": f"UNVERIFIED: Driver {list(adapter.driver_modules)} chưa cài đặt cục bộ; hiển thị SQL khám phá dry-run.",
+                }
+            if not live_access:
+                return {
+                    "ok": False,
+                    "db_type": db_type,
+                    "verification_status": "UNVERIFIED",
+                    "verification_mode": "DRY_RUN_CONFIG_ONLY",
+                    "schemas": [conn_cfg.get("schema") or remote_meta_specs[db_type][2]],
+                    "tables": [],
+                    "total": 0,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": False,
+                    "dry_run_schema_sql": adapter.build_schema_sql(conn_cfg.get("schema") or remote_meta_specs[db_type][2], "<table_name>"),
+                    "error": f"Cấu hình '{db_type}' hợp lệ. Chọn truy cập thật để khám phá metadata chỉ đọc.",
+                }
+            tbl_sql, col_sql, default_sch = remote_meta_specs[db_type]
             timeout_s = max(0.5, min(30.0, float(conn_cfg.get("query_timeout_s", 5.0))))
             try:
                 with closing(self._open_remote_readonly_connection(db_type, conn_cfg, timeout_s)) as con:
-                    with closing(con.cursor()) as cur:
-                        cur.execute(
-                            "SELECT table_schema, table_name, table_type FROM information_schema.tables "
-                            "WHERE table_schema NOT IN ('information_schema','pg_catalog') ORDER BY table_schema, table_name"
-                        )
-                        rows = cur.fetchall()
-                        schemas_set: set[str] = set()
+                    is_mock_con = "mock" in type(con).__module__.lower() or "fake" in type(con).__name__.lower()
+                    if hasattr(con, "cursor"):
+                        with closing(con.cursor()) as cur:
+                            cur.execute(tbl_sql)
+                            rows = cur.fetchall()
+                            schemas_set: set[str] = set()
+                            matched = []
+                            for sch, tname, ttype in rows:
+                                s_str, t_str = str(sch), str(tname)
+                                if not IDENT_RE.match(t_str):
+                                    continue
+                                schemas_set.add(s_str)
+                                if sch_filter and s_str != sch_filter:
+                                    continue
+                                if q_search and q_search not in t_str.lower() and q_search not in s_str.lower():
+                                    continue
+                                matched.append((s_str, t_str, str(ttype)))
+                            total = len(matched)
+                            tables = []
+                            for sch, tname, ttype in matched[off : off + lim]:
+                                cur.execute(col_sql, (sch, tname))
+                                cols = [
+                                    {
+                                        "name": str(c[0]),
+                                        "type": str(c[1]),
+                                        "nullable": (str(c[2]).upper() not in ("NO", "N")),
+                                    }
+                                    for c in cur.fetchall()
+                                ]
+                                tables.append({"schema": sch, "table": tname, "type": ttype, "row_count": None, "columns": cols})
+                    else:
+                        # ClickHouse client API (.query)
+                        qr = con.query(tbl_sql)
+                        rows = getattr(qr, "result_rows", None) or []
+                        schemas_set = set()
                         matched = []
                         for sch, tname, ttype in rows:
                             s_str, t_str = str(sch), str(tname)
@@ -811,46 +920,46 @@ class MultiDBConnector:
                         total = len(matched)
                         tables = []
                         for sch, tname, ttype in matched[off : off + lim]:
-                            cur.execute(
-                                "SELECT column_name, data_type, is_nullable FROM information_schema.columns "
-                                "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
-                                (sch, tname),
-                            )
+                            cqr = con.query(col_sql, parameters={"sch": sch, "tbl": tname})
                             cols = [
-                                {"name": str(c[0]), "type": str(c[1]), "nullable": str(c[2]).upper() != "NO"}
-                                for c in cur.fetchall()
+                                {"name": str(c[0]), "type": str(c[1]), "nullable": "Nullable(" in str(c[1])}
+                                for c in (getattr(cqr, "result_rows", None) or [])
                             ]
                             tables.append({"schema": sch, "table": tname, "type": ttype, "row_count": None, "columns": cols})
+                vmode = "MOCK_DRIVER" if is_mock_con else "LIVE_DB_CONNECTION"
                 return {
                     "ok": True,
                     "db_type": db_type,
-                    "verification_status": "VERIFIED_REMOTE",
-                    "schemas": sorted(schemas_set) or [conn_cfg.get("schema") or "public"],
+                    "verification_status": ("UNVERIFIED" if is_mock_con else "VERIFIED_REMOTE"),
+                    "verification_mode": vmode,
+                    "schemas": sorted(schemas_set) or [conn_cfg.get("schema") or default_sch],
                     "tables": tables,
                     "total": total,
                     "limit": lim,
                     "offset": off,
                     "has_more": (off + lim) < total,
-                    "note": "Khám phá metadata qua information_schema (không quét toàn bảng).",
+                    "note": "Khám phá metadata chỉ đọc có phân trang (không quét toàn bảng COUNT(*)).",
                 }
             except Exception as exc:
                 return {
                     "ok": False,
                     "db_type": db_type,
                     "verification_status": "UNVERIFIED",
-                    "schemas": [conn_cfg.get("schema") or "public"],
+                    "verification_mode": "LIVE_DB_CONNECTION",
+                    "schemas": [conn_cfg.get("schema") or default_sch],
                     "tables": [],
                     "total": 0,
                     "limit": lim,
                     "offset": off,
                     "has_more": False,
-                    "error": f"Không khám phá được PostgreSQL ({type(exc).__name__}): {str(exc)[:220]}",
+                    "error": f"Không khám phá được {db_type} ({type(exc).__name__}): {str(exc)[:220]}",
                 }
 
         return {
             "ok": False,
             "db_type": db_type,
             "verification_status": "UNVERIFIED",
+            "verification_mode": "UNVERIFIED_MISSING_DRIVER",
             "schemas": [conn_cfg.get("schema") or "public"],
             "tables": [],
             "total": 0,

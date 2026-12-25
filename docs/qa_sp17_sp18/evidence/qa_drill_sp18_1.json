@@ -1,0 +1,149 @@
+{
+  "run_id": "QA-SP18-1-800809",
+  "generated_at": "2026-12-25T08:03:17+00:00",
+  "isolation_note": "10 roles executed via separate HTTP sessions on isolated loopback server; Playwright multi-context runs in datamind_deploy/sp13_browser.py (CI job sp13-browser).",
+  "counts": {
+    "PASS": 13,
+    "FAIL": 0,
+    "BLOCKED": 2,
+    "NOT_RUN": 0
+  },
+  "cases": [
+    {
+      "case_id": "QA-SYS-01",
+      "scenario": "SystemInfo",
+      "role": "R01_PlatformSecurity",
+      "status": "PASS",
+      "expected": "SP-18.1 + DEMO + branch + sha",
+      "actual": "200 {'app_version': 'SP-18.1', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'b22f1f14fc226a51462f502f42ae4601bd193b88', 'git_short_sha': 'b22f1f14', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",
+      "evidence": "GET /healthz"
+    },
+    {
+      "case_id": "QA-SEC-01",
+      "scenario": "Unauthenticated",
+      "role": "R01_PlatformSecurity",
+      "status": "PASS",
+      "expected": "HTTP 401",
+      "actual": "HTTP 401",
+      "evidence": "GET /api/v2/bootstrap no token"
+    },
+    {
+      "case_id": "QA-A-02",
+      "scenario": "SP17_SQLite_Register",
+      "role": "R02_Admin",
+      "status": "PASS",
+      "expected": "201 + conn_id",
+      "actual": "201 CONN-SQLITE-027E2",
+      "evidence": "POST /api/v2/config/databases"
+    },
+    {
+      "case_id": "QA-A-01",
+      "scenario": "SP17_OM_Import",
+      "role": "R02_Admin",
+      "status": "PASS",
+      "expected": "catalog 200 + preview 200 + commit 200 (1) + secrets dropped",
+      "actual": "cat=200, prev=200, commit=200, imported=1, secret_dropped=True",
+      "evidence": "items=2"
+    },
+    {
+      "case_id": "QA-B-01",
+      "scenario": "RealSQLiteIncident",
+      "role": "R03_DataEngineer",
+      "status": "PASS",
+      "expected": "Runtime incident from 14 baseline + 12/50 NULL",
+      "actual": "incident_id=INC-SCH-D3B16D",
+      "evidence": "monitor=MON-A4A2CF"
+    },
+    {
+      "case_id": "QA-RBAC-01",
+      "scenario": "ReadOnlyAndCrossDomainDeny",
+      "role": "R04_ReadOnlyAndCrossDomain",
+      "status": "PASS",
+      "expected": "403 / 403",
+      "actual": "mgr_write=403, cross_domain=403",
+      "evidence": "RBAC negative checks"
+    },
+    {
+      "case_id": "QA-AI-01",
+      "scenario": "NoFakeAIAndNoDupEvidence",
+      "role": "R05_AIAuditor",
+      "status": "PASS",
+      "expected": "412 AI_NOT_CONFIGURED + no dup evidence",
+      "actual": "http=412, code=AI_NOT_CONFIGURED, no_dup=True",
+      "evidence": "facts=2"
+    },
+    {
+      "case_id": "QA-F96-01",
+      "scenario": "StaleUnapprovedV2Blocked",
+      "role": "R06_OwnerAndApprover",
+      "status": "PASS",
+      "expected": "BLOCKED + 0 side effects",
+      "actual": "claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",
+      "evidence": "PLAN-AE43BB"
+    },
+    {
+      "case_id": "QA-F97-01",
+      "scenario": "ManualStepConfirmation",
+      "role": "R07_OpsCore",
+      "status": "PASS",
+      "expected": "WAITING_MANUAL -> COMPLETED after confirm",
+      "actual": "before=WAITING_MANUAL, after=COMPLETED",
+      "evidence": "RUN-2FFE86DD"
+    },
+    {
+      "case_id": "QA-F97-02",
+      "scenario": "RealIsolatedJobAndRemeasure",
+      "role": "R07_OpsCore",
+      "status": "PASS",
+      "expected": "nulls 12->0, exec_count=1, COMPLETED, not auto-closed",
+      "actual": "nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",
+      "evidence": "RUN-BA4BE989"
+    },
+    {
+      "case_id": "QA-F98-01",
+      "scenario": "StalePassAndDownstreamGuard",
+      "role": "R08_RecoveryLead",
+      "status": "PASS",
+      "expected": "STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED",
+      "actual": "stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",
+      "evidence": "PLAN-152529"
+    },
+    {
+      "case_id": "QA-AUD-01",
+      "scenario": "AuditTrailRecorded",
+      "role": "R09_PersistenceAudit",
+      "status": "PASS",
+      "expected": ">= 5 audit entries",
+      "actual": "count=28",
+      "evidence": "GET /api/v2/governance"
+    },
+    {
+      "case_id": "QA-RST-01",
+      "scenario": "RestartPersistence",
+      "role": "R09_PersistenceAudit",
+      "status": "PASS",
+      "expected": "F-96 BLOCKED & F-97 COMPLETED persisted",
+      "actual": "f96=BLOCKED, f97=COMPLETED",
+      "evidence": "spm05_qa.db"
+    },
+    {
+      "case_id": "QA-ENV-PG16",
+      "scenario": "LivePostgreSQL16",
+      "role": "R10_ExternalEnvQA",
+      "status": "BLOCKED",
+      "expected": "Live PG16 migrations 005/006 & E2E",
+      "actual": "Docker daemon stopped & psycopg2 not installed locally (wired into CI job sp13-postgres)",
+      "evidence": "sp14_pg_backend.py"
+    },
+    {
+      "case_id": "QA-ENV-LLM",
+      "scenario": "LiveCommercialLLM",
+      "role": "R10_ExternalEnvQA",
+      "status": "BLOCKED",
+      "expected": "Live external LLM inference & streaming",
+      "actual": "No commercial API key configured locally (zero fake fallback enforced)",
+      "evidence": "HTTP 412 AI_NOT_CONFIGURED"
+    }
+  ],
+  "handoffs_count": 2
+}

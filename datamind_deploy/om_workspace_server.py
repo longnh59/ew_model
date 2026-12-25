@@ -287,6 +287,16 @@ def _v2_plan_run_reconcile(svc, m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_plan_run_confirm_manual(svc, m, body, headers, query):
+    r = svc.confirm_manual_plan_step(_extract_session_id(headers, query), m.group("id"), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_plan_run_retry(svc, m, _body, headers, query):
+    r = svc.retry_plan_run(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
 def _v2_ai_hub(svc, _m, _body, headers, query):
     r = svc.get_ai_hub(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -643,6 +653,8 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/plans/(?P<id>[A-Za-z0-9_-]+)/runs$"), _v2_plan_runs),
     ("POST", re.compile(r"^/api/v2/plan-runs/(?P<id>[A-Za-z0-9_-]+)/cancel$"), _v2_plan_run_cancel),
     ("POST", re.compile(r"^/api/v2/plan-runs/(?P<id>[A-Za-z0-9_-]+)/reconcile$"), _v2_plan_run_reconcile),
+    ("POST", re.compile(r"^/api/v2/plan-runs/(?P<id>[A-Za-z0-9_-]+)/confirm-manual$"), _v2_plan_run_confirm_manual),
+    ("POST", re.compile(r"^/api/v2/plan-runs/(?P<id>[A-Za-z0-9_-]+)/retry$"), _v2_plan_run_retry),
     ("GET", re.compile(r"^/api/v2/ai/hub$"), _v2_ai_hub),
     ("POST", re.compile(r"^/api/v2/ai/sessions/(?P<id>[A-Za-z0-9_-]+)/feedback$"), _v2_ai_feedback),
     ("GET", re.compile(r"^/api/v2/monitors$"), _v2_monitors_list),

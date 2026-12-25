@@ -110,8 +110,22 @@
         const skipped = ops.skipped_monitors || [];
         const errs = ops.scheduler_errors || [];
         const disc = ops.disconnected_sources || [];
+        const sysInfo = ops.system_info || state.systemInfo || {};
         body = `
           <div class="stack-md">
+            <section class="card stack-sm" id="systemInfoCard">
+              <div class="card-header">
+                <h2 class="card-title">Thông tin hệ thống &amp; Phiên bản triển khai</h2>
+                ${UI.statusBadge(sysInfo.runtime_mode === "PROD" ? "PASS" : (sysInfo.runtime_mode === "DEV" ? "WARN" : "INFO"), sysInfo.runtime_mode || "DEMO")}
+              </div>
+              <div class="grid-4">
+                <div class="kv-row"><span>Phiên bản</span><strong class="mono">${UI.esc(sysInfo.app_version || "SP-18.1")}</strong></div>
+                <div class="kv-row"><span>Chế độ vận hành</span><strong>${UI.esc(sysInfo.runtime_mode || "DEMO")}</strong></div>
+                <div class="kv-row"><span>Git Branch</span><strong class="mono xs">${UI.esc(sysInfo.git_branch || "unknown")}</strong></div>
+                <div class="kv-row"><span>Commit SHA</span><strong class="mono xs" title="${UI.esc(sysInfo.git_sha || "unknown")}">${UI.esc(sysInfo.git_short_sha || "unknown")}</strong></div>
+              </div>
+              <p class="xs muted">Giao diện vận hành chính thức duy nhất: <strong>OpenMetadata-First Operator Workspace</strong>. Giao diện <code>live_lab</code> cũ đã ngừng phát triển và chỉ giữ lại phục vụ nghiên cứu &amp; regression test.</p>
+            </section>
             <section class="card stack-sm">
               <div class="card-header">
                 <h2 class="card-title">Trạng thái vận hành liên tục &amp; Phụ thuộc hệ thống (${UI.esc(ops.timezone || "Asia/Ho_Chi_Minh")})</h2>
