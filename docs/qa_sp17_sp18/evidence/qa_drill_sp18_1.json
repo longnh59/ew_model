@@ -1,6 +1,6 @@
 {
-  "run_id": "QA-SP18-1-318816",
-  "generated_at": "2026-12-25T08:31:25+00:00",
+  "run_id": "QA-SP18-1-677050",
+  "generated_at": "2026-12-25T09:00:05+00:00",
   "isolation_note": "10 roles executed via separate HTTP sessions on isolated loopback server; Playwright multi-context runs in datamind_deploy/sp13_browser.py (CI job sp13-browser).",
   "counts": {
     "PASS": 15,
@@ -16,7 +16,7 @@
       "role": "R01_PlatformSecurity",
       "status": "PASS",
       "expected": "SP-18.2 + DEMO + branch + sha",
-      "actual": "200 {'app_version': 'SP-18.2', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'dfbc8792b6bae86ab3ebf138ee544017326632e7', 'git_short_sha': 'dfbc8792', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",
+      "actual": "200 {'app_version': 'SP-18.2', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'd29f62ec2766bb14c26c387d6f8d0cab888df437', 'git_short_sha': 'd29f62ec', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",
       "evidence": "GET /healthz"
     },
     {
@@ -34,7 +34,7 @@
       "role": "R02_Admin",
       "status": "PASS",
       "expected": "201 + conn_id",
-      "actual": "201 CONN-SQLITE-5EDB7",
+      "actual": "201 CONN-SQLITE-5E69F",
       "evidence": "POST /api/v2/config/databases"
     },
     {
@@ -52,8 +52,8 @@
       "role": "R03_DataEngineer",
       "status": "PASS",
       "expected": "Runtime incident from 14 baseline + 12/50 NULL",
-      "actual": "incident_id=INC-SCH-FB709B",
-      "evidence": "monitor=MON-CD8F6B"
+      "actual": "incident_id=INC-SCH-FD5483",
+      "evidence": "monitor=MON-667091"
     },
     {
       "case_id": "QA-RBAC-01",
@@ -80,7 +80,7 @@
       "status": "PASS",
       "expected": "BLOCKED + 0 side effects",
       "actual": "claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",
-      "evidence": "PLAN-16BA65"
+      "evidence": "PLAN-E0E0A0"
     },
     {
       "case_id": "QA-F97-01",
@@ -89,7 +89,7 @@
       "status": "PASS",
       "expected": "WAITING_MANUAL -> COMPLETED after confirm",
       "actual": "before=WAITING_MANUAL, after=COMPLETED",
-      "evidence": "RUN-C5639DF2"
+      "evidence": "RUN-8265A662"
     },
     {
       "case_id": "QA-F99-01",
@@ -98,7 +98,7 @@
       "status": "PASS",
       "expected": "WAITING_MANUAL(0/2) -> resume S2 -> FAILED (real 12/50 NULL, new evidence_id)",
       "actual": "before=WAITING_MANUAL/0/2, after=FAILED/1/2",
-      "evidence": "RUN-2C784A10"
+      "evidence": "RUN-011DFF66"
     },
     {
       "case_id": "QA-F100-01",
@@ -107,7 +107,7 @@
       "status": "PASS",
       "expected": "BLOCKED + CROSS_PERIOD_REMEASURE_REJECTED",
       "actual": "status=BLOCKED, error_code=CROSS_PERIOD_REMEASURE_REJECTED",
-      "evidence": "RUN-9B7E4E4A"
+      "evidence": "RUN-7982479E"
     },
     {
       "case_id": "QA-F97-02",
@@ -116,7 +116,7 @@
       "status": "PASS",
       "expected": "nulls 12->0, exec_count=1, COMPLETED, not auto-closed",
       "actual": "nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",
-      "evidence": "RUN-EC3A9447"
+      "evidence": "RUN-F452D5BC"
     },
     {
       "case_id": "QA-F98-01",
@@ -125,7 +125,7 @@
       "status": "PASS",
       "expected": "STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED",
       "actual": "stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",
-      "evidence": "PLAN-199C2E"
+      "evidence": "PLAN-756F42"
     },
     {
       "case_id": "QA-ENV-LLM",
