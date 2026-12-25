@@ -620,14 +620,12 @@ class MultiDBConnector:
                 "error": f"UNVERIFIED: Driver {list(adapter.driver_modules)} chưa cài đặt trong môi trường hiện tại.",
                 "latency_ms": round((time.monotonic() - t0) * 1000, 2),
             }
-        # Nếu môi trường máy chủ có cài driver thật: gọi db_adapters.test_connection()
-        res = db_adapters.test_connection({**conn_cfg, "type": db_type})
+        # RB-06: với CSDL máy chủ, adapter mặc định chỉ kiểm tra tham số.
+        res = db_adapters.test_connection({**conn_cfg, "database_name": conn_cfg.get("database", "")})
         return {
-            "ok": bool(res.get("ok")),
-            "db_type": db_type,
-            "verification_status": "VERIFIED_REMOTE" if res.get("ok") else "UNVERIFIED",
-            "driver_installed": True,
-            "detail": res,
+            "ok": False, "db_type": db_type, "verification_status": "UNVERIFIED",
+            "mode": res.get("mode", "invalid"), "detail": res, "driver_installed": True,
+            "error": res.get("error") or "Cấu hình hợp lệ. Chưa kết nối tới máy chủ CSDL.",
             "latency_ms": round((time.monotonic() - t0) * 1000, 2),
         }
 
@@ -1133,6 +1131,8 @@ class SP07ConfigCenterStore:
         if not conn:
             raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
         res = self.connector.test_connection(conn["config"])
+        if res.get("mode") == "dry_run_ready":
+            return {"conn_id": conn_id, **res}
         now = _now_iso()
         with self._lock:
             self.con.execute(

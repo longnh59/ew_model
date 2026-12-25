@@ -425,7 +425,7 @@
           stepHtml = `
             <div class="stack-sm">
               <div class="form-group">
-                <label for="wizConn">Bước 1: Chọn kết nối CSDL nguồn (Chỉ đọc từ Connection Registry)</label>
+                <label for="wizConn">Bước 1 · Chọn kết nối từ Nguồn dữ liệu</label>
                 <select class="select" id="wizConn">
                   ${conns.map(function (c) {
                     const dm = dialectMatrix[c.db_type] || {};
@@ -434,6 +434,7 @@
                   }).join("") || '<option value="">Chưa có kết nối CSDL</option>'}
                 </select>
               </div>
+              <div><button type="button" class="btn btn-sm" id="openSources">Xem nguồn dữ liệu và quyền thêm database</button></div>
               ${selConn ? `<div class="kv-row"><span>Dialect &amp; Trạng thái kiểm chứng</span><strong>${UI.esc(selConn.db_type)} · ${UI.esc((dialectMatrix[selConn.db_type] || {}).status || selConn.verification_status || "UNVERIFIED")}</strong></div>
               <div class="kv-row"><span>Quyền thực thi</span><span>Chỉ đọc (Read-Only Push-Down Aggregate · Timeout ${UI.esc((selConn.config || {}).query_timeout_s || 5)}s)</span></div>` : ""}
             </div>`;
@@ -666,6 +667,9 @@
           else runAct();
         });
       });
+
+      const openSources = container.querySelector("#openSources");
+      if (openSources) openSources.addEventListener("click", () => navigate("sources"));
 
       // Wizard bindings (10 bước có cấu trúc)
       const captureStepInputs = function () {

@@ -2,6 +2,15 @@
 (function () {
   "use strict";
 
+  function newWizard() {
+    return {
+      step: 1, conn_id: "", db_type: "sqlite", asset_fqn: "", table_name: "", discovered_tables: [],
+      dq_code: "DQ-03", alert_code: "", name_vi: "", column_name: "", partition_col: "observed_for",
+      watermark_col: "updated_at", batch_type: "D-1", baseline_days: 30, threshold: "", consecutive_n: 1,
+      min_sample_size: 30, rule_spec: {}, metrics_csv: null, preview: null,
+    };
+  }
+
   const state = {
     user: null,
     navigation: [],
@@ -22,12 +31,7 @@
     govTab: "ops",
     workspaceFilters: { scope: "all", search: "", priority: "", status: "", page: 1 },
     incidentFilters: { bucket: "all", search: "", priority: "" },
-    wizard: {
-      step: 1, conn_id: "", db_type: "sqlite", asset_fqn: "", table_name: "", discovered_tables: [],
-      dq_code: "DQ-03", alert_code: "", name_vi: "", column_name: "", partition_col: "observed_for",
-      watermark_col: "updated_at", batch_type: "D-1", baseline_days: 30, threshold: "", consecutive_n: 1,
-      min_sample_size: 30, rule_spec: {}, metrics_csv: null, preview: null,
-    },
+    newWizard, wizard: newWizard(),
   };
 
   function initIconsAndTheme() {
@@ -184,6 +188,9 @@
     } else if (view === "personal_ai_settings") {
       renderBreadcrumb(["Cài đặt cá nhân", "Kết nối AI"]);
       PersonalAiView.render(main, state, navigate, params);
+    } else if (view === "sources") {
+      renderBreadcrumb(["Nguồn dữ liệu"]);
+      ConfigCenterView.renderSources(main, state, navigate);
     } else if (view === "monitor_config") {
       renderBreadcrumb(["Cấu hình giám sát"]);
       MonitorGovView.renderMonitors(main, state, navigate, params);
@@ -208,7 +215,7 @@
     state.aiConnections = [];
     state.selectedAiConnId = "";
     state.activeConversationId = null;
-    state.wizard.preview = null;
+    state.wizard = newWizard();
     UI.closeDrawer();
     UI.closeModal();
 

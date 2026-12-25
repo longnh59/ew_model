@@ -12,6 +12,7 @@
   async function renderConfigCenter(container, state, navigate, opts) {
     container.innerHTML = UI.skeletonBlock(6);
     const subTab = (opts && opts.tab) || state.govTab || "ops";
+    if (subTab === "db") return navigate("sources");
     state.govTab = subTab;
 
     try {
@@ -29,7 +30,7 @@
         ["wizard", "★ Thiết lập ban đầu (10 bước)"],
         ["ops", "0. Vận hành liên tục"],
         ["om", "1. OpenMetadata & OIDC"],
-        ["db", "2. Kết nối CSDL (7 Dialect)"],
+        ["db", "2. Nguồn dữ liệu (CSDL)"],
         ["iam", "3. User, Team & Quyền"],
         ["assets", "4. Domain, Tài sản & Owner"],
         ["detector", "5. Detector, Tier & SLA"],
@@ -217,64 +218,6 @@
               <div class="form-group"><label for="cfgOmReason">Lý do thay đổi (bắt buộc lưu kiểm toán)</label><input class="input" id="cfgOmReason" placeholder="Ví dụ: Cập nhật địa chỉ OpenMetadata DEV"></div>
               ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-primary" id="btnSaveOmCfg">Lưu cấu hình OpenMetadata</button></div>' : '<span class="badge badge-unknown">Chế độ chỉ đọc</span>'}
             </section>
-          </div>`;
-      } else if (subTab === "db") {
-        const dialects = cc.supported_dialects || [];
-        const conns = cc.db_connections || [];
-        body = `
-          <div class="stack-md">
-            <section class="card stack-sm">
-              <div class="card-header"><h2 class="card-title">Trạng thái hỗ trợ 7 Dialect CSDL (tái dùng dq_ew/db_adapters.py)</h2></div>
-              <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Dialect</th><th scope="col">Hệ CSDL</th><th scope="col">Cổng mặc định</th><th scope="col">Driver</th><th scope="col">Trạng thái kiểm chứng cục bộ</th></tr></thead>
-                <tbody>${dialects.map(function (d) {
-                  return `<tr>
-                    <td class="mono">${UI.esc(d.db_type)}</td>
-                    <td><strong>${UI.esc(d.label)}</strong></td>
-                    <td class="tabular">${UI.esc(d.default_port || "—")}</td>
-                    <td class="mono xs">${UI.esc((d.driver_modules || []).join(", ") || "stdlib")}</td>
-                    <td>${UI.statusBadge(d.verification_status === "VERIFIED_LOCAL" ? "PASS" : "WARN", d.verification_status)} <span class="xs muted">${UI.esc(d.verification_note)}</span></td>
-                  </tr>`;
-                }).join("")}</tbody>
-              </table></div>
-            </section>
-            <section class="card stack-sm">
-              <div class="card-header"><h2 class="card-title">Danh sách kết nối CSDL đã cấu hình (${conns.length})</h2></div>
-              <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Mã kết nối</th><th scope="col">Tên hiển thị</th><th scope="col">Dialect</th><th scope="col">Biến mật khẩu</th><th scope="col">Giới hạn tải</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>
-                <tbody>${conns.map(function (c) {
-                  const cfg = c.config || {};
-                  return `<tr>
-                    <td class="mono">${UI.esc(c.conn_id)}</td>
-                    <td><strong>${UI.esc(c.name)}</strong><div class="mono xs muted">${UI.esc(cfg.path || (cfg.host + ":" + cfg.port + "/" + cfg.database))}</div></td>
-                    <td class="mono">${UI.esc(c.db_type)}</td>
-                    <td class="mono xs">${UI.esc(cfg.password_env || "(không cần)")}</td>
-                    <td class="xs tabular">Đồng thời: ${UI.esc(cfg.max_concurrency)} · Timeout: ${UI.esc(cfg.query_timeout_s)}s</td>
-                    <td>${UI.statusBadge(c.verification_status === "VERIFIED_LOCAL" ? "PASS" : "WARN", c.verification_status)}</td>
-                    <td class="row-wrap">
-                      <button type="button" class="btn btn-sm" data-db-test="${UI.esc(c.conn_id)}">Kiểm tra</button>
-                      <button type="button" class="btn btn-sm btn-primary" data-db-disc="${UI.esc(c.conn_id)}">Khám phá bảng</button>
-                    </td>
-                  </tr>`;
-                }).join("")}</tbody>
-              </table></div>
-              <div id="dbActionResult"></div>
-            </section>
-            ${canManage ? `
-            <section class="card stack-sm">
-              <div class="card-header"><h2 class="card-title">Thêm / Cập nhật kết nối CSDL chỉ đọc (Cấm lưu mật khẩu dạng rõ — R-24)</h2></div>
-              <div class="grid-3">
-                <div class="form-group"><label for="dbName">Tên kết nối</label><input class="input" id="dbName" placeholder="Kho DWH Ngân hàng (Read-Only)"></div>
-                <div class="form-group"><label for="dbType">Dialect</label>
-                  <select class="select" id="dbType">${dialects.map(function (d) { return `<option value="${UI.esc(d.db_type)}">${UI.esc(d.label)} (${UI.esc(d.verification_status)})</option>`; }).join("")}</select>
-                </div>
-                <div class="form-group"><label for="dbPath">Đường dẫn SQLite hoặc Host</label><input class="input" id="dbPath" placeholder="Đường dẫn .db (SQLite) hoặc hostname"></div>
-                <div class="form-group"><label for="dbDatabase">Tên Database / Schema</label><input class="input" id="dbDatabase" placeholder="dq_warehouse"></div>
-                <div class="form-group"><label for="dbPassEnv">Tên biến môi trường mật khẩu</label><input class="input mono" id="dbPassEnv" placeholder="DQ_SRC_DB_PASSWORD"></div>
-                <div class="form-group"><label for="dbConc">Truy vấn đồng thời / Timeout (s)</label><input class="input" id="dbConc" type="number" min="1" max="16" value="2"></div>
-              </div>
-              <div class="row-wrap"><button type="button" class="btn btn-primary" id="btnAddDbConn">Lưu kết nối chỉ đọc</button></div>
-            </section>` : ""}
           </div>`;
       } else if (subTab === "iam") {
         const iamSec = (secs.iam_mapping && secs.iam_mapping.value) || {};
@@ -558,55 +501,6 @@
         }, "Lưu cấu hình");
       });
 
-      // Tab 2: DB actions
-      container.querySelectorAll("[data-db-test]").forEach(function (b) {
-        b.addEventListener("click", async function () {
-          try {
-            const r = await API.post(`/api/v2/config/databases/${encodeURIComponent(b.dataset.dbTest)}/test`, {});
-            container.querySelector("#dbActionResult").innerHTML = r.ok
-              ? `<div class="badge badge-pass">${UI.esc(r.message)} (${UI.esc(r.latency_ms)} ms)</div>`
-              : `<div class="badge badge-warn">${UI.esc(r.verification_status)}: ${UI.esc(r.error)}</div>`;
-          } catch (err) { UI.showToast(err.message, "error"); }
-        });
-      });
-      container.querySelectorAll("[data-db-disc]").forEach(function (b) {
-        b.addEventListener("click", async function () {
-          try {
-            const r = await API.post(`/api/v2/config/databases/${encodeURIComponent(b.dataset.dbDisc)}/discover`, {});
-            const out = container.querySelector("#dbActionResult");
-            if (r.ok) {
-              out.innerHTML = `<div class="card stack-sm"><strong>Khám phá ${r.tables.length} bảng từ ${UI.esc(r.conn_id)} (${UI.esc(r.verification_status)})</strong><div class="table-wrap"><table class="data-table"><thead><tr><th>Bảng</th><th>Số dòng</th><th>Các cột</th></tr></thead><tbody>${r.tables.map(function (t) {
-                return `<tr><td class="mono">${UI.esc(t.table)}</td><td class="tabular">${UI.esc(t.row_count)}</td><td class="mono xs">${UI.esc((t.columns || []).map(function (c) { return c.name; }).join(", "))}</td></tr>`;
-              }).join("")}</tbody></table></div></div>`;
-            } else {
-              out.innerHTML = `<div class="badge badge-warn">${UI.esc(r.error)}</div>`;
-            }
-          } catch (err) { UI.showToast(err.message, "error"); }
-        });
-      });
-      const addDbBtn = container.querySelector("#btnAddDbConn");
-      if (addDbBtn) addDbBtn.addEventListener("click", function () {
-        const dt = container.querySelector("#dbType").value;
-        const pVal = container.querySelector("#dbPath").value;
-        UI.confirmDialog("Xác nhận lưu kết nối CSDL", "Lưu cấu hình kết nối CSDL ở chế độ chỉ đọc?", async function () {
-          try {
-            await API.post("/api/v2/config/databases", {
-              name: container.querySelector("#dbName").value,
-              db_type: dt,
-              path: dt === "sqlite" ? pVal : "",
-              host: dt !== "sqlite" ? pVal : "",
-              database: container.querySelector("#dbDatabase").value,
-              password_env: container.querySelector("#dbPassEnv").value,
-              max_concurrency: Number(container.querySelector("#dbConc").value || 2),
-              query_timeout_s: 5.0,
-              read_only: true,
-            });
-            UI.showToast("Đã lưu kết nối CSDL chỉ đọc", "success");
-            renderConfigCenter(container, state, navigate, { tab: "db" });
-          } catch (err) { UI.showToast(err.message, "error"); }
-        }, "Lưu kết nối");
-      });
-
       // Tab 5: Detector params
       const goTplBtn = container.querySelector("#btnGoTemplates");
       if (goTplBtn) goTplBtn.addEventListener("click", function () { navigate("monitor_config", { tab: "catalog" }); });
@@ -761,5 +655,202 @@
     }
   }
 
-  global.ConfigCenterView = { render: renderConfigCenter };
+  // Danh mục OM và kết nối thu thập có vòng đời và quyền khác nhau.
+  async function renderSources(container, state, navigate) {
+    const perms = state.user.permissions || [];
+    const governance = perms.includes("view_governance");
+    const monitor = perms.includes("configure_monitor");
+    const page = document.createElement("div");
+    page.className = "stack-md";
+    page.innerHTML = UI.skeletonBlock(3);
+    container.replaceChildren(page);
+    const find = selector => page.querySelector(selector);
+    try {
+      const data = governance ? await API.get("/api/v2/config/center") :
+        (monitor ? await API.get("/api/v2/monitors") : {});
+      if (!page.isConnected) return;
+      const manage = governance && data.can_manage;
+      const sources = data.db_connections || data.connections || [];
+      const drivers = data.supported_dialects || [];
+      const om = data.om_runtime;
+      const omState = !om ? "" : !om.connected ? "Chưa dùng OpenMetadata REST" :
+        (om.last_synced_at ? "Đồng bộ gần nhất · " + om.last_synced_at : "Đã cấu hình REST · Chưa có mốc đồng bộ");
+      page.innerHTML = `
+        <div class="page-header">
+          <div><h1>Nguồn dữ liệu</h1><p class="page-subtitle">Chọn cơ sở dữ liệu để EW đọc và đo chất lượng.</p></div>
+          ${manage ? '<button type="button" class="btn btn-primary" id="newDatabase" aria-expanded="false" aria-controls="dbForm">+ Thêm database</button>' : ""}
+        </div>
+        <div class="grid-2">
+          <section class="card stack-sm">
+            <h2 class="card-title">OpenMetadata · Danh mục</h2>
+            <p class="small">Đồng bộ bảng, chủ sở hữu và quan hệ dữ liệu. Kết nối truy vấn và mật khẩu không được nhập tự động.</p>
+            ${om ? `<div class="row-wrap"><span class="small muted">${UI.esc(omState)}</span>
+              <button type="button" class="btn btn-sm" id="sourceCatalog">Xem cấu hình OpenMetadata</button></div>` : ""}
+          </section>
+          <section class="card stack-sm">
+            <h2 class="card-title">EW · Kết nối chỉ đọc</h2>
+            <p class="small" id="sourceAccess">${manage ? "Thêm database có sẵn rồi chọn Tạo giám sát. SQLite và DuckDB hỗ trợ kiểm tra truy cập và khám phá bảng." :
+              "Chỉ quản trị viên có quyền thêm database. Hãy gửi tên nguồn, hệ CSDL và bảng cần đo cho quản trị viên. Không gửi mật khẩu."}</p>
+            ${!manage && state.identities.length ? '<p class="small muted">Trong demo, chọn Quản trị hệ thống ở danh sách danh tính để thêm nguồn.</p>' : ""}
+          </section>
+        </div>
+        ${manage ? databaseForm(drivers) : ""}
+        ${governance || monitor ? `<section class="card stack-sm">
+          <h2 class="card-title">Kết nối đã khai báo (${sources.length})</h2>
+          ${sources.length ? `<div class="table-wrap"><table class="data-table">
+            <thead><tr><th scope="col">Kết nối</th><th scope="col">Hệ CSDL</th><th scope="col">Kiểm tra gần nhất</th><th scope="col">Thao tác</th></tr></thead>
+            <tbody>${sources.map(c => {
+              const cfg = c.config || {};
+              const address = governance ? (cfg.path || [cfg.host, cfg.port].filter(Boolean).join(":") + "/" + cfg.database) : "";
+              const file = ["sqlite", "duckdb"].includes(c.db_type);
+              const id = UI.esc(c.conn_id);
+              const tested = file && c.last_tested_at && c.status !== "CONFIGURED";
+              return `<tr>
+                <td><strong>${UI.esc(c.name)}</strong><div class="mono xs muted">${id}</div></td>
+                <td>${UI.esc(c.db_type)}<div class="mono xs muted">${UI.esc(address)}</div></td>
+                <td data-source-status>${tested ? UI.statusBadge(c.status === "CONNECTED" ? "PASS" : "FAIL", c.status === "CONNECTED" ? "Thành công" : "Thất bại") : (file ? "Chưa kiểm tra" : "Chưa xác minh truy cập")}</td>
+                <td><div class="row-wrap">
+                  ${governance ? `<button type="button" class="btn btn-sm" data-db-test="${id}">${file ? "Kiểm tra" : "Kiểm tra cấu hình"}</button>
+                    ${file ? `<button type="button" class="btn btn-sm" data-db-disc="${id}">Khám phá bảng</button>` : ""}` : ""}
+                  ${monitor ? `<button type="button" class="btn btn-sm" data-db-monitor="${id}">Tạo giám sát</button>` : ""}
+                </div></td></tr>`;
+            }).join("")}</tbody></table></div>` : UI.emptyState("Chưa có kết nối", manage ? "Chọn Thêm database để bắt đầu." : "Liên hệ quản trị viên để khai báo nguồn.")}
+          <div id="dbActionResult" role="status" tabindex="-1"></div>
+        </section>` : ""}
+        ${governance ? `<details class="card"><summary>Hệ CSDL và trình điều khiển (${drivers.length})</summary>
+          ${drivers.map(d => `<p class="small">${UI.esc(d.label)} · ${UI.esc((d.driver_modules || []).join(", ") || "stdlib")} · ${d.driver_installed ? "Đã cài" : "Chưa cài"}</p>`).join("")}
+        </details>` : ""}`;
+      if (om) find("#sourceCatalog").addEventListener("click", () => navigate("governance", {tab: "om"}));
+      if (manage) bindDatabaseForm(page, drivers, () => renderSources(container, state, navigate));
+      page.querySelectorAll("[data-db-monitor]").forEach(b => b.addEventListener("click", () => {
+        const source = sources.find(c => c.conn_id === b.dataset.dbMonitor);
+        state.wizard = state.newWizard();
+        state.wizard.conn_id = source.conn_id;
+        state.wizard.db_type = source.db_type;
+        navigate("monitor_config", {tab: "wizard"});
+      }));
+      let latest = 0;
+      page.querySelectorAll("[data-db-test], [data-db-disc]").forEach(b => b.addEventListener("click", async () => {
+        const id = b.dataset.dbTest || b.dataset.dbDisc;
+        const action = b.dataset.dbTest ? "test" : "discover";
+        const out = find("#dbActionResult");
+        const seq = ++latest;
+        b.disabled = true;
+        out.textContent = "Đang truy vấn " + id + "…";
+        try {
+          const r = await API.post("/api/v2/config/databases/" + encodeURIComponent(id) + "/" + action, {});
+          if (action === "test" && ["sqlite", "duckdb"].includes(r.db_type)) b.closest("tr").querySelector("[data-source-status]").textContent = r.ok ? "Thành công" : "Thất bại";
+          if (seq !== latest) return;
+          if (!r.ok) out.textContent = id + " · " + (r.error || r.message || "Không truy cập được nguồn");
+          else if (action === "test") out.textContent = id + " · " + (r.message || "Thành công") + " · " + r.latency_ms + " ms";
+          else out.innerHTML = `<strong>${UI.esc(id)} · ${r.tables.length} bảng</strong>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Bảng</th><th>Số dòng</th><th>Cột</th></tr></thead>
+            <tbody>${r.tables.map(t => `<tr><td>${UI.esc(t.table)}</td><td>${UI.esc(t.row_count)}</td>
+              <td>${UI.esc((t.columns || []).map(c => c.name).join(", "))}</td></tr>`).join("")}</tbody></table></div>`;
+        } catch (err) {
+          if (seq === latest) out.textContent = id + " · " + err.message;
+        } finally {
+          b.disabled = false;
+          if (seq === latest && page.isConnected) out.focus();
+        }
+      }));
+    } catch (err) {
+      page.innerHTML = UI.errorState(err.message);
+    }
+  }
+
+  function databaseForm(drivers) {
+    return `<form class="card stack-sm is-hidden" id="dbForm">
+      <h2 class="card-title">Thêm kết nối chỉ đọc</h2>
+      <div class="grid-2">
+        <div class="form-group"><label for="dbName">Tên kết nối</label><input class="input" id="dbName" required placeholder="Kho dữ liệu bán hàng"></div>
+        <div class="form-group"><label for="dbType">Hệ cơ sở dữ liệu</label>
+          <select class="select" id="dbType" required>${drivers.map(d => `<option value="${UI.esc(d.db_type)}">${UI.esc(d.label)}</option>`).join("")}</select></div>
+      </div>
+      <div id="dbDriver" role="status" class="small muted"></div>
+      <div class="form-group"><label for="dbPath" id="dbPathLabel">Máy chủ</label><input class="input" id="dbPath" required></div>
+      <fieldset class="grid-3" id="dbRemote">
+        <legend>Thông tin truy cập máy chủ</legend>
+        <div class="form-group"><label for="dbPort">Cổng</label><input class="input" id="dbPort" type="number" min="1" max="65535" required></div>
+        <div class="form-group"><label for="dbDatabase">Database / Service name</label><input class="input" id="dbDatabase" required></div>
+        <div class="form-group"><label for="dbSchema">Schema (tùy chọn)</label><input class="input" id="dbSchema"></div>
+        <div class="form-group"><label for="dbUser">Tài khoản chỉ đọc</label><input class="input" id="dbUser" autocomplete="off"></div>
+        <div class="form-group"><label for="dbPassEnv">Tên biến môi trường chứa mật khẩu</label>
+          <input class="input" id="dbPassEnv" pattern="[A-Za-z_][A-Za-z0-9_]*" autocomplete="off" placeholder="DQ_SRC_DB_PASSWORD" aria-describedby="dbSecretHelp">
+          <span id="dbSecretHelp" class="form-help">Chỉ nhập tên biến có trên máy chủ EW. Không nhập mật khẩu.</span></div>
+      </fieldset>
+      <details><summary>Giới hạn truy vấn</summary><div class="grid-3">
+        <div class="form-group"><label for="dbConc">Truy vấn đồng thời</label><input class="input" type="number" id="dbConc" min="1" max="16" value="2" required></div>
+        <div class="form-group"><label for="dbTimeout">Thời gian chờ (giây)</label><input class="input" type="number" id="dbTimeout" min="0.1" max="300" step="0.1" value="5" required></div>
+      </div></details>
+      <div class="inline-error" id="dbFormError" role="alert"></div>
+      <div class="row-wrap"><button type="submit" class="btn btn-primary" id="btnAddDbConn">Lưu kết nối</button>
+        <button type="button" class="btn" id="dbCancel">Hủy</button></div>
+    </form>`;
+  }
+
+  function bindDatabaseForm(page, drivers, reload) {
+    const get = id => page.querySelector("#" + id);
+    const value = id => get(id).value.trim();
+    const form = get("dbForm");
+    const add = get("newDatabase");
+    const toggle = open => {
+      form.classList.toggle("is-hidden", !open);
+      add.setAttribute("aria-expanded", String(open));
+      if (!open) { form.reset(); updateDriver(); }
+      (open ? get("dbName") : add).focus();
+    };
+    function updateDriver() {
+      const d = drivers.find(item => item.db_type === value("dbType"));
+      const file = ["sqlite", "duckdb"].includes(d.db_type);
+      get("dbRemote").disabled = file;
+      get("dbRemote").classList.toggle("is-hidden", file);
+      get("dbPort").value = d.default_port || "";
+      get("dbPathLabel").textContent = file ? "Đường dẫn tệp trên máy chủ EW" : "Máy chủ (host)";
+      get("dbPath").placeholder = file ? "/data/warehouse." + (d.db_type === "sqlite" ? "db" : "duckdb") : "db.example.org";
+      get("dbPath").value = "";
+      get("dbDriver").textContent = d.driver_installed ? "" : "Máy chủ EW chưa có trình điều khiển. Có thể lưu cấu hình, cần cài driver trước khi kiểm tra.";
+      if (!file) get("dbDriver").textContent += " Với CSDL máy chủ, EW chỉ kiểm tra cấu hình tại đây. Chưa hỗ trợ khám phá bảng trực tiếp trên màn hình này.";
+      get("dbFormError").textContent = "";
+    }
+    updateDriver();
+    add.addEventListener("click", () => toggle(true));
+    get("dbCancel").addEventListener("click", () => toggle(false));
+    get("dbType").addEventListener("change", updateDriver);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const error = get("dbFormError");
+      const payload = {name:value("dbName"), db_type:value("dbType"), read_only:true,
+        max_concurrency:Number(value("dbConc")), query_timeout_s:Number(value("dbTimeout"))};
+      if (!payload.name || !value("dbPath")) {
+        error.textContent = "Nhập tên kết nối và địa chỉ nguồn.";
+        return;
+      }
+      if (get("dbRemote").disabled) payload.path = value("dbPath");
+      else {
+        if (/[\s/@;=]/.test(value("dbPath")) || !value("dbDatabase")) {
+          error.textContent = "Nhập host riêng, không kèm URL hay thông tin đăng nhập. Kiểm tra tên database.";
+          return;
+        }
+        Object.assign(payload, {host:value("dbPath"), port:Number(value("dbPort")), database:value("dbDatabase"),
+          schema:value("dbSchema"), username:value("dbUser"), password_env:value("dbPassEnv")});
+      }
+      UI.confirmDialog("Lưu kết nối chỉ đọc?", payload.name + " · " + (payload.path || payload.host + "/" + payload.database), async () => {
+        get("btnAddDbConn").disabled = true;
+        try {
+          const result = await API.post("/api/v2/config/databases", payload);
+          if (!page.isConnected) return;
+          await reload();
+          const row = Array.from(document.querySelectorAll("#mainView [data-db-test]")).find(b => b.dataset.dbTest === result.connection.conn_id);
+          if (row) row.focus();
+          UI.showToast("Đã lưu " + payload.name + ". Chọn Kiểm tra để xác nhận kết nối.", "success");
+        } catch (err) {
+          error.textContent = err.message;
+          get("btnAddDbConn").disabled = false;
+        }
+      }, "Lưu kết nối");
+    });
+  }
+
+  global.ConfigCenterView = { render: renderConfigCenter, renderSources };
 })(window);

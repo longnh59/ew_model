@@ -53,3 +53,12 @@ Dữ liệu demo lưu bền vững tại `datamind_deploy/.demo_data/spm05_demo.
 1. Chọn danh tính **`Quản trị hệ thống` (`sess-admin-sys`)**.
 2. Mở mục **Quản trị vận hành** để kiểm tra 4 tab: **User, Team & Ownership (OpenMetadata)** (gồm cả danh sách tài sản thiếu owner / owner ngừng hoạt động), **Chính sách, Bảo trì & Quyết định chờ Q**, **Đồng bộ & Outbox / DLQ**, và **Nhật ký kiểm toán (Audit Log)**.
 3. Khi cần làm mới buổi demo, bấm **Đặt lại dữ liệu Demo** và xác nhận trong hộp thoại modal.
+
+## SP-16 · Thêm database vào Operator Workspace
+
+Mở **Nguồn dữ liệu** ở thanh bên hoặc `http://127.0.0.1:8766/#/sources`. Đây là màn hình đăng ký kết nối đến cơ sở dữ liệu đã tồn tại. Live Lab trên cổng 8765 dùng cấu hình riêng.
+
+- **Data Engineer** có thể chọn nguồn đã khai báo để tạo giám sát. Muốn thêm nguồn trong demo, đổi danh tính sang **Quản trị hệ thống**, mở lại **Nguồn dữ liệu** rồi bấm **+ Thêm database**. Trên máy chủ, cần quyền `manage_governance`. Quyền `view_governance` cho phép kiểm tra các kết nối đã lưu.
+- **SQLite / DuckDB** dùng đường dẫn tệp trên máy chạy EW. Sau khi lưu, chọn **Kiểm tra → Khám phá bảng → Tạo giám sát**. DuckDB cần driver. Các tệp trong máy cá nhân phải được máy chủ EW truy cập được.
+- **PostgreSQL, MySQL/SingleStore, SQL Server, Oracle, ClickHouse** dùng host, cổng, database, schema nếu có, tài khoản chỉ đọc và tên biến môi trường chứa mật khẩu trên máy chủ. Không nhập mật khẩu trực tiếp. **Kiểm tra cấu hình** chỉ kiểm tra tham số và driver. Cần xác minh truy cập thật ở môi trường triển khai. Chức năng khám phá bảng trên trang này dành cho nguồn tệp.
+- **OpenMetadata** cung cấp danh mục tài sản, quan hệ và thông tin phân quyền khi EW dùng adapter REST. Kiểm tra mốc đồng bộ trên trang nguồn. Đồng bộ danh mục không sao chép kết nối hoặc mật khẩu vào EW. Bản demo mặc định sử dụng danh mục mô phỏng.

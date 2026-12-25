@@ -54,6 +54,67 @@ def check(browser, base, width, height):
     page.close()
 
 
+def check_sources(browser, base, tmp):
+    import sqlite3
+    from contextlib import closing
+    import secrets
+
+    source = Path(tmp) / "read_only.db"
+    table = "orders_" + secrets.token_hex(4)
+    with closing(sqlite3.connect(source)) as con:
+        con.execute(f"CREATE TABLE {table}(order_id INTEGER)")
+        con.commit()
+    page = browser.new_page(viewport={"width": 1366, "height": 768})
+    page.set_default_timeout(10000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("response", lambda r: errors.append(r.status) if r.status >= 400 and "/api/" in r.url else None)
+    page.goto(base + "/#/sources")
+    page.locator("#sourceAccess").wait_for()
+    assert page.locator("#newDatabase").count() == 0
+    assert page.locator("[data-db-monitor]").count() > 0
+    page.locator("#identitySelect").select_option("sess-admin-sys")
+    page.locator('[data-nav-id="governance"]').wait_for()
+    page.locator('[data-nav-id="sources"]').click()
+    page.locator("#newDatabase").click()
+    page.locator("#dbType").select_option("postgresql")
+    assert page.locator("#dbPort").input_value() == "5432"
+    assert page.locator("#dbUser").is_visible()
+    page.screenshot(path="sp13-sp16-postgres.png", full_page=True)
+    page.locator("#dbType").select_option("duckdb")
+    assert page.locator("#dbRemote").is_hidden()
+    page.locator("#dbType").select_option("sqlite")
+    page.locator("#dbName").fill("SP16 Source")
+    page.locator("#dbPath").fill(str(source))
+    page.locator("#btnAddDbConn").click()
+    with page.expect_response("**/config/databases") as saved:
+        page.locator("[data-confirm-ok]").click()
+    assert saved.value.status == 201
+    cid = saved.value.json()["connection"]["conn_id"]
+    test = page.locator(f'[data-db-test="{cid}"]')
+    test.wait_for()
+    row = page.get_by_role("row").filter(has_text="SP16 Source")
+    assert "Chưa kiểm tra" in row.inner_text()
+    with page.expect_response("**/databases/*/test") as tested:
+        test.click()
+    assert tested.value.json()["ok"]
+    page.locator(f'[data-db-disc="{cid}"]').click()
+    page.locator("#dbActionResult").get_by_text(table, exact=True).wait_for()
+    page.screenshot(path="sp13-sp16-sources.png", full_page=True)
+    page.locator(f'[data-db-monitor="{cid}"]').click()
+    assert page.locator("#wizConn").input_value() == cid
+    page.locator("#openSources").click()
+    page.locator("#newDatabase").wait_for()
+    page.locator("#identitySelect").select_option("sess-ops-core")
+    page.locator('[data-nav-id="my_workspace"][aria-current="page"]').wait_for()
+    page.locator('[data-nav-id="sources"]').click()
+    page.locator("#sourceAccess").wait_for()
+    assert page.locator("#newDatabase").count() == 0
+    assert not errors, errors
+    print("SP16 PASS: three roles, SQLite registration, query, discovery and monitor selection")
+    page.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         svc = SPM05OperatorService(db_path=str(Path(tmp) / "ui.db"))
@@ -64,6 +125,7 @@ if __name__ == "__main__":
                 browser = pw.chromium.launch(channel="chrome", headless=True)
                 for w, h in [(1366, 768), (1920, 1080)]:
                     check(browser, f"http://127.0.0.1:{httpd.server_port}", w, h)
+                check_sources(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
                 # SP-14: Kiểm tra chọn cổng tổ chức. Không dùng câu trả lời mẫu làm bằng chứng inference.
                 from test_sp06_ux_ai_ops import _MockAIGatewayState, _start_mock_ai_gateway, gw_mod
                 state = _MockAIGatewayState()

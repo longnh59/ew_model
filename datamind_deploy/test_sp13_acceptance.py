@@ -193,3 +193,37 @@ class TestSP15(unittest.TestCase):
         self.assertEqual(new["discovered_models"], [])
         self.assertIsNone(new["last_verified_at"])
         self.assertEqual(new["inference_status"], "UNVERIFIED")
+
+
+class TestSP16Sources(unittest.TestCase):
+    def test_source_navigation_and_write_permission(self):
+        h = harness.TestSP12ARealLLMAndPersonalWorkspace()
+        h.setUp()
+        self.addCleanup(h.tearDown)
+        for token in ("sess-de-bank", "sess-ops-core", "sess-admin-sys"):
+            boot = h.svc.get_bootstrap(token)
+            self.assertIn("sources", [item["id"] for item in boot["navigation"]])
+            can_manage = token == "sess-admin-sys"
+            if not can_manage:
+                self.assertEqual(h.svc.upsert_db_connection(token, {"name": "blocked"})["status_code"], 403)
+            cc = h.svc.get_config_center(token)
+            if token == "sess-de-bank":
+                self.assertEqual(cc["status_code"], 403)
+            else:
+                self.assertEqual(cc["can_manage"], can_manage)
+        self.assertNotIn("sources", [n["id"] for n in h.svc.get_bootstrap("sess-no-access").get("navigation", [])])
+
+    def test_remote_validation_is_not_live_access(self):
+        h = harness.TestSP12ARealLLMAndPersonalWorkspace()
+        h.setUp()
+        self.addCleanup(h.tearDown)
+        saved = h.svc.upsert_db_connection("sess-admin-sys", {
+            "db_type": "postgresql", "name": "Check config", "host": "db.example.test",
+            "database": "metrics", "username": "reader", "port": 5433, "password_env": "DQ_PG_PASSWORD",
+        })["connection"]
+        with patch("sp07_config_and_scheduler._is_driver_installed", return_value=True):
+            result = h.svc.test_db_connection("sess-admin-sys", saved["conn_id"])
+        self.assertEqual(result["mode"], "dry_run_ready")
+        self.assertEqual(result["verification_status"], "UNVERIFIED")
+        self.assertFalse(result["ok"])
+        self.assertEqual(h.svc.config_store.get_connection(saved["conn_id"])["status"], "CONFIGURED")
