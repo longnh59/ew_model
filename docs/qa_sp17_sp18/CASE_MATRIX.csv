@@ -1,16 +1,18 @@
 case_id,scenario,role,status,expected,actual,evidence
-QA-SYS-01,SystemInfo,R01_PlatformSecurity,PASS,SP-18.1 + DEMO + branch + sha,"200 {'app_version': 'SP-18.1', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'b22f1f14fc226a51462f502f42ae4601bd193b88', 'git_short_sha': 'b22f1f14', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",GET /healthz
+QA-SYS-01,SystemInfo,R01_PlatformSecurity,PASS,SP-18.2 + DEMO + branch + sha,"200 {'app_version': 'SP-18.2', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'dfbc8792b6bae86ab3ebf138ee544017326632e7', 'git_short_sha': 'dfbc8792', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",GET /healthz
 QA-SEC-01,Unauthenticated,R01_PlatformSecurity,PASS,HTTP 401,HTTP 401,GET /api/v2/bootstrap no token
-QA-A-02,SP17_SQLite_Register,R02_Admin,PASS,201 + conn_id,201 CONN-SQLITE-027E2,POST /api/v2/config/databases
+QA-A-02,SP17_SQLite_Register,R02_Admin,PASS,201 + conn_id,201 CONN-SQLITE-5EDB7,POST /api/v2/config/databases
 QA-A-01,SP17_OM_Import,R02_Admin,PASS,catalog 200 + preview 200 + commit 200 (1) + secrets dropped,"cat=200, prev=200, commit=200, imported=1, secret_dropped=True",items=2
-QA-B-01,RealSQLiteIncident,R03_DataEngineer,PASS,Runtime incident from 14 baseline + 12/50 NULL,incident_id=INC-SCH-D3B16D,monitor=MON-A4A2CF
+QA-B-01,RealSQLiteIncident,R03_DataEngineer,PASS,Runtime incident from 14 baseline + 12/50 NULL,incident_id=INC-SCH-FB709B,monitor=MON-CD8F6B
 QA-RBAC-01,ReadOnlyAndCrossDomainDeny,R04_ReadOnlyAndCrossDomain,PASS,403 / 403,"mgr_write=403, cross_domain=403",RBAC negative checks
 QA-AI-01,NoFakeAIAndNoDupEvidence,R05_AIAuditor,PASS,412 AI_NOT_CONFIGURED + no dup evidence,"http=412, code=AI_NOT_CONFIGURED, no_dup=True",facts=2
-QA-F96-01,StaleUnapprovedV2Blocked,R06_OwnerAndApprover,PASS,BLOCKED + 0 side effects,"claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",PLAN-AE43BB
-QA-F97-01,ManualStepConfirmation,R07_OpsCore,PASS,WAITING_MANUAL -> COMPLETED after confirm,"before=WAITING_MANUAL, after=COMPLETED",RUN-2FFE86DD
-QA-F97-02,RealIsolatedJobAndRemeasure,R07_OpsCore,PASS,"nulls 12->0, exec_count=1, COMPLETED, not auto-closed","nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",RUN-BA4BE989
-QA-F98-01,StalePassAndDownstreamGuard,R08_RecoveryLead,PASS,STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED,"stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",PLAN-152529
-QA-AUD-01,AuditTrailRecorded,R09_PersistenceAudit,PASS,>= 5 audit entries,count=28,GET /api/v2/governance
+QA-F96-01,StaleUnapprovedV2Blocked,R06_OwnerAndApprover,PASS,BLOCKED + 0 side effects,"claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",PLAN-16BA65
+QA-F97-01,ManualStepConfirmation,R07_OpsCore,PASS,WAITING_MANUAL -> COMPLETED after confirm,"before=WAITING_MANUAL, after=COMPLETED",RUN-C5639DF2
+QA-F99-01,ManualToAutoResume,R07_OpsCore,PASS,"WAITING_MANUAL(0/2) -> resume S2 -> FAILED (real 12/50 NULL, new evidence_id)","before=WAITING_MANUAL/0/2, after=FAILED/1/2",RUN-2C784A10
+QA-F100-01,CrossPeriodRejection,R07_OpsCore,PASS,BLOCKED + CROSS_PERIOD_REMEASURE_REJECTED,"status=BLOCKED, error_code=CROSS_PERIOD_REMEASURE_REJECTED",RUN-9B7E4E4A
+QA-F97-02,RealIsolatedJobAndRemeasure,R07_OpsCore,PASS,"nulls 12->0, exec_count=1, COMPLETED, not auto-closed","nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",RUN-EC3A9447
+QA-F98-01,StalePassAndDownstreamGuard,R08_RecoveryLead,PASS,STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED,"stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",PLAN-199C2E
+QA-ENV-LLM,LiveLLMProbe,R10_ExternalEnvQA,NOT_CONFIGURED,"PASS if configured or NOT_CONFIGURED (HTTP 412, zero fake fallback)","HTTP 412 AI_NOT_CONFIGURED (active_connections=False, no fake advice)",GET /api/v2/me/ai-connections + POST /ai-diagnose
+QA-AUD-01,AuditTrailRecorded,R09_PersistenceAudit,PASS,>= 5 audit entries,count=42,GET /api/v2/governance
 QA-RST-01,RestartPersistence,R09_PersistenceAudit,PASS,F-96 BLOCKED & F-97 COMPLETED persisted,"f96=BLOCKED, f97=COMPLETED",spm05_qa.db
-QA-ENV-PG16,LivePostgreSQL16,R10_ExternalEnvQA,BLOCKED,Live PG16 migrations 005/006 & E2E,Docker daemon stopped & psycopg2 not installed locally (wired into CI job sp13-postgres),sp14_pg_backend.py
-QA-ENV-LLM,LiveCommercialLLM,R10_ExternalEnvQA,BLOCKED,Live external LLM inference & streaming,No commercial API key configured locally (zero fake fallback enforced),HTTP 412 AI_NOT_CONFIGURED
+QA-ENV-PG16,LivePostgreSQL16Probe,R10_ExternalEnvQA,BLOCKED,Live SELECT version() via real PG driver,Runtime probe skipped: no PG driver installed (psycopg2/psycopg); EW_PG16_TEST_DSN not set,importlib.util.find_spec + os.environ

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import importlib.util
 from pathlib import Path
 import random
 import sqlite3
@@ -207,9 +208,9 @@ def run_drill(write_reports: bool = True) -> dict:
             # Role 1: Platform / Security Lead -> system_info & unauthenticated check
             c_h, h_body, _ = http_json(base, "GET", "/healthz")
             si = h_body.get("system_info") or {}
-            ok_sys = c_h == 200 and si.get("app_version") == "SP-18.1" and si.get("runtime_mode") == "DEMO" and si.get("git_sha")
+            ok_sys = c_h == 200 and si.get("app_version") == "SP-18.2" and si.get("runtime_mode") == "DEMO" and si.get("git_sha")
             add_case("QA-SYS-01", "SystemInfo", "R01_PlatformSecurity", "PASS" if ok_sys else "FAIL",
-                     "SP-18.1 + DEMO + branch + sha", f"{c_h} {si}", "GET /healthz")
+                     "SP-18.2 + DEMO + branch + sha", f"{c_h} {si}", "GET /healthz")
 
             c_unauth, _, _ = http_json(base, "GET", "/api/v2/bootstrap", token=None)
             add_case("QA-SEC-01", "Unauthenticated", "R01_PlatformSecurity", "PASS" if c_unauth == 401 else "FAIL",
@@ -338,6 +339,51 @@ def run_drill(write_reports: bool = True) -> dict:
             add_case("QA-F97-01", "ManualStepConfirmation", "R07_OpsCore", "PASS" if man_ok else "FAIL",
                      "WAITING_MANUAL -> COMPLETED after confirm", f"before={m_run['status']}, after={(b_cm.get('run') or {}).get('status')}", m_run["run_id"])
 
+            # Role 7 (F-99): manual_review -> remeasure_monitor_period PHẢI pause 0/2 và TỰ ĐỘNG resume sau confirm!
+            _, b_p99, _ = http_json(base, "POST", f"/api/v2/incidents/{rt_inc_id}/plans", token="sess-de-bank", body={
+                "title": "QA F-99 Manual Resume",
+                "steps": [
+                    {"tool_code": "manual_review", "label": "Xác nhận thủ công bước 1"},
+                    {"tool_code": "remeasure_monitor_period", "params": {"observed_for": fault_date}, "label": "Đo lại tự động bước 2"},
+                ],
+                "rollback_plan": "Giữ nguyên", "submit_for_approval": True,
+            })
+            http_json(base, "POST", f"/api/v2/plans/{b_p99['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            _, b_ex99, _ = http_json(base, "POST", f"/api/v2/plans/{b_p99['plan_id']}/execute", token="sess-ops-core", body={"confirm_execution": True})
+            r99 = b_ex99["run"]
+            c_cm99, b_cm99, _ = http_json(base, "POST", f"/api/v2/plan-runs/{r99['run_id']}/confirm-manual", token="sess-ops-core",
+                                          body={"step_id": "S1", "note": "QA resume check"})
+            r99_end = b_cm99.get("run") or {}
+            f99_ok = (
+                r99["status"] == "WAITING_MANUAL"
+                and (r99.get("evidence") or {}).get("progress_text") == "0/2"
+                and c_cm99 == 200
+                and r99_end.get("status") == "FAILED"  # Still 12/50 NULL on fault_date!
+                and len(r99_end.get("steps_result") or []) == 2
+                and r99_end["steps_result"][0]["status"] == "MANUAL_CONFIRMED"
+                and r99_end["steps_result"][1]["status"] == "FAILED"
+                and bool((r99_end["steps_result"][1].get("evidence") or {}).get("evidence_id"))
+            )
+            add_case("QA-F99-01", "ManualToAutoResume", "R07_OpsCore", "PASS" if f99_ok else "FAIL",
+                     "WAITING_MANUAL(0/2) -> resume S2 -> FAILED (real 12/50 NULL, new evidence_id)",
+                     f"before={r99['status']}/{(r99.get('evidence') or {}).get('progress_text')}, after={r99_end.get('status')}/{(r99_end.get('evidence') or {}).get('progress_text')}",
+                     r99["run_id"])
+
+            # Role 7 (F-100): cross-period remeasure request MUST be rejected!
+            _, b_p100, _ = http_json(base, "POST", f"/api/v2/incidents/{rt_inc_id}/plans", token="sess-de-bank", body={
+                "title": "QA F-100 Cross Period",
+                "steps": [{"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2099-01-01"}, "label": "Wrong period"}],
+                "rollback_plan": "Giữ nguyên", "submit_for_approval": True,
+            })
+            http_json(base, "POST", f"/api/v2/plans/{b_p100['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            _, b_ex100, _ = http_json(base, "POST", f"/api/v2/plans/{b_p100['plan_id']}/execute", token="sess-ops-core", body={"confirm_execution": True})
+            r100 = b_ex100["run"]
+            f100_ok = (r100["status"] == "BLOCKED" and r100["steps_result"][0].get("error_code") == "CROSS_PERIOD_REMEASURE_REJECTED")
+            add_case("QA-F100-01", "CrossPeriodRejection", "R07_OpsCore", "PASS" if f100_ok else "FAIL",
+                     "BLOCKED + CROSS_PERIOD_REMEASURE_REJECTED",
+                     f"status={r100['status']}, error_code={r100['steps_result'][0].get('error_code')}",
+                     r100["run_id"])
+
             # Real registered isolated rebuild + real remeasure
             _, b_pj, _ = http_json(base, "POST", f"/api/v2/incidents/{rt_inc_id}/plans", token="sess-de-bank", body={
                 "title": "QA F-97 Isolated Rebuild + Remeasure",
@@ -385,6 +431,21 @@ def run_drill(write_reports: bool = True) -> dict:
                      "STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED",
                      f"stale={c_vs}/{b_vs.get('error_code')}, dn={c_vd}/{b_vd.get('error_code')}", pid98)
 
+            # Role 10 (inside live HTTP session): Dynamic LLM probe (NOT_CONFIGURED when 412 AI_NOT_CONFIGURED)
+            c_conns, b_conns, _ = http_json(base, "GET", "/api/v2/me/ai-connections", token="sess-de-bank")
+            c_llm, b_llm, _ = http_json(base, "POST", f"/api/v2/incidents/{rt_inc_id}/ai-diagnose", token="sess-de-bank",
+                                        body={"prompt_text": "Kiểm tra trạng thái kết nối AI"})
+            has_ai_conn = bool(c_conns == 200 and b_conns.get("has_active_connection"))
+            if c_llm == 412 and b_llm.get("error_code") == "AI_NOT_CONFIGURED" and "advice" not in b_llm:
+                llm_status, llm_actual = "NOT_CONFIGURED", f"HTTP 412 AI_NOT_CONFIGURED (active_connections={has_ai_conn}, no fake advice)"
+            elif c_llm == 200 and b_llm.get("advice"):
+                llm_status, llm_actual = "PASS", f"HTTP 200 provider responded (active_connections={has_ai_conn})"
+            else:
+                llm_status, llm_actual = "FAIL", f"Unexpected HTTP {c_llm} code={b_llm.get('error_code')}"
+            add_case("QA-ENV-LLM", "LiveLLMProbe", "R10_ExternalEnvQA", llm_status,
+                     "PASS if configured or NOT_CONFIGURED (HTTP 412, zero fake fallback)",
+                     llm_actual, "GET /api/v2/me/ai-connections + POST /ai-diagnose")
+
             # Role 9: Persistence / Restart Auditor
             _, aud_res, _ = http_json(base, "GET", "/api/v2/governance", token="sess-admin-sys")
             audit_ok = len(aud_res.get("audit_log") or []) >= 5
@@ -407,21 +468,37 @@ def run_drill(write_reports: bool = True) -> dict:
         finally:
             svc2.close()
 
-    # Role 10: Environment & External Dependency Honesty Lead
-    add_case("QA-ENV-PG16", "LivePostgreSQL16", "R10_ExternalEnvQA", "BLOCKED",
-             "Live PG16 migrations 005/006 & E2E",
-             "Docker daemon stopped & psycopg2 not installed locally (wired into CI job sp13-postgres)",
-             "sp14_pg_backend.py")
-    add_case("QA-ENV-LLM", "LiveCommercialLLM", "R10_ExternalEnvQA", "BLOCKED",
-             "Live external LLM inference & streaming",
-             "No commercial API key configured locally (zero fake fallback enforced)",
-             "HTTP 412 AI_NOT_CONFIGURED")
+    # Role 10: Dynamic PostgreSQL 16 runtime probe (no hardcoded reason or status!)
+    pg_driver = "psycopg2" if importlib.util.find_spec("psycopg2") else ("psycopg" if importlib.util.find_spec("psycopg") else None)
+    pg_dsn = (os.environ.get("EW_PG16_TEST_DSN") or "").strip()
+    if pg_driver and pg_dsn:
+        try:
+            drv_mod = __import__(pg_driver)
+            with closing(drv_mod.connect(pg_dsn)) as pcon:
+                with closing(pcon.cursor()) as pcur:
+                    pcur.execute("SELECT version()")
+                    pg_ver = str(pcur.fetchone()[0])
+            add_case("QA-ENV-PG16", "LivePostgreSQL16Probe", "R10_ExternalEnvQA", "PASS",
+                     "Live SELECT version() via real PG driver", pg_ver[:120], f"driver={pg_driver}")
+        except Exception as exc:
+            add_case("QA-ENV-PG16", "LivePostgreSQL16Probe", "R10_ExternalEnvQA", "FAIL",
+                     "Live SELECT version() via real PG driver", f"{type(exc).__name__}: {str(exc)[:180]}", f"driver={pg_driver}")
+    else:
+        missing = []
+        if not pg_driver:
+            missing.append("no PG driver installed (psycopg2/psycopg)")
+        if not pg_dsn:
+            missing.append("EW_PG16_TEST_DSN not set")
+        add_case("QA-ENV-PG16", "LivePostgreSQL16Probe", "R10_ExternalEnvQA", "BLOCKED",
+                 "Live SELECT version() via real PG driver",
+                 "Runtime probe skipped: " + "; ".join(missing),
+                 "importlib.util.find_spec + os.environ")
 
     om_srv.shutdown()
     om_srv.server_close()
     om_th.join(timeout=5)
 
-    counts = {k: sum(1 for c in cases if c["status"] == k) for k in ("PASS", "FAIL", "BLOCKED", "NOT_RUN")}
+    counts = {k: sum(1 for c in cases if c["status"] == k) for k in ("PASS", "FAIL", "BLOCKED", "NOT_CONFIGURED", "NOT_RUN")}
     report = {
         "run_id": run_id,
         "generated_at": now_utc(),

@@ -1,2 +1,2 @@
-{"ts": "2026-12-25T08:03:15+00:00", "run_id": "QA-SP18-1-800809", "from_role": "R02_Admin", "to_role": "R03_DataEngineer", "artifact": "CONN-SQLITE-027E2", "note": "Registered isolated read-only SQLite source & OM mapping"}
-{"ts": "2026-12-25T08:03:16+00:00", "run_id": "QA-SP18-1-800809", "from_role": "R06_OwnerAndApprover", "to_role": "R07_OpsCore", "artifact": "PLAN-AE43BB", "note": "Verified approval hash locks out unapproved V2 draft"}
+{"ts": "2026-12-25T08:31:23+00:00", "run_id": "QA-SP18-1-318816", "from_role": "R02_Admin", "to_role": "R03_DataEngineer", "artifact": "CONN-SQLITE-5EDB7", "note": "Registered isolated read-only SQLite source & OM mapping"}
+{"ts": "2026-12-25T08:31:24+00:00", "run_id": "QA-SP18-1-318816", "from_role": "R06_OwnerAndApprover", "to_role": "R07_OpsCore", "artifact": "PLAN-16BA65", "note": "Verified approval hash locks out unapproved V2 draft"}

@@ -1,11 +1,12 @@
 {
-  "run_id": "QA-SP18-1-800809",
-  "generated_at": "2026-12-25T08:03:17+00:00",
+  "run_id": "QA-SP18-1-318816",
+  "generated_at": "2026-12-25T08:31:25+00:00",
   "isolation_note": "10 roles executed via separate HTTP sessions on isolated loopback server; Playwright multi-context runs in datamind_deploy/sp13_browser.py (CI job sp13-browser).",
   "counts": {
-    "PASS": 13,
+    "PASS": 15,
     "FAIL": 0,
-    "BLOCKED": 2,
+    "BLOCKED": 1,
+    "NOT_CONFIGURED": 1,
     "NOT_RUN": 0
   },
   "cases": [
@@ -14,8 +15,8 @@
       "scenario": "SystemInfo",
       "role": "R01_PlatformSecurity",
       "status": "PASS",
-      "expected": "SP-18.1 + DEMO + branch + sha",
-      "actual": "200 {'app_version': 'SP-18.1', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'b22f1f14fc226a51462f502f42ae4601bd193b88', 'git_short_sha': 'b22f1f14', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",
+      "expected": "SP-18.2 + DEMO + branch + sha",
+      "actual": "200 {'app_version': 'SP-18.2', 'ui_edition': 'OpenMetadata-First Operator Workspace (Official)', 'git_branch': 'fix/sp18-1-execution-correctness', 'git_sha': 'dfbc8792b6bae86ab3ebf138ee544017326632e7', 'git_short_sha': 'dfbc8792', 'runtime_mode': 'DEMO', 'legacy_live_lab_status': 'DEPRECATED_UI_RESEARCH_ONLY'}",
       "evidence": "GET /healthz"
     },
     {
@@ -33,7 +34,7 @@
       "role": "R02_Admin",
       "status": "PASS",
       "expected": "201 + conn_id",
-      "actual": "201 CONN-SQLITE-027E2",
+      "actual": "201 CONN-SQLITE-5EDB7",
       "evidence": "POST /api/v2/config/databases"
     },
     {
@@ -51,8 +52,8 @@
       "role": "R03_DataEngineer",
       "status": "PASS",
       "expected": "Runtime incident from 14 baseline + 12/50 NULL",
-      "actual": "incident_id=INC-SCH-D3B16D",
-      "evidence": "monitor=MON-A4A2CF"
+      "actual": "incident_id=INC-SCH-FB709B",
+      "evidence": "monitor=MON-CD8F6B"
     },
     {
       "case_id": "QA-RBAC-01",
@@ -79,7 +80,7 @@
       "status": "PASS",
       "expected": "BLOCKED + 0 side effects",
       "actual": "claimed=None, status=BLOCKED, calls={'v1': 0, 'v2': 0}",
-      "evidence": "PLAN-AE43BB"
+      "evidence": "PLAN-16BA65"
     },
     {
       "case_id": "QA-F97-01",
@@ -88,7 +89,25 @@
       "status": "PASS",
       "expected": "WAITING_MANUAL -> COMPLETED after confirm",
       "actual": "before=WAITING_MANUAL, after=COMPLETED",
-      "evidence": "RUN-2FFE86DD"
+      "evidence": "RUN-C5639DF2"
+    },
+    {
+      "case_id": "QA-F99-01",
+      "scenario": "ManualToAutoResume",
+      "role": "R07_OpsCore",
+      "status": "PASS",
+      "expected": "WAITING_MANUAL(0/2) -> resume S2 -> FAILED (real 12/50 NULL, new evidence_id)",
+      "actual": "before=WAITING_MANUAL/0/2, after=FAILED/1/2",
+      "evidence": "RUN-2C784A10"
+    },
+    {
+      "case_id": "QA-F100-01",
+      "scenario": "CrossPeriodRejection",
+      "role": "R07_OpsCore",
+      "status": "PASS",
+      "expected": "BLOCKED + CROSS_PERIOD_REMEASURE_REJECTED",
+      "actual": "status=BLOCKED, error_code=CROSS_PERIOD_REMEASURE_REJECTED",
+      "evidence": "RUN-9B7E4E4A"
     },
     {
       "case_id": "QA-F97-02",
@@ -97,7 +116,7 @@
       "status": "PASS",
       "expected": "nulls 12->0, exec_count=1, COMPLETED, not auto-closed",
       "actual": "nulls=12->0, exec_count=1, status=COMPLETED, inc=IN_PROGRESS",
-      "evidence": "RUN-BA4BE989"
+      "evidence": "RUN-EC3A9447"
     },
     {
       "case_id": "QA-F98-01",
@@ -106,7 +125,16 @@
       "status": "PASS",
       "expected": "STALE_PRE_PLAN_EVIDENCE then DOWNSTREAM_UNRESOLVED",
       "actual": "stale=400/STALE_PRE_PLAN_EVIDENCE, dn=400/DOWNSTREAM_UNRESOLVED",
-      "evidence": "PLAN-152529"
+      "evidence": "PLAN-199C2E"
+    },
+    {
+      "case_id": "QA-ENV-LLM",
+      "scenario": "LiveLLMProbe",
+      "role": "R10_ExternalEnvQA",
+      "status": "NOT_CONFIGURED",
+      "expected": "PASS if configured or NOT_CONFIGURED (HTTP 412, zero fake fallback)",
+      "actual": "HTTP 412 AI_NOT_CONFIGURED (active_connections=False, no fake advice)",
+      "evidence": "GET /api/v2/me/ai-connections + POST /ai-diagnose"
     },
     {
       "case_id": "QA-AUD-01",
@@ -114,7 +142,7 @@
       "role": "R09_PersistenceAudit",
       "status": "PASS",
       "expected": ">= 5 audit entries",
-      "actual": "count=28",
+      "actual": "count=42",
       "evidence": "GET /api/v2/governance"
     },
     {
@@ -128,21 +156,12 @@
     },
     {
       "case_id": "QA-ENV-PG16",
-      "scenario": "LivePostgreSQL16",
+      "scenario": "LivePostgreSQL16Probe",
       "role": "R10_ExternalEnvQA",
       "status": "BLOCKED",
-      "expected": "Live PG16 migrations 005/006 & E2E",
-      "actual": "Docker daemon stopped & psycopg2 not installed locally (wired into CI job sp13-postgres)",
-      "evidence": "sp14_pg_backend.py"
-    },
-    {
-      "case_id": "QA-ENV-LLM",
-      "scenario": "LiveCommercialLLM",
-      "role": "R10_ExternalEnvQA",
-      "status": "BLOCKED",
-      "expected": "Live external LLM inference & streaming",
-      "actual": "No commercial API key configured locally (zero fake fallback enforced)",
-      "evidence": "HTTP 412 AI_NOT_CONFIGURED"
+      "expected": "Live SELECT version() via real PG driver",
+      "actual": "Runtime probe skipped: no PG driver installed (psycopg2/psycopg); EW_PG16_TEST_DSN not set",
+      "evidence": "importlib.util.find_spec + os.environ"
     }
   ],
   "handoffs_count": 2
