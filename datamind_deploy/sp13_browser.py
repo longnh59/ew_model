@@ -63,6 +63,11 @@ def check_operator_workspace(browser, base):
         try:
             page.goto(base + "/#/my_workspace")
             page.locator(".ws-queue").wait_for()
+            assert page.evaluate("""async () => {
+                const faces = await document.fonts.load('600 16px Inter', 'Cảnh báo dữ liệu');
+                return faces.length > 0 && faces.every(f => f.status === 'loaded') &&
+                    getComputedStyle(document.querySelector('h1')).fontFamily.startsWith('Inter');
+            }""")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
             assert page.locator(".ws-queue .table-wrap").evaluate(
                 "el => el.scrollWidth <= el.clientWidth + 1"
@@ -179,6 +184,11 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
     try:
         sys_txt = p_adm.locator("#systemBuildInfo").inner_text()
         assert "SP-18.3" in sys_txt and "DEMO" in sys_txt, sys_txt
+        p_adm.locator('[data-nav-id="governance"]').click()
+        p_adm.locator('[data-gov-tab="om"]').click()
+        p_adm.locator("#btnOmPreflight").click()
+        p_adm.locator("#omTestOutput").get_by_text("Chưa cấu hình địa chỉ OpenMetadata.").wait_for()
+        p_adm.screenshot(path="sp13-om-pilot.png", full_page=True)
         p_adm.goto(base + "/#/sources")
         p_adm.locator("#newDatabase").click()
         p_adm.locator("#dbName").wait_for()

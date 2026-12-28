@@ -23,6 +23,7 @@ import uuid
 
 import om_rest_iam_catalog as rest_iam_mod
 import openmetadata_adapter as om_adapter
+import sp19_om_pilot as pilot
 
 TZ_VN = timezone(timedelta(hours=7))
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -289,7 +290,10 @@ class SP17OpenMetadataSourceManager:
         url = str(cfg.get("base_url") or self.svc.om_base_url or "").strip()
         if not url:
             return None
-        tok_env = str(cfg.get("token_env") or "OM_JWT_TOKEN").strip()
+        url = pilot.root_url(url, production=self.svc.production_mode)
+        if not url or url != pilot.root_url(self.svc.om_trusted_root, production=self.svc.production_mode):
+            raise ValueError("Cần phê duyệt máy chủ OpenMetadata trước khi đọc danh mục.")
+        tok_env = pilot.validate_options(cfg)["token_env"]
         token = os.environ.get(tok_env, "")
         return om_adapter.OpenMetadataAdapter(base_url=url, jwt_token=token, timeout=5, max_retries=int(cfg.get("max_retries", 1)))
 
@@ -304,7 +308,8 @@ class SP17OpenMetadataSourceManager:
         is_stale = False
         if last_sync:
             try:
-                dt = datetime.fromisoformat(str(last_sync).replace("Z", "+00:00"))
+                dt = (datetime.fromtimestamp(last_sync, timezone.utc) if isinstance(last_sync, (int, float))
+                      else datetime.fromisoformat(str(last_sync).replace("Z", "+00:00")))
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=TZ_VN)
                 freshness_s = max(0, int((datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()))
@@ -421,7 +426,11 @@ class SP17OpenMetadataSourceManager:
     def _load_om_entities_normalized(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Đọc danh sách bảng từ OpenMetadata REST API (nếu có) hoặc fixture offline, TUYỆT ĐỐI bỏ trường bí mật."""
         cat_status = self.get_catalog_status()
-        ad = self._build_om_adapter()
+        try:
+            ad = self._build_om_adapter()
+        except ValueError:
+            return [], {**cat_status, "catalog_mode": "UNREACHABLE",
+                        "error_clean": "Kiểm tra OM_BASE_URL và tham chiếu bot trên máy chủ."}
         raw_tables: list[dict[str, Any]] = []
         source_mode = cat_status["catalog_mode"]
         om_error: str | None = None

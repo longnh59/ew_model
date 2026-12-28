@@ -37,6 +37,7 @@ import db_adapters
 import delivery_reliability as dr
 from engine import Engine
 import om_spm05_iam as spm05_iam
+import sp19_om_pilot as pilot
 import sp06_data_collector as col_mod
 import sp06_ops_worker as ops_worker
 import sp08_runtime_core as sp08_core
@@ -136,7 +137,10 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
         "openmetadata_connection": {
             "base_url": str(om_base_url or os.environ.get("OM_BASE_URL", "")).strip(),
             "om_version": str(om_version or os.environ.get("OM_VERSION", "1.5.0")).strip(),
-            "token_env": "OM_JWT_TOKEN",
+            "token_env": "OM_BOT_TOKEN" if os.getenv("OM_BOT_TOKEN") or not os.getenv("OM_JWT_TOKEN") else "OM_JWT_TOKEN",
+            "pilot_schema": "", "api_version": "v1", "auth_provider": "oidc",
+            "oidc_jwks_uri": os.getenv("DQ_OIDC_JWKS_URI", ""),
+            "credential_rotation_max_days": None,
             "oidc_issuer": os.environ.get("DQ_OIDC_ISSUER", "").strip(),
             "oidc_audience": os.environ.get("DQ_OIDC_AUDIENCE", "").strip(),
             "oidc_secret_env": "DQ_OIDC_HS256_SECRET",
@@ -232,11 +236,9 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
     reject_plaintext_secrets(payload)
 
     if section == "openmetadata_connection":
-        url = str(payload.get("base_url") or "").strip()
-        if url:
-            parsed = urllib.parse.urlparse(url)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname:
-                raise ValueError("base_url OpenMetadata phải dùng http:// hoặc https:// và có hostname hợp lệ")
+        opts = pilot.validate_options(payload)
+        if not re.fullmatch(r"v?[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,4})?", str(payload.get("om_version") or "1.5.0").strip()):
+            raise ValueError("Nhập phiên bản OpenMetadata dạng 1.5.4.")
         sync_iv = int(payload.get("sync_interval_s", 300))
         ttl = int(payload.get("cache_ttl_s", 60))
         retries = int(payload.get("max_retries", 2))
@@ -247,10 +249,8 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
         if not (0 <= retries <= 5):
             raise ValueError("max_retries phải nằm trong khoảng 0..5")
         return {
-            "base_url": url.rstrip("/"),
+            **opts,
             "om_version": str(payload.get("om_version") or "1.5.0").strip(),
-            "token_env": str(payload.get("token_env") or "OM_JWT_TOKEN").strip(),
-            "oidc_issuer": str(payload.get("oidc_issuer") or "").strip(),
             "oidc_audience": str(payload.get("oidc_audience") or "").strip(),
             "oidc_secret_env": str(payload.get("oidc_secret_env") or "DQ_OIDC_HS256_SECRET").strip(),
             "sync_interval_s": sync_iv,

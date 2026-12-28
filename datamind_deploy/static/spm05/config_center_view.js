@@ -200,35 +200,47 @@
           <div class="stack-md">
             <section class="card stack-sm">
               <div class="card-header">
-                <h2 class="card-title">Trạng thái tích hợp OpenMetadata Runtime</h2>
-                ${UI.statusBadge(rt.connected ? "PASS" : "WARN", rt.connected ? "Đang nối REST OpenMetadata" : "Chế độ Demo cục bộ")}
+                <h2 class="card-title">Kết nối OpenMetadata</h2>
+                ${UI.statusBadge(rt.connected ? "PASS" : "WARN", rt.connected ? "Đã đồng bộ REST" : (rt.rest_enabled ? "Chưa đồng bộ" : "Demo ngoại tuyến"))}
               </div>
               <div class="grid-3">
-                <div class="kv-row"><span>Phiên bản OM</span><strong>${UI.esc(rt.om_version || "1.5.0")}</strong></div>
-                <div class="kv-row"><span>Chế độ đồng bộ gần nhất</span><strong>${UI.esc(rt.last_sync_mode || "offline_demo")}</strong></div>
-                <div class="kv-row"><span>Pipelines / Dashboards</span><strong class="tabular">${UI.esc(rt.pipelines_count)} / ${UI.esc(rt.dashboards_count)}</strong></div>
+                <div class="kv-row"><span>Phiên bản đã đọc</span><strong>${UI.esc(rt.observed_version || "Chưa xác minh")}</strong></div>
+                <div class="kv-row"><span>Lần đồng bộ gần nhất</span><strong>${rt.last_synced_at ? UI.esc(new Date(rt.last_synced_at * 1000).toLocaleString("vi-VN")) : "Chưa có"}</strong></div>
+                <div class="kv-row"><span>Pipeline / Dashboard</span><strong class="tabular">${UI.esc(rt.pipelines_count)} / ${UI.esc(rt.dashboards_count)}</strong></div>
               </div>
-              <div class="row-wrap">
-                ${canManage ? '<button type="button" class="btn btn-sm" id="btnTestOm">Kiểm tra kết nối OpenMetadata</button>' : ""}
-                ${canRunSched ? '<button type="button" class="btn btn-sm btn-primary" id="btnSyncOm">Đồng bộ tăng dần ngay</button>' : ""}
-              </div>
-              <div id="omTestOutput"></div>
+              ${canManage ? `
+                <p class="small muted">Các bước dưới đây dùng cấu hình đã lưu. Kiểm tra ngoại tuyến không gọi mạng. Đồng bộ thử chỉ đếm metadata của schema đã chọn, không đổi quyền hay ghi lên OpenMetadata.</p>
+                <div class="row-wrap">
+                  <button type="button" class="btn" id="btnOmPreflight" data-om-check="preflight">1. Kiểm tra ngoại tuyến</button>
+                  <button type="button" class="btn" id="btnTestOm" data-om-check="test">2. Kiểm tra phiên bản</button>
+                  <button type="button" class="btn btn-primary" id="btnOmPreview" data-om-check="preview">3. Đồng bộ thử</button>
+                </div>
+                <div id="omTestOutput" role="status" aria-live="polite"></div>` : ""}
+              ${rt.can_sync && rt.rest_enabled ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSyncOm">Đồng bộ tăng dần vào hệ thống</button><span class="xs muted">Dùng catalog đang chạy, không giới hạn theo schema thử.</span></div>' : ""}
             </section>
             <section class="card stack-sm">
               <div class="card-header">
-                <h2 class="card-title">Cấu hình OpenMetadata REST &amp; OIDC (Không lưu token dạng rõ — R-24)</h2>
+                <h2 class="card-title">Cấu hình thử nghiệm · REST v1 và OIDC</h2>
                 <span class="badge badge-info">v${UI.esc(secs.openmetadata_connection ? secs.openmetadata_connection.version : 1)}</span>
               </div>
               <div class="grid-2">
                 <div class="form-group"><label for="cfgOmUrl">Địa chỉ OpenMetadata (OM_BASE_URL)</label><input class="input" id="cfgOmUrl" value="${UI.esc(valOrEmpty(om.base_url))}" placeholder="https://openmetadata.internal.example"></div>
                 <div class="form-group"><label for="cfgOmVer">Phiên bản OpenMetadata</label><input class="input" id="cfgOmVer" value="${UI.esc(valOrEmpty(om.om_version || "1.5.0"))}"></div>
-                <div class="form-group"><label for="cfgOmTokEnv">Tên biến môi trường JWT Token</label><input class="input mono" id="cfgOmTokEnv" value="${UI.esc(valOrEmpty(om.token_env || "OM_JWT_TOKEN"))}"></div>
-                <div class="form-group"><label for="cfgOidcSecEnv">Tên biến môi trường OIDC Secret</label><input class="input mono" id="cfgOidcSecEnv" value="${UI.esc(valOrEmpty(om.oidc_secret_env || "DQ_OIDC_HS256_SECRET"))}"></div>
+                <div class="form-group"><label for="cfgOmTokEnv">Tham chiếu khóa bot trên máy chủ</label>
+                  <select class="select mono" id="cfgOmTokEnv">${["OM_BOT_TOKEN","OM_JWT_TOKEN"].map(k => `<option ${om.token_env === k ? "selected" : ""} value="${k}">env:${k}</option>`).join("")}</select></div>
+                <div class="form-group"><label for="cfgPilot">Schema thử nghiệm</label><input class="input mono" id="cfgPilot" placeholder="service.database.schema" value="${UI.esc(om.pilot_schema)}"></div>
+                <div class="form-group"><label for="cfgAuth">Phương thức cần kiểm tra</label>
+                  <select class="select" id="cfgAuth">${[["oidc","OIDC"],["jwt_bot","Bot JWT · chỉ đọc danh mục"],["saml_oidc_proxy","SAML qua OIDC proxy"]].map(([k,label]) => `<option ${om.auth_provider === k ? "selected" : ""} value="${k}">${label}</option>`).join("")}</select></div>
+                <div class="form-group"><label for="cfgJwks">URL khóa công khai OIDC (JWKS)</label><input id="cfgJwks" class="input" value="${UI.esc(om.oidc_jwks_uri)}"></div>
+                <div class="form-group"><label for="cfgRotation">Chu kỳ xoay khóa (ngày)</label><input id="cfgRotation" class="input" type="number" min="1" max="3650" placeholder="Chưa xác định" value="${UI.esc(om.credential_rotation_max_days)}"></div>
+                <div class="form-group"><label for="cfgRetries">Số lần thử lại tối đa (0–5)</label><input id="cfgRetries" class="input" type="number" min="0" max="5" value="${UI.esc(om.max_retries ?? 2)}"></div>
+                <div class="form-group"><label for="cfgOidcSecEnv">Tên biến môi trường OIDC Secret</label><input class="input mono" readonly id="cfgOidcSecEnv" value="${UI.esc(valOrEmpty(om.oidc_secret_env || "DQ_OIDC_HS256_SECRET"))}"></div>
                 <div class="form-group"><label for="cfgOidcIss">OIDC Issuer (iss)</label><input class="input" id="cfgOidcIss" value="${UI.esc(valOrEmpty(om.oidc_issuer))}" placeholder="https://sso.internal.example"></div>
                 <div class="form-group"><label for="cfgOidcAud">OIDC Audience (aud)</label><input class="input" id="cfgOidcAud" value="${UI.esc(valOrEmpty(om.oidc_audience))}" placeholder="ew-workspace"></div>
                 <div class="form-group"><label for="cfgOmSyncIv">Chu kỳ đồng bộ (giây, 30..86400)</label><input class="input" type="number" id="cfgOmSyncIv" value="${UI.esc(om.sync_interval_s || 300)}"></div>
-                <div class="form-group"><label for="cfgOmTtl">Thời gian Cache TTL (giây, 0..3600)</label><input class="input" type="number" id="cfgOmTtl" value="${UI.esc(om.cache_ttl_s || 60)}"></div>
+                <div class="form-group"><label for="cfgOmTtl">Thời gian Cache TTL (giây, 0..3600)</label><input class="input" type="number" id="cfgOmTtl" value="${UI.esc(om.cache_ttl_s ?? 60)}"></div>
               </div>
+              <p class="small muted">URL phải khớp OM_BASE_URL của máy chủ. Không dán mật khẩu hoặc token. Lưu cấu hình không thay thế cơ chế đăng nhập hoặc catalog đang chạy.</p>
               <div class="form-group"><label for="cfgOmReason">Lý do thay đổi (bắt buộc lưu kiểm toán)</label><input class="input" id="cfgOmReason" placeholder="Ví dụ: Cập nhật địa chỉ OpenMetadata DEV"></div>
               ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-primary" id="btnSaveOmCfg">Lưu cấu hình OpenMetadata</button></div>' : '<span class="badge badge-unknown">Chế độ chỉ đọc</span>'}
             </section>
@@ -473,26 +485,48 @@
       });
 
       // Tab 1: OM actions
-      const testOmBtn = container.querySelector("#btnTestOm");
-      if (testOmBtn) testOmBtn.addEventListener("click", async function () {
-        try {
-          const r = await API.post("/api/v2/config/openmetadata/test", {});
-          container.querySelector("#omTestOutput").innerHTML = r.ok
-            ? `<div class="badge badge-pass">Kết nối OpenMetadata thành công (v${UI.esc(r.om_version)})</div>`
-            : `<div class="badge badge-warn">${UI.esc(r.verification_status)}: ${UI.esc(r.error)}</div>`;
-        } catch (err) { UI.showToast(err.message, "error"); }
+      const checks = container.querySelectorAll("[data-om-check]");
+      const feedback = container.querySelector("#omTestOutput");
+      const formCard = container.querySelector("#cfgOmUrl")?.closest("section");
+      if (formCard && !canManage) formCard.querySelectorAll("input,select").forEach(el => { el.disabled = true; });
+      let dirty = false;
+      if (formCard && canManage) formCard.addEventListener("input", () => {
+        dirty = true;
+        checks.forEach(el => { el.disabled = true; });
+        feedback.textContent = "Lưu thay đổi trước khi kiểm tra.";
       });
+      checks.forEach(btn => btn.addEventListener("click", async () => {
+        checks.forEach(el => { el.disabled = true; });
+        feedback.textContent = "Đang kiểm tra…";
+        try {
+          const r = await API.post("/api/v2/config/openmetadata/" + btn.dataset.omCheck, {});
+          if (dirty) return;
+          const label = {preflight:"Cấu hình ngoại tuyến", version:"Phiên bản máy chủ", preview:"Kết quả đọc thử"}[r.mode];
+          const c = r.counts;
+          const messages = [r.error, ...(r.errors || []), ...(r.warnings || [])].filter(Boolean);
+          feedback.innerHTML = `<div class="stack-sm">
+            <div class="row-wrap">${UI.statusBadge(r.ok ? "PASS" : "WARN", label + (r.ok ? " · Đạt" : " · Cần kiểm tra"))}
+            <span class="small">Cấu hình v${UI.esc(r.config_version)} ${r.om_version ? " · OpenMetadata " + UI.esc(r.om_version) : " · Chưa xác minh kết nối"}</span></div>
+            ${r.compatibility === "SUPPORTED_WITH_WARNINGS" ? '<div class="small">Cần kiểm chứng thêm hợp đồng REST của phiên bản này.</div>' : ""}
+            ${messages.map(msg => `<div class="small">${UI.esc(msg)}</div>`).join("")}
+            ${c ? `<strong>${UI.esc(r.schema)} · ${UI.esc(r.tables)} bảng · ${UI.esc(r.columns)} cột · ${UI.esc(r.missing_owner)} bảng thiếu chủ sở hữu</strong>
+              <div class="small muted">Toàn danh mục theo quyền bot · ${[["users","người dùng"],["teams","nhóm"],["roles","vai trò"],["domains","miền"],["database_services","dịch vụ CSDL"]].map(([key, text]) => UI.esc(c[key] ?? "—") + " " + text).join(" · ")}</div>` : ""}
+          </div>`;
+        } catch (err) { if (!dirty) feedback.textContent = err.message; }
+        finally { checks.forEach(el => { el.disabled = dirty; }); }
+      }));
       const syncOmBtn = container.querySelector("#btnSyncOm");
-      if (syncOmBtn) syncOmBtn.addEventListener("click", async function () {
+      if (syncOmBtn) syncOmBtn.addEventListener("click", () => UI.confirmDialog("Đồng bộ danh mục đang chạy", "Cập nhật metadata của hệ thống theo phạm vi máy chủ?", async function () {
         try {
           const r = await API.post("/api/v2/openmetadata/sync", { force: true, incremental: true });
           UI.showToast("Đã đồng bộ OpenMetadata thành công", "success");
           renderConfigCenter(container, state, navigate, { tab: "om" });
         } catch (err) { UI.showToast(err.message, "warn"); }
-      });
+      }, "Đồng bộ"));
       const saveOmBtn = container.querySelector("#btnSaveOmCfg");
       if (saveOmBtn) saveOmBtn.addEventListener("click", function () {
-        const reason = (container.querySelector("#cfgOmReason").value || "").trim() || "Cập nhật cấu hình kết nối OpenMetadata";
+        const reason = (container.querySelector("#cfgOmReason").value || "").trim();
+        if (!reason) { container.querySelector("#cfgOmReason").focus(); UI.showToast("Nhập lý do thay đổi.", "warn"); return; }
         UI.confirmDialog("Xác nhận lưu cấu hình OpenMetadata", "Cập nhật thông số kết nối OpenMetadata và ghi lịch sử phiên bản?", async function () {
           try {
             await API.post("/api/v2/config/sections/openmetadata_connection", {
@@ -506,7 +540,12 @@
                 oidc_audience: container.querySelector("#cfgOidcAud").value,
                 sync_interval_s: Number(container.querySelector("#cfgOmSyncIv").value || 300),
                 cache_ttl_s: Number(container.querySelector("#cfgOmTtl").value || 60),
-                incremental_sync: true, max_retries: 2,
+                incremental_sync: secs.openmetadata_connection.value.incremental_sync ?? true,
+                max_retries: Number(container.querySelector("#cfgRetries").value),
+                pilot_schema: container.querySelector("#cfgPilot").value,
+                auth_provider: container.querySelector("#cfgAuth").value,
+                oidc_jwks_uri: container.querySelector("#cfgJwks").value,
+                credential_rotation_max_days: container.querySelector("#cfgRotation").valueAsNumber,
               },
             });
             UI.showToast("Đã lưu cấu hình OpenMetadata", "success");

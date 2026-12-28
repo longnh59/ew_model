@@ -108,6 +108,12 @@ def preview_test_result(test_case_fqn, timestamp_ms, status, aggregates):
     }
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward a catalog request or its credentials to a redirect target."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class OpenMetadataAdapter(catalog.CatalogAdapter):
     def __init__(self, base_url=None, jwt_token=None, timeout=15, max_retries=2, retry_backoff_s=0.15):
         raw_url = base_url if base_url is not None else os.environ.get("OM_BASE_URL", "")
@@ -117,6 +123,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_s = max(0.0, float(retry_backoff_s))
         self.recompute_queue = {}
+        self._opener = urllib.request.build_opener(NoRedirect())
 
     def _req(self, method, path, body=None):
         if not self.base_url:
@@ -134,7 +141,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
         for attempt in range(self.max_retries + 1):
             req = urllib.request.Request(url, data=data, method=method, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with self._opener.open(req, timeout=self.timeout) as resp:
                     raw = resp.read().decode("utf-8")
                     return json.loads(raw) if raw else {}
             except urllib.error.HTTPError as exc:

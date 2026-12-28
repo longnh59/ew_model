@@ -155,6 +155,7 @@ class TestSP17OmSourceImport(unittest.TestCase):
         try:
             om_url = f"http://127.0.0.1:{srv.server_port}"
             self.svc.om_base_url = om_url
+            self.svc.om_trusted_root = om_url  # Pin only the isolated loopback fixture.
             self.svc.config_store.update_section(
                 "openmetadata_connection",
                 {**self.svc.config_store.get_section("openmetadata_connection")["value"], "base_url": om_url},

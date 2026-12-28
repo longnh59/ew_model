@@ -198,7 +198,7 @@ def run_drill(write_reports: bool = True) -> dict:
         clean_tbl, target_tbl = build_sqlite_fixture(src_db, derived_db, fault_date)
 
         # Start Server Instance 1
-        svc = SPM05OperatorService(db_path=str(ws_db))
+        svc = SPM05OperatorService(db_path=str(ws_db), om_base_url=om_base)
         httpd = web_srv.create_server("127.0.0.1", 0, ui_mode="spm05", spm05_service=svc)
         srv_th = threading.Thread(target=httpd.serve_forever, daemon=True)
         srv_th.start()

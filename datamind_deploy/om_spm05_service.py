@@ -45,6 +45,7 @@ import sp06_data_collector as col_mod
 import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
 import sp11_om_preflight as om_preflight
+import sp19_om_pilot as pilot
 import sp12_dq_collectors as sp12_col
 import sp12a_personal_ai_service as sp12a_ai
 import sp17_om_source_import as sp17_mod
@@ -357,6 +358,8 @@ class SPM05OperatorService:
         self.db_path = str(db_path)
         self.production_mode = bool(production_mode)
         self.system_info = _resolve_system_info(self.production_mode)
+        # Only startup configuration can authorize a network destination.
+        self.om_trusted_root = om_base_url or os.environ.get("OM_BASE_URL", "")
         self.om_base_url = om_base_url
         self.om_version = str(om_version or "1.5.0")
         self.ew_base_url = str(ew_base_url or "http://127.0.0.1:8765")
@@ -2714,7 +2717,10 @@ class SPM05OperatorService:
                 "scheduler": sched_st,
                 "history": history,
                 "om_runtime": {
-                    "connected": isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog),
+                    "connected": isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog) and bool(self.iam.last_synced_at),
+                    "rest_enabled": isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog),
+                    "can_sync": "manage_sync" in user["permissions"],
+                    "observed_version": getattr(self.iam, "om_version", None),
                     "om_version": self.om_version,
                     "om_base_url": self.om_base_url or "",
                     "last_synced_at": getattr(self.iam, "last_synced_at", None),
@@ -2731,6 +2737,8 @@ class SPM05OperatorService:
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         try:
+            if section == "openmetadata_connection" and self.production_mode:
+                pilot.root_url(payload.get("base_url"), production=True)
             updated = self.config_store.update_section(section, payload, actor_id=auth["user"]["user_id"], reason=reason)
         except (ValueError, KeyError) as exc:
             return {"status_code": 400, "error": str(exc)}
@@ -2756,21 +2764,20 @@ class SPM05OperatorService:
             self.con.commit()
         return {"status_code": 200, **restored}
 
-    def test_openmetadata_connection(self, session_id):
+    def test_openmetadata_connection(self, session_id, mode="version"):
         auth = self.iam.authorize(session_id, "manage_governance")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
-        cfg = self.config_store.get_section("openmetadata_connection")["value"]
-        url = (cfg.get("base_url") or self.om_base_url or "").strip()
-        if not url:
-            return {"status_code": 200, "ok": False, "verification_status": "UNCONFIGURED", "error": "Chưa cấu hình OM_BASE_URL (chạy chế độ offline/demo)"}
-        token = os.environ.get(cfg.get("token_env") or "OM_JWT_TOKEN", "")
-        ad = om_adapter.OpenMetadataAdapter(base_url=url, jwt_token=token, timeout=5, max_retries=int(cfg.get("max_retries", 1)))
-        try:
-            ver = ad.fetch_system_version()
-            return {"status_code": 200, "ok": True, "verification_status": "CONNECTED", "om_version": str((ver or {}).get("version") or "unknown"), "base_url": url}
-        except Exception as exc:
-            return {"status_code": 200, "ok": False, "verification_status": "UNREACHABLE", "error": str(exc), "base_url": url}
+        with self._lock:
+            section = self.config_store.get_section("openmetadata_connection")
+        result = pilot.inspect_catalog(section["value"], mode, self.om_trusted_root, self.production_mode)
+        actor = auth["user"]
+        with self._lock:
+            self._audit(actor["user_id"], actor["role"], "om_" + mode, "openmetadata",
+                        "pilot", "all", None, result["verification_status"],
+                        f"v{section['version']} · {result.get('tables', 0)} bảng · không ghi OpenMetadata")
+            self.con.commit()
+        return {"status_code": 200, **result, "config_version": section["version"]}
 
     def sync_openmetadata(self, session_id, *, force=True, incremental=False):
         """Agent 1: Kích hoạt đồng bộ OpenMetadata REST Catalog vào runtime sống."""

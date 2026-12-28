@@ -396,6 +396,15 @@ def _v2_om_test(svc, _m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _om_check(mode):
+    def handle(svc, _m, body, headers, query):
+        if body:
+            return 400, {"error": "Chỉ sử dụng cấu hình đã lưu."}
+        r = svc.test_openmetadata_connection(_extract_session_id(headers, query), mode)
+        return r["status_code"], r
+    return handle
+
+
 def _v2_om_sync(svc, _m, body, headers, query):
     r = svc.sync_openmetadata(
         _extract_session_id(headers, query),
@@ -671,6 +680,8 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/config/center$"), _v2_config_center_get),
     ("POST", re.compile(r"^/api/v2/config/sections/(?P<section>[a-z_]+)$"), _v2_config_section_update),
     ("POST", re.compile(r"^/api/v2/config/history/(?P<id>[0-9]+)/rollback$"), _v2_config_history_rollback),
+    ("POST", re.compile(r"^/api/v2/config/openmetadata/preflight$"), _om_check("preflight")),
+    ("POST", re.compile(r"^/api/v2/config/openmetadata/preview$"), _om_check("preview")),
     ("POST", re.compile(r"^/api/v2/config/openmetadata/test$"), _v2_om_test),
     ("POST", re.compile(r"^/api/v2/openmetadata/sync$"), _v2_om_sync),
     ("POST", re.compile(r"^/api/v2/config/databases$"), _v2_db_upsert),
@@ -904,7 +915,8 @@ def build_production_om_catalog(om_base_url=None, *, sync_on_startup=True):
     if not eff_url:
         return None
     tok = (os.environ.get("OM_BOT_TOKEN") or os.environ.get("OM_JWT_TOKEN") or "").strip()
-    ad = openmetadata_adapter.OpenMetadataAdapter(base_url=eff_url, jwt_token=tok)
+    from sp19_om_pilot import root_url
+    ad = openmetadata_adapter.OpenMetadataAdapter(base_url=root_url(eff_url), jwt_token=tok)
     verifier = om_rest_iam_catalog.StdlibOIDCVerifier()
     cat = om_rest_iam_catalog.OpenMetadataRestIamCatalog(ad, oidc_verifier=verifier, production_mode=True)
     if sync_on_startup:
