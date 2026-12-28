@@ -362,6 +362,43 @@ class BackendPG(unittest.TestCase):
                 run105 = ex105["run"]["run_id"]
                 self.assertEqual(ex105["run"]["status"], "WAITING_MANUAL")
                 self.assertEqual(ex105["run"]["evidence"]["progress_text"], "0/3")
+
+                # F-106 setup on REAL PG16: S1 receives PG16-F106-A -> reconcile S1 -> S2 TimeoutError without ID
+                f106_rec_b = {"n": 0}
+                def _pg_f106_a(_ctx):
+                    return {"ok": False, "status": "UNKNOWN_OUTCOME", "external_job_id": "PG16-F106-A", "detail": "S1 unknown"}
+                def _pg_f106_b(_ctx):
+                    raise TimeoutError("PG16 S2 timeout before external_job_id")
+                svc1.sp18_plans.register_isolated_job(
+                    "JOB_PG16_F106_A", description_vi="PG16 F-106 A", handler=_pg_f106_a,
+                    reconciler=lambda eid: {"completed": eid == "PG16-F106-A", "detail": "A reconciled"}, enabled=True,
+                )
+                svc1.sp18_plans.register_isolated_job(
+                    "JOB_PG16_F106_B", description_vi="PG16 F-106 B", handler=_pg_f106_b,
+                    reconciler=lambda eid: (f106_rec_b.__setitem__("n", f106_rec_b["n"] + 1), {"completed": True, "detail": "BAD"})[1], enabled=True,
+                )
+                p106 = svc1.create_action_plan(tok_de, inc_id, {
+                    "title": "PG16 F-106 External Isolation Plan",
+                    "steps": [
+                        {"tool_code": "rerun_isolated_registered_job", "params": {"job_code": "JOB_PG16_F106_A", "partition_date": "2026-12-23"}, "label": "Ext A"},
+                        {"tool_code": "rerun_isolated_registered_job", "params": {"job_code": "JOB_PG16_F106_B", "partition_date": "2026-12-23"}, "label": "Ext B"},
+                    ],
+                    "rollback_plan": "Restore",
+                    "submit_for_approval": True,
+                })
+                self.assertEqual(p106.get("status_code"), 201, p106)
+                pid106 = p106["plan_id"]
+                svc1.transition_action_plan(tok_own, pid106, "approve", expected_version=1, reason="Approve F106")
+                ex106 = svc1.execute_action_plan(tok_ops, pid106, {"confirm_execution": True})
+                run106 = ex106["run"]["run_id"]
+                self.assertEqual(ex106["run"]["status"], "NEEDS_RECONCILE")
+                r106_s1 = svc1.reconcile_plan_run(tok_ops, run106, step_id="S1")
+                self.assertEqual(r106_s1["status_code"], 200, r106_s1)
+                self.assertEqual(r106_s1["run"]["status"], "NEEDS_RECONCILE")
+                self.assertEqual(r106_s1["run"]["evidence"]["progress_text"], "1/2")
+                self.assertEqual(r106_s1["run"]["steps_result"][0]["external_job_id"], "PG16-F106-A")
+                self.assertIsNone(r106_s1["run"]["steps_result"][1].get("external_job_id"))
+                self.assertIsNone(r106_s1["run"].get("external_job_id"))
             finally:
                 svc1.close()
 
@@ -433,6 +470,32 @@ class BackendPG(unittest.TestCase):
                 r105_cur = svc2.list_plan_runs(tok_ops, pid105)["runs"][0]
                 self.assertEqual(r105_cur["status"], "WAITING_MANUAL")
                 self.assertEqual([s["status"] for s in r105_cur["steps_result"]], ["MANUAL_CONFIRMED", "AWAITING_MANUAL_CONFIRMATION", "PENDING"])
+
+                # Strict F-106 assertions after restart on REAL PG16
+                f106_rec_b_after = {"n": 0}
+                svc2.sp18_plans.register_isolated_job(
+                    "JOB_PG16_F106_B", description_vi="PG16 F-106 B", handler=lambda _c: {"ok": False},
+                    reconciler=lambda eid: (f106_rec_b_after.__setitem__("n", f106_rec_b_after["n"] + 1), {"completed": True, "detail": "BAD"})[1], enabled=True,
+                )
+                r106_pre = svc2.list_plan_runs(tok_ops, pid106)["runs"][0]
+                self.assertEqual(r106_pre["status"], "NEEDS_RECONCILE")
+                self.assertEqual(r106_pre["evidence"]["progress_text"], "1/2")
+                self.assertEqual(r106_pre["steps_result"][0]["status"], "EXECUTED")
+                self.assertEqual(r106_pre["steps_result"][0]["external_job_id"], "PG16-F106-A")
+                self.assertIsNone(r106_pre["steps_result"][1].get("external_job_id"))
+                self.assertIsNone(r106_pre.get("external_job_id"))
+                r106_dup_s1 = svc2.reconcile_plan_run(tok_ops, run106, step_id="S1")
+                self.assertEqual(r106_dup_s1["status_code"], 409, r106_dup_s1)
+                self.assertEqual(r106_dup_s1.get("error_code"), "RECONCILE_STEP_NOT_NEEDED")
+                r106_no_sid = svc2.reconcile_plan_run(tok_ops, run106)
+                self.assertEqual(r106_no_sid["status_code"], 400, r106_no_sid)
+                self.assertEqual(r106_no_sid.get("error_code"), "MISSING_STEP_ID")
+                r106_s2 = svc2.reconcile_plan_run(tok_ops, run106, step_id="S2")
+                self.assertEqual(r106_s2["status_code"], 409, r106_s2)
+                self.assertEqual(r106_s2.get("error_code"), "MISSING_EXTERNAL_JOB_ID")
+                self.assertEqual(f106_rec_b_after["n"], 0)
+                self.assertEqual(r106_s2["run"]["status"], "NEEDS_RECONCILE")
+                self.assertEqual(r106_s2["run"]["evidence"]["progress_text"], "1/2")
 
                 self.assertEqual(svc2.system_info["runtime_mode"], "DEV")
             finally:

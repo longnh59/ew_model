@@ -963,7 +963,6 @@ class SP18PlanAndExecutorService:
         mode = run_data["mode"]
         orig_ev = inc.get("original_evidence") or {}
         err_msg: str | None = None
-        ext_job_id: str | None = run_data.get("external_job_id")
         done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
 
         # Đảm bảo steps_result luôn có đủ toàn bộ các bước theo kế hoạch
@@ -1007,6 +1006,7 @@ class SP18PlanAndExecutorService:
                 inc = inc_fresh or inc
                 orig_ev = inc.get("original_evidence") or {}
 
+            step_ext_job_id: str | None = None
             t_code = str(step.get("tool_code") or "manual_review")
             params = step.get("params") or {}
             st_start = _now_iso()
@@ -1154,15 +1154,44 @@ class SP18PlanAndExecutorService:
                         st_res["finished_at"] = _now_iso()
                         break
                     dedup_key = f"{run_data['plan_id']}:v{run_data['plan_version']}:{sid}:{jcode}:{params.get('partition_date') or ''}"
+                    other_ext_ids = {
+                        str(r.get("external_job_id") or "").strip()
+                        for j, r in enumerate(results)
+                        if j != idx and str(r.get("external_job_id") or "").strip()
+                    }
+                    # F-106: Reset định danh cho mỗi external step mới, tuyệt đối không thừa kế từ run/bước trước
+                    step_ext_job_id = None
                     st_res["job_code"] = jcode
+                    st_res["job_dedup_key"] = dedup_key
+                    st_res["external_job_id"] = None
+                    st_res["external_job_id_verified"] = False
                     try:
                         jres = self.isolated_job_handlers[jcode]({
                             "run_id": run_id, "trace_id": run_data["trace_id"], "job_dedup_key": dedup_key,
                             "partition_date": params.get("partition_date") or orig_ev.get("observed_for") or "",
                             "asset_fqn": inc["asset_fqn"],
                         })
-                        ext_job_id = str(jres.get("external_job_id") or "") or None
-                        st_res["external_job_id"] = ext_job_id
+                        raw_ext_id = str(jres.get("external_job_id") or "").strip() or None
+                        if raw_ext_id and raw_ext_id in other_ext_ids:
+                            step_ext_job_id = None
+                            st_res["external_job_id"] = None
+                            st_res["external_job_id_verified"] = False
+                            st_res["status"] = "NEEDS_RECONCILE"
+                            st_res["detail"] = f"Trùng external_job_id '{raw_ext_id}' với bước khác — từ chối gắn định danh và giữ NEEDS_RECONCILE."
+                            err_msg = st_res["detail"]
+                            st_res["finished_at"] = None
+                            with self._lock:
+                                pm = self._progress_meta(mode, results, len(plan["steps"]))
+                                cp_ev = {**run_data.get("evidence", {}), "mode": mode, "step_count": len(results), **pm, "before_snapshot": before_snapshot, "evidence_ids": list(dict.fromkeys(str(e) for e in evidence_ids if e))}
+                                self.con.execute(
+                                    "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=NULL, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                                    (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), _now_iso(), run_id, worker_id, int(fencing_token)),
+                                )
+                                self.con.commit()
+                            break
+                        step_ext_job_id = raw_ext_id
+                        st_res["external_job_id"] = step_ext_job_id
+                        st_res["external_job_id_verified"] = bool(step_ext_job_id)
                         if jres.get("status") == "UNKNOWN_OUTCOME":
                             st_res["status"] = "NEEDS_RECONCILE"
                             st_res["detail"] = str(jres.get("detail") or "Mất phản hồi sau khi job ngoài đã nhận — cần đối soát trước khi thử lại.")
@@ -1173,7 +1202,7 @@ class SP18PlanAndExecutorService:
                                 cp_ev = {**run_data.get("evidence", {}), "mode": mode, "step_count": len(results), **pm, "before_snapshot": before_snapshot, "evidence_ids": list(dict.fromkeys(str(e) for e in evidence_ids if e))}
                                 self.con.execute(
                                     "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
-                                    (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), ext_job_id, _now_iso(), run_id, worker_id, int(fencing_token)),
+                                    (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), step_ext_job_id, _now_iso(), run_id, worker_id, int(fencing_token)),
                                 )
                                 self.con.commit()
                             break
@@ -1185,6 +1214,9 @@ class SP18PlanAndExecutorService:
                             st_res["finished_at"] = _now_iso()
                             break
                     except Exception as exc:
+                        step_ext_job_id = None
+                        st_res["external_job_id"] = None
+                        st_res["external_job_id_verified"] = False
                         st_res["status"] = "NEEDS_RECONCILE"
                         st_res["detail"] = f"Lỗi không rõ trạng thái job ngoài ({type(exc).__name__}): {str(exc)[:180]}"
                         err_msg = st_res["detail"]
@@ -1193,8 +1225,8 @@ class SP18PlanAndExecutorService:
                             pm = self._progress_meta(mode, results, len(plan["steps"]))
                             cp_ev = {**run_data.get("evidence", {}), "mode": mode, "step_count": len(results), **pm, "before_snapshot": before_snapshot, "evidence_ids": list(dict.fromkeys(str(e) for e in evidence_ids if e))}
                             self.con.execute(
-                                "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
-                                (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), ext_job_id, _now_iso(), run_id, worker_id, int(fencing_token)),
+                                "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=NULL, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                                (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), _now_iso(), run_id, worker_id, int(fencing_token)),
                             )
                             self.con.commit()
                         break
@@ -1214,18 +1246,29 @@ class SP18PlanAndExecutorService:
                     break
 
             st_res["finished_at"] = _now_iso()
-            # F-99: Checkpoint ngay sau mỗi bước xong để tránh chạy lặp khi crash/restart
+            # F-99 & F-106: Checkpoint ngay sau mỗi bước xong; chỉ gắn step_ext_job_id của chính bước vừa chạy
             with self._lock:
                 pm = self._progress_meta(mode, results, len(plan["steps"]))
                 cp_ev = {**run_data.get("evidence", {}), "mode": mode, "step_count": len(results), **pm, "before_snapshot": before_snapshot, "evidence_ids": list(dict.fromkeys(str(e) for e in evidence_ids if e))}
                 self.con.execute(
                     "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
-                    (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), ext_job_id, _now_iso(), run_id, worker_id, int(fencing_token)),
+                    (json.dumps(results, ensure_ascii=False), json.dumps(cp_ev, ensure_ascii=False), step_ext_job_id, _now_iso(), run_id, worker_id, int(fencing_token)),
                 )
                 self.con.commit()
 
         overall = self._aggregate_run_status(mode, results, len(plan["steps"]))
         pm = self._progress_meta(mode, results, len(plan["steps"]))
+        # F-106: Khi đang NEEDS_RECONCILE, external_job_id cấp run chỉ phản ánh bước cần đối soát (có thể None)
+        reconcile_steps = [r for r in results if str(r.get("status") or "") == "NEEDS_RECONCILE"]
+        if reconcile_steps:
+            final_ext_id = str(reconcile_steps[0].get("external_job_id") or "").strip() or None
+        else:
+            ext_vals = [
+                str(r.get("external_job_id") or "").strip()
+                for r in results
+                if r.get("tool_code") == "rerun_isolated_registered_job" and str(r.get("external_job_id") or "").strip()
+            ]
+            final_ext_id = ext_vals[-1] if ext_vals else None
         with self._lock:
             inc_end_row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (run_data["incident_id"],)).fetchone()
             inc_end = self.svc._row_to_incident(inc_end_row) if inc_end_row else inc
@@ -1256,7 +1299,7 @@ class SP18PlanAndExecutorService:
                 else f"Thực thi {pm['progress_text']} bước trên v{run_data['plan_version']}: {overall} (không tự đóng sự cố)."
             ),
         }
-        return self._finish_run(run_id, worker_id, fencing_token, overall, results, evidence_summary, err_msg, ext_job_id)
+        return self._finish_run(run_id, worker_id, fencing_token, overall, results, evidence_summary, err_msg, final_ext_id)
 
     def execute_run(self, run_id: str, *, worker_id: str, fencing_token: int) -> dict[str, Any]:
         """F-96, F-97, F-99 & F-100: Thực thi thật từng bước trên đúng revision đã duyệt, persist đầy đủ PENDING."""
@@ -1544,37 +1587,89 @@ class SP18PlanAndExecutorService:
                 }
 
             steps = list(run_data["steps_result"])
+            ext_step_count = sum(1 for ps in plan["steps"] if str(ps.get("tool_code") or "") == "rerun_isolated_registered_job")
+            any_reconciled = any(s.get("reconciled_at") for s in steps)
+            if not req_step_id and (ext_step_count > 1 or any_reconciled):
+                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_rejected", "plan_run", run_id, run_data["domain"], run_data["status"], run_data["status"], "Thiếu step_id khi đối soát kế hoạch nhiều external step hoặc sau bước đã đối soát")
+                self.con.commit()
+                return {
+                    "status_code": 400, "reconciled": False, "error_code": "MISSING_STEP_ID",
+                    "error": "Bắt buộc truyền step_id khi đối soát kế hoạch có nhiều bước job ngoài hoặc sau khi đã đối soát bước trước.",
+                    "run": run_data,
+                }
             target_step = None
             target_idx = -1
+            step_found = False
             for idx, s in enumerate(steps):
                 sid = str(s.get("step_id") or "")
                 if req_step_id:
                     if sid == req_step_id:
                         target_step = s
                         target_idx = idx
+                        step_found = True
                         break
                 elif str(s.get("status") or "") == "NEEDS_RECONCILE":
                     target_step = s
                     target_idx = idx
+                    step_found = True
                     break
+            if req_step_id and not step_found:
+                return {
+                    "status_code": 409, "reconciled": False, "error_code": "INVALID_STEP_ID",
+                    "error": f"Không tồn tại bước '{req_step_id}' trong lần chạy '{run_id}'.",
+                    "run": run_data,
+                }
             if target_step is None or str(target_step.get("status") or "") != "NEEDS_RECONCILE":
                 return {
                     "status_code": 409, "reconciled": False, "error_code": "RECONCILE_STEP_NOT_NEEDED",
-                    "error": f"Không tìm thấy bước '{req_step_id or 'NEEDS_RECONCILE'}' đang cần đối soát.",
+                    "error": f"Bước '{req_step_id or 'NEEDS_RECONCILE'}' không ở trạng thái cần đối soát.",
                     "run": run_data,
                 }
             target_step_id = str(target_step.get("step_id") or f"S{target_idx + 1}")
-            jcode = str(target_step.get("job_code") or "").strip()
-            if not jcode and target_idx < len(plan["steps"]):
-                pstep = plan["steps"][target_idx]
-                if pstep.get("tool_code") == "rerun_isolated_registered_job":
-                    jcode = str((pstep.get("params") or {}).get("job_code") or "").strip()
-            ext_id = str(target_step.get("external_job_id") or run_data.get("external_job_id") or "").strip() or None
-            if not ext_id or jcode not in self.isolated_job_reconcilers:
-                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_unavailable", "plan_run", run_id, run_data["domain"], "NEEDS_RECONCILE", "NEEDS_RECONCILE", f"Thiếu external_job_id hoặc reconciler cho step={target_step_id} job={jcode}")
+            pstep = plan["steps"][target_idx] if target_idx < len(plan["steps"]) else {}
+            if str(target_step.get("tool_code") or pstep.get("tool_code") or "") != "rerun_isolated_registered_job":
+                return {
+                    "status_code": 409, "reconciled": False, "error_code": "RECONCILE_STEP_NOT_EXTERNAL",
+                    "error": f"Bước '{target_step_id}' không phải bước job ngoài cần đối soát.",
+                    "run": run_data,
+                }
+            plan_jcode = str((pstep.get("params") or {}).get("job_code") or "").strip()
+            jcode = str(target_step.get("job_code") or plan_jcode).strip()
+            if plan_jcode and jcode != plan_jcode:
+                return {
+                    "status_code": 409, "reconciled": False, "error_code": "JOB_CODE_MISMATCH",
+                    "error": f"job_code bước '{target_step_id}' không khớp kế hoạch đã duyệt ({jcode} != {plan_jcode}).",
+                    "run": run_data,
+                }
+            # F-106: CHỈ lấy external_job_id của chính bước được đối soát — CẤM fallback sang external_job_id của run!
+            ext_id = str(target_step.get("external_job_id") or "").strip() or None
+            other_ext_ids = {
+                str(s.get("external_job_id") or "").strip()
+                for i, s in enumerate(steps)
+                if i != target_idx and str(s.get("external_job_id") or "").strip()
+            }
+            if ext_id and ext_id in other_ext_ids:
+                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_foreign_external_id", "plan_run", run_id, run_data["domain"], "NEEDS_RECONCILE", "NEEDS_RECONCILE", f"step={target_step_id} job={jcode} trùng external_job_id={ext_id} với bước khác")
                 self.con.commit()
                 return {
-                    "status_code": 200, "reconciled": False, "outcome": "UNAVAILABLE", "step_id": target_step_id, "run": run_data,
+                    "status_code": 409, "reconciled": False, "outcome": "FOREIGN_EXTERNAL_JOB_ID",
+                    "error_code": "FOREIGN_EXTERNAL_JOB_ID", "step_id": target_step_id, "job_code": jcode, "run": run_data,
+                    "error": f"Từ chối đối soát: external_job_id '{ext_id}' thuộc bước khác — giữ nguyên NEEDS_RECONCILE.",
+                }
+            if not ext_id:
+                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_missing_external_id", "plan_run", run_id, run_data["domain"], "NEEDS_RECONCILE", "NEEDS_RECONCILE", f"Thiếu external_job_id riêng cho step={target_step_id} job={jcode}")
+                self.con.commit()
+                return {
+                    "status_code": 409, "reconciled": False, "outcome": "MISSING_EXTERNAL_JOB_ID",
+                    "error_code": "MISSING_EXTERNAL_JOB_ID", "step_id": target_step_id, "job_code": jcode, "run": run_data,
+                    "error": f"Chưa có external_job_id đã xác minh cho bước '{target_step_id}' ({jcode}) — giữ nguyên NEEDS_RECONCILE, không dùng ID của bước khác hoặc tự chạy lại.",
+                }
+            if jcode not in self.isolated_job_reconcilers:
+                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_unavailable", "plan_run", run_id, run_data["domain"], "NEEDS_RECONCILE", "NEEDS_RECONCILE", f"Thiếu reconciler cho step={target_step_id} job={jcode}")
+                self.con.commit()
+                return {
+                    "status_code": 409, "reconciled": False, "outcome": "UNAVAILABLE",
+                    "error_code": "RECONCILER_UNAVAILABLE", "step_id": target_step_id, "job_code": jcode, "run": run_data,
                     "error": "Chưa có bộ đối soát cho tác vụ ngoài — giữ nguyên NEEDS_RECONCILE để kiểm tra thủ công.",
                 }
 
@@ -1618,16 +1713,16 @@ class SP18PlanAndExecutorService:
                 pm = self._progress_meta(run_data["mode"], steps, len(plan["steps"]))
                 ev.update({**pm, "executed_at": done_at})
                 self.con.execute(
-                    "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=?, error_clean=NULL, updated_at=? "
+                    "UPDATE sp18_execution_run SET steps_result_json=?, evidence_json=?, external_job_id=NULL, error_clean=NULL, updated_at=? "
                     "WHERE run_id=? AND worker_id=? AND fencing_token=?",
-                    (json.dumps(steps, ensure_ascii=False), json.dumps(ev, ensure_ascii=False), ext_id, done_at, run_id, rec_worker, new_fence),
+                    (json.dumps(steps, ensure_ascii=False), json.dumps(ev, ensure_ascii=False), done_at, run_id, rec_worker, new_fence),
                 )
                 self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_step_reconciled_executed", "plan_run", run_id, run_data["domain"], "NEEDS_RECONCILE", "RUNNING", f"[{target_step_id}/{jcode}/{ext_id}] {target_step['detail']}")
                 self.con.commit()
                 run_data["evidence"] = ev
                 run_data["worker_id"] = rec_worker
                 run_data["fencing_token"] = new_fence
-                run_data["external_job_id"] = ext_id
+                run_data["external_job_id"] = None
                 run_data["actor_id"] = actor_user["user_id"]
                 resume_flag = True
             elif chk.get("failed"):
