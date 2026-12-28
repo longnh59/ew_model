@@ -330,6 +330,17 @@ def _v2_monitor_action(svc, m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_demo_accounts(svc, *_args):
+    if svc.production_mode:
+        return 403, {"error": "Đã tắt chế độ thử nghiệm."}
+    return 200, {"demo": svc.iam.list_demo_identities()}
+
+
+def _v2_demo_access(svc, _m, body, headers, query):
+    r = svc.set_demo_access(_extract_session_id(headers, query), body)
+    return r["status_code"], r
+
+
 def _v2_governance(svc, _m, _body, headers, query):
     r = svc.get_governance_overview(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -672,6 +683,8 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/run$"), _v2_monitor_run),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/backfill$"), _v2_monitor_backfill),
+    ("GET", re.compile(r"^/api/v2/demo/accounts$"), _v2_demo_accounts),
+    ("POST", re.compile(r"^/api/v2/demo/access$"), _v2_demo_access),
     ("GET", re.compile(r"^/api/v2/governance$"), _v2_governance),
     ("POST", re.compile(r"^/api/v2/demo/reset$"), _v2_demo_reset),
     ("GET", re.compile(r"^/api/v2/deeplink/resolve$"), _v2_deeplink_resolve),

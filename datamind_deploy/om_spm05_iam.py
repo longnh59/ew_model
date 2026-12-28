@@ -89,12 +89,26 @@ NAV_GROUPS = (
 )
 
 
+# Demo-only account limits. A tenant is an organizational label, never a grant.
+DEMO_UNITS = {"banking": "Ngân hàng", "finance": "Tài chính", "ecommerce": "Thương mại điện tử",
+              "customer": "Khách hàng", "telecom": "Viễn thông", "central": "Toàn hệ thống"}
+DEMO_GROUPS = {"DE": "Kỹ thuật dữ liệu", "DQ": "Chất lượng dữ liệu", "OPS": "Vận hành", "BIZ": "Nghiệp vụ"}
+LIMITS = {
+    "view_data_health": {"view_asset"},
+    "view_monitors": {"configure_monitor", "activate_monitor"},
+    "view_governance": {"manage_sync", "manage_governance", "reset_demo"},
+    "claim_incident": set(), "assign_incident": {"transfer_team"},
+    "close_incident": set(), "remeasure_incident": set(),
+}
+
+
 class SPM05IamDirectory:
     """Kho danh tính & kiểm quyền RBAC mô phỏng OpenMetadata cho SP-M05."""
 
     def __init__(self, *, production_mode=False):
         self.production_mode = bool(production_mode)
         self.revoked_sessions = set()
+        self.limits = {}
         self.revoked_users = set()
         # SP-06: Ngoài chế độ demo không tải danh tính fixture offline (từ chối mặc định nếu không nối OM/OIDC)
         if self.production_mode:
@@ -107,6 +121,22 @@ class SPM05IamDirectory:
             self.users_by_id = {u["user_id"]: dict(u) for u in USERS}
             self.teams_by_id = {t["team_id"]: dict(t) for t in TEAMS}
             self.domains_by_id = {d["id"]: dict(d) for d in DOMAINS}
+
+    def account(self, u):
+        if u["user_id"] in self.limits:
+            return self.limits[u["user_id"]]
+        domain = next(iter(u["domains"]), "")
+        group = {"Data Engineer": "DE", "Data Steward": "DQ", "Data Platform Ops": "OPS",
+                 "Administrator": "OPS"}.get(u["role"], "BIZ")
+        return {"unit": domain if domain in DEMO_UNITS else "central", "group": group,
+                "denied": [], "version": 0}
+
+    def effective(self, u):
+        perms = set(ROLE_PERMISSIONS.get(u["role"], ()))
+        for key in self.account(u)["denied"]:
+            perms.discard(key)
+            perms.difference_update(LIMITS[key])
+        return sorted(perms) if u["active"] and u["user_id"] not in self.revoked_users else []
 
     def revoke_session(self, session_id):
         """Thu hồi tức thời 1 phiên làm việc."""
@@ -124,7 +154,7 @@ class SPM05IamDirectory:
             return {"allow_demo_switch": False, "banner": "Chế độ Production — tắt chuyển đổi danh tính demo", "identities": []}
         items = []
         for u in USERS:
-            perms = sorted(ROLE_PERMISSIONS.get(u["role"], frozenset()))
+            perms = self.effective(u)
             items.append({
                 "user_id": u["user_id"],
                 "session_id": u["session_id"],
@@ -152,8 +182,8 @@ class SPM05IamDirectory:
             return None
         if u["user_id"] in self.revoked_users:
             return {**u, "active": False, "permissions": []}
-        perms = sorted(ROLE_PERMISSIONS.get(u["role"], frozenset())) if u["active"] else []
-        return {**u, "permissions": perms}
+        perms = self.effective(u) if u["active"] else []
+        return {**u, "permissions": perms, "organization": self.account(u)}
 
     def domain_in_scope(self, user, domain):
         if not user or not user.get("active"):
@@ -172,7 +202,7 @@ class SPM05IamDirectory:
             return {"allowed": False, "status_code": 401, "reason": "Chưa xác thực phiên làm việc", "user": None}
         if not user["active"]:
             return {"allowed": False, "status_code": 403, "reason": f"Tài khoản {user['user_id']} đã ngừng hoạt động", "user": user}
-        perms = ROLE_PERMISSIONS.get(user["role"], frozenset())
+        perms = user["permissions"]
         if action not in perms:
             return {
                 "allowed": False,
@@ -217,7 +247,7 @@ class SPM05IamDirectory:
             return False, f"Người dùng {assignee_id} đã ngừng hoạt động"
         if not self.domain_in_scope(u, domain):
             return False, f"Người dùng {assignee_id} không thuộc phạm vi domain '{domain}'"
-        if "claim_incident" not in ROLE_PERMISSIONS.get(u["role"], frozenset()) and "approve_plan" not in ROLE_PERMISSIONS.get(u["role"], frozenset()):
+        if "claim_incident" not in self.effective(u) and "approve_plan" not in self.effective(u):
             return False, f"Vai trò {u['role']} không được nhận xử lý sự cố"
         return True, "OK"
 

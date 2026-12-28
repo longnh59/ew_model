@@ -184,6 +184,12 @@
       if (window.AiAdvisorView) window.AiAdvisorView.abortActiveStream();
       state.activeConversationId = null;
     }
+    const parent = {incident_detail:"incident_center",asset_detail:"data_health",personal_ai_settings:"ai_advisor"}[view] || view;
+    if (state.navigation.length && !state.navigation.some(n => n.id === parent)) {
+      view = state.navigation[0].id;
+      params = {};
+      UI.showToast("Trang này nằm ngoài quyền truy cập của bạn.", "error");
+    }
     state.currentView = view;
     if (view === "my_workspace" || view === "incident_center") state.lastListView = view;
     if (params.incidentId) state.currentIncidentId = params.incidentId;
@@ -244,7 +250,7 @@
     API.setSession(sessionId);
     state.workspaceFilters = { scope: "all", search: "", priority: "", status: "", page: 1 };
     document.getElementById("globalSearchInput").value = "";
-    localStorage.setItem("spm05_session", sessionId);
+
     state.currentIncidentId = null;
     state.currentAssetFqn = null;
     state.aiConnections = [];
@@ -255,7 +261,16 @@
     UI.closeModal();
 
     const boot = await API.get("/api/v2/bootstrap");
+    if (!boot.user || !boot.user.active) throw new Error("Tài khoản đã ngừng hoạt động.");
     state.user = boot.user;
+    state.incidentTab = "overview";
+    state.govTab = "ops";
+    state.aiPanelOpen = boot.user.permissions.includes("use_ai_advisor");
+    for (const id of ["btnMenuAiHub","btnMenuPersonalAi"]) document.getElementById(id).classList.toggle("is-hidden", !state.aiPanelOpen);
+    if (boot.demo?.allow_demo_switch) sessionStorage.setItem("spm05_session", sessionId);
+    document.getElementById("loginPage").classList.add("is-hidden");
+    document.getElementById("accessForm").replaceChildren();
+    document.getElementById("appShell").classList.remove("is-hidden");
     state.navigation = boot.navigation || [];
     state.identities = (boot.demo && boot.demo.identities) || [];
 
@@ -267,10 +282,10 @@
       avBtn.textContent = (parts.length >= 2 ? (parts[0][0] + parts[parts.length - 1][0]) : parts[0].slice(0, 2)).toUpperCase();
     }
     if (avName && boot.user) avName.textContent = boot.user.display_name || boot.user.user_id;
-    if (avRole && boot.user) avRole.textContent = `${boot.user.role} · ${(boot.user.domains || []).join(", ") || "Không"}`;
+    if (avRole && boot.user) avRole.textContent = `${UI.roleVi(boot.user.role)} · ${(boot.user.domains || []).join(", ") || "Không"}`;
 
-    document.getElementById("demoBannerText").textContent = (boot.demo && boot.demo.banner) || "Đang sử dụng danh tính mô phỏng OpenMetadata";
-    document.getElementById("userContextMeta").textContent = `${boot.user.role} · Team: ${(boot.user.teams || []).join(", ") || "Không"} · Domain: ${(boot.user.domains || []).join(", ") || "Không"}`;
+    document.getElementById("demoBannerText").textContent = (boot.demo && boot.demo.banner) || "Đã kết nối hệ thống định danh";
+    document.getElementById("userContextMeta").textContent = `${UI.roleVi(boot.user.role)} · ${boot.user.organization ? UI.unitVi(boot.user.organization.unit)+" / "+boot.user.organization.group : (boot.user.teams || []).join(", ")}`;
     const sysInfoEl = document.getElementById("systemBuildInfo");
     if (sysInfoEl && boot.system_info) {
       const si = boot.system_info;
@@ -280,14 +295,15 @@
     }
 
     const sel = document.getElementById("identitySelect");
-    if (boot.demo && boot.demo.allow_demo_switch === false) {
+    if (!boot.demo?.allow_demo_switch) {
+      sel.closest(".identity-picker").classList.add("is-hidden");
       sel.disabled = true;
       sel.innerHTML = `<option value="">Chế độ Production (OIDC)</option>`;
     } else {
       sel.disabled = false;
       sel.innerHTML = state.identities.map(function (u) {
-        const tag = u.active ? u.role : (u.role + " · Ngừng HĐ");
-        return `<option value="${UI.esc(u.session_id)}" ${u.session_id === sessionId ? "selected" : ""}>${UI.esc(u.display_name)} (${UI.esc(tag)})</option>`;
+        const tag = u.active ? "" : " · Đã ngừng";
+        return `<option value="${UI.esc(u.session_id)}" ${u.active ? "" : "disabled"} ${u.session_id === sessionId ? "selected" : ""}>${UI.esc(UI.roleVi(u.display_name))}${UI.esc(tag)}</option>`;
       }).join("");
     }
 
@@ -309,22 +325,53 @@
     });
     const sel = document.getElementById("identitySelect");
     sel.addEventListener("change", function () {
-      bootstrapWithSession(sel.value, false).catch(function (err) { UI.showToast(err.message, "error"); });
+      sessionStorage.setItem("spm05_session", sel.value);
+      history.replaceState(null,"",location.pathname);
+      location.reload();
     });
-    const savedSess = localStorage.getItem("spm05_session");
-    try {
-      if (savedSess) {
-        await bootstrapWithSession(savedSess, true);
-      } else {
-        const health = await API.get("/healthz");
-        await bootstrapWithSession(health.offline_only === true ? "sess-de-bank" : "", true);
-      }
-    } catch (err) {
-      localStorage.removeItem("spm05_session");
+    document.getElementById("signOut").addEventListener("click", () => {
+      sessionStorage.removeItem("spm05_session");
       API.setSession("");
-      UI.showToast("Không thể mở phiên. Hãy đăng nhập lại qua OpenMetadata. " + err.message, "error");
-    }
+      history.replaceState(null,"",location.pathname);
+      location.reload();
+    });
+    const form = document.getElementById("accessForm");
+    const error = document.getElementById("loginError");
+    const enter = async sid => {
+      error.textContent = "";
+      try { await bootstrapWithSession(sid,true); }
+      catch (err) {
+        sessionStorage.removeItem("spm05_session");
+        API.setSession("");
+        error.textContent = "Không mở được phiên. Kiểm tra tài khoản và quyền truy cập.";
+      }
+    };
+    try {
+      const health = await API.get("/healthz");
+      if (health.offline_only === true) {
+        const boot = await API.get("/api/v2/demo/accounts");
+        if (!boot?.demo?.allow_demo_switch) throw new Error();
+        const users = boot.demo.identities.filter(u => u.active && u.permission_count);
+        form.innerHTML = `<div class="muted small">Môi trường thử nghiệm · Chọn tài khoản để xem màn hình và thao tác theo vai trò.</div>
+          <label class="form-group">Tài khoản thử nghiệm<select id="loginUser" class="select">${users.map(u=>`<option value="${UI.esc(u.session_id)}">${UI.esc(UI.roleVi(u.display_name))}</option>`).join("")}</select></label>
+          <button class="btn btn-primary" id="loginDemo">Vào không gian làm việc</button>
+          <button class="btn" id="skipDemo">Bỏ qua đăng nhập · Kỹ sư dữ liệu</button>`;
+        document.getElementById("loginDemo").addEventListener("click", () => enter(document.getElementById("loginUser").value));
+        document.getElementById("skipDemo").addEventListener("click", () => enter("sess-de-bank"));
+        const saved = sessionStorage.getItem("spm05_session");
+        if (saved) await enter(saved);
+      } else {
+        form.innerHTML = `<p class="small muted">Sử dụng mã truy cập ngắn hạn do hệ thống định danh của đơn vị cấp. Mã chỉ được giữ trong bộ nhớ của trang.</p>
+          <form class="stack-md"><label class="form-group">Mã truy cập OIDC<input class="input" type="password" autocomplete="off" required></label><button class="btn btn-primary">Đăng nhập</button></form>`;
+        form.querySelector("form").addEventListener("submit", e => {
+          e.preventDefault();
+          const input = form.querySelector("input");
+          const token = input.value.trim();
+          input.value = "";
+          if (token) enter(token);
+        });
+      }
+    } catch (_) { form.textContent = "Không kết nối được máy chủ. Hãy tải lại trang."; }
   }
-
   start();
 })();

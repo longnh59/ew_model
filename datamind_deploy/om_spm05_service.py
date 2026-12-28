@@ -451,6 +451,9 @@ class SPM05OperatorService:
         self._apply_live_config_to_runtime()
         if not self.production_mode:
             self._ensure_seeded()
+            if isinstance(self.iam, iam.SPM05IamDirectory):
+                for row in self.con.execute("SELECT k,v FROM spm05_meta WHERE k LIKE 'limits:%'"):
+                    self.iam.limits[row["k"][7:]] = json.loads(row["v"])
         self.scheduler = sp07_mod.SP07MonitoringScheduler(self, worker_id=self.worker_id)
         self.sla_engine = sp08_core.SLAEscalationEngine(self, self.clock)
         ai_state_dir = pathlib.Path(self.db_path).parent if (self.db_path and self.db_path != ":memory:") else None
@@ -1051,6 +1054,40 @@ class SPM05OperatorService:
     # ==========================================================
     # API 1: Session & Identity (Agent 3)
     # ==========================================================
+    def set_demo_access(self, session_id, body):
+        with self._lock:
+            auth = self.iam.authorize(session_id, "manage_governance")
+            if self.production_mode or not isinstance(self.iam, iam.SPM05IamDirectory) or not auth["allowed"]:
+                return {"status_code": 403, "error": "Chỉ quản trị viên bản thử nghiệm được đổi quyền."}
+            bad = {"status_code": 400, "error": "Kiểm tra lại tài khoản, đơn vị, nhóm và quyền."}
+            if not isinstance(body, dict) or set(body) != {"user_id","unit","group","denied","version"}:
+                return bad
+            uid = str(body["user_id"])
+            target = self.iam.users_by_id.get(uid)
+            if not target or not target["active"] or target["role"] in ("Administrator", "NoAccess"):
+                return bad
+            old = self.iam.account(target)
+            if body["version"] != old["version"]:
+                return {"status_code": 409, "error": "Quyền vừa thay đổi. Hãy tải lại trang."}
+            denied = body["denied"]
+            valid = set(iam.LIMITS).intersection(iam.ROLE_PERMISSIONS[target["role"]])
+            if (not isinstance(denied, list) or any(not isinstance(k,str) or k not in valid for k in denied)
+                    or str(body["unit"]) not in iam.DEMO_UNITS or str(body["group"]) not in iam.DEMO_GROUPS):
+                return bad
+            new = dict(unit=body["unit"], group=body["group"], denied=sorted(set(denied)), version=old["version"]+1)
+            actor = auth["user"]
+            try:
+                self.con.execute("INSERT OR REPLACE INTO spm05_meta(k,v) VALUES(?,?)",
+                                 ("limits:"+uid, json.dumps(new)))
+                self._audit(actor["user_id"], actor["role"], "DEMO_ACCESS", "account", uid, "all",
+                            json.dumps(old), json.dumps(new), "Cập nhật giới hạn tài khoản thử nghiệm")
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+            self.iam.limits[uid] = new
+            return {"status_code": 200, "account": new}
+
     def get_bootstrap(self, session_id):
         ident = self.iam.list_demo_identities()
         user = self.iam.resolve_session(session_id)
@@ -1478,9 +1515,6 @@ class SPM05OperatorService:
 
     def claim_or_assign_incident(self, session_id, incident_id, *, assignee_id, assignee_type="user", expected_version=None, idempotency_key=None):
         with self._lock:
-            cached = self._check_idempotency(idempotency_key)
-            if cached:
-                return cached
             row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
             if not row:
                 return {"status_code": 404, "error": f"Không tìm thấy sự cố {incident_id}"}
@@ -1489,6 +1523,9 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, action, domain=inc["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            cached = self._check_idempotency(idempotency_key)
+            if cached:
+                return cached
             if expected_version is not None and int(expected_version) != int(inc["version"]):
                 return {"status_code": 409, "error": f"Xung đột phiên bản: sự cố đã được người khác cập nhật (hiện tại v{inc['version']}, bạn gửi v{expected_version}). Vui lòng tải lại.", "current_version": inc["version"]}
             ok_asgn, msg = self.iam.can_user_receive_assignment(assignee_id, assignee_type, inc["domain"])
@@ -2629,7 +2666,12 @@ class SPM05OperatorService:
             ]
             return {
                 "status_code": 200,
-                "users": list(self.iam.users_by_id.values()),
+                "users": [{k:v for k,v in u.items() if k != "session_id"} for u in self.iam.users_by_id.values()],
+                "demo_access": ({
+                    "units": iam.DEMO_UNITS, "groups": iam.DEMO_GROUPS, "controls": list(iam.LIMITS),
+                    "accounts": {uid:self.iam.account(u) for uid,u in self.iam.users_by_id.items()}
+                } if not self.production_mode and isinstance(self.iam, iam.SPM05IamDirectory)
+                    and "manage_governance" in user["permissions"] else None),
                 "teams": list(self.iam.teams_by_id.values()),
                 "permission_matrix": self.iam.permission_matrix(),
                 "ownerless_assets": ownerless,

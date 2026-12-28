@@ -9,7 +9,15 @@
   <link rel="stylesheet" href="/static/spm05/components.css">
 </head>
 <body>
-  <div class="app-shell" id="appShell">
+  <main id="loginPage" class="login-page" aria-label="Đăng nhập">
+    <section class="card login-box stack-md">
+      <div class="row-wrap"><span class="login-mark">EW</span><strong>Cảnh báo chất lượng dữ liệu</strong></div>
+      <h1>Đăng nhập</h1>
+      <div id="accessForm" class="stack-md">Đang kiểm tra máy chủ…</div>
+      <div role="alert" id="loginError" class="inline-error"></div>
+    </section>
+  </main>
+  <div class="app-shell is-hidden" id="appShell">
     <aside class="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-brand">
         <div class="brand-title">
@@ -44,7 +52,7 @@
             <input type="search" id="globalSearchInput" placeholder="Tìm nhanh sự cố, bảng..." aria-label="Tìm kiếm toàn cục">
           </div>
           <button type="button" class="icon-btn" id="btnNotifDrawer" aria-label="Trung tâm thông báo" title="Trung tâm thông báo &amp; Outbox"></button>
-          <button type="button" class="icon-btn" id="btnThemeToggle" aria-label="Chuyển giao diện Sáng / Tối" title="Chuyển Light / Dark Mode"></button>
+          <button type="button" class="icon-btn" id="btnThemeToggle" aria-label="Chuyển giao diện Sáng / Tối" title="Đổi giao diện sáng hoặc tối"></button>
           <div class="identity-picker">
             <label for="identitySelect" class="sr-only">Chọn danh tính mô phỏng OpenMetadata</label>
             <select class="select" id="identitySelect" aria-label="Chọn danh tính mô phỏng OpenMetadata"></select>
@@ -56,8 +64,9 @@
                 <strong id="avatarUserName">Người dùng</strong>
                 <div class="xs muted" id="avatarUserRole">—</div>
               </div>
-              <button type="button" class="avatar-menu-item" id="btnMenuPersonalAi" role="menuitem">Cài đặt cá nhân &rarr; Kết nối AI</button>
-              <button type="button" class="avatar-menu-item" id="btnMenuAiHub" role="menuitem">Trung tâm Trợ lý AI &amp; HITL</button>
+              <button type="button" class="avatar-menu-item" id="btnMenuPersonalAi" role="menuitem">Kết nối AI cá nhân</button>
+              <button type="button" class="avatar-menu-item" id="btnMenuAiHub" role="menuitem">Trợ lý AI</button>
+              <button type="button" class="avatar-menu-item" id="signOut" role="menuitem">Đăng xuất</button>
             </div>
           </div>
         </div>

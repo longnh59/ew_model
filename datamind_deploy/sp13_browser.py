@@ -14,6 +14,7 @@ def check(browser, base, width, height):
     page.on("response", lambda r: errors.append(r.status) if r.status >= 400 and "/api/" in r.url else None)
     page.on("requestfailed", lambda r: errors.append(r.failure) if "/api/" in r.url else None)
     page.goto(base + "/#/incident/INC-003")
+    page.locator("#skipDemo").click()
     page.locator("#aiUnconfiguredState").wait_for()
     assert page.locator("#btnAiSend").is_disabled()
     assert page.locator("#aiChatHistory .ai-msg-assistant").count() == 0
@@ -62,6 +63,7 @@ def check_operator_workspace(browser, base):
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
             page.goto(base + "/#/my_workspace")
+            page.locator("#skipDemo").click()
             page.locator(".ws-queue").wait_for()
             assert page.evaluate("""async () => {
                 const faces = await document.fonts.load('600 16px Inter', 'Cảnh báo dữ liệu');
@@ -90,7 +92,9 @@ def check_operator_workspace(browser, base):
             page.locator("#btnThemeToggle").click()
             page.locator('html[data-theme="dark"]').wait_for()
             page.screenshot(path=f"sp13-work-dark-{width}.png", animations="disabled")
-            page.locator('[data-nav-target="sources"]').click()
+            if width <= 1100:
+                page.locator("#btnCollapseSidebar").click()
+            page.locator('[data-nav-id="sources"]').click()
             page.locator("#sourceAccess").wait_for()
             assert page.locator("#newDatabase").count() == 0
             assert not errors, errors
@@ -115,6 +119,7 @@ def check_sources(browser, base, tmp):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("response", lambda r: errors.append(r.status) if r.status >= 400 and "/api/" in r.url else None)
     page.goto(base + "/#/sources")
+    page.locator("#skipDemo").click()
     page.locator("#sourceAccess").wait_for()
     assert page.locator("#newDatabase").count() == 0
     assert page.locator("[data-db-monitor]").count() > 0
@@ -174,7 +179,7 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         page.on("pageerror", lambda e: errs.append(str(e)))
         page.on("response", lambda r: errs.append(f"{r.status} {r.url}") if r.status >= 500 and "/api/" in r.url else None)
         page.goto(base + "/")
-        page.evaluate("sid => localStorage.setItem('spm05_session', sid)", session_id)
+        page.evaluate("sid => sessionStorage.setItem('spm05_session', sid)", session_id)
         page.reload()
         page.locator("#systemBuildInfo").wait_for()
         return ctx, page, errs
@@ -431,6 +436,43 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         c_ops.close()
 
 
+def check_account_access(browser, base):
+    page = browser.new_page(viewport={"width": 1366, "height": 820})
+    page.set_default_timeout(9000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(base + "/")
+    page.locator("#skipDemo").wait_for()
+    assert not page.locator("#appShell").is_visible()
+    page.screenshot(path="sp13-login.png")
+    page.locator("#loginUser").select_option("sess-admin-sys")
+    page.locator("#loginDemo").click()
+    page.locator('[data-nav-id="governance"]').click()
+    page.locator('[data-gov-tab="iam"]').click()
+    for tab in ["units","groups","roles","iam"]:
+        page.locator(f'[data-gov-tab="{tab}"]').click()
+        page.locator(f'[data-gov-tab="{tab}"][aria-pressed="true"]').wait_for()
+    page.locator('[data-account="usr_de_bank"]').click()
+    assert page.locator("#unit").input_value() == "banking"
+    assert page.locator("#group").input_value() == "DE"
+    page.locator('[value="claim_incident"]').uncheck()
+    page.locator('[value="view_monitors"]').uncheck()
+    page.screenshot(path="sp13-access.png", full_page=True)
+    page.locator("#accessEditor button[type=submit]").click()
+    page.locator("[data-confirm-ok]").click()
+    page.locator('[data-account="usr_de_bank"]').filter(has_text="Đã giới hạn").wait_for()
+    page.locator("#btnUserAvatar").click()
+    page.locator("#signOut").click()
+    page.locator("#skipDemo").click()
+    page.locator(".ws-queue").wait_for()
+    assert page.locator("[data-quick-claim]").count() == 0
+    assert page.locator('[data-nav-id="monitor_config"]').count() == 0
+    page.goto(base + "/#/governance")
+    page.wait_for_url("**/#/my_workspace")
+    assert not errors, errors
+    page.close()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         svc = SPM05OperatorService(db_path=str(Path(tmp) / "ui.db"))
@@ -439,6 +481,8 @@ if __name__ == "__main__":
         try:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(channel="chrome", headless=True)
+                check_account_access(browser, f"http://127.0.0.1:{httpd.server_port}")
+                assert svc.set_demo_access("sess-admin-sys",dict(user_id="usr_de_bank",version=1,unit="banking",group="DE",denied=[]))["status_code"] == 200
                 for w, h in [(1366, 768), (1920, 1080)]:
                     check(browser, f"http://127.0.0.1:{httpd.server_port}", w, h)
                 check_operator_workspace(browser, f"http://127.0.0.1:{httpd.server_port}")
@@ -453,6 +497,7 @@ if __name__ == "__main__":
                         gateway_url=f"http://127.0.0.1:{gateway.server_port}/v1/diagnose", allowed_hosts="127.0.0.1")
                     page = browser.new_page()
                     page.goto(f"http://127.0.0.1:{httpd.server_port}/#/incident/INC-003")
+                    page.locator("#skipDemo").click()
                     page.locator("#aiUnconfiguredState").wait_for()
                     assert page.locator("#btnAiSend").is_disabled()
                     page.locator("#aiDrawerConnSelect").select_option("organization_gateway")

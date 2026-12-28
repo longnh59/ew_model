@@ -1323,3 +1323,14 @@ table.data-table tr:focus-within { background: var(--primary-subtle); }
     scroll-behavior: auto !important;
   }
 }
+
+.login-page { min-height:100dvh; display:grid; place-items:center; background:var(--bg); padding:18px; }
+.login-box { width:min(440px,100%); min-width:0; padding:clamp(20px,4vw,36px); border-top:4px solid var(--primary); }
+.login-box .select, .login-box .input { width:100%; min-width:0; }
+.login-mark { padding:9px; border-radius:8px; background:var(--primary); color:var(--primary-text); }
+.extra-actions { position:relative; }
+.extra-actions > .card { position:absolute; right:0; top:calc(100% + 4px); min-width:180px; z-index:12; box-shadow:0 8px 22px #0002; }
+.access-grid {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:12px;}
+.access-grid label {display:flex;align-items:center;gap:8px;}
+.access-grid input {accent-color:var(--primary);}
+@media(max-width:600px){.extra-actions > .card{position:static;min-width:0}}

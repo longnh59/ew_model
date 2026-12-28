@@ -26,8 +26,7 @@
             <p class="page-subtitle">Tổng quan toàn bộ phạm vi bạn được phép xem. Bộ lọc chỉ áp dụng cho danh sách sự cố.</p>
           </div>
           <div class="row-wrap">
-            ${state.navigation.some(item => item.id === "sources") ? `<button type="button" class="btn" data-nav-target="sources">${UI.icon("database")} Nguồn dữ liệu</button>` : ""}
-            <button type="button" class="btn btn-primary" data-ws-saved="p1_urgent">${UI.icon("incident")} Xem P1</button>
+            <button type="button" class="btn btn-primary" data-ws-saved="p1_urgent">${UI.icon("incident")} Lọc sự cố khẩn cấp</button>
           </div>
         </div>
 
@@ -63,7 +62,7 @@
                     <td>${UI.esc(pl.title)}</td>
                     <td>${UI.esc(pl.proposer_id)}</td>
                     <td>${UI.statusBadge(pl.state)}</td>
-                    <td><button type="button" class="btn btn-sm btn-primary" data-open-incident="${UI.esc(pl.incident_id)}" data-open-tab="ai">Xem &amp; Duyệt</button></td>
+                    <td><button type="button" class="btn btn-sm btn-primary" data-open-incident="${UI.esc(pl.incident_id)}" data-open-tab="ai">Xem phương án</button></td>
                   </tr>`;
                 }).join("")}
               </tbody>
@@ -91,7 +90,7 @@
                 <option value="P3" ${f.priority === "P3" ? "selected" : ""}>P3 · Trung bình</option>
               </select>
               <button class="btn btn-sm" type="submit">${UI.icon("search")} Tìm</button>
-              <button class="btn btn-sm btn-ghost" type="button" data-ws-saved="reset">Đặt lại</button>
+              <button class="btn btn-sm btn-ghost" type="button" data-ws-saved="reset">Xóa bộ lọc</button>
             </form>
           </div>
 
@@ -119,12 +118,11 @@
                       <button type="button" class="ws-link" data-open-incident="${UI.esc(inc.incident_id)}">${UI.esc(inc.title)}</button>
                       <div class="xs muted">${UI.esc(inc.incident_id)} · ${UI.esc(inc.dq_code)} · ${UI.esc(inc.provenance)}</div>
                     </td>
-                    <td><span class="mono">${UI.esc(inc.asset_name)}</span><div class="xs muted">${UI.esc(inc.domain)}</div></td>
+                    <td><span class="mono">${UI.esc(inc.asset_name)}</span><div class="xs muted">${UI.esc(UI.unitVi(inc.domain))}</div></td>
                     <td class="tabular"><span class="badge ${slaCls}">${UI.esc(slaText)}</span></td>
                     <td>${UI.statusBadge(inc.incident_status)}<div class="xs muted">${UI.esc(inc.assignee_id || (inc.assignment_status === "OWNERLESS_QUEUE" ? "Chưa có chủ sở hữu" : "Chưa giao"))}</div></td>
                     <td><div class="ws-actions">
-                      ${canClaim ? `<button type="button" class="btn btn-sm btn-primary" data-quick-claim="${UI.esc(inc.incident_id)}" data-ver="${inc.version}">Tiếp nhận</button>` : ""}
-                      <button type="button" class="btn btn-sm" data-open-incident="${UI.esc(inc.incident_id)}">Điều tra</button>
+                      ${canClaim ? `<button type="button" class="btn btn-sm btn-primary" data-quick-claim="${UI.esc(inc.incident_id)}" data-ver="${inc.version}">Tiếp nhận</button>` : `<button type="button" class="btn btn-sm" data-open-incident="${UI.esc(inc.incident_id)}">Xem chi tiết</button>`}
                     </div></td>
                   </tr>`;
                 }).join("")}

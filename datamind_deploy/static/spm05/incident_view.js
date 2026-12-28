@@ -107,7 +107,9 @@
 
   async function renderIncidentDetail(container, state, navigate, incidentId, activeTab) {
     container.innerHTML = UI.skeletonBlock(6);
-    const tab = activeTab || state.incidentTab || "overview";
+    const requested = activeTab || state.incidentTab || "overview";
+    const hasAi = state.user.permissions.includes("use_ai_advisor");
+    const tab = requested === "ai" && !hasAi ? "overview" : requested;
     state.incidentTab = tab;
 
     try {
@@ -123,17 +125,18 @@
       const tabs = [
         ["overview", "1. Tổng quan"],
         ["evidence", "2. Bằng chứng"],
-        ["lineage", "3. Ảnh hưởng & Lineage"],
-        ["ai", "4. AI & Phương án xử lý (" + plans.length + ")"],
-        ["history", "5. Lịch sử (" + (data.audit_timeline || []).length + ")"],
+        ["lineage", "3. Phạm vi ảnh hưởng"],
+        ["ai", "4. Phương án xử lý (" + plans.length + ")"],
+        ["history", "Lịch sử (" + (data.audit_timeline || []).length + ")"],
       ];
 
+      if (!hasAi) tabs.splice(3,1);
       let tabBody = "";
       if (tab === "overview") {
         const nextStepTxt = inc.incident_status === "RESOLVED"
           ? "Sự cố đã đóng và xác minh phục hồi."
           : (inc.recovery_status === "REMEASURED_PASS"
-            ? "Xác nhận đủ tài sản downstream rồi đóng sự cố thủ công."
+            ? "Xác nhận đủ tài sản phụ thuộc rồi đóng sự cố thủ công."
             : (inc.assignment_status === "UNASSIGNED"
               ? "Tiếp nhận sự cố và kiểm tra bằng chứng nguồn."
               : (plans.some(function (p) { return p.state === "APPROVED"; })
@@ -149,8 +152,8 @@
             <section class="card stack-sm">
               <h2 class="card-title">Tóm tắt nhanh 5 câu hỏi vận hành</h2>
               <div class="kv-row"><span>1. Đang có vấn đề gì?</span><strong>${UI.esc(inc.title)} (${UI.esc(inc.priority)})</strong></div>
-              <div class="kv-row"><span>2. Ảnh hưởng đến đâu?</span><strong>${inc.downstreams.length} tài sản downstream · Domain ${UI.esc(inc.domain)}</strong></div>
-              <div class="kv-row"><span>3. Ai chịu trách nhiệm?</span><strong>${UI.esc(inc.assignee_id || inc.owner_id || inc.team_id || "Hàng đợi chưa có owner")}</strong></div>
+              <div class="kv-row"><span>2. Ảnh hưởng đến đâu?</span><strong>${inc.downstreams.length} tài sản phụ thuộc · Miền ${UI.esc(inc.domain)}</strong></div>
+              <div class="kv-row"><span>3. Ai chịu trách nhiệm?</span><strong>${UI.esc(inc.assignee_id || inc.owner_id || inc.team_id || "Hàng đợi chưa có chủ sở hữu")}</strong></div>
               <div class="kv-row"><span>4. Cần làm gì tiếp theo?</span><strong>${UI.esc(nextStepTxt)}</strong></div>
               <div class="kv-row"><span>5. Đã phục hồi chưa?</span>${UI.statusBadge(inc.recovery_status === "VERIFIED" || inc.recovery_status === "REMEASURED_PASS" ? "PASS" : "WARN", recoveryTxt)}</div>
             </section>
@@ -173,7 +176,7 @@
             </section>
             <section class="card stack-sm">
               <h2 class="card-title">Ảnh hưởng &amp; Hành động tiếp theo</h2>
-              <div class="kv-row"><span>Tài sản ảnh hưởng trực tiếp</span><strong>${inc.downstreams.length} tài sản downstream</strong></div>
+              <div class="kv-row"><span>Tài sản ảnh hưởng trực tiếp</span><strong>${inc.downstreams.length} tài sản phụ thuộc</strong></div>
               <div class="kv-row"><span>Chủ sở hữu (OpenMetadata)</span><span>${UI.esc(inc.owner_id || "Thiếu owner")}</span></div>
               <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu owner")}</span></div>
               <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(inc.assignee_id || "Chưa tiếp nhận")}</strong></div>
@@ -293,21 +296,24 @@
           </div>
           <div class="row-wrap">
             ${act.claim ? `<button type="button" class="btn btn-primary" id="btnClaim">Tiếp nhận</button>` : ""}
-            ${act.assign ? `<button type="button" class="btn" id="btnAssign">Giao việc / Chuyển đội</button>` : ""}
-            ${act.ai_diagnose ? `<button type="button" class="btn" id="btnToggleAiPanel">Trợ lý AI</button>` : ""}
+            ${act.ai_diagnose ? `<button type="button" class="btn" id="btnToggleAiPanel">${state.aiPanelOpen ? "Ẩn trợ lý AI" : "Mở trợ lý AI"}</button>` : ""}
+            ${act.assign || act.propose_plan || act.remeasure || act.close ? `<details class="extra-actions">
+              <summary class="btn">Thao tác khác ▾</summary><div class="card stack-sm">
+            ${act.assign ? `<button type="button" class="btn" id="btnAssign">Phân công</button>` : ""}
             ${act.propose_plan ? `<button type="button" class="btn" id="btnProposePlan">Đề xuất xử lý</button>` : ""}
-            ${act.remeasure ? `<button type="button" class="btn" id="btnHeaderRemeasure">Đo lại</button>` : ""}
+            ${act.remeasure ? `<button type="button" class="btn" id="btnHeaderRemeasure">Đo lại dữ liệu</button>` : ""}
             ${act.close ? `<button type="button" class="btn btn-danger" id="btnCloseInc">Đóng sự cố</button>` : ""}
+              </div></details>` : ""}
           </div>
         </div>
 
         <section class="status-strip" aria-label="6 trạng thái vận hành tách bạch">
           <div class="status-pill-box"><span class="xs muted">1. Sự cố</span>${UI.statusBadge(inc.incident_status)}</div>
           <div class="status-pill-box"><span class="xs muted">2. Phân công</span>${UI.statusBadge(inc.assignment_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">3. Phê duyệt HITL</span>${UI.statusBadge(inc.approval_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">4. Thông báo (Outbox)</span>${UI.statusBadge(inc.notification_status)}</div>
+          <div class="status-pill-box"><span class="xs muted">3. Phê duyệt</span>${UI.statusBadge(inc.approval_status)}</div>
+          <div class="status-pill-box"><span class="xs muted">4. Gửi thông báo</span>${UI.statusBadge(inc.notification_status)}</div>
           <div class="status-pill-box"><span class="xs muted">5. Phục hồi dữ liệu</span>${UI.statusBadge(inc.recovery_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">6. Đồng bộ OM (Mock)</span>${UI.statusBadge(inc.om_sync_status)}</div>
+          <div class="status-pill-box"><span class="xs muted">6. Đồng bộ danh mục</span>${UI.statusBadge(inc.om_sync_status)}</div>
         </section>
 
         <div class="incident-layout ${state.aiPanelOpen ? "" : "ai-closed"}">
@@ -447,7 +453,7 @@
           </div>
           ${inc.downstreams.length ? `
           <div class="form-group">
-            <label>Xác minh phục hồi các tài sản downstream (${inc.downstreams.length})</label>
+            <label>Xác minh phục hồi các tài sản phụ thuộc (${inc.downstreams.length})</label>
             <div class="stack-sm">
               ${inc.downstreams.map(function (d) {
                 return `<label class="small"><input type="checkbox" class="dn-chk" value="${UI.esc(d.fqn)}"> ${UI.esc(d.name)} (<span class="mono">${UI.esc(d.fqn)}</span>)</label>`;

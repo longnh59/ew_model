@@ -9,6 +9,74 @@
     return v == null ? "" : String(v);
   }
 
+  const labels = {
+    view_workspace:"Công việc và nguồn dữ liệu",view_data_health:"Sức khỏe dữ liệu",view_asset:"Chi tiết tài sản",
+    view_incidents:"Trung tâm sự cố",view_monitors:"Cấu hình giám sát",view_governance:"Quản trị hệ thống",
+    claim_incident:"Tiếp nhận",assign_incident:"Phân công",remeasure_incident:"Đo lại dữ liệu",close_incident:"Đóng sự cố",
+    transfer_team:"Chuyển nhóm",use_ai_advisor:"Trợ lý AI",propose_plan:"Đề xuất phương án",simulate_plan:"Chạy thử",
+    approve_plan:"Phê duyệt",reject_plan:"Từ chối",execute_plan:"Thực thi",verify_recovery:"Xác minh phục hồi",
+    configure_monitor:"Chỉnh giám sát",activate_monitor:"Bật giám sát",manage_exceptions:"Quản lý ngoại lệ",
+    view_audit:"Xem nhật ký",confirm_tier:"Xác nhận mức ưu tiên",manage_sync:"Đồng bộ",manage_governance:"Quản lý cấu hình",
+    reset_demo:"Đặt lại dữ liệu thử nghiệm",view_kpi_reports:"Xem báo cáo"
+  };
+
+  function accessView(gov, secs, page, selected) {
+    const access = gov.demo_access;
+    const users = gov.users || [], matrix = gov.permission_matrix || {};
+    const tabs = [["iam","Tài khoản"],["units","Đơn vị"],["groups","Nhóm"],["roles","Vai trò"]];
+    const E = UI.esc;
+    const table = (titles, rows) => `<div class="table-wrap"><table class="data-table"><thead><tr>${titles.map(x=>`<th scope="col">${E(x)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(row=>`<tr>${row.map(cell=>`<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    const name = u => E(UI.roleVi(u.display_name));
+    const nav = `<div class="row-wrap">${tabs.map(([id,title])=>`<button class="btn btn-sm ${page===id?"btn-primary":""}" aria-pressed="${page===id}" data-gov-tab="${id}">${E(title)}</button>`).join("")}</div>`;
+    const account = u => access?.accounts[u.user_id];
+    const members = list => list.map(name).join(" · ") || "Chưa có thành viên";
+    const role = r => E(UI.roleVi(r));
+    let body = "";
+    if (page === "units") {
+      body = access ? table(["Đơn vị","Nhóm có thành viên","Số tài khoản"],Object.entries(access.units).map(([id,title])=>{
+        const list = users.filter(u=>account(u)?.unit===id);
+        return [E(title),E([...new Set(list.map(u=>account(u).group))].join(", ") || "—"),list.length];
+      })) : UI.emptyState("Chưa có ánh xạ đơn vị","Phạm vi miền dữ liệu được quản lý riêng.");
+    } else if (page === "groups") {
+      if (access) {
+        const rows = [];
+        for (const [id,title] of Object.entries(access.units)) for (const [key,group] of Object.entries(access.groups)) {
+          const list = users.filter(u=>account(u)?.unit===id && account(u)?.group===key);
+          if (list.length) rows.push([E(title),E(key+" · "+group),members(list)]);
+        }
+        body = table(["Đơn vị","Nhóm chuyên môn","Thành viên"],rows);
+      }
+      body += `<h3>Nhóm nguồn từ OpenMetadata</h3>`+table(["Nhóm","Miền dữ liệu","Thành viên"],(gov.teams||[]).map(t=>[E(t.name||t.team_id),E(UI.unitVi(t.domain)),members(users.filter(u=>(u.teams||[]).includes(t.team_id)))]));
+    } else if (page === "roles") {
+      const map = secs.iam_mapping?.value?.role_map || {};
+      body = table(["Vai trò","Màn hình","Thao tác và quyền khác"], Object.entries(matrix).map(([r,ps])=>{
+        const list = screen => E(ps.filter(k=>["view_workspace","view_data_health","view_monitors","view_governance","view_incidents","use_ai_advisor"].includes(k)===screen).map(k=>labels[k]||k).join(", ")||"—");
+        return [role(r),list(true),list(false)];
+      }))+`<h3>Ánh xạ từ OpenMetadata</h3>`+table(["Vai trò nguồn","Vai trò hệ thống"],Object.entries(map).map(([k,v])=>[E(k),role(v)]));
+    } else if (selected && access) {
+      const u = users.find(x=>x.user_id===selected), a = account(u);
+      const options = (entries,id)=>Object.entries(entries).map(([key,title])=>`<option value="${E(key)}" ${key===id?"selected":""}>${E(entries===access.groups?key+" · "+title:title)}</option>`).join("");
+      const controls = access.controls.filter(k=>matrix[u.role].includes(k));
+      const checks = screen=>controls.filter(k=>k.startsWith("view_")===screen).map(k=>`<label><input type="checkbox" name="permission" value="${E(k)}" ${a.denied.includes(k)?"":"checked"}>${E(labels[k])}</label>`).join("");
+      body = `<form class="stack-md" id="accessEditor"><h2>${name(u)}</h2>
+        <p>${role(u.role)} · Miền dữ liệu: ${E(u.domains.map(d=>d==="*"?"Tất cả":UI.unitVi(d)).join(", "))}</p>
+        <div class="access-grid"><div class="form-group"><label for="unit">Đơn vị</label><select class="select" id="unit">${options(access.units,a.unit)}</select></div>
+        <div class="form-group"><label for="group">Nhóm chuyên môn</label><select class="select" id="group">${options(access.groups,a.group)}</select></div></div>
+        <h3>Màn hình có thể giới hạn</h3><div class="access-grid">${checks(true)||"Theo vai trò"}</div>
+        <h3>Thao tác có thể giới hạn</h3><div class="access-grid">${checks(false)||"Theo vai trò"}</div>
+        <p class="small muted">Bỏ chọn để thu hẹp quyền. Các quyền còn lại giữ theo vai trò. Tải lại trang của người dùng để cập nhật trình đơn.</p>
+        <div class="row-wrap"><button type="submit" class="btn btn-primary">Lưu phân quyền</button><button type="button" class="btn" data-gov-tab="iam">Hủy</button></div></form>`;
+    } else {
+      body = table(["Tài khoản","Đơn vị / Nhóm","Vai trò","Trạng thái","Quyền"],users.map(u=>{
+        const a = account(u);
+        return [name(u),a?E(access.units[a.unit]+" / "+a.group):E((u.teams||[]).join(", ")||"—"),role(u.role),u.active?"Hoạt động":"Đã ngừng",
+          a && u.active && !["NoAccess","Administrator"].includes(u.role)?`<button class="btn btn-sm" data-account="${E(u.user_id)}">${a.denied.length?"Đã giới hạn":"Phân quyền"}</button>`:"Theo nguồn"];
+      }));
+    }
+    return `<section class="card stack-md">${nav}<p class="small muted">${access?"Bản thử nghiệm · Đơn vị và nhóm chuyên môn dùng để sắp xếp tài khoản. Miền dữ liệu và vai trò do OpenMetadata cấp.":"Danh mục chỉ đọc · Thay đổi thành viên và vai trò tại OpenMetadata."}</p>${body}</section>`;
+  }
+
   async function renderConfigCenter(container, state, navigate, opts) {
     container.innerHTML = UI.skeletonBlock(6);
     const subTab = (opts && opts.tab) || state.govTab || "ops";
@@ -26,18 +94,9 @@
       const canManage = !!cc.can_manage;
       const canRunSched = !!cc.can_run_scheduler;
 
-      const tabs = [
-        ["wizard", "★ Thiết lập ban đầu (10 bước)"],
-        ["ops", "0. Vận hành liên tục"],
-        ["om", "1. OpenMetadata & OIDC"],
-        ["db", "2. Nguồn dữ liệu (CSDL)"],
-        ["iam", "3. User, Team & Quyền"],
-        ["assets", "4. Domain, Tài sản & Owner"],
-        ["detector", "5. Detector, Tier & SLA"],
-        ["scheduler", "6. Scheduler & Bảo trì"],
-        ["notify", "7. Thông báo & AI Gateway"],
-        ["audit", "8. Audit & Rollback cấu hình"],
-      ];
+      const accessPage = ["iam","units","groups","roles"].includes(subTab);
+      const tabs = [["ops","Vận hành"],["om","OpenMetadata & OIDC"],["iam","Phân quyền"],["audit","Nhật ký"]];
+      const more = [["wizard","Thiết lập ban đầu"],["db","Nguồn dữ liệu"],["assets","Miền và chủ sở hữu"],["detector","Phát hiện và thời hạn"],["scheduler","Lịch chạy và bảo trì"],["notify","Thông báo và cổng AI"]];
 
       let body = "";
 
@@ -245,34 +304,8 @@
               ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-primary" id="btnSaveOmCfg">Lưu cấu hình OpenMetadata</button></div>' : '<span class="badge badge-unknown">Chế độ chỉ đọc</span>'}
             </section>
           </div>`;
-      } else if (subTab === "iam") {
-        const iamSec = (secs.iam_mapping && secs.iam_mapping.value) || {};
-        const rmap = iamSec.role_map || {};
-        body = `
-          <div class="stack-md">
-            <section class="card stack-sm">
-              <div class="card-header">
-                <h2 class="card-title">Ánh xạ Vai trò OpenMetadata &rarr; EW (Không tạo tài khoản cục bộ trùng)</h2>
-                <span class="badge badge-info">Default Deny: Bật</span>
-              </div>
-              <p class="small muted">${UI.esc(iamSec.policy_note || "Nguồn định danh gốc là OpenMetadata.")}</p>
-              <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Role OpenMetadata</th><th scope="col">Vai trò EW ánh xạ</th></tr></thead>
-                <tbody>${Object.keys(rmap).map(function (k) {
-                  return `<tr><td class="mono">${UI.esc(k)}</td><td><strong>${UI.esc(rmap[k])}</strong></td></tr>`;
-                }).join("")}</tbody>
-              </table></div>
-            </section>
-            <section class="card">
-              <div class="card-header"><h2 class="card-title">Người dùng &amp; Đội nhóm đồng bộ từ OpenMetadata (${(gov.users || []).length} user · ${(gov.teams || []).length} team)</h2></div>
-              <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">User ID</th><th scope="col">Tên hiển thị</th><th scope="col">Vai trò</th><th scope="col">Teams</th><th scope="col">Phạm vi Domain</th><th scope="col">Trạng thái</th></tr></thead>
-                <tbody>${(gov.users || []).map(function (u) {
-                  return `<tr><td class="mono">${UI.esc(u.user_id)}</td><td>${UI.esc(u.display_name)}</td><td><strong>${UI.esc(u.role)}</strong></td><td class="mono xs">${UI.esc((u.teams || []).join(", ") || "—")}</td><td class="mono xs">${UI.esc((u.domains || []).join(", ") || "—")}</td><td>${UI.statusBadge(u.active ? "PASS" : "FAIL", u.active ? "Hoạt động" : "Ngừng hoạt động")}</td></tr>`;
-                }).join("")}</tbody>
-              </table></div>
-            </section>
-          </div>`;
+      } else if (accessPage) {
+        body = accessView(gov,secs,subTab,opts?.account);
       } else if (subTab === "assets") {
         const list = cc.assets_ownership || [];
         body = `
@@ -442,13 +475,14 @@
       container.innerHTML = `
         <div class="page-header">
           <div>
-            <h1>Quản trị hệ thống &amp; Trung tâm cấu hình</h1>
-            <p class="page-subtitle">Quản trị tập trung 12 phân hệ tích hợp OpenMetadata, 7 dialect CSDL chỉ đọc, Scheduler, AI Gateway và Rollback có kiểm toán.</p>
+            <h1>Quản trị hệ thống</h1>
+            <p class="page-subtitle">Kết nối danh mục, phân quyền và theo dõi vận hành.</p>
           </div>
-          ${gov.can_reset_demo ? '<button type="button" class="btn btn-danger" id="btnResetDemo">Đặt lại dữ liệu Demo</button>' : ""}
+          ${subTab==="wizard" && gov.can_reset_demo ? '<button type="button" class="btn btn-danger" id="btnResetDemo">Đặt lại dữ liệu Demo</button>' : ""}
         </div>
         <div class="tabs" role="tablist">
-          ${tabs.map(function (t) { return `<button type="button" role="tab" class="tab-btn ${subTab === t[0] ? "active" : ""}" data-gov-tab="${t[0]}">${UI.esc(t[1])}</button>`; }).join("")}
+          ${tabs.map(function (t) { return `<button type="button" role="tab" class="tab-btn ${(accessPage?"iam":subTab) === t[0] ? "active" : ""}" data-gov-tab="${t[0]}">${UI.esc(t[1])}</button>`; }).join("")}
+          <select class="select" id="moreSettings" aria-label="Cấu hình khác"><option value="">Cấu hình khác…</option>${more.map(([k,v])=>`<option value="${k}" ${k===subTab?"selected":""}>${UI.esc(v)}</option>`).join("")}</select>
         </div>
         ${body}
       `;
@@ -458,6 +492,20 @@
         b.addEventListener("click", function () { renderConfigCenter(container, state, navigate, { tab: b.dataset.govTab }); });
       });
 
+      const show = opts => renderConfigCenter(container,state,navigate,opts);
+      container.querySelector("#moreSettings").addEventListener("change",e=>{if(e.target.value) show({tab:e.target.value});});
+      container.querySelectorAll("[data-account]").forEach(btn=>btn.addEventListener("click",()=>show({tab:"iam",account:btn.dataset.account})));
+      container.querySelector("#accessEditor")?.addEventListener("submit",e=>{
+        e.preventDefault();
+        const form=e.target;
+        const payload = {user_id:opts.account,version:gov.demo_access.accounts[opts.account].version,
+          unit:form.querySelector("#unit").value,group:form.querySelector("#group").value,
+          denied:Array.from(form.querySelectorAll("input[name=permission]:not(:checked)"),el=>el.value)};
+        UI.confirmDialog("Lưu phân quyền","Áp dụng thay đổi ngay cho tài khoản thử nghiệm này?",async()=>{
+          try {await API.post("/api/v2/demo/access",payload); UI.showToast("Đã cập nhật quyền","success"); show({tab:"iam"});}
+          catch(err){UI.showToast(err.message,"error");}
+        },"Xác nhận");
+      });
       const resetBtn = container.querySelector("#btnResetDemo");
       if (resetBtn) resetBtn.addEventListener("click", function () {
         UI.confirmDialog("Xác nhận đặt lại dữ liệu Demo", "Khôi phục toàn bộ dữ liệu demo về trạng thái ban đầu?", async function () {
