@@ -474,6 +474,96 @@ def check_account_access(browser, base):
     page.close()
 
 
+def check_sp21_playwright(browser, base, svc):
+    """SP-21.7 Playwright E2E: Khám phá dữ liệu, Quản trị 5 tab OM, Vì sao có quyền?, A03 thu hồi nhóm live, A09 đổi TK, 4 viewport."""
+    import os as _os
+    out_dir = Path(".")
+    # 1. Admin: nạp fixture hợp đồng mẫu (demo), kiểm tra 5 tab OM + Vì sao có quyền?
+    p_adm = browser.new_page(viewport={"width": 1366, "height": 768})
+    errs = []
+    p_adm.on("pageerror", lambda e: errs.append(str(e)))
+    p_adm.goto(base + "/#/governance")
+    p_adm.locator("#demoUserSelect").select_option("sess-admin-sys")
+    p_adm.locator("#btnDemoEnter").click()
+    p_adm.locator('[data-gov-tab="org_tree"]').click()
+    p_adm.locator("[data-sp21-governance]").wait_for()
+    if p_adm.locator("[data-load-sp21-demo]").count() > 0:
+        with p_adm.expect_response(lambda r: r.url.endswith("/api/v2/governance/om-contract-sync")):
+            p_adm.locator("[data-load-sp21-demo]").click()
+        p_adm.locator("text=BusinessUnit").first.wait_for()
+    p_adm.screenshot(path=str(out_dir / "sp13-sp21-gov-org-tree-1366.png"), full_page=True)
+    for t in ("om_users", "om_roles", "om_policies", "why_access"):
+        p_adm.locator(f'[data-gov-tab="{t}"]').click()
+        p_adm.locator("[data-sp21-governance]").wait_for()
+    p_adm.locator("[data-why-action]").select_option("view_raw_rows")
+    with p_adm.expect_response(lambda r: r.url.endswith("/api/v2/governance/permission-check")):
+        p_adm.locator("[data-why-submit]").click()
+    p_adm.locator("[data-why-card]").wait_for()
+    assert "RAW_ROW_ACCESS_FORBIDDEN" in p_adm.locator("[data-why-card]").inner_text()
+    p_adm.screenshot(path=str(out_dir / "sp13-sp21-gov-why-access-1366.png"), full_page=True)
+
+    # 2. Khám phá dữ liệu: search + filter + 4-tab Asset Detail + back preserves filter
+    p_adm.goto(base + "/#/data_health")
+    p_adm.locator('[data-health-mode="explore"]').click()
+    p_adm.locator("[data-sp21-explore]").wait_for()
+    p_adm.locator("[data-explore-domain]").select_option("banking")
+    p_adm.locator("[data-sp21-explore]").wait_for()
+    p_adm.screenshot(path=str(out_dir / "sp13-sp21-explore-1366.png"), full_page=True)
+    p_adm.locator('[data-open-asset="dwh.banking.raw_banking_t02"]').first.click()
+    p_adm.locator("[data-asset-detail-tabs]").wait_for()
+    for at in ("quality", "impact", "incidents", "overview"):
+        p_adm.locator(f'[data-asset-tab="{at}"]').click()
+    p_adm.locator("[data-back-health]").click()
+    p_adm.locator("[data-sp21-explore]").wait_for()
+    assert p_adm.locator("[data-explore-domain]").input_value() == "banking"
+
+    # 3. 4 viewport checks (390, 1024, 1366, 1920) — zero horizontal overflow
+    for vw, vh in ((390, 844), (1024, 768), (1366, 768), (1920, 1080)):
+        p_adm.set_viewport_size({"width": vw, "height": vh})
+        p_adm.wait_for_timeout(150)
+        ov = p_adm.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+        assert ov <= 2, f"Horizontal overflow {ov}px at {vw}x{vh} on Explore"
+        if vw == 390:
+            p_adm.screenshot(path=str(out_dir / "sp13-sp21-explore-390.png"), full_page=True)
+    assert not errs, errs
+    p_adm.close()
+
+    # 4. A03 live group revocation while session open
+    t1_id = svc.fixture["assets"]["dwh.banking.raw_banking_t02"]["asset_id"]
+    svc.sp21.org.assign_user_to_teams("usr_de_bank", ["om-team-grp-de"])
+    svc.sp21.pdp.add_policy_rule(
+        policy_id="POL-PW-A03", policy_name="Allow via Group DE",
+        source_type="SIMULATED_OFFLINE", subject_type="TEAM", subject_id="om-team-grp-de",
+        resource_scope_type="asset_id", resource_scope_id=t1_id,
+        ew_actions=["view_asset"], effect="ALLOW", require_explicit_allow=True,
+    )
+    p_de = browser.new_page(viewport={"width": 1366, "height": 768})
+    try:
+        p_de.goto(base + "/#/asset/dwh.banking.raw_banking_t02")
+        p_de.locator("#skipDemo").click()
+        p_de.locator("[data-asset-detail-tabs]").wait_for()
+        svc.sp21.org.assign_user_to_teams("usr_de_bank", [])
+        with p_de.expect_response(lambda r: "/api/v2/assets/" in r.url) as revoked_resp:
+            p_de.reload()
+        assert revoked_resp.value.status == 403, f"Expected 403 after A03 revoke, got {revoked_resp.value.status}"
+    finally:
+        svc.sp21.pdp.remove_policy_rule("POL-PW-A03")
+        p_de.close()
+
+    # 5. A09 account switch -> previous incident URL denied
+    p_sw = browser.new_page(viewport={"width": 1366, "height": 768})
+    try:
+        p_sw.goto(base + "/#/incident/INC-003")
+        p_sw.locator("#demoUserSelect").select_option("sess-de-ecom")
+        p_sw.locator("#btnDemoEnter").click()
+        with p_sw.expect_response(lambda r: "/api/v2/incidents/INC-003" in r.url) as deny_resp:
+            p_sw.goto(base + "/#/incident/INC-003")
+        assert deny_resp.value.status == 403, f"Expected 403 for cross-domain old URL, got {deny_resp.value.status}"
+    finally:
+        p_sw.close()
+    print("SP21 Playwright PASS: Explore + 5 OM Governance Tabs + Why Access + 4 Viewports + A03 + A09")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         svc = SPM05OperatorService(db_path=str(Path(tmp) / "ui.db"))
@@ -489,6 +579,7 @@ if __name__ == "__main__":
                 check_operator_workspace(browser, f"http://127.0.0.1:{httpd.server_port}")
                 check_sources(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
                 check_sp17_sp18_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", tmp, svc)
+                check_sp21_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", svc)
                 # SP-14: Kiểm tra chọn cổng tổ chức. Không dùng câu trả lời mẫu làm bằng chứng inference.
                 from test_sp06_ux_ai_ops import _MockAIGatewayState, _start_mock_ai_gateway, gw_mod
                 state = _MockAIGatewayState()

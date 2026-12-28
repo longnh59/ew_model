@@ -158,6 +158,7 @@ class BackendPG(unittest.TestCase):
             ("004_sp11_up.sql", "004_sp11_down.sql"),
             ("005_sp17_om_source_mapping_up.sql", "005_sp17_om_source_mapping_down.sql"),
             ("006_sp18_ai_plans_and_runs_up.sql", "006_sp18_ai_plans_and_runs_down.sql"),
+            ("007_sp21_om_governance_up.sql", "007_sp21_om_governance_down.sql"),
         ]
         for up_f, dn_f in expected_pairs:
             self.assertTrue((up_dir / up_f).is_file(), up_f)
@@ -171,16 +172,16 @@ class BackendPG(unittest.TestCase):
         with closing(pg_drv.connect(dsn)) as raw_pg:
             raw_pg.autocommit = False
             with closing(raw_pg.cursor()) as cur:
-                # 1. Migrations 005 & 006 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql"):
+                # 1. Migrations 005, 006 & 007 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
+                for fname in ("007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
                     for stmt in sp08_core._split_sql_statements((down_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
@@ -216,6 +217,21 @@ class BackendPG(unittest.TestCase):
         tok_de = tok_fn("de.bank@corp.local")
         tok_own = tok_fn("owner.bank@corp.local")
         tok_ops = tok_fn("ops.core@corp.local")
+        # SP-21.3 fail-closed check before opting test fixture users into verified status for PG16 execution E2E
+        env_pre = {"EW_AI_VAULT_MASTER_KEY": secrets.token_hex(32)}
+        with patch.dict(os.environ, env_pre):
+            svc_fc = SPM05OperatorService(db_path="", production_mode=True, pg_dsn=dsn, rest_iam_catalog=cat)
+            try:
+                unv_res = svc_fc.sp21.pdp.evaluate(
+                    cat.resolve_session(tok_de),
+                    asset_id="table:pg-tbl-1", asset_type="table", action="view_asset", domain="banking",
+                )
+                self.assertFalse(unv_res["allowed"])
+                self.assertEqual(unv_res["reason_code"], "UNVERIFIED_OM_USER_PERMISSIONS")
+            finally:
+                svc_fc.close()
+        for _u in cat.users_by_id.values():
+            _u["om_permissions_verified"] = True
 
         env_patch = {
             "EW_AI_VAULT_MASTER_KEY": secrets.token_hex(32),
@@ -498,5 +514,35 @@ class BackendPG(unittest.TestCase):
                 self.assertEqual(r106_s2["run"]["evidence"]["progress_text"], "1/2")
 
                 self.assertEqual(svc2.system_info["runtime_mode"], "DEV")
+
+                # SP-21 PG16 checks: org tree, A01 per-table DENY, A02 dual-group DENY > ALLOW
+                fx_teams = [
+                    {"id": "pg-bu", "name": "bu_pg", "teamType": "BusinessUnit", "parents": [], "defaultRoles": [{"name": "DataSteward"}]},
+                    {"id": "pg-grp-a", "name": "grp_a", "teamType": "Group", "parents": [{"id": "pg-bu"}], "defaultRoles": [{"name": "DataEngineer"}]},
+                    {"id": "pg-grp-b", "name": "grp_b", "teamType": "Group", "parents": [{"id": "pg-bu"}], "defaultRoles": [{"name": "DataConsumer"}]},
+                ]
+                ing = svc2.sp21.org.ingest_teams(fx_teams, om_instance="pg16-sp21", om_version="2.1.0", source="OM_CONTRACT_FIXTURE_DEMO")
+                self.assertEqual(len(ing["teams"]), 3)
+                svc2.sp21.org.assign_user_to_teams("de_bank_om", ["pg-grp-a", "pg-grp-b"], om_instance="pg16-sp21")
+                svc2.sp21.pdp.add_policy_rule(
+                    policy_id="PG-A02-ALLOW", policy_name="PG Allow",
+                    source_type="SIMULATED_OFFLINE", subject_type="TEAM", subject_id="pg-grp-a",
+                    resource_scope_type="asset_id", resource_scope_id="table:pg-tbl-1",
+                    ew_actions=["configure_monitor"], effect="ALLOW", grant_origin="INHERITED",
+                )
+                svc2.sp21.pdp.add_policy_rule(
+                    policy_id="PG-A02-DENY", policy_name="PG Deny",
+                    source_type="SIMULATED_OFFLINE", subject_type="TEAM", subject_id="pg-grp-b",
+                    resource_scope_type="asset_id", resource_scope_id="table:pg-tbl-1",
+                    ew_actions=["configure_monitor"], effect="DENY", grant_origin="INHERITED",
+                )
+                dec_pg = svc2.sp21.pdp.evaluate(
+                    cat.resolve_session(tok_de),
+                    asset_id="table:pg-tbl-1", asset_type="table", action="configure_monitor", domain="banking",
+                )
+                self.assertFalse(dec_pg["allowed"])
+                self.assertEqual(dec_pg["reason_code"], "EXPLICIT_DENY")
+                svc2.sp21.pdp.remove_policy_rule("PG-A02-DENY")
+                svc2.sp21.pdp.remove_policy_rule("PG-A02-ALLOW")
             finally:
                 svc2.close()
