@@ -54,8 +54,10 @@
       toggle.title = compact ? "Mở điều hướng" : "Thu gọn điều hướng";
       toggle.setAttribute("aria-label", toggle.title);
     }
-    setCompact(narrow.matches);
-    narrow.addEventListener("change", () => setCompact(narrow.matches));
+    const tablet = window.matchMedia("(max-width: 1100px)");
+    setCompact(tablet.matches);
+    tablet.addEventListener("change", () => setCompact(tablet.matches));
+    narrow.addEventListener("change", () => setCompact(tablet.matches));
     toggle.addEventListener("click", () => setCompact(!shell.classList.contains("sidebar-collapsed")));
     nav.addEventListener("click", function (event) {
       if (narrow.matches && event.target.closest("[data-nav-id]")) {

@@ -64,6 +64,11 @@ def check_operator_workspace(browser, base):
             page.goto(base + "/#/my_workspace")
             page.locator(".ws-queue").wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            assert page.locator(".ws-queue .table-wrap").evaluate(
+                "el => el.scrollWidth <= el.clientWidth + 1"
+            ), f"Clipped actions at {width}px"
+            if width == 390:
+                assert page.locator(".ws-link").first.bounding_box()["width"] > 260
             page.screenshot(path=f"sp13-work-{width}.png", full_page=True)
             if width == 390:
                 page.locator("#btnCollapseSidebar").click()
@@ -78,7 +83,8 @@ def check_operator_workspace(browser, base):
             page.locator('.ws-link[data-open-incident="INC-003"]').wait_for()
             assert page.locator(".ws-link").count() == 1
             page.locator("#btnThemeToggle").click()
-            page.screenshot(path=f"sp13-work-dark-{width}.png")
+            page.locator('html[data-theme="dark"]').wait_for()
+            page.screenshot(path=f"sp13-work-dark-{width}.png", animations="disabled")
             page.locator('[data-nav-target="sources"]').click()
             page.locator("#sourceAccess").wait_for()
             assert page.locator("#newDatabase").count() == 0
