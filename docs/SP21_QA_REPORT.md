@@ -43,7 +43,15 @@
 
 ## 4. Kết quả GitHub Actions (4/4 jobs)
 
-- *Sẽ cập nhật ngay sau khi CI hoàn tất trên nhánh `feat/sp21-om-governance`.*
+- **Code HEAD đã xác minh 4/4 GREEN**: `690ffe9cdf0f7fd688fb2b03b2bfb91d8ce49f45`
+- **CI Run**: [52259637005](https://github.com/longnh59/ew_model/actions/runs/52259637005) — **`conclusion: success`**
+
+| Job | Kết quả | Chi tiết thực tế từ annotations |
+|---|---|---|
+| `test (3.11)` | **`success`** | `dq_ew=82`, `live_lab=63`, `datamind_deploy=253`, `benchmarks=48`, **tổng `446`** |
+| `test (3.13)` | **`success`** | `dq_ew=82`, `live_lab=63`, `datamind_deploy=253`, `benchmarks=48`, **tổng `446`** |
+| `sp13-postgres` | **`success`** | PostgreSQL 16 thật + Docker Compose + migration `007` UP→DOWN→UP + `UNVERIFIED_OM_USER_PERMISSIONS` + SP-21 A02 |
+| `sp13-browser` | **`success`** | Playwright Chromium: `Khám phá dữ liệu`, 4-tab chi tiết giữ bộ lọc, 5 tab OM + `Vì sao có quyền?` (`RAW_ROW_ACCESS_FORBIDDEN`), 4 viewport (`390/1024/1366/1920`), A03, A09 |
 
 ## 5. Vấn đề tồn đọng / Ranh giới ngoài phạm vi
 
