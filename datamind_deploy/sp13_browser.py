@@ -54,6 +54,40 @@ def check(browser, base, width, height):
     page.close()
 
 
+def check_operator_workspace(browser, base):
+    for width in (1366, 1024, 390):
+        page = browser.new_page(viewport={"width": width, "height": 844})
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(base + "/#/my_workspace")
+            page.locator(".ws-queue").wait_for()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            page.screenshot(path=f"sp13-work-{width}.png", full_page=True)
+            if width == 390:
+                page.locator("#btnCollapseSidebar").click()
+                page.locator('[data-nav-id="sources"]').wait_for()
+                page.keyboard.press("Escape")
+                assert not page.locator("#sidebarNav").is_visible()
+            page.locator('[data-ws-saved="p1_urgent"]').click()
+            page.locator("#wsPri").wait_for()
+            assert page.locator("#wsPri").input_value() == "P1"
+            page.locator("#wsSearch").fill("INC-003")
+            page.locator("#wsSearch").press("Enter")
+            page.locator('.ws-link[data-open-incident="INC-003"]').wait_for()
+            assert page.locator(".ws-link").count() == 1
+            page.locator("#btnThemeToggle").click()
+            page.screenshot(path=f"sp13-work-dark-{width}.png")
+            page.locator('[data-nav-target="sources"]').click()
+            page.locator("#sourceAccess").wait_for()
+            assert page.locator("#newDatabase").count() == 0
+            assert not errors, errors
+            print(f"Operator workspace PASS {width}px")
+        finally:
+            page.close()
+
+
 def check_sources(browser, base, tmp):
     import sqlite3
     from contextlib import closing
@@ -391,6 +425,7 @@ if __name__ == "__main__":
                 browser = pw.chromium.launch(channel="chrome", headless=True)
                 for w, h in [(1366, 768), (1920, 1080)]:
                     check(browser, f"http://127.0.0.1:{httpd.server_port}", w, h)
+                check_operator_workspace(browser, f"http://127.0.0.1:{httpd.server_port}")
                 check_sources(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
                 check_sp17_sp18_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", tmp, svc)
                 # SP-14: Kiểm tra chọn cổng tổ chức. Không dùng câu trả lời mẫu làm bằng chứng inference.
