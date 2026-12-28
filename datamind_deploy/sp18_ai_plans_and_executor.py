@@ -507,15 +507,28 @@ class SP18PlanAndExecutorService:
                     ),
                 )
         else:
+            aid_val = None
+            inc_row_a = self.con.execute("SELECT asset_id FROM spm05_incident WHERE incident_id=?", (rev["incident_id"],)).fetchone()
+            if inc_row_a is not None:
+                try:
+                    aid_val = inc_row_a["asset_id"]
+                except Exception:
+                    aid_val = None
+            if not aid_val:
+                aid_val = (self.svc.fixture.get("assets", {}).get(rev["asset_fqn"]) or {}).get("asset_id")
             self.con.execute(
-                "INSERT INTO spm05_plan VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO spm05_plan("
+                "plan_id,incident_id,title,summary,asset_fqn,domain,risk_level,steps_json,evidence_refs_json,"
+                "success_criteria,rollback_plan,proposer_id,approver_id,state,decision_reason,simulation_result_json,"
+                "created_at,updated_at,asset_id"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     rev["plan_id"], rev["incident_id"], rev["title"], rev["summary"], rev["asset_fqn"], rev["domain"],
                     rev["risk_level"], json.dumps(legacy_steps, ensure_ascii=False),
                     json.dumps(rev["evidence_refs"], ensure_ascii=False),
                     rev["success_criteria"] or "Đo lại độc lập đạt PASS và đủ downstream",
                     rev["rollback_plan"], rev["proposer_id"], rev.get("approver_id"), rev["state"],
-                    rev.get("decision_reason"), sim_result_json, rev["created_at"], rev["updated_at"],
+                    rev.get("decision_reason"), sim_result_json, rev["created_at"], rev["updated_at"], aid_val,
                 ),
             )
 
@@ -549,8 +562,16 @@ class SP18PlanAndExecutorService:
         self._insert_revision(new_rev)
         return new_rev
 
-    def _check_actor_live_permission(self, actor_id: str, required_perm: str, domain: str) -> tuple[bool, dict[str, Any] | None, str]:
-        """F-96: Kiểm tra lại quyền SỐNG của actor tại thời điểm worker chạy (chặn user bị thu hồi/hết quyền)."""
+    def _check_actor_live_permission(
+        self,
+        actor_id: str,
+        required_perm: str,
+        domain: str,
+        *,
+        asset_id: str | None = None,
+        asset_fqn: str | None = None,
+    ) -> tuple[bool, dict[str, Any] | None, str]:
+        """F-96 & SP-21.6: Kiểm tra lại quyền SỐNG của actor qua PDP (chặn user bị thu hồi/hết quyền/mất nhóm)."""
         import om_spm05_iam as iam_mod
         u = self.svc.iam.users_by_id.get(actor_id)
         if not u:
@@ -564,6 +585,17 @@ class SP18PlanAndExecutorService:
             return False, None, f"Vai trò '{u.get('role')}' không còn quyền '{required_perm}'."
         if not self.svc.iam.domain_in_scope(u, domain):
             return False, None, f"Tài khoản '{actor_id}' không còn phạm vi trên domain '{domain}'."
+        sp21 = getattr(self.svc, "sp21", None)
+        if sp21 is not None:
+            pdp_res = sp21.pdp.evaluate(
+                {**u, "permissions": sorted(perms)},
+                asset_id=asset_id,
+                domain=domain,
+                asset_type="table",
+                action=required_perm,
+            )
+            if not pdp_res["allowed"]:
+                return False, None, f"PDP từ chối '{required_perm}' ({pdp_res['reason_code']}): {pdp_res['reason_vi']}"
         return True, {**u, "permissions": sorted(perms)}, "OK"
 
     def _validate_run_authorization_and_approval(
@@ -613,7 +645,13 @@ class SP18PlanAndExecutorService:
             return False, None, None, None, f"BLOCKED: Sự cố '{run_row['incident_id']}' đã {inc['incident_status']}."
 
         req_perm = "simulate_plan" if run_row["mode"] == "DRY_RUN" else "execute_plan"
-        ok_perm, actor_user, perm_msg = self._check_actor_live_permission(str(run_row["actor_id"]), req_perm, str(run_row["domain"]))
+        ok_perm, actor_user, perm_msg = self._check_actor_live_permission(
+            str(run_row["actor_id"]),
+            req_perm,
+            str(run_row["domain"]),
+            asset_id=inc.get("asset_id"),
+            asset_fqn=inc.get("asset_fqn"),
+        )
         if not ok_perm:
             return False, None, None, None, f"BLOCKED (F-96 IAM): {perm_msg}"
 
@@ -1422,6 +1460,32 @@ class SP18PlanAndExecutorService:
             auth = self.svc.iam.authorize(session_id, "execute_plan", domain=row["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            # SP-21.6: Kiểm tra PDP cho caller trên đúng asset_id của sự cố trước khi chấp nhận xác nhận thủ công
+            sp21 = getattr(self.svc, "sp21", None)
+            inc_for_pdp = self.con.execute("SELECT asset_id, asset_fqn FROM spm05_incident WHERE incident_id=?", (row["incident_id"],)).fetchone()
+            if sp21 is not None and inc_for_pdp is not None:
+                pdp_caller = sp21.pdp.evaluate(
+                    auth["user"],
+                    asset_id=inc_for_pdp["asset_id"],
+                    domain=row["domain"],
+                    asset_type="table",
+                    action="execute_plan",
+                )
+                if not pdp_caller["allowed"]:
+                    now_blk = _now_iso()
+                    blk_msg = f"BLOCKED (SP-21 PDP): Caller '{auth['user']['user_id']}' bị từ chối ({pdp_caller['reason_code']}): {pdp_caller['reason_vi']}"
+                    self.con.execute(
+                        "UPDATE sp18_execution_run SET status='BLOCKED', error_clean=?, finished_at=?, updated_at=? WHERE run_id=? AND status='WAITING_MANUAL'",
+                        (blk_msg, now_blk, now_blk, run_id),
+                    )
+                    self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_blocked_at_manual_resume", "plan_run", run_id, row["domain"], "WAITING_MANUAL", "BLOCKED", blk_msg)
+                    self.con.commit()
+                    return {
+                        "status_code": 403,
+                        "error_code": pdp_caller["reason_code"],
+                        "error": blk_msg,
+                        "run": self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()),
+                    }
             if not req_step_id:
                 self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_manual_confirm_rejected", "plan_run", run_id, row["domain"], row["status"], row["status"], "Từ chối xác nhận thủ công: thiếu step_id (MISSING_STEP_ID)")
                 self.con.commit()
@@ -1540,6 +1604,18 @@ class SP18PlanAndExecutorService:
             auth = self.svc.iam.authorize(session_id, "execute_plan", domain=row["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            sp21 = getattr(self.svc, "sp21", None)
+            inc_for_pdp = self.con.execute("SELECT asset_id FROM spm05_incident WHERE incident_id=?", (row["incident_id"],)).fetchone()
+            if sp21 is not None and inc_for_pdp is not None:
+                pdp_caller = sp21.pdp.evaluate(
+                    auth["user"],
+                    asset_id=inc_for_pdp["asset_id"],
+                    domain=row["domain"],
+                    asset_type="table",
+                    action="execute_plan",
+                )
+                if not pdp_caller["allowed"]:
+                    return {"status_code": 403, "error_code": pdp_caller["reason_code"], "error": pdp_caller["reason_vi"]}
             c_val = True if self._is_pg else 1
             now = _now_iso()
             if row["status"] in ("QUEUED", "CLAIMED", "WAITING_MANUAL", "NEEDS_RECONCILE"):
@@ -1561,6 +1637,33 @@ class SP18PlanAndExecutorService:
             auth = self.svc.iam.authorize(session_id, "execute_plan", domain=row["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            # SP-21.6: Kiểm tra PDP cho caller trên đúng asset_id của sự cố trước khi đối soát
+            sp21 = getattr(self.svc, "sp21", None)
+            inc_for_pdp = self.con.execute("SELECT asset_id FROM spm05_incident WHERE incident_id=?", (row["incident_id"],)).fetchone()
+            if sp21 is not None and inc_for_pdp is not None:
+                pdp_caller = sp21.pdp.evaluate(
+                    auth["user"],
+                    asset_id=inc_for_pdp["asset_id"],
+                    domain=row["domain"],
+                    asset_type="table",
+                    action="execute_plan",
+                )
+                if not pdp_caller["allowed"]:
+                    now_blk = _now_iso()
+                    blk_msg = f"BLOCKED (SP-21 PDP): Caller '{auth['user']['user_id']}' bị từ chối ({pdp_caller['reason_code']}): {pdp_caller['reason_vi']}"
+                    self.con.execute(
+                        "UPDATE sp18_execution_run SET status='BLOCKED', error_clean=?, finished_at=?, updated_at=? WHERE run_id=? AND status='NEEDS_RECONCILE'",
+                        (blk_msg, now_blk, now_blk, run_id),
+                    )
+                    self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_blocked_at_reconcile", "plan_run", run_id, row["domain"], "NEEDS_RECONCILE", "BLOCKED", blk_msg)
+                    self.con.commit()
+                    return {
+                        "status_code": 403,
+                        "reconciled": False,
+                        "error_code": pdp_caller["reason_code"],
+                        "error": blk_msg,
+                        "run": self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()),
+                    }
             run_data = self._row_to_run(row)
             if run_data["status"] == "CANCELLED" or run_data.get("cancel_requested"):
                 self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_rejected", "plan_run", run_id, run_data["domain"], run_data["status"], run_data["status"], "Không thể đối soát tác vụ đã CANCELLED")
@@ -1695,6 +1798,28 @@ class SP18PlanAndExecutorService:
 
         done_at = _now_iso()
         with self._lock:
+            # SP-21.6: Tái kiểm tra quyền PDP sau khi reconciler ngoài lock hoàn tất (đọc lại row mới có worker_id/fencing_token vừa cập nhật!)
+            fresh_row = self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()
+            fresh_run = self._row_to_run(fresh_row) if fresh_row is not None else run_data
+            ok_post, _, _, _, post_msg = self._validate_run_authorization_and_approval(
+                fresh_run, worker_id=rec_worker, fencing_token=new_fence
+            )
+            if not ok_post:
+                ev_blk = dict(run_data.get("evidence") or {})
+                ev_blk.update({"executed_at": done_at, "blocked_reason": post_msg})
+                self.con.execute(
+                    "UPDATE sp18_execution_run SET status='BLOCKED', evidence_json=?, error_clean=?, finished_at=?, updated_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                    (json.dumps(ev_blk, ensure_ascii=False), post_msg, done_at, done_at, run_id, rec_worker, new_fence),
+                )
+                self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_blocked_after_reconciler", "plan_run", run_id, run_data["domain"], "RUNNING", "BLOCKED", post_msg)
+                self.con.commit()
+                return {
+                    "status_code": 409,
+                    "reconciled": False,
+                    "error_code": "APPROVAL_INVALIDATED",
+                    "error": post_msg,
+                    "run": self._row_to_run(self.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (run_id,)).fetchone()),
+                }
             ev = dict(run_data.get("evidence") or {})
             before_snapshot = ev.get("before_snapshot") or {}
             evidence_ids = list(ev.get("evidence_ids") or [])

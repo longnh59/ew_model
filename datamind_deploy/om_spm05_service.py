@@ -50,6 +50,7 @@ import sp12_dq_collectors as sp12_col
 import sp12a_personal_ai_service as sp12a_ai
 import sp17_om_source_import as sp17_mod
 import sp18_ai_plans_and_executor as sp18_mod
+import sp21_om_governance as sp21_mod
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 _SQLITE_BACKED_ASSETS = frozenset({
@@ -86,6 +87,7 @@ def _resolve_system_info(production_mode: bool) -> dict:
         runtime_mode = "DEMO"
     return {
         "app_version": "SP-18.3",
+        "governance_edition": "SP-21",
         "ui_edition": "OpenMetadata-First Operator Workspace (Official)",
         "git_branch": branch,
         "git_sha": sha,
@@ -159,7 +161,10 @@ CREATE TABLE IF NOT EXISTS spm05_incident (
     closed_at TEXT,
     last_delivery_id TEXT,
     escalation_history_json TEXT NOT NULL DEFAULT '[]',
-    occurrences_json TEXT NOT NULL DEFAULT '[]'
+    occurrences_json TEXT NOT NULL DEFAULT '[]',
+    asset_id TEXT,
+    owner_team_id TEXT,
+    oncall_team_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS spm05_plan (
@@ -180,7 +185,8 @@ CREATE TABLE IF NOT EXISTS spm05_plan (
     decision_reason TEXT,
     simulation_result_json TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    asset_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS spm05_ai_session (
@@ -212,7 +218,8 @@ CREATE TABLE IF NOT EXISTS spm05_monitor (
     version INTEGER NOT NULL DEFAULT 1,
     history_json TEXT NOT NULL DEFAULT '[]',
     created_by TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    asset_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS spm05_governance_item (
@@ -408,6 +415,11 @@ class SPM05OperatorService:
             self.fixture = el.build_enterprise_fixture(num_tables=50)
             # Ánh xạ owner sang 12 user của SP-M05 IAM để đồng bộ quyền
             self._align_fixture_owners()
+        self.fixture["assets_by_id"] = {
+            str(a["asset_id"]): a
+            for a in self.fixture.get("assets", {}).values()
+            if a.get("asset_id")
+        }
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         self.con = self.store.connect()
         self.store.execute_ddl(SCHEMA_SQL)
@@ -449,8 +461,10 @@ class SPM05OperatorService:
             store=self.store,
         )
         self._apply_live_config_to_runtime()
+        self.sp21 = sp21_mod.SP21GovernanceRuntime(self)
         if not self.production_mode:
             self._ensure_seeded()
+            self._backfill_sp21_asset_ids()
             if isinstance(self.iam, iam.SPM05IamDirectory):
                 for row in self.con.execute("SELECT k,v FROM spm05_meta WHERE k LIKE 'limits:%'"):
                     self.iam.limits[row["k"][7:]] = json.loads(row["v"])
@@ -512,6 +526,7 @@ class SPM05OperatorService:
                     edges.append((e["from"], e["to"], e.get("pipeline") or "om_lineage"))
         self.fixture = {
             "assets": assets,
+            "assets_by_id": {str(a["asset_id"]): a for a in assets.values() if a.get("asset_id")},
             "users": {
                 uid: {"user_id": uid, "display_name": u.get("display_name", uid), "team_id": (u["teams"][0] if u.get("teams") else None), "active": u.get("active", True)}
                 for uid, u in self.iam.users_by_id.items()
@@ -893,8 +908,19 @@ class SPM05OperatorService:
                 orig_ev["sample_size"] = b126.get("sample_size")
                 orig_ev["throughput_rps"] = b126.get("throughput_rps")
                 orig_ev["engine_detail"] = b126.get("detail")
+            a_obj = self.fixture["assets"].get(fqn) or {}
             self.con.execute(
-                "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 51) + ")",
+                "INSERT INTO spm05_incident("
+                "incident_id,title,description_vi,asset_fqn,asset_name,domain,dq_code,dq_dimension,monitor_id,metric,"
+                "priority,severity,tier,incident_status,assignment_status,approval_status,notification_status,recovery_status,"
+                "om_sync_status,is_root,parent_incident_id,owner_id,team_id,assignee_id,assignee_type,"
+                "observed_value,expected_range_json,deviation_pct,threshold_text,denominator,"
+                "detection_method,detection_type,confidence,provenance,"
+                "detected_at,sla_deadline_at,sla_minutes_left,overdue,source_scenario,"
+                "original_evidence_json,remeasure_evidence_json,downstream_json,verified_downstreams_json,"
+                "root_causes_json,version,close_reason,close_note,closed_at,last_delivery_id,"
+                "escalation_history_json,occurrences_json,asset_id,owner_team_id,oncall_team_id"
+                ") VALUES(" + ",".join(["?"] * 54) + ")",
                 (iid, title, desc, fqn, aname, dom, dqc, dqdim, mid, met, pri, sev, tier,
                  ist, ast, apst, nst, rst, ost, is_root, par, own, team, asgn, atype,
                  obs, json.dumps(expr), devp, thr, den, dmeth, dtype, conf, prov,
@@ -902,7 +928,8 @@ class SPM05OperatorService:
                  json.dumps(orig_ev, ensure_ascii=False), None,
                  json.dumps(_ds(fqn), ensure_ascii=False), "[]",
                  json.dumps(rcs, ensure_ascii=False), 1, None, None, None,
-                 None, "[]", json.dumps([orig_ev], ensure_ascii=False)),
+                 None, "[]", json.dumps([orig_ev], ensure_ascii=False),
+                 a_obj.get("asset_id"), team, team),
             )
 
         for e in extra_specs:
@@ -915,8 +942,19 @@ class SPM05OperatorService:
                        "expected_range": [0.0, 0.02], "threshold": "Ngưỡng hợp đồng", "denominator": 5000, "measured_at": det_at,
                        "provenance": "WORKFLOW_FIXTURE", "status": "FAIL"}
             rem_ev = {"evidence_id": f"EV-{iid}-REM", "period": "2026-12-20", "observed_value": 0.005, "status": "PASS", "measured_at": _now_iso()} if is_res else None
+            a_obj = self.fixture["assets"].get(fqn) or {}
             self.con.execute(
-                "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 51) + ")",
+                "INSERT INTO spm05_incident("
+                "incident_id,title,description_vi,asset_fqn,asset_name,domain,dq_code,dq_dimension,monitor_id,metric,"
+                "priority,severity,tier,incident_status,assignment_status,approval_status,notification_status,recovery_status,"
+                "om_sync_status,is_root,parent_incident_id,owner_id,team_id,assignee_id,assignee_type,"
+                "observed_value,expected_range_json,deviation_pct,threshold_text,denominator,"
+                "detection_method,detection_type,confidence,provenance,"
+                "detected_at,sla_deadline_at,sla_minutes_left,overdue,source_scenario,"
+                "original_evidence_json,remeasure_evidence_json,downstream_json,verified_downstreams_json,"
+                "root_causes_json,version,close_reason,close_note,closed_at,last_delivery_id,"
+                "escalation_history_json,occurrences_json,asset_id,owner_team_id,oncall_team_id"
+                ") VALUES(" + ",".join(["?"] * 54) + ")",
                 (iid, title, title + " (Dữ liệu mô phỏng tái lập SP-M05).", fqn, aname, dom, dqc, dqdim, f"M.{dqc}.{iid}", dqc.lower(),
                  pri, "Cao" if pri == "P1" else "Trung bình", 1 if pri == "P1" else 2,
                  ist, ast, "APPROVED" if is_res else "NOT_REQUIRED", "DELIVERED", "VERIFIED" if is_res else "UNVERIFIED", "SYNCED",
@@ -928,7 +966,8 @@ class SPM05OperatorService:
                  json.dumps(_ds(fqn), ensure_ascii=False), "[]" if not is_res else json.dumps([d["fqn"] for d in _ds(fqn)]),
                  json.dumps([{"cause": "Dấu hiệu bất thường cần kiểm tra đối chiếu nguồn", "confidence": "MEDIUM", "evidence": [f"EV-{iid}-ORIG"]}], ensure_ascii=False),
                  1, "đã sửa" if is_res else None, "Đã đo lại PASS và xác minh đủ downstream" if is_res else None, _now_iso() if is_res else None,
-                 None, "[]", json.dumps([orig_ev], ensure_ascii=False)),
+                 None, "[]", json.dumps([orig_ev], ensure_ascii=False),
+                 a_obj.get("asset_id"), team, team),
             )
 
         # Seed 2 kế hoạch xử lý đang chờ Data Owner phê duyệt (hiển thị ngay ở "Chờ tôi phê duyệt")
@@ -937,13 +976,18 @@ class SPM05OperatorService:
             ("PLAN-002", "INC-005", "Điều chỉnh điều kiện lọc giao dịch hoàn tiền và đối soát lại", "mart.finance.rpt_finance_m1", "finance", "usr_de_bank", "PENDING_APPROVAL"),
         ):
             self.con.execute(
-                "INSERT INTO spm05_plan VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO spm05_plan("
+                "plan_id,incident_id,title,summary,asset_fqn,domain,risk_level,steps_json,evidence_refs_json,"
+                "success_criteria,rollback_plan,proposer_id,approver_id,state,decision_reason,simulation_result_json,"
+                "created_at,updated_at,asset_id"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (pid, iid, title, "Kế hoạch xử lý đề xuất từ điều tra bằng chứng (chỉ mô phỏng dry-run trong SP-M05).",
                  fqn, dom, "MEDIUM",
                  json.dumps(["1. Sao lưu snapshot phân vùng 2026-12-20", "2. Chạy kiểm tra đối chiếu chỉ đọc", "3. Nạp lại phân vùng sạch và đo lại độc lập"], ensure_ascii=False),
                  json.dumps([f"EV-{iid}-ORIG"]), "Đo lại đạt PASS và đối soát chênh lệch = 0",
                  "Khôi phục snapshot phân vùng trước thay đổi trong vòng 5 phút",
-                 prop, None, st, None, None, _now_iso(), _now_iso()),
+                 prop, None, st, None, None, _now_iso(), _now_iso(),
+                 (self.fixture["assets"].get(fqn) or {}).get("asset_id")),
             )
 
         # Seed 10 monitor mặc định (bao gồm cả ACTIVE và SHADOW)
@@ -962,9 +1006,12 @@ class SPM05OperatorService:
         ]
         for m in demo_mons:
             self.con.execute(
-                "INSERT INTO spm05_monitor VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO spm05_monitor("
+                "monitor_id,alert_code,dq_code,name_vi,asset_fqn,column_name,domain,detector,mode,tier,"
+                "owner_id,team_id,config_json,version,history_json,created_by,updated_at,asset_id"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (*m, json.dumps({"threshold": "policy.json", "consecutive_n": 1, "schedule": "daily", "template_count_ref": len(tpls)}, ensure_ascii=False),
-                 1, "[]", "usr_st_fin", _now_iso()),
+                 1, "[]", "usr_st_fin", _now_iso(), (self.fixture["assets"].get(m[4]) or {}).get("asset_id")),
             )
 
         # Seed governance items (Maintenance, Exceptions, Pending Q Decisions)
@@ -1010,6 +1057,74 @@ class SPM05OperatorService:
         self.con.execute("INSERT OR REPLACE INTO spm05_meta(k,v) VALUES('seeded_version','spm05-v1')")
         self.con.commit()
 
+    def _backfill_sp21_asset_ids(self):
+        """SP-21: Điền bổ sung asset_id / owner_team_id / oncall_team_id cho các bản ghi cũ khi nâng cấp DB."""
+        assets = self.fixture.get("assets", {})
+        with self._lock:
+            changed = False
+            for r in self.con.execute("SELECT incident_id, asset_fqn, team_id, asset_id, owner_team_id, oncall_team_id FROM spm05_incident").fetchall():
+                a = assets.get(r["asset_fqn"]) or {}
+                aid = r["asset_id"] or a.get("asset_id")
+                ot = r["owner_team_id"] if r["owner_team_id"] is not None else r["team_id"]
+                oct_id = r["oncall_team_id"] if r["oncall_team_id"] is not None else r["team_id"]
+                if aid != r["asset_id"] or ot != r["owner_team_id"] or oct_id != r["oncall_team_id"]:
+                    self.con.execute(
+                        "UPDATE spm05_incident SET asset_id=?, owner_team_id=?, oncall_team_id=? WHERE incident_id=?",
+                        (aid, ot, oct_id, r["incident_id"]),
+                    )
+                    changed = True
+            for r in self.con.execute("SELECT monitor_id, asset_fqn, asset_id FROM spm05_monitor").fetchall():
+                if not r["asset_id"]:
+                    aid = (assets.get(r["asset_fqn"]) or {}).get("asset_id")
+                    if aid:
+                        self.con.execute("UPDATE spm05_monitor SET asset_id=? WHERE monitor_id=?", (aid, r["monitor_id"]))
+                        changed = True
+            for r in self.con.execute("SELECT plan_id, asset_fqn, asset_id FROM spm05_plan").fetchall():
+                if not r["asset_id"]:
+                    aid = (assets.get(r["asset_fqn"]) or {}).get("asset_id")
+                    if aid:
+                        self.con.execute("UPDATE spm05_plan SET asset_id=? WHERE plan_id=?", (aid, r["plan_id"]))
+                        changed = True
+            if changed:
+                self.con.commit()
+
+    def _resolve_asset(self, asset_key):
+        key = str(asset_key or "").strip()
+        if not key:
+            return None
+        cat_a = self.sp21.catalog.get_asset_by_id(key)
+        if cat_a:
+            return {
+                **cat_a,
+                "domain": cat_a.get("primary_domain") or cat_a.get("domain") or "",
+                "owners": [o.get("name") or o.get("id") for o in (cat_a.get("owners") or []) if isinstance(o, dict)],
+                "team_id": None,
+            }
+        a = self.fixture.get("assets", {}).get(key)
+        if a:
+            return a
+        a = self.fixture.get("assets_by_id", {}).get(key)
+        if a:
+            return a
+        for cand in self.sp21.catalog.list_assets():
+            if cand.get("fqn") == key:
+                return {
+                    **cand,
+                    "domain": cand.get("primary_domain") or cand.get("domain") or "",
+                    "owners": [o.get("name") or o.get("id") for o in (cand.get("owners") or []) if isinstance(o, dict)],
+                    "team_id": None,
+                }
+        return None
+
+    def _pdp_allow(self, user, *, asset_id, domain, action, asset_type="table"):
+        return self.sp21.pdp.evaluate(
+            user,
+            asset_id=str(asset_id) if asset_id else None,
+            asset_type=asset_type,
+            action=action,
+            domain=domain,
+        )
+
     def _row_to_incident(self, row):
         d = dict(row)
         d["expected_range"] = json.loads(d.pop("expected_range_json") or "null")
@@ -1028,6 +1143,14 @@ class SPM05OperatorService:
         d["is_escalated"] = len(d["escalation_history"]) > 0
         d["is_root"] = bool(d["is_root"])
         d["overdue"] = bool(d["overdue"])
+        asset_ref = self.fixture.get("assets", {}).get(d.get("asset_fqn", "")) or {}
+        if not d.get("asset_id"):
+            d["asset_id"] = asset_ref.get("asset_id")
+        if d.get("owner_team_id") is None:
+            d["owner_team_id"] = d.get("team_id")
+        if d.get("oncall_team_id") is None:
+            d["oncall_team_id"] = d.get("team_id")
+        d["owner_status"] = "MISSING_OWNER" if not d.get("owner_id") else (asset_ref.get("owner_status") or "ACTIVE_OWNER")
         return d
 
     def _sort_incidents_priority(self, items):
@@ -1042,12 +1165,12 @@ class SPM05OperatorService:
             x["detected_at"],
         ))
 
-    def _scoped_incidents(self, user):
+    def _scoped_incidents(self, user, action="view_incidents"):
         rows = self.con.execute("SELECT * FROM spm05_incident").fetchall()
         out = []
         for r in rows:
             inc = self._row_to_incident(r)
-            if self.iam.domain_in_scope(user, inc["domain"]):
+            if self._pdp_allow(user, asset_id=inc.get("asset_id"), domain=inc["domain"], action=action)["allowed"]:
                 out.append(inc)
         return self._sort_incidents_priority(out)
 
@@ -1119,7 +1242,13 @@ class SPM05OperatorService:
             team_inc = [i for i in open_inc if i["team_id"] in set(user["teams"]) or "*" in user["domains"]]
             pending_plans = [
                 dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE state='PENDING_APPROVAL'").fetchall()
-                if self.iam.domain_in_scope(user, r["domain"]) and ("approve_plan" in user["permissions"] and r["proposer_id"] != user["user_id"])
+                if ("approve_plan" in user["permissions"] and r["proposer_id"] != user["user_id"])
+                and self._pdp_allow(
+                    user,
+                    asset_id=(dict(r).get("asset_id") or (self.fixture["assets"].get(r["asset_fqn"]) or {}).get("asset_id")),
+                    domain=r["domain"],
+                    action="approve_plan",
+                )["allowed"]
             ]
 
             base_list = my_inc if scope == "mine" else (team_inc if scope == "team" else open_inc)
@@ -1145,10 +1274,19 @@ class SPM05OperatorService:
                 "in_progress": sum(1 for i in open_inc if i["incident_status"] in ("ACKNOWLEDGED", "ASSIGNED", "IN_PROGRESS", "PENDING_RECOVERY")),
                 "pending_approvals": len(pending_plans),
             }
-            recent_audit = [
-                dict(r) for r in self.con.execute("SELECT * FROM spm05_audit ORDER BY audit_id DESC LIMIT 8").fetchall()
-                if r["domain"] == "all" or self.iam.domain_in_scope(user, r["domain"])
-            ]
+            recent_audit = []
+            for r in self.con.execute("SELECT * FROM spm05_audit ORDER BY audit_id DESC LIMIT 100").fetchall():
+                d_aud = dict(r)
+                if d_aud["domain"] == "all":
+                    recent_audit.append(d_aud)
+                elif d_aud.get("target_type") == "incident":
+                    ir = self.con.execute("SELECT asset_id, domain FROM spm05_incident WHERE incident_id=?", (d_aud.get("target_id"),)).fetchone()
+                    if ir and self._pdp_allow(user, asset_id=ir["asset_id"], domain=ir["domain"], action="view_audit")["allowed"]:
+                        recent_audit.append(d_aud)
+                elif self._pdp_allow(user, asset_id=None, domain=d_aud["domain"], action="view_audit")["allowed"]:
+                    recent_audit.append(d_aud)
+                if len(recent_audit) >= 8:
+                    break
             return {
                 "status_code": 200,
                 "kpis": kpis,
@@ -1181,7 +1319,9 @@ class SPM05OperatorService:
             assets = []
             history = self._observed_asset_history(days[0])
             for fqn, a in sorted(self.fixture["assets"].items()):
-                if not self.iam.domain_in_scope(user, a["domain"]) or (domain_filter and a["domain"] != domain_filter):
+                if domain_filter and a["domain"] != domain_filter:
+                    continue
+                if not self._pdp_allow(user, asset_id=a.get("asset_id"), domain=a["domain"], action="view_data_health")["allowed"]:
                     continue
                 a_incs = open_by_asset.get(fqn, [])
                 cells = [self._health_cell(fqn, d, history) for d in days]
@@ -1239,7 +1379,10 @@ class SPM05OperatorService:
                 "domains": domains_summary,
                 "assets": assets,
                 "dimensions": dim_summary,
-                "pipelines": [p for p in self.fixture["pipelines"] if self.iam.domain_in_scope(user, p["domain"])],
+                "pipelines": [
+                    p for p in self.fixture["pipelines"]
+                    if self._pdp_allow(user, asset_id=p.get("asset_id") or p.get("fqn"), domain=p["domain"], action="view_data_health", asset_type="pipeline")["allowed"]
+                ],
                 "grid": {"dates": grid_dates, "rows": grid_rows},
             }
 
@@ -1295,27 +1438,40 @@ class SPM05OperatorService:
                 "detail":f"{fqn} kỳ {period}: {status} ({len(vals)} monitor đã ghi nhận)"}
 
     def get_asset_detail(self, session_id, fqn):
-        asset = self.fixture["assets"].get(fqn)
+        asset = self._resolve_asset(fqn)
         if not asset:
             return {"status_code": 404, "error": f"Không tìm thấy tài sản {fqn}"}
+        eff_fqn = str(asset.get("fqn") or fqn)
         auth = self.iam.authorize(session_id, "view_asset", domain=asset["domain"])
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        pdp_dec = self._pdp_allow(auth["user"], asset_id=asset.get("asset_id"), domain=asset["domain"], action="view_asset", asset_type=asset.get("asset_type", "table"))
+        if not pdp_dec["allowed"]:
+            return {"status_code": pdp_dec["http_status"], "error_code": pdp_dec["reason_code"], "error": pdp_dec["reason_vi"]}
         with self._lock:
-            ups, _ = self.lineage.traverse_upstream(fqn)
-            dns, _ = self.lineage.traverse_downstream(fqn)
+            ups_raw, _ = self.lineage.traverse_upstream(eff_fqn)
+            dns_raw, _ = self.lineage.traverse_downstream(eff_fqn)
+            ups, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], ups_raw, [])
+            dns, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], dns_raw, [])
             dashboards = [d for d in dns if self.fixture["assets"].get(d, {}).get("asset_type") == "dashboard"]
-            incs = [self._row_to_incident(r) for r in self.con.execute("SELECT * FROM spm05_incident WHERE asset_fqn=? ORDER BY detected_at DESC", (fqn,)).fetchall()]
-            mons = [dict(r) for r in self.con.execute("SELECT * FROM spm05_monitor WHERE asset_fqn=?", (fqn,)).fetchall()]
+            incs = [
+                inc_i for r in self.con.execute("SELECT * FROM spm05_incident WHERE asset_id=? OR asset_fqn=? ORDER BY detected_at DESC", (asset.get("asset_id"), eff_fqn)).fetchall()
+                for inc_i in [self._row_to_incident(r)]
+                if self._pdp_allow(auth["user"], asset_id=inc_i.get("asset_id"), domain=inc_i["domain"], action="view_incidents")["allowed"]
+            ]
+            mons = [
+                dict(r) for r in self.con.execute("SELECT * FROM spm05_monitor WHERE asset_id=? OR asset_fqn=?", (asset.get("asset_id"), eff_fqn)).fetchall()
+                if self._pdp_allow(auth["user"], asset_id=(r["asset_id"] or asset.get("asset_id")), domain=r["domain"], action="view_monitors")["allowed"]
+            ]
             today = self.clock.now().date()
             days = [(today-timedelta(days=i)).isoformat() for i in reversed(range(90))]
             history = self._observed_asset_history(days[0])
             history_90d = [{"date": d, "value": cell["observed_value"], "status": cell["status"]}
-                          for d in days for cell in [self._health_cell(fqn, d, history)]
-                          if cell["observed_value"] is not None] if len({mid for f,_,mid in history if f == fqn}) == 1 else []
-            owner_info = self.lineage.resolve_owner(fqn)
+                          for d in days for cell in [self._health_cell(eff_fqn, d, history)]
+                          if cell["observed_value"] is not None] if len({mid for f,_,mid in history if f == eff_fqn}) == 1 else []
+            owner_info = self.lineage.resolve_owner(eff_fqn)
             deep_links = gw_mod.build_om_deep_links(
-                asset_fqn=fqn,
+                asset_fqn=eff_fqn,
                 om_base_url=self.om_base_url,
                 om_version=self.om_version,
                 ew_base_url=self.ew_base_url,
@@ -1332,7 +1488,7 @@ class SPM05OperatorService:
                 "history_90d": history_90d,
                 "deep_links": deep_links,
                 "openmetadata_ref": {
-                    "fqn": fqn,
+                    "fqn": eff_fqn,
                     "uuid": asset["asset_id"],
                     "status": deep_links["ew_to_om"]["link_status"],
                     "table_url": deep_links["ew_to_om"]["table_url"],
@@ -1391,6 +1547,13 @@ class SPM05OperatorService:
                             None, "DENIED_403", auth["reason"])
                 self.con.commit()
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            pdp_inc = self._pdp_allow(auth["user"], asset_id=inc.get("asset_id"), domain=inc["domain"], action="view_incidents")
+            if not pdp_inc["allowed"]:
+                self._audit(auth["user"]["user_id"], auth["user"]["role"],
+                            "access_denied_incident_pdp", "incident", incident_id, inc["domain"],
+                            None, pdp_inc["reason_code"], pdp_inc["reason_vi"])
+                self.con.commit()
+                return {"status_code": pdp_inc["http_status"], "error_code": pdp_inc["reason_code"], "error": pdp_inc["reason_vi"]}
             user = auth["user"]
             plans = [dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE incident_id=? ORDER BY created_at DESC", (incident_id,)).fetchall()]
             for pl in plans:
@@ -1413,7 +1576,8 @@ class SPM05OperatorService:
             for ah in ai_hist:
                 ah["response"] = json.loads(ah.pop("response_json") or "{}")
             audit = [dict(r) for r in self.con.execute("SELECT * FROM spm05_audit WHERE target_id=? ORDER BY audit_id DESC LIMIT 30", (incident_id,)).fetchall()]
-            ups, _ = self.lineage.traverse_upstream(inc["asset_fqn"])
+            ups_raw, _ = self.lineage.traverse_upstream(inc["asset_fqn"])
+            ups, _ = self.sp21.pdp.filter_lineage_graph(user, ups_raw, [])
             history_pts = self._build_incident_chart(inc)
 
             # Xác định hành động hợp lệ theo quyền & trạng thái hiện tại
@@ -1523,6 +1687,9 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, action, domain=inc["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            pdp_asgn = self._pdp_allow(auth["user"], asset_id=inc.get("asset_id"), domain=inc["domain"], action=action)
+            if not pdp_asgn["allowed"]:
+                return {"status_code": pdp_asgn["http_status"], "error_code": pdp_asgn["reason_code"], "error": pdp_asgn["reason_vi"]}
             cached = self._check_idempotency(idempotency_key)
             if cached:
                 return cached
@@ -1533,11 +1700,12 @@ class SPM05OperatorService:
                 return {"status_code": 403, "error": f"Không thể giao việc: {msg}"}
 
             new_status = "ACKNOWLEDGED" if (inc["incident_status"] == "NEW" and assignee_id == auth["user"]["user_id"]) else ("ASSIGNED" if inc["incident_status"] == "NEW" else inc["incident_status"])
-            new_team = assignee_id if assignee_type == "team" else (self.iam.users_by_id[assignee_id]["teams"][0] if self.iam.users_by_id[assignee_id]["teams"] else inc["team_id"])
+            # SP-21.5: Tách owner_team_id và oncall_team_id; chuyển nhóm xử lý KHÔNG thay đổi domain, owner_id hay mở rộng quyền.
+            new_oncall_team = assignee_id if assignee_type == "team" else (self.iam.users_by_id[assignee_id]["teams"][0] if self.iam.users_by_id[assignee_id]["teams"] else inc["oncall_team_id"])
             new_ver = inc["version"] + 1
             self.con.execute(
-                "UPDATE spm05_incident SET incident_status=?, assignment_status='ASSIGNED', assignee_id=?, assignee_type=?, team_id=?, version=? WHERE incident_id=?",
-                (new_status, assignee_id, assignee_type, new_team, new_ver, incident_id),
+                "UPDATE spm05_incident SET incident_status=?, assignment_status='ASSIGNED', assignee_id=?, assignee_type=?, team_id=?, oncall_team_id=?, version=? WHERE incident_id=?",
+                (new_status, assignee_id, assignee_type, new_oncall_team, new_oncall_team, new_ver, incident_id),
             )
             self._audit(auth["user"]["user_id"], auth["user"]["role"], action, "incident", incident_id, inc["domain"],
                         f"{inc['incident_status']}/{inc['assignee_id']}", f"{new_status}/{assignee_id}",
@@ -1555,19 +1723,23 @@ class SPM05OperatorService:
             resolved_fqn = str(asset_fqn or "").strip()
             resolved_inc = str(incident_id or "").strip()
 
+            target_asset_id = None
             if resolved_inc:
-                row = self.con.execute("SELECT domain, asset_fqn FROM spm05_incident WHERE incident_id=?", (resolved_inc,)).fetchone()
+                row = self.con.execute("SELECT domain, asset_fqn, asset_id FROM spm05_incident WHERE incident_id=?", (resolved_inc,)).fetchone()
                 if not row:
                     return {"status_code": 404, "error": f"Không tìm thấy sự cố {resolved_inc}"}
                 target_domain = row["domain"]
+                target_asset_id = row["asset_id"] or (self.fixture["assets"].get(row["asset_fqn"]) or {}).get("asset_id")
                 resolved_fqn = resolved_fqn or row["asset_fqn"]
                 target_view = "incident_detail"
                 req_action = "view_incidents"
             elif resolved_fqn:
-                asset = self.fixture["assets"].get(resolved_fqn)
+                asset = self._resolve_asset(resolved_fqn)
                 if not asset:
                     return {"status_code": 404, "error": f"Không tìm thấy tài sản {resolved_fqn}"}
                 target_domain = asset["domain"]
+                target_asset_id = asset.get("asset_id")
+                resolved_fqn = asset.get("fqn") or resolved_fqn
                 target_view = "asset_detail"
                 req_action = "view_asset"
             else:
@@ -1576,6 +1748,10 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, req_action, domain=target_domain)
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            if target_asset_id or target_domain:
+                pdp_dl = self._pdp_allow(auth["user"], asset_id=target_asset_id, domain=target_domain, action=req_action)
+                if not pdp_dl["allowed"]:
+                    return {"status_code": pdp_dl["http_status"], "error_code": pdp_dl["reason_code"], "error": pdp_dl["reason_vi"]}
 
             links = gw_mod.build_om_deep_links(
                 asset_fqn=resolved_fqn,
@@ -1922,6 +2098,9 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, "use_ai_advisor", domain=inc["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            pdp_ai = self._pdp_allow(auth["user"], asset_id=inc.get("asset_id"), domain=inc["domain"], action="use_ai_advisor")
+            if not pdp_ai["allowed"]:
+                return {"status_code": pdp_ai["http_status"], "error_code": pdp_ai["reason_code"], "error": pdp_ai["reason_vi"]}
 
             try:
                 ai_adv.scan_for_sensitive_data({"prompt": prompt_text, "title": inc["title"]})
@@ -1934,6 +2113,7 @@ class SPM05OperatorService:
                 return {
                     "status_code": 503,
                     "ok": False,
+                    "is_ai_generated": False,
                     "error_code": "PROVIDER_UNAVAILABLE",
                     "error": "Nhà cung cấp AI hiện không khả dụng (không tự sinh câu trả lời giả — xem Bằng chứng hệ thống ở tab Bằng chứng).",
                 }
@@ -2028,19 +2208,25 @@ class SPM05OperatorService:
         user = auth["user"]
         with self._lock:
             sessions = []
-            for r in self.con.execute("SELECT * FROM spm05_ai_session ORDER BY created_at DESC LIMIT 30").fetchall():
+            for r in self.con.execute("SELECT * FROM spm05_ai_session ORDER BY created_at DESC LIMIT 60").fetchall():
                 d = dict(r)
+                ir = self.con.execute("SELECT asset_id, domain FROM spm05_incident WHERE incident_id=?", (d.get("incident_id"),)).fetchone()
+                if ir and not self._pdp_allow(user, asset_id=ir["asset_id"], domain=ir["domain"], action="use_ai_advisor")["allowed"]:
+                    continue
                 d["response"] = json.loads(d.pop("response_json") or "{}")
                 sessions.append(d)
+                if len(sessions) >= 30:
+                    break
             plans = []
             for r in self.con.execute("SELECT * FROM spm05_plan ORDER BY updated_at DESC").fetchall():
-                if self.iam.domain_in_scope(user, r["domain"]):
-                    d = dict(r)
-                    d["steps"] = json.loads(d.pop("steps_json") or "[]")
-                    d["evidence_refs"] = json.loads(d.pop("evidence_refs_json") or "[]")
-                    sim = d.pop("simulation_result_json")
-                    d["simulation_result"] = json.loads(sim) if sim else None
-                    plans.append(d)
+                d_r = dict(r)
+                p_aid = d_r.get("asset_id") or (self.fixture["assets"].get(d_r["asset_fqn"]) or {}).get("asset_id")
+                if self._pdp_allow(user, asset_id=p_aid, domain=d_r["domain"], action="view_incidents")["allowed"]:
+                    d_r["steps"] = json.loads(d_r.pop("steps_json") or "[]")
+                    d_r["evidence_refs"] = json.loads(d_r.pop("evidence_refs_json") or "[]")
+                    sim = d_r.pop("simulation_result_json")
+                    d_r["simulation_result"] = json.loads(sim) if sim else None
+                    plans.append(d_r)
             return {"status_code": 200, "sessions": sessions, "plans": plans}
 
     def create_action_plan(self, session_id, incident_id, body):
@@ -2052,6 +2238,9 @@ class SPM05OperatorService:
             auth = self.iam.authorize(session_id, "propose_plan", domain=inc["domain"])
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
+            pdp_pl = self._pdp_allow(auth["user"], asset_id=inc.get("asset_id"), domain=inc["domain"], action="propose_plan")
+            if not pdp_pl["allowed"]:
+                return {"status_code": pdp_pl["http_status"], "error_code": pdp_pl["reason_code"], "error": pdp_pl["reason_vi"]}
             if inc["incident_status"] in ("RESOLVED", "CLOSED"):
                 return {"status_code": 400, "error": f"Sự cố {incident_id} đã {inc['incident_status']} — không thể tạo kế hoạch mới."}
 
@@ -2356,12 +2545,16 @@ class SPM05OperatorService:
         with self._lock:
             mons = []
             for r in self.con.execute("SELECT * FROM spm05_monitor ORDER BY updated_at DESC").fetchall():
-                if self.iam.domain_in_scope(user, r["domain"]):
-                    d = dict(r)
-                    d["config"] = json.loads(d.pop("config_json") or "{}")
-                    d["history"] = json.loads(d.pop("history_json") or "[]")
-                    mons.append(d)
-            assets = [a for a in self.fixture["assets"].values() if self.iam.domain_in_scope(user, a["domain"])]
+                d_m = dict(r)
+                m_aid = d_m.get("asset_id") or (self.fixture["assets"].get(d_m["asset_fqn"]) or {}).get("asset_id")
+                if self._pdp_allow(user, asset_id=m_aid, domain=d_m["domain"], action="view_monitors")["allowed"]:
+                    d_m["config"] = json.loads(d_m.pop("config_json") or "{}")
+                    d_m["history"] = json.loads(d_m.pop("history_json") or "[]")
+                    mons.append(d_m)
+            assets = [
+                a for a in self.fixture["assets"].values()
+                if self._pdp_allow(user, asset_id=a.get("asset_id"), domain=a["domain"], action="view_monitors")["allowed"]
+            ]
             # SP-17: Bổ sung tài sản đã nhập từ OpenMetadata (sp17_om_source_mapping) trong phạm vi domain
             seen_fqns = {a.get("fqn") for a in assets}
             mappings = self.sp17_sources.list_mappings_for_user(user)
@@ -2581,11 +2774,14 @@ class SPM05OperatorService:
             else:
                 new_ver = 1
                 self.con.execute(
-                    "INSERT INTO spm05_monitor VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO spm05_monitor("
+                    "monitor_id,alert_code,dq_code,name_vi,asset_fqn,column_name,domain,detector,mode,tier,"
+                    "owner_id,team_id,config_json,version,history_json,created_by,updated_at,asset_id"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (mid, tpl["alert_code"], tpl["dq_dimension"], body.get("name_vi") or tpl["name_vi"],
                      asset["fqn"], str(body.get("column_name") or ""), asset["domain"], tpl["detector"],
                      desired_mode, asset["tier"], (asset["owners"][0] if asset["owners"] else None), asset["team_id"],
-                     json.dumps(cfg, ensure_ascii=False), 1, "[]", auth["user"]["user_id"], _now_iso()),
+                     json.dumps(cfg, ensure_ascii=False), 1, "[]", auth["user"]["user_id"], _now_iso(), asset.get("asset_id")),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "create_monitor", "monitor", mid, asset["domain"],
                             None, f"v1/{desired_mode}", f"Tạo monitor từ mẫu {tpl['alert_code']} (chế độ {desired_mode})")
@@ -2607,11 +2803,14 @@ class SPM05OperatorService:
             if action == "clone":
                 new_id = f"MON-{uuid.uuid4().hex[:6].upper()}"
                 self.con.execute(
-                    "INSERT INTO spm05_monitor VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO spm05_monitor("
+                    "monitor_id,alert_code,dq_code,name_vi,asset_fqn,column_name,domain,detector,mode,tier,"
+                    "owner_id,team_id,config_json,version,history_json,created_by,updated_at,asset_id"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (new_id, row["alert_code"], row["dq_code"], row["name_vi"] + " (Bản sao)",
                      row["asset_fqn"], row["column_name"], row["domain"], row["detector"],
                      "SHADOW", row["tier"], row["owner_id"], row["team_id"], row["config_json"],
-                     1, "[]", auth["user"]["user_id"], _now_iso()),
+                     1, "[]", auth["user"]["user_id"], _now_iso(), row["asset_id"]),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "clone_monitor", "monitor", new_id, row["domain"],
                             monitor_id, "SHADOW", f"Nhân bản từ {monitor_id} sang SHADOW")
@@ -2689,7 +2888,294 @@ class SPM05OperatorService:
                 "audit_log": audit_rows,
                 "can_manage": "manage_governance" in user["permissions"],
                 "can_reset_demo": (not self.production_mode) and ("reset_demo" in user["permissions"]),
+                "sp21": {
+                    "policy_version": self.sp21.policy_version,
+                    "teams_count": len(self.sp21.org.list_teams()),
+                    "snapshot": self.sp21.catalog.active_snapshot(),
+                    "tenant_isolation_supported": False,
+                    "q26_status": "OPEN_UNDECIDED",
+                },
             }
+
+    # ==========================================================
+    # API 9 (SP-21): Khám phá dữ liệu, Cây tổ chức OM & Vì sao có quyền?
+    # ==========================================================
+    def get_explore_assets(
+        self,
+        session_id,
+        *,
+        search="",
+        domain="",
+        data_product="",
+        team="",
+        ownership="all",
+        asset_type="all",
+        service="",
+    ):
+        auth = self.iam.authorize(session_id, "view_asset")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        user_teams = set(user.get("teams") or []) | set(self.sp21.org.get_user_effective_teams(user["user_id"]))
+        q = (search or "").strip().lower()
+        dom_f = (domain or "").strip().lower()
+        dp_f = (data_product or "").strip().lower()
+        team_f = (team or "").strip()
+        svc_f = (service or "").strip().lower()
+        own_f = (ownership or "all").strip().lower()
+        type_f = (asset_type or "all").strip().lower()
+
+        with self._lock:
+            combined: dict[str, dict] = {}
+            for fqn, a in self.fixture.get("assets", {}).items():
+                aid = str(a.get("asset_id") or fqn)
+                parts = fqn.split(".")
+                svc_name = a.get("service_name") or (parts[0] if len(parts) >= 4 else "dwh")
+                db_name = a.get("database_name") or (parts[1] if len(parts) >= 4 else (parts[0] if len(parts) >= 2 else "default"))
+                sch_name = a.get("schema_name") or (parts[2] if len(parts) >= 4 else (parts[1] if len(parts) >= 3 else "public"))
+                combined[aid] = {
+                    "asset_id": aid,
+                    "fqn": fqn,
+                    "name": a.get("name") or parts[-1],
+                    "asset_type": a.get("asset_type") or a.get("type") or "table",
+                    "service_name": svc_name,
+                    "database_name": db_name,
+                    "schema_name": sch_name,
+                    "domain": str(a.get("domain") or "").lower(),
+                    "domains": [str(a.get("domain") or "").lower()] if a.get("domain") else [],
+                    "data_product": self.iam.domains_by_id.get(a.get("domain", ""), {}).get("data_product", ""),
+                    "tier": a.get("tier"),
+                    "owners": list(a.get("owners") or []),
+                    "team_id": a.get("team_id"),
+                    "owner_status": a.get("owner_status") or ("MISSING_OWNER" if not a.get("owners") else "ACTIVE_OWNER"),
+                    "domain_status": "MISSING_DOMAIN" if not a.get("domain") else "ASSIGNED",
+                    "source": a.get("source") or "DEMO_FIXTURE",
+                }
+            for ca in self.sp21.catalog.list_assets():
+                aid = str(ca["asset_id"])
+                fqn = str(ca["fqn"])
+                dom_names = [d.get("name", "").lower() for d in (ca.get("domains") or []) if isinstance(d, dict) and d.get("name")]
+                dp_names = [d.get("name", "") for d in (ca.get("data_products") or []) if isinstance(d, dict) and d.get("name")]
+                own_names = [o.get("name") or o.get("id") for o in (ca.get("owners") or []) if isinstance(o, dict)]
+                combined[aid] = {
+                    "asset_id": aid,
+                    "fqn": fqn,
+                    "name": ca.get("name") or fqn.split(".")[-1],
+                    "asset_type": ca.get("asset_type") or "table",
+                    "service_name": ca.get("service_name") or "openmetadata",
+                    "database_name": ca.get("database_name") or "default",
+                    "schema_name": ca.get("schema_name") or "public",
+                    "domain": str(ca.get("primary_domain") or "").lower(),
+                    "domains": dom_names,
+                    "data_product": dp_names[0] if dp_names else "",
+                    "tier": ca.get("tier"),
+                    "owners": own_names,
+                    "team_id": next((o.get("name") for o in (ca.get("owners") or []) if isinstance(o, dict) and str(o.get("type", "")).lower() == "team"), None),
+                    "owner_status": ca.get("owner_status") or "MISSING_OWNER",
+                    "domain_status": ca.get("domain_status") or "MISSING_DOMAIN",
+                    "previous_fqns": ca.get("previous_fqns") or [],
+                    "source": ca.get("source") or "OPENMETADATA_REST",
+                }
+
+            # Filter EVERY candidate strictly through PDP BEFORE computing facets/counts/tree!
+            permitted = [
+                item for item in combined.values()
+                if self._pdp_allow(
+                    user,
+                    asset_id=item["asset_id"],
+                    domain=item["domain"] or None,
+                    action="view_asset",
+                    asset_type=item["asset_type"],
+                )["allowed"]
+            ]
+
+            open_incs_by_asset: dict[str, int] = {}
+            p1_by_asset: dict[str, int] = {}
+            for inc in self._scoped_incidents(user):
+                if inc["incident_status"] != "RESOLVED":
+                    key = str(inc.get("asset_id") or inc.get("asset_fqn"))
+                    open_incs_by_asset[key] = open_incs_by_asset.get(key, 0) + 1
+                    if inc["priority"] == "P1":
+                        p1_by_asset[key] = p1_by_asset.get(key, 0) + 1
+
+            # Build facets strictly from permitted items
+            dom_counts: dict[str, int] = {}
+            dp_counts: dict[str, int] = {}
+            team_counts: dict[str, int] = {}
+            svc_counts: dict[str, int] = {}
+            for it in permitted:
+                for dm in (it["domains"] or ([it["domain"]] if it["domain"] else ["(chưa gán miền)"])):
+                    dom_counts[dm] = dom_counts.get(dm, 0) + 1
+                if it["data_product"]:
+                    dp_counts[it["data_product"]] = dp_counts.get(it["data_product"], 0) + 1
+                if it["team_id"]:
+                    team_counts[it["team_id"]] = team_counts.get(it["team_id"], 0) + 1
+                svc_counts[it["service_name"]] = svc_counts.get(it["service_name"], 0) + 1
+
+            items = []
+            for it in sorted(permitted, key=lambda x: (x["service_name"], x["database_name"], x["schema_name"], x["name"])):
+                it_doms = set(it["domains"] or ([it["domain"]] if it["domain"] else []))
+                if dom_f and dom_f not in it_doms and not (dom_f == "(chưa gán miền)" and not it_doms):
+                    continue
+                if dp_f and dp_f not in it["data_product"].lower():
+                    continue
+                if team_f and it["team_id"] != team_f and team_f not in (it["owners"] or []):
+                    continue
+                if svc_f and it["service_name"].lower() != svc_f:
+                    continue
+                if type_f and type_f != "all" and it["asset_type"].lower() != type_f:
+                    continue
+                if own_f == "mine" and user["user_id"] not in (it["owners"] or []):
+                    continue
+                if own_f == "my_team" and not (
+                    (it["team_id"] and it["team_id"] in user_teams)
+                    or bool(set(it["owners"] or []) & user_teams)
+                ):
+                    continue
+                if q and q not in (it["name"] + " " + it["fqn"] + " " + it["asset_id"] + " " + " ".join(it["domains"])).lower():
+                    continue
+                items.append({
+                    **it,
+                    "open_incident_count": open_incs_by_asset.get(it["asset_id"], open_incs_by_asset.get(it["fqn"], 0)),
+                    "p1_count": p1_by_asset.get(it["asset_id"], p1_by_asset.get(it["fqn"], 0)),
+                })
+
+            # Build nested tree Service -> Database -> Schema -> Table (plus pipelines & dashboards)
+            tree_services: dict[str, dict] = {}
+            pipelines_out = []
+            dashboards_out = []
+            for it in items:
+                if it["asset_type"] == "pipeline":
+                    pipelines_out.append(it)
+                    continue
+                if it["asset_type"] == "dashboard":
+                    dashboards_out.append(it)
+                    continue
+                s_node = tree_services.setdefault(it["service_name"], {"name": it["service_name"], "databases": {}})
+                d_node = s_node["databases"].setdefault(it["database_name"], {"name": it["database_name"], "schemas": {}})
+                sc_node = d_node["schemas"].setdefault(it["schema_name"], {"name": it["schema_name"], "assets": []})
+                sc_node["assets"].append({"asset_id": it["asset_id"], "fqn": it["fqn"], "name": it["name"], "open_incident_count": it["open_incident_count"], "p1_count": it["p1_count"]})
+
+            tree_list = [
+                {
+                    "name": s["name"],
+                    "databases": [
+                        {
+                            "name": d["name"],
+                            "schemas": [{"name": sc["name"], "assets": sc["assets"]} for sc in d["schemas"].values()],
+                        }
+                        for d in s["databases"].values()
+                    ],
+                }
+                for s in tree_services.values()
+            ]
+            return {
+                "status_code": 200,
+                "items": items,
+                "total": len(items),
+                "total_permitted": len(permitted),
+                "tree": {"services": tree_list, "pipelines": pipelines_out, "dashboards": dashboards_out},
+                "facets": {
+                    "domains": [{"id": k, "count": v} for k, v in sorted(dom_counts.items())],
+                    "data_products": [{"id": k, "count": v} for k, v in sorted(dp_counts.items())],
+                    "teams": [{"id": k, "count": v} for k, v in sorted(team_counts.items())],
+                    "services": [{"id": k, "count": v} for k, v in sorted(svc_counts.items())],
+                },
+                "policy_version": self.sp21.policy_version,
+                "snapshot": self.sp21.catalog.active_snapshot(),
+                "q26_status": "OPEN_UNDECIDED",
+            }
+
+    def get_governance_org(self, session_id, *, om_instance=None):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        teams = self.sp21.org.list_teams(om_instance=om_instance)
+        users = self.sp21.org.list_users_with_bindings(om_instance=om_instance)
+        snap = self.sp21.catalog.active_snapshot(om_instance=om_instance)
+        policies = self.sp21.pdp.list_policy_rules()
+        roles = [
+            {
+                "om_role_name": om_r,
+                "ew_role_provisional": ew_r,
+                "mapping_status": "PROVISIONAL_Q26_OPEN",
+                "ew_permissions": sorted(iam.ROLE_PERMISSIONS.get(ew_r, frozenset())),
+            }
+            for om_r, ew_r in sorted(sp21_mod.PROVISIONAL_OM_ROLE_MAP.items())
+        ]
+        # Nếu UI demo chưa gọi sync_om_contract, trả kèm nhãn nguồn rõ ràng (không giả là OM thật)
+        source_mode = "OM_SYNCED_SNAPSHOT" if snap else ("DEMO_CONTRACT_READY" if not self.production_mode else "UNSYNCED_PRODUCTION")
+        return {
+            "status_code": 200,
+            "source_mode": source_mode,
+            "teams": teams,
+            "users": users,
+            "roles": roles,
+            "policies": policies,
+            "snapshot": snap,
+            "unsupported_capabilities": (snap.get("unsupported_capabilities") if snap else []),
+            "tenant_isolation_supported": False,
+            "business_unit_note": "BusinessUnit chỉ là cấp tổ chức trong OpenMetadata, KHÔNG phải ranh giới cô lập multi-tenant.",
+            "q26_status": "OPEN_UNDECIDED",
+            "policy_version": self.sp21.policy_version,
+            "read_only_from_om": True,
+            "demo_users": (
+                [{"user_id": u["user_id"], "display_name": u["display_name"], "role": u["role"], "teams": u.get("teams", []), "domains": u.get("domains", [])}
+                 for u in self.iam.users_by_id.values()]
+                if not self.production_mode else []
+            ),
+            "demo_assets": (
+                [{"asset_id": a.get("asset_id"), "fqn": a.get("fqn"), "domain": a.get("domain")}
+                 for a in sorted(self.fixture.get("assets", {}).values(), key=lambda x: x.get("fqn", ""))[:50]
+                 if self._pdp_allow(auth["user"], asset_id=a.get("asset_id"), domain=a.get("domain"), action="view_asset")["allowed"]]
+                if not self.production_mode else []
+            ),
+            "actions": sorted({a for grp in sp21_mod.ACTION_GROUPS.values() for a in grp} | {"view_raw_rows"}),
+        }
+
+    def check_permission_explain(self, session_id, body):
+        user = self.iam.resolve_session(session_id)
+        if not user:
+            return {"status_code": 401, "error": "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."}
+        target_uid = str((body or {}).get("target_user_id") or user["user_id"]).strip()
+        asset_id = str((body or {}).get("asset_id") or (body or {}).get("asset_fqn") or "").strip()
+        asset_type = str((body or {}).get("asset_type") or "table").strip()
+        action = str((body or {}).get("action") or "view_asset").strip()
+        if not asset_id:
+            return {"status_code": 400, "error": "Bắt buộc chọn tài sản (asset_id hoặc asset_fqn)."}
+        res = self.sp21.pdp.explain_access(
+            user, target_user_id=target_uid, asset_id=asset_id, asset_type=asset_type, action=action,
+        )
+        with self._lock:
+            self._audit(
+                user["user_id"], user["role"], "sp21_permission_explain",
+                "permission_check", f"{target_uid}:{action}", "all",
+                None, str(res.get("decision") or res.get("status_code")),
+                f"Tra cứu quyền '{action}' cho '{target_uid}' trên tài sản (redacted={res.get('asset_metadata_redacted')})",
+            )
+            self.con.commit()
+        return res
+
+    def sync_om_contract(self, session_id, body):
+        auth = self.iam.authorize(session_id, "manage_sync")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        b = body or {}
+        if b.get("load_demo_fixture"):
+            if self.production_mode:
+                return {"status_code": 403, "error": "Cấm nạp OM_CONTRACT_FIXTURE_DEMO ở chế độ production."}
+            res = self.sp21.load_demo_contract_fixture()
+            with self._lock:
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "sp21_load_demo_contract", "openmetadata_org", "demo-sp21", "all", None, "LOADED", f"Nạp {res.get('teams_count')} team và {res.get('users_count')} user mẫu hợp đồng")
+                self.con.commit()
+            return res
+        if not self.om_base_url:
+            return {"status_code": 412, "error_code": "OM_NOT_CONFIGURED", "error": "Chưa cấu hình OpenMetadata base_url để đồng bộ hợp đồng thực."}
+        ad = om_adapter.OpenMetadataAdapter(base_url=self.om_base_url, jwt_token=os.environ.get("OPENMETADATA_BOT_JWT", ""))
+        mode = str(b.get("mode") or "full")
+        om_inst = str(b.get("om_instance") or "default")
+        res = self.sp21.catalog.sync_from_adapter(ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms())
+        return {"status_code": 200 if res.get("status") == "PUBLISHED" else 502, **res}
 
     def replay_outbox_delivery(self, session_id, delivery_id, *, extra_attempts=2):
         """SP-06 (Vai trò 5): Replay bản ghi DEAD_LETTER/FAILED trong Outbox có kiểm quyền & ghi audit."""

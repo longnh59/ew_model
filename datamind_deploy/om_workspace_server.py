@@ -650,7 +650,41 @@ def _v2_incident_ai_chat(svc, m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_explore_assets(svc, _m, _body, headers, query):
+    r = svc.get_explore_assets(
+        _extract_session_id(headers, query),
+        search=(query.get("search") or [""])[0],
+        domain=(query.get("domain") or [""])[0],
+        data_product=(query.get("data_product") or [""])[0],
+        team=(query.get("team") or [""])[0],
+        ownership=(query.get("ownership") or ["all"])[0],
+        asset_type=(query.get("asset_type") or ["all"])[0],
+        service=(query.get("service") or [""])[0],
+    )
+    return r.get("status_code", 200), r
+
+
+def _v2_governance_org(svc, _m, _body, headers, query):
+    om_inst = (query.get("om_instance") or [""])[0] or None
+    r = svc.get_governance_org(_extract_session_id(headers, query), om_instance=om_inst)
+    return r.get("status_code", 200), r
+
+
+def _v2_governance_permission_check(svc, _m, body, headers, query):
+    r = svc.check_permission_explain(_extract_session_id(headers, query), body or {})
+    return r.get("status_code", 200), r
+
+
+def _v2_governance_om_contract_sync(svc, _m, body, headers, query):
+    r = svc.sync_om_contract(_extract_session_id(headers, query), body or {})
+    return r.get("status_code", 200), r
+
+
 ROUTES_V2 = (
+    ("GET", re.compile(r"^/api/v2/explore/assets$"), _v2_explore_assets),
+    ("GET", re.compile(r"^/api/v2/governance/org$"), _v2_governance_org),
+    ("POST", re.compile(r"^/api/v2/governance/permission-check$"), _v2_governance_permission_check),
+    ("POST", re.compile(r"^/api/v2/governance/om-contract-sync$"), _v2_governance_om_contract_sync),
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
     ("GET", re.compile(r"^/api/v2/data-health$"), _v2_data_health),
@@ -747,11 +781,13 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
         def log_message(self, fmt, *args):
             pass
 
-        def _send_bytes(self, code, content_type, data):
+        def _send_bytes(self, code, content_type, data, cache_control=None):
             self.send_response(code)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            if cache_control:
+                self.send_header("Cache-Control", cache_control)
             self.end_headers()
             self.wfile.write(data)
 
@@ -768,8 +804,10 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
             if not target.exists() or target.parent != base_dir.resolve():
                 self._send_json(404, {"error": f"Không tìm thấy tệp tĩnh {rel_name}"})
                 return
-            ctype = MIME_TYPES.get(target.suffix.lower(), "application/octet-stream")
-            self._send_bytes(200, ctype, target.read_bytes())
+            suffix = target.suffix.lower()
+            ctype = MIME_TYPES.get(suffix, "application/octet-stream")
+            cc = "no-store" if suffix in (".html", ".js", ".css") else None
+            self._send_bytes(200, ctype, target.read_bytes(), cache_control=cc)
 
         def _dispatch(self, method):
             parsed = urllib.parse.urlparse(self.path)

@@ -2319,8 +2319,19 @@ class SP07MonitoringScheduler:
         sla_min = int(sla_cfg.get("sla_minutes", 60))
         deadline = (cur_dt + timedelta(minutes=sla_min)).isoformat(timespec="seconds")
 
+        aid_val = mon.get("asset_id") or (self.service.fixture.get("assets", {}).get(mon["asset_fqn"]) or {}).get("asset_id")
         con.execute(
-            "INSERT INTO spm05_incident VALUES(" + ",".join(["?"] * 51) + ")",
+            "INSERT INTO spm05_incident("
+            "incident_id,title,description_vi,asset_fqn,asset_name,domain,dq_code,dq_dimension,monitor_id,metric,"
+            "priority,severity,tier,incident_status,assignment_status,approval_status,notification_status,recovery_status,"
+            "om_sync_status,is_root,parent_incident_id,owner_id,team_id,assignee_id,assignee_type,"
+            "observed_value,expected_range_json,deviation_pct,threshold_text,denominator,"
+            "detection_method,detection_type,confidence,provenance,"
+            "detected_at,sla_deadline_at,sla_minutes_left,overdue,source_scenario,"
+            "original_evidence_json,remeasure_evidence_json,downstream_json,verified_downstreams_json,"
+            "root_causes_json,version,close_reason,close_note,closed_at,last_delivery_id,"
+            "escalation_history_json,occurrences_json,asset_id,owner_team_id,oncall_team_id"
+            ") VALUES(" + ",".join(["?"] * 54) + ")",
             (
                 inc_id,
                 f"[Tự động] {mon['name_vi']} trên {mon['asset_fqn'].split('.')[-1]}",
@@ -2338,6 +2349,7 @@ class SP07MonitoringScheduler:
                 json.dumps(dns, ensure_ascii=False), "[]",
                 json.dumps(root_causes, ensure_ascii=False), 1, None, None, None,
                 None, "[]", json.dumps([orig_ev], ensure_ascii=False),
+                aid_val, routing["team_id"], routing["team_id"],
             ),
         )
         self._audit_in_tx(

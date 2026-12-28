@@ -151,6 +151,9 @@ class InjectableClock:
     def now_iso(self) -> str:
         return self.now().isoformat(timespec="seconds")
 
+    def now_ms(self) -> int:
+        return int(self.now().timestamp() * 1000)
+
     def set(self, dt: datetime) -> datetime:
         with self._lock:
             self._fixed_dt = self._ensure_tz(dt)
