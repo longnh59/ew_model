@@ -94,13 +94,142 @@
       const canManage = !!cc.can_manage;
       const canRunSched = !!cc.can_run_scheduler;
 
+      const omGovTabs = ["org_tree","om_users","om_roles","om_policies","why_access"];
+      const isOmGov = omGovTabs.includes(subTab);
       const accessPage = ["iam","units","groups","roles"].includes(subTab);
-      const tabs = [["ops","Vận hành"],["om","OpenMetadata & OIDC"],["iam","Phân quyền"],["audit","Nhật ký"]];
+      const tabs = [["ops","Vận hành"],["om","OpenMetadata & OIDC"],["iam","Phân quyền"],["org_tree","Tổ chức OM"],["audit","Nhật ký"]];
       const more = [["wizard","Thiết lập ban đầu"],["db","Nguồn dữ liệu"],["assets","Miền và chủ sở hữu"],["detector","Phát hiện và thời hạn"],["scheduler","Lịch chạy và bảo trì"],["notify","Thông báo và cổng AI"]];
+      let omOrgData = null;
+      if (isOmGov) {
+        omOrgData = await API.get("/api/v2/governance/org");
+      }
 
       let body = "";
+      if (isOmGov && omOrgData) {
+        const omNav = `<div class="tabs" role="tablist" data-sp21-gov-tabs>
+          ${[
+            ["org_tree","Cây tổ chức"],
+            ["om_users","Người dùng"],
+            ["om_roles","Vai trò"],
+            ["om_policies","Chính sách"],
+            ["why_access","Vì sao có quyền?"],
+          ].map(function (t) {
+            return `<button type="button" role="tab" class="tab-btn ${subTab === t[0] ? "active" : ""}" data-gov-tab="${t[0]}" aria-selected="${subTab === t[0]}">${UI.esc(t[1])}</button>`;
+          }).join("")}
+        </div>`;
+        const snap = omOrgData.snapshot;
+        const unsup = omOrgData.unsupported_capabilities || [];
+        const omBanner = `<div class="row-wrap">
+          <span class="badge badge-info">Chỉ đọc từ OpenMetadata</span>
+          <span class="badge badge-warn">Q-26 chưa chốt</span>
+          <span class="xs muted">Chính sách: <span class="mono">${UI.esc(omOrgData.policy_version || "sp21-v1")}</span> · Nguồn: ${UI.esc(omOrgData.source_mode || "DEMO_CONTRACT_READY")}</span>
+          ${snap ? `<span class="xs muted">Snapshot: ${UI.esc(snap.om_version)} (${UI.esc(snap.status)})</span>` : ""}
+          ${omOrgData.source_mode === "DEMO_CONTRACT_READY" && canManage ? `<button type="button" class="btn btn-sm" id="btnLoadSp21DemoFixture" data-load-sp21-demo>Nạp dữ liệu hợp đồng mẫu</button>` : ""}
+        </div>
+        <p class="xs muted">${UI.esc(omOrgData.business_unit_note || "BusinessUnit không phải ranh giới cô lập tenant.")}</p>
+        ${unsup.length ? `<div class="xs muted">Khả năng chưa hỗ trợ trên phiên bản này: <span class="mono">${UI.esc(unsup.join(", "))}</span></div>` : ""}`;
 
-      if (subTab === "wizard") {
+        let inner = "";
+        if (subTab === "org_tree") {
+          const teams = omOrgData.teams || [];
+          inner = !teams.length
+            ? UI.emptyState("Chưa có cây tổ chức OpenMetadata", "Kết nối OpenMetadata thật hoặc (trong chế độ demo) nhấn Nạp dữ liệu hợp đồng mẫu để kiểm chứng.")
+            : `<div class="table-wrap"><table class="data-table">
+                <thead><tr><th scope="col">Tên nhóm</th><th scope="col">Cấp (teamType)</th><th scope="col">Nhóm cha</th><th scope="col">Vai trò mặc định</th><th scope="col">Trạng thái cây</th></tr></thead>
+                <tbody>${teams.map(function (t) {
+                  return `<tr>
+                    <td><strong>${UI.esc(t.display_name || t.team_name)}</strong><div class="mono xs muted">${UI.esc(t.om_team_id)}</div></td>
+                    <td><span class="badge badge-info">${UI.esc(t.team_type)}</span></td>
+                    <td class="mono xs">${UI.esc((t.parent_om_team_ids || []).join(", ") || "—")}</td>
+                    <td class="xs">${UI.esc((t.default_roles || []).map(function (r) { return r.om_role_name; }).join(", ") || "—")}</td>
+                    <td>${UI.statusBadge(t.tree_status === "VALID" ? "PASS" : "FAIL", t.tree_status)}</td>
+                  </tr>`;
+                }).join("")}</tbody>
+              </table></div>`;
+        } else if (subTab === "om_users") {
+          const oUsers = omOrgData.users || [];
+          inner = !oUsers.length
+            ? UI.emptyState("Chưa có dữ liệu người dùng OpenMetadata đã đồng bộ", "Không tự động dùng dữ liệu giả ngoài phạm vi đã nạp.")
+            : `<div class="table-wrap"><table class="data-table">
+                <thead><tr><th scope="col">Người dùng</th><th scope="col">Các nhóm (đa nhóm)</th><th scope="col">Vai trò trực tiếp &amp; kế thừa</th><th scope="col">Trạng thái</th></tr></thead>
+                <tbody>${oUsers.map(function (u) {
+                  const rbs = (u.role_bindings || []).map(function (r) { return `${r.om_role_name} (${r.grant_mode})`; }).join(", ");
+                  return `<tr>
+                    <td><strong>${UI.esc(u.display_name || u.user_name)}</strong><div class="mono xs muted">${UI.esc(u.om_user_id)}</div></td>
+                    <td class="mono xs">${UI.esc((u.team_ids || []).join(", ") || "—")}</td>
+                    <td class="xs">${UI.esc(rbs || "NoAccess")}</td>
+                    <td>${UI.statusBadge(u.active ? "PASS" : "FAIL", u.active ? "Hoạt động" : "Ngừng hoạt động")}</td>
+                  </tr>`;
+                }).join("")}</tbody>
+              </table></div>`;
+        } else if (subTab === "om_roles") {
+          inner = `<div class="table-wrap"><table class="data-table">
+            <thead><tr><th scope="col">Vai trò OpenMetadata</th><th scope="col">Ánh xạ EW (Tạm thời)</th><th scope="col">Trạng thái chính sách</th><th scope="col">Quyền thao tác</th></tr></thead>
+            <tbody>${(omOrgData.roles || []).map(function (r) {
+              return `<tr>
+                <td class="mono"><strong>${UI.esc(r.om_role_name)}</strong></td>
+                <td>${UI.esc(r.ew_role_provisional)}</td>
+                <td><span class="badge badge-warn">${UI.esc(r.mapping_status)}</span></td>
+                <td class="xs muted">${UI.esc((r.ew_permissions || []).join(", ") || "NoAccess")}</td>
+              </tr>`;
+            }).join("")}</tbody>
+          </table></div>`;
+        } else if (subTab === "om_policies") {
+          const pols = omOrgData.policies || [];
+          inner = !pols.length
+            ? UI.emptyState("Chưa có quy tắc chính sách bổ sung", "Nguyên tắc đánh giá: DENY ưu tiên hơn ALLOW; thiếu căn cứ -> DEFAULT_DENY.")
+            : `<div class="table-wrap"><table class="data-table">
+                <thead><tr><th scope="col">Mã</th><th scope="col">Hiệu lực</th><th scope="col">Đối tượng</th><th scope="col">Phạm vi</th><th scope="col">Thao tác</th><th scope="col">Nguồn</th></tr></thead>
+                <tbody>${pols.map(function (p) {
+                  return `<tr>
+                    <td class="mono">${UI.esc(p.policy_id)}<div class="xs muted">${UI.esc(p.policy_name)}</div></td>
+                    <td>${UI.statusBadge(p.effect === "DENY" ? "FAIL" : "PASS", p.effect)}</td>
+                    <td class="mono xs">${UI.esc(p.subject_type + ":" + p.subject_id)}</td>
+                    <td class="mono xs">${UI.esc(p.resource_scope_type + ":" + p.resource_scope_id)}</td>
+                    <td class="mono xs">${UI.esc((p.ew_actions || []).join(", "))}</td>
+                    <td><span class="badge badge-info">${UI.esc(p.source_type)}</span></td>
+                  </tr>`;
+                }).join("")}</tbody>
+              </table></div>`;
+        } else {
+          const isAdm = state.user && state.user.role === "Administrator";
+          const uOpts = isAdm
+            ? (omOrgData.demo_users || []).concat((omOrgData.users || []).map(function (u) { return { user_id: u.om_user_id, display_name: u.display_name || u.user_name }; }))
+            : [{ user_id: state.user.user_id, display_name: state.user.display_name || state.user.user_id }];
+          const seenU = new Set();
+          const uniqU = uOpts.filter(function (u) { if (!u || seenU.has(u.user_id)) return false; seenU.add(u.user_id); return true; });
+          const aOpts = omOrgData.demo_assets || [];
+          const actOpts = omOrgData.actions || ["view_asset", "view_data_health", "view_incidents", "configure_monitor", "execute_plan", "view_raw_rows"];
+          inner = `<form id="whyAccessForm" class="stack-md">
+            <div class="grid-3">
+              <div class="form-group">
+                <label for="whyUserSelect">Người dùng kiểm tra</label>
+                <select class="select" id="whyUserSelect" data-why-user ${isAdm ? "" : "disabled"}>
+                  ${uniqU.map(function (u) { return `<option value="${UI.esc(u.user_id)}">${UI.esc(u.display_name || u.user_id)} (${UI.esc(u.user_id)})</option>`; }).join("")}
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="whyAssetSelect">Tài sản dữ liệu (asset_id)</label>
+                <select class="select" id="whyAssetSelect" data-why-asset>
+                  ${aOpts.map(function (a) { return `<option value="${UI.esc(a.asset_id)}">${UI.esc(a.fqn)} (${UI.esc(a.domain)})</option>`; }).join("")}
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="whyActionSelect">Thao tác</label>
+                <select class="select" id="whyActionSelect" data-why-action>
+                  ${actOpts.map(function (ac) { return `<option value="${UI.esc(ac)}">${UI.esc(ac)}</option>`; }).join("")}
+                </select>
+              </div>
+            </div>
+            <div class="row-wrap">
+              <button type="submit" class="btn btn-primary" data-why-submit>Kiểm tra lý do quyền hiệu lực</button>
+              ${!isAdm ? `<span class="xs muted">Chỉ Quản trị viên mới được tra cứu quyền của người khác.</span>` : ""}
+            </div>
+            <div id="whyAccessResult" class="stack-sm" role="status" data-why-result></div>
+          </form>`;
+        }
+        body = `<section class="card stack-md" data-sp21-governance>${omNav}${omBanner}${inner}</section>`;
+      } else if (subTab === "wizard") {
         const wSteps = wiz.steps || [];
         const sources = ((wSteps.find(function (s) { return s.step === 3; }) || {}).detail || {}).connections || [];
         body = `
@@ -481,7 +610,7 @@
           ${subTab==="wizard" && gov.can_reset_demo ? '<button type="button" class="btn btn-danger" id="btnResetDemo">Đặt lại dữ liệu Demo</button>' : ""}
         </div>
         <div class="tabs" role="tablist">
-          ${tabs.map(function (t) { return `<button type="button" role="tab" class="tab-btn ${(accessPage?"iam":subTab) === t[0] ? "active" : ""}" data-gov-tab="${t[0]}">${UI.esc(t[1])}</button>`; }).join("")}
+          ${tabs.map(function (t) { return `<button type="button" role="tab" class="tab-btn ${(accessPage?"iam":(isOmGov?"org_tree":subTab)) === t[0] ? "active" : ""}" data-gov-tab="${t[0]}">${UI.esc(t[1])}</button>`; }).join("")}
           <select class="select" id="moreSettings" aria-label="Cấu hình khác"><option value="">Cấu hình khác…</option>${more.map(([k,v])=>`<option value="${k}" ${k===subTab?"selected":""}>${UI.esc(v)}</option>`).join("")}</select>
         </div>
         ${body}
@@ -493,6 +622,39 @@
       });
 
       const show = opts => renderConfigCenter(container,state,navigate,opts);
+      const loadDemoBtn = container.querySelector("#btnLoadSp21DemoFixture");
+      if (loadDemoBtn) loadDemoBtn.addEventListener("click", async function () {
+        try {
+          const r = await API.post("/api/v2/governance/om-contract-sync", { load_demo_fixture: true });
+          UI.showToast(`Đã nạp ${r.teams_count} team và ${r.users_count} user mẫu hợp đồng (OM_CONTRACT_FIXTURE_DEMO)`, "success");
+          show({ tab: subTab });
+        } catch (err) { UI.showToast(err.message, "error"); }
+      });
+      const whyForm = container.querySelector("#whyAccessForm");
+      if (whyForm) whyForm.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        const outEl = container.querySelector("#whyAccessResult");
+        outEl.innerHTML = UI.skeletonBlock(2);
+        try {
+          const res = await API.post("/api/v2/governance/permission-check", {
+            target_user_id: container.querySelector("#whyUserSelect").value,
+            asset_id: container.querySelector("#whyAssetSelect").value,
+            action: container.querySelector("#whyActionSelect").value,
+          });
+          const decBadge = res.allowed ? UI.statusBadge("PASS", "ALLOW") : UI.statusBadge("FAIL", res.decision || "DENY");
+          outEl.innerHTML = `<div class="card stack-sm" data-why-card>
+            <div class="row-wrap">${decBadge}<strong class="mono">${UI.esc(res.reason_code)}</strong><span class="badge badge-warn">Q-26: ${UI.esc(res.q26_status)}</span></div>
+            <p class="small">${UI.esc(res.reason_vi)}</p>
+            <div class="kv-row"><span>Quyền trực tiếp (ALLOW)</span><span class="xs">${UI.esc((res.direct_grants || []).map(function (r) { return r.policy_id; }).join(", ") || "Không có")}</span></div>
+            <div class="kv-row"><span>Quyền kế thừa từ nhóm (ALLOW)</span><span class="xs">${UI.esc((res.inherited_grants || []).map(function (r) { return r.policy_id + " (" + r.subject_id + ")"; }).join(", ") || "Không có")}</span></div>
+            <div class="kv-row"><span>Nguồn từ chối (DENY)</span><span class="xs">${UI.esc((res.deny_sources || []).map(function (r) { return r.policy_id + " (" + r.subject_id + ")"; }).join(", ") || "Không có")}</span></div>
+            ${res.asset_metadata_redacted ? `<div class="xs badge badge-warn">Thông tin tài sản đã bị ẩn để tránh rò rỉ siêu dữ liệu ngoài quyền xem.</div>` : ""}
+            <div class="xs muted">Chế độ xác minh: ${UI.esc(res.verification_mode)} · Chính sách: <span class="mono">${UI.esc(res.policy_version)}</span></div>
+          </div>`;
+        } catch (err) {
+          outEl.innerHTML = UI.errorState(err.message);
+        }
+      });
       container.querySelector("#moreSettings").addEventListener("change",e=>{if(e.target.value) show({tab:e.target.value});});
       container.querySelectorAll("[data-account]").forEach(btn=>btn.addEventListener("click",()=>show({tab:"iam",account:btn.dataset.account})));
       container.querySelector("#accessEditor")?.addEventListener("submit",e=>{

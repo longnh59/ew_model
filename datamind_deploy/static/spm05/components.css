@@ -1334,3 +1334,25 @@ table.data-table tr:focus-within { background: var(--primary-subtle); }
 .access-grid label {display:flex;align-items:center;gap:8px;}
 .access-grid input {accent-color:var(--primary);}
 @media(max-width:600px){.extra-actions > .card{position:static;min-width:0}}
+
+/* SP-21.4: Khám phá dữ liệu & Cây tổ chức OpenMetadata (responsive 390/1024/1366/1920) */
+.explore-toolbar { display: grid; grid-template-columns: minmax(180px, 1.5fr) repeat(4, minmax(120px, 1fr)); gap: var(--sp-2); }
+.explore-layout { display: grid; grid-template-columns: minmax(180px, 220px) minmax(0, 1fr); gap: var(--sp-3); align-items: start; }
+.explore-tree { max-height: 520px; overflow-y: auto; padding: var(--sp-3); }
+.explore-tree-node, .explore-tree-branch { margin-left: 8px; font-size: var(--text-sm); }
+.explore-tree-node summary, .explore-tree-branch summary { cursor: pointer; padding: 3px 0; overflow-wrap: anywhere; }
+.explore-tree-list { list-style: none; margin: 2px 0 6px 12px; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.explore-results { min-width: 0; }
+.explore-results .data-table { font-size: 13px; }
+.explore-results .data-table td { overflow-wrap: anywhere; word-break: break-word; padding: 8px; }
+.tabs { flex-wrap: wrap; max-width: 100%; }
+@media (max-width: 1100px) {
+  .explore-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .explore-layout { grid-template-columns: minmax(0, 1fr); }
+  .explore-tree { max-height: 240px; }
+}
+@media (max-width: 600px) {
+  .explore-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .grid-4 { grid-template-columns: minmax(0, 1fr); }
+  .tabs .tab-btn { font-size: 13px; padding: 8px 10px; }
+}

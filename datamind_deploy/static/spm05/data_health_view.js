@@ -25,14 +25,119 @@
 
       const modes = [
         ["overview", "Tổng quan Domain"],
+        ["explore", "Khám phá dữ liệu"],
         ["grid", "Status Grid (Airflow)"],
         ["assets", "Danh sách tài sản (" + assets.length + ")"],
         ["dimensions", "16 Nhóm chất lượng"],
         ["pipelines", "Pipeline (" + (data.pipelines || []).length + ")"],
       ];
 
+      let exploreData = null;
+      const ef = state.exploreFilters || { search: "", domain: domFilter || "", data_product: "", team: "", service: "", ownership: "all", asset_type: "all" };
+      if (opts && opts.domain !== undefined && mode === "explore") ef.domain = opts.domain;
+      state.exploreFilters = ef;
+
+      if (mode === "explore") {
+        const eqs = new URLSearchParams();
+        if (ef.search) eqs.set("search", ef.search);
+        if (ef.domain) eqs.set("domain", ef.domain);
+        if (ef.data_product) eqs.set("data_product", ef.data_product);
+        if (ef.team) eqs.set("team", ef.team);
+        if (ef.service) eqs.set("service", ef.service);
+        if (ef.ownership && ef.ownership !== "all") eqs.set("ownership", ef.ownership);
+        if (ef.asset_type && ef.asset_type !== "all") eqs.set("asset_type", ef.asset_type);
+        exploreData = await API.get("/api/v2/explore/assets" + (eqs.toString() ? ("?" + eqs.toString()) : ""));
+      }
+
       let bodyHtml = "";
-      if (mode === "overview") {
+      if (mode === "explore") {
+        const eItems = (exploreData && exploreData.items) || [];
+        const eTree = (exploreData && exploreData.tree) || { services: [], pipelines: [], dashboards: [] };
+        const eFacets = (exploreData && exploreData.facets) || { domains: [], data_products: [], teams: [], services: [] };
+        const ownChoices = [
+          ["all", "Tất cả được phép"],
+          ["mine", "Tôi sở hữu"],
+          ["my_team", "Nhóm tôi sở hữu"],
+          ["readable", "Tôi được xem"],
+        ];
+        const treeHtml = (eTree.services || []).map(function (sv) {
+          return `<details class="explore-tree-node" open>
+            <summary><strong>${UI.esc(sv.name)}</strong></summary>
+            ${(sv.databases || []).map(function (db) {
+              return `<details class="explore-tree-branch" open>
+                <summary>${UI.esc(db.name)}</summary>
+                ${(db.schemas || []).map(function (sc) {
+                  return `<details class="explore-tree-branch">
+                    <summary>${UI.esc(sc.name)} <span class="xs muted">(${sc.assets.length})</span></summary>
+                    <ul class="explore-tree-list">
+                      ${sc.assets.map(function (t) {
+                        return `<li><button type="button" class="ws-link xs" data-open-asset="${UI.esc(t.fqn)}">${UI.esc(t.name)}${t.p1_count > 0 ? " [P1]" : ""}</button></li>`;
+                      }).join("")}
+                    </ul>
+                  </details>`;
+                }).join("")}
+              </details>`;
+            }).join("")}
+          </details>`;
+        }).join("");
+        const pipeCount = (eTree.pipelines || []).length;
+        const dashCount = (eTree.dashboards || []).length;
+        bodyHtml = `
+          <section class="card stack-md" data-sp21-explore>
+            <div class="explore-toolbar">
+              <input type="search" class="input" id="exploreSearchInput" data-explore-search aria-label="Tìm tài sản dữ liệu" placeholder="Tìm tên bảng, FQN, mã asset_id..." value="${UI.esc(ef.search)}">
+              <select class="select" id="exploreDomainFilter" data-explore-domain aria-label="Lọc Domain">
+                <option value="">Tất cả Domain</option>
+                ${(eFacets.domains || []).map(function (d) { return `<option value="${UI.esc(d.id)}" ${ef.domain === d.id ? "selected" : ""}>${UI.esc(d.id)} (${d.count})</option>`; }).join("")}
+              </select>
+              <select class="select" id="exploreServiceFilter" data-explore-service aria-label="Lọc Service">
+                <option value="">Tất cả Service</option>
+                ${(eFacets.services || []).map(function (s) { return `<option value="${UI.esc(s.id)}" ${ef.service === s.id ? "selected" : ""}>${UI.esc(s.id)} (${s.count})</option>`; }).join("")}
+              </select>
+              <select class="select" id="exploreTeamFilter" data-explore-team aria-label="Lọc Đội phụ trách">
+                <option value="">Tất cả Team</option>
+                ${(eFacets.teams || []).map(function (t) { return `<option value="${UI.esc(t.id)}" ${ef.team === t.id ? "selected" : ""}>${UI.esc(t.id)} (${t.count})</option>`; }).join("")}
+              </select>
+              <select class="select" id="exploreProductFilter" data-explore-product aria-label="Lọc Data Product">
+                <option value="">Tất cả Data Product</option>
+                ${(eFacets.data_products || []).map(function (p) { return `<option value="${UI.esc(p.id)}" ${ef.data_product === p.id ? "selected" : ""}>${UI.esc(p.id)} (${p.count})</option>`; }).join("")}
+              </select>
+            </div>
+            <div class="row-wrap" role="group" aria-label="Lọc theo quyền sở hữu">
+              ${ownChoices.map(function (pair) {
+                return `<button type="button" class="btn btn-sm ${ef.ownership === pair[0] ? "btn-primary" : ""}" data-explore-own="${pair[0]}" aria-pressed="${ef.ownership === pair[0]}">${UI.esc(pair[1])}</button>`;
+              }).join("")}
+              <span class="xs muted">Đang hiển thị <strong>${eItems.length}</strong> / ${exploreData.total_permitted || 0} tài sản được phép · Chính sách: <span class="mono">${UI.esc(exploreData.policy_version || "sp21-v1")}</span></span>
+            </div>
+            <div class="explore-layout">
+              <aside class="explore-tree card" aria-label="Cây danh mục OpenMetadata">
+                <h2 class="card-title">Cây danh mục</h2>
+                ${treeHtml || `<p class="xs muted">Không có tài sản phù hợp bộ lọc hoặc ngoài phạm vi quyền.</p>`}
+                ${pipeCount ? `<div class="xs muted">Pipeline: ${pipeCount}</div>` : ""}
+                ${dashCount ? `<div class="xs muted">Dashboard: ${dashCount}</div>` : ""}
+              </aside>
+              <div class="explore-results">
+                ${!eItems.length ? UI.emptyState("Không tìm thấy tài sản phù hợp", "Thử xóa bộ lọc tìm kiếm hoặc kiểm tra quyền tại Quản trị → Vì sao có quyền?.") : `
+                <div class="table-wrap"><table class="data-table">
+                  <thead><tr><th scope="col">Tài sản</th><th scope="col">Miền / Sản phẩm</th><th scope="col">Chủ sở hữu</th><th scope="col">Sự cố</th><th scope="col">Mở</th></tr></thead>
+                  <tbody>${eItems.map(function (it) {
+                    const domLabel = (it.domains && it.domains.length) ? it.domains.join(", ") : "Chưa gán miền";
+                    const ownBadge = it.owner_status === "MISSING_OWNER"
+                      ? UI.statusBadge("WARN", "Thiếu owner")
+                      : (it.owner_status === "INACTIVE_OWNER_ONLY" ? UI.statusBadge("FAIL", "Owner ngừng HĐ") : `<span class="xs">${UI.esc((it.owners || []).join(", ") || "—")}</span>`);
+                    return `<tr>
+                      <td><strong>${UI.esc(it.name)}</strong><div class="mono xs muted">${UI.esc(it.fqn)}</div><div class="mono xs muted">ID: ${UI.esc(it.asset_id)}</div></td>
+                      <td>${UI.esc(domLabel)}${it.data_product ? `<div class="xs muted">${UI.esc(it.data_product)}</div>` : ""}</td>
+                      <td>${ownBadge}</td>
+                      <td class="tabular">${it.open_incident_count}${it.p1_count > 0 ? " " + UI.priorityBadge("P1") : ""}</td>
+                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(it.fqn)}">Chi tiết</button></td>
+                    </tr>`;
+                  }).join("")}</tbody>
+                </table></div>`}
+              </div>
+            </div>
+          </section>`;
+      } else if (mode === "overview") {
         bodyHtml = `
           <div class="grid-3">
             ${domains.map(function (d) {
@@ -163,6 +268,30 @@
       container.querySelectorAll("[data-health-mode]").forEach(function (btn) {
         btn.addEventListener("click", function () { renderDataHealth(container, state, navigate, { mode: btn.dataset.healthMode }); });
       });
+      if (mode === "explore") {
+        const rerun = function (patch) {
+          state.exploreFilters = Object.assign({}, ef, patch);
+          renderDataHealth(container, state, navigate, { mode: "explore", domain: state.exploreFilters.domain });
+        };
+        const sInp = container.querySelector("#exploreSearchInput");
+        if (sInp) {
+          sInp.addEventListener("keydown", function (ev) {
+            if (ev.key === "Enter") rerun({ search: sInp.value.trim() });
+          });
+          sInp.addEventListener("search", function () { rerun({ search: sInp.value.trim() }); });
+        }
+        const dSel = container.querySelector("#exploreDomainFilter");
+        if (dSel) dSel.addEventListener("change", function () { rerun({ domain: dSel.value }); });
+        const svSel = container.querySelector("#exploreServiceFilter");
+        if (svSel) svSel.addEventListener("change", function () { rerun({ service: svSel.value }); });
+        const tSel = container.querySelector("#exploreTeamFilter");
+        if (tSel) tSel.addEventListener("change", function () { rerun({ team: tSel.value }); });
+        const pSel = container.querySelector("#exploreProductFilter");
+        if (pSel) pSel.addEventListener("change", function () { rerun({ data_product: pSel.value }); });
+        container.querySelectorAll("[data-explore-own]").forEach(function (btn) {
+          btn.addEventListener("click", function () { rerun({ ownership: btn.dataset.exploreOwn }); });
+        });
+      }
       container.querySelectorAll("[data-drill-domain]").forEach(function (btn) {
         btn.addEventListener("click", function () { renderDataHealth(container, state, navigate, { mode: "assets", domain: btn.dataset.drillDomain }); });
       });
@@ -195,54 +324,85 @@
     }
   }
 
-  async function renderAssetDetail(container, state, navigate, fqn) {
+  async function renderAssetDetail(container, state, navigate, fqn, detailTab) {
     container.innerHTML = UI.skeletonBlock(5);
+    const activeTab = detailTab || state.assetDetailTab || "overview";
+    state.assetDetailTab = activeTab;
     try {
       const data = await API.get("/api/v2/assets/" + encodeURIComponent(fqn));
       const a = data.asset;
       const own = data.owner_resolution;
+      const dTabs = [
+        ["overview", "Tổng quan"],
+        ["quality", "Chất lượng"],
+        ["impact", "Ảnh hưởng"],
+        ["incidents", "Sự cố (" + (data.incidents || []).length + ")"],
+      ];
+      let dBody = "";
+      if (activeTab === "overview") {
+        dBody = `
+          <section class="card stack-sm">
+            <h2 class="card-title">Nhận diện &amp; Ownership (Nguồn: ${UI.esc(a.source || "OpenMetadata mô phỏng")})</h2>
+            <div class="kv-row"><span>OM asset_id ổn định</span><strong class="mono">${UI.esc(a.asset_id)}</strong></div>
+            <div class="kv-row"><span>Owner hoạt động</span><strong>${UI.esc((own.responsible_owners || []).join(", ") || "Chưa gán owner")}</strong></div>
+            <div class="kv-row"><span>Đội phụ trách</span><strong>${UI.esc(own.responsible_team || "Chưa gán")}</strong></div>
+            <div class="kv-row"><span>Trạng thái ownership</span>${UI.statusBadge(own.owner_status === "MISSING_OWNER" ? "WARN" : "PASS", own.owner_status)}</div>
+            <div class="kv-row"><span>Liên kết OpenMetadata (v${UI.esc(data.openmetadata_ref.om_version || "1.5")})</span><span class="badge badge-info">${UI.esc(data.openmetadata_ref.status)}</span></div>
+            ${data.deep_links && data.deep_links.ew_to_om ? `<div class="kv-row"><span>OM Table / Lineage</span><span class="mono xs">${UI.esc(data.deep_links.ew_to_om.table_url)}</span></div>` : ""}
+          </section>`;
+      } else if (activeTab === "quality") {
+        dBody = `
+          <section class="card stack-sm">
+            <div class="card-header"><h2 class="card-title">Lịch sử chất lượng tổng hợp (90 ngày gần nhất)</h2></div>
+            ${UI.renderTimeSeriesSvg((data.history_90d || []).slice(-30))}
+            <div class="xs muted">Số monitor đang gắn trên tài sản (đã lọc theo quyền): <strong>${(data.monitors || []).length}</strong></div>
+          </section>`;
+      } else if (activeTab === "impact") {
+        dBody = `
+          <section class="card stack-sm">
+            <h2 class="card-title">Ảnh hưởng Lineage &amp; Dashboard (Đã lọc theo quyền hiệu lực)</h2>
+            ${UI.renderLineageSvg(a.name, data.upstreams, data.downstreams)}
+            <div class="xs muted">Upstream được phép xem: ${UI.esc((data.upstreams || []).join(", ") || "Không có")}</div>
+            <div class="xs muted">Downstream được phép xem: ${UI.esc((data.downstreams || []).join(", ") || "Không có")}</div>
+            <div class="xs muted">Dashboard bị ảnh hưởng: ${UI.esc((data.impacted_dashboards || []).join(", ") || "Không có")}</div>
+          </section>`;
+      } else {
+        dBody = `
+          <section class="card">
+            <div class="card-header"><h2 class="card-title">Sự cố liên quan (${(data.incidents || []).length})</h2></div>
+            ${!(data.incidents || []).length ? UI.emptyState("Chưa có sự cố nào trên tài sản này", "") : `
+            <div class="table-wrap"><table class="data-table">
+              <thead><tr><th scope="col">Mã</th><th scope="col">Mức độ</th><th scope="col">Tiêu đề</th><th scope="col">Trạng thái</th><th scope="col">Mở</th></tr></thead>
+              <tbody>${data.incidents.map(function (i) {
+                return `<tr><td class="mono">${UI.esc(i.incident_id)}</td><td>${UI.priorityBadge(i.priority)}</td><td>${UI.esc(i.title)}</td><td>${UI.statusBadge(i.incident_status)}</td><td><button type="button" class="btn btn-sm" data-open-inc="${UI.esc(i.incident_id)}">Chi tiết</button></td></tr>`;
+              }).join("")}</tbody>
+            </table></div>`}
+          </section>`;
+      }
       container.innerHTML = `
         <div class="page-header">
           <div>
             <h1>${UI.esc(a.name)}</h1>
-            <p class="page-subtitle mono">${UI.esc(a.fqn)} · Domain: ${UI.esc(a.domain)} · Tier ${a.tier} · OM UUID: ${UI.esc(a.asset_id)}</p>
+            <p class="page-subtitle mono">${UI.esc(a.fqn)} · Domain: ${UI.esc(a.domain)} · Tier ${a.tier} · asset_id: ${UI.esc(a.asset_id)}</p>
           </div>
           <div class="row-wrap">
-            <button type="button" class="btn" data-back-health>Quay lại Sức khỏe dữ liệu</button>
+            <button type="button" class="btn" data-back-health>Quay lại ${state.healthMode === "explore" ? "Khám phá dữ liệu" : "Sức khỏe dữ liệu"}</button>
             <button type="button" class="btn btn-primary" data-create-mon="${UI.esc(a.fqn)}">Cấu hình Monitor mới</button>
           </div>
         </div>
-        <div class="grid-2">
-          <section class="card stack-sm">
-            <h2 class="card-title">Nhận diện &amp; Ownership (Nguồn: OpenMetadata mô phỏng)</h2>
-            <div class="kv-row"><span>Owner hoạt động</span><strong>${UI.esc((own.responsible_owners || []).join(", ") || "Chưa gán owner")}</strong></div>
-            <div class="kv-row"><span>Đội phụ trách</span><strong>${UI.esc(own.responsible_team)}</strong></div>
-            <div class="kv-row"><span>Trạng thái ownership</span>${UI.statusBadge(own.owner_status === "MISSING_OWNER" ? "WARN" : "PASS", own.owner_status)}</div>
-            <div class="kv-row"><span>Liên kết OpenMetadata (v${UI.esc(data.openmetadata_ref.om_version || "1.5")})</span><span class="badge badge-info">${UI.esc(data.openmetadata_ref.status)}</span></div>
-            ${data.deep_links && data.deep_links.ew_to_om ? `<div class="kv-row"><span>OM Table / Lineage</span><span class="mono xs">${UI.esc(data.deep_links.ew_to_om.table_url)}</span></div>` : ""}
-          </section>
-          <section class="card stack-sm">
-            <h2 class="card-title">Ảnh hưởng Lineage &amp; Dashboard</h2>
-            ${UI.renderLineageSvg(a.name, data.upstreams, data.downstreams)}
-            <div class="xs muted">Dashboard bị ảnh hưởng: ${UI.esc((data.impacted_dashboards || []).join(", ") || "Không có")}</div>
-          </section>
+        <div class="tabs" role="tablist" data-asset-detail-tabs>
+          ${dTabs.map(function (t) {
+            return `<button type="button" role="tab" class="tab-btn ${activeTab === t[0] ? "active" : ""}" data-asset-tab="${t[0]}" aria-selected="${activeTab === t[0]}">${UI.esc(t[1])}</button>`;
+          }).join("")}
         </div>
-        <section class="card">
-          <div class="card-header"><h2 class="card-title">Lịch sử chất lượng tổng hợp (90 ngày gần nhất)</h2></div>
-          ${UI.renderTimeSeriesSvg(data.history_90d.slice(-30))}
-        </section>
-        <section class="card">
-          <div class="card-header"><h2 class="card-title">Sự cố liên quan (${(data.incidents || []).length})</h2></div>
-          ${!(data.incidents || []).length ? UI.emptyState("Chưa có sự cố nào trên tài sản này", "") : `
-          <div class="table-wrap"><table class="data-table">
-            <thead><tr><th scope="col">Mã</th><th scope="col">Mức độ</th><th scope="col">Tiêu đề</th><th scope="col">Trạng thái</th><th scope="col">Mở</th></tr></thead>
-            <tbody>${data.incidents.map(function (i) {
-              return `<tr><td class="mono">${UI.esc(i.incident_id)}</td><td>${UI.priorityBadge(i.priority)}</td><td>${UI.esc(i.title)}</td><td>${UI.statusBadge(i.incident_status)}</td><td><button type="button" class="btn btn-sm" data-open-inc="${UI.esc(i.incident_id)}">Chi tiết</button></td></tr>`;
-            }).join("")}</tbody>
-          </table></div>`}
-        </section>
+        ${dBody}
       `;
-      container.querySelector("[data-back-health]").addEventListener("click", function () { navigate("data_health"); });
+      container.querySelector("[data-back-health]").addEventListener("click", function () {
+        navigate("data_health", { mode: state.healthMode || "overview", domain: (state.exploreFilters && state.exploreFilters.domain) || state.healthDomain || "" });
+      });
+      container.querySelectorAll("[data-asset-tab]").forEach(function (btn) {
+        btn.addEventListener("click", function () { renderAssetDetail(container, state, navigate, fqn, btn.dataset.assetTab); });
+      });
       container.querySelector("[data-create-mon]").addEventListener("click", function () { navigate("monitor_config", { prefillAsset: a.fqn, openWizard: true }); });
       container.querySelectorAll("[data-open-inc]").forEach(function (btn) {
         btn.addEventListener("click", function () { navigate("incident_detail", { incidentId: btn.dataset.openInc }); });
