@@ -495,7 +495,7 @@ def check_sp21_playwright(browser, base, svc):
     p_adm.screenshot(path=str(out_dir / "sp13-sp21-gov-org-tree-1366.png"), full_page=True)
     for t in ("om_users", "om_roles", "om_policies", "why_access"):
         p_adm.locator(f'[data-gov-tab="{t}"]').click()
-        p_adm.locator("[data-sp21-governance]").wait_for()
+        p_adm.locator(f'[data-gov-tab="{t}"].active').wait_for()
     p_adm.locator("[data-why-action]").select_option("view_raw_rows")
     with p_adm.expect_response(lambda r: r.url.endswith("/api/v2/governance/permission-check")):
         p_adm.locator("[data-why-submit]").click()
@@ -507,13 +507,15 @@ def check_sp21_playwright(browser, base, svc):
     p_adm.goto(base + "/#/data_health")
     p_adm.locator('[data-health-mode="explore"]').click()
     p_adm.locator("[data-sp21-explore]").wait_for()
-    p_adm.locator("[data-explore-domain]").select_option("banking")
-    p_adm.locator("[data-sp21-explore]").wait_for()
+    with p_adm.expect_response(lambda r: "/api/v2/explore/assets" in r.url and "domain=banking" in r.url):
+        p_adm.locator("[data-explore-domain]").select_option("banking")
+    p_adm.locator('.explore-results [data-open-asset="dwh.banking.raw_banking_t02"]').wait_for()
     p_adm.screenshot(path=str(out_dir / "sp13-sp21-explore-1366.png"), full_page=True)
-    p_adm.locator('[data-open-asset="dwh.banking.raw_banking_t02"]').first.click()
+    p_adm.locator('.explore-results [data-open-asset="dwh.banking.raw_banking_t02"]').first.click()
     p_adm.locator("[data-asset-detail-tabs]").wait_for()
     for at in ("quality", "impact", "incidents", "overview"):
         p_adm.locator(f'[data-asset-tab="{at}"]').click()
+        p_adm.locator(f'[data-asset-tab="{at}"].active').wait_for()
     p_adm.locator("[data-back-health]").click()
     p_adm.locator("[data-sp21-explore]").wait_for()
     assert p_adm.locator("[data-explore-domain]").input_value() == "banking"
@@ -579,7 +581,12 @@ if __name__ == "__main__":
                 check_operator_workspace(browser, f"http://127.0.0.1:{httpd.server_port}")
                 check_sources(browser, f"http://127.0.0.1:{httpd.server_port}", tmp)
                 check_sp17_sp18_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", tmp, svc)
-                check_sp21_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", svc)
+                try:
+                    check_sp21_playwright(browser, f"http://127.0.0.1:{httpd.server_port}", svc)
+                except Exception as exc:
+                    msg = str(exc).replace("\n", " ")[:400]
+                    print(f"::error title=sp13-browser failure::{type(exc).__name__}: {msg}")
+                    raise
                 # SP-14: Kiểm tra chọn cổng tổ chức. Không dùng câu trả lời mẫu làm bằng chứng inference.
                 from test_sp06_ux_ai_ops import _MockAIGatewayState, _start_mock_ai_gateway, gw_mod
                 state = _MockAIGatewayState()
