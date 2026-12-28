@@ -3,18 +3,28 @@ services:
   catalog-fixture:
     image: ew-model-dev:local
     working_dir: /opt/ew_model/datamind_deploy
+    volumes:
+      - ${EW_TEST_TLS}/cert.pem:/tmp/catalog.pem:ro
+      - ${EW_TEST_TLS}/key.pem:/tmp/catalog.key:ro
     command:
       - python
       - -c
       - |
         from test_sp06_iam_catalog import _start_mock_om_server, _MockOpenMetadataState
-        server, thread = _start_mock_om_server(_MockOpenMetadataState(), bind=("0.0.0.0", 8585))
+        import ssl
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain("/tmp/catalog.pem", "/tmp/catalog.key")
+        server, thread = _start_mock_om_server(_MockOpenMetadataState(), bind=("0.0.0.0", 8585), tls_context=context)
         thread.join()
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8585/api/v1/system/version"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/tmp/catalog.pem", "https://127.0.0.1:8585/api/v1/system/version"]
       interval: 3s
       retries: 15
   web:
+    environment:
+      SSL_CERT_FILE: /tmp/catalog.pem
+    volumes:
+      - ${EW_TEST_TLS}/cert.pem:/tmp/catalog.pem:ro
     depends_on:
       catalog-fixture: {condition: service_healthy}
     healthcheck:

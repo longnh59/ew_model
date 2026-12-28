@@ -122,10 +122,15 @@ jobs:
           docker compose -f deploy/docker/compose.dev.yml config --quiet
           docker compose -f deploy/docker/compose.dev.yml build web
           docker run --rm --network host -e EW_PG16_TEST_DSN -w /opt/ew_model/datamind_deploy ew-model-dev:local python -W default -m unittest sp14_pg_backend -v
-          export OM_BASE_URL=http://catalog-fixture:8585
+          export OM_BASE_URL=https://catalog-fixture:8585
+          export EW_TEST_TLS="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=catalog-fixture -addext "subjectAltName=DNS:catalog-fixture,IP:127.0.0.1" -keyout "$EW_TEST_TLS/key.pem" -out "$EW_TEST_TLS/cert.pem"
+          sudo chown 10001 "$EW_TEST_TLS/key.pem"
           stack=(docker compose -p "sp14-${GITHUB_RUN_ID}" -f deploy/docker/compose.dev.yml -f deploy/docker/compose.ci.yml)
           cleanup() {
             "${stack[@]}" down --volumes --timeout 4
+            rm -f "$EW_TEST_TLS/key.pem" "$EW_TEST_TLS/cert.pem"
+            rmdir "$EW_TEST_TLS"
             docker stop ew-pg
           }
           trap cleanup EXIT

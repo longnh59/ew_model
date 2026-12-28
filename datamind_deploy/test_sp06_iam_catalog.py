@@ -22,7 +22,7 @@ class _MockOpenMetadataState:
         self.calls = []
 
 
-def _start_mock_om_server(state: _MockOpenMetadataState, *, bind=("127.0.0.1", 0)):
+def _start_mock_om_server(state: _MockOpenMetadataState, *, bind=("127.0.0.1", 0), tls_context=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -170,6 +170,8 @@ def _start_mock_om_server(state: _MockOpenMetadataState, *, bind=("127.0.0.1", 0
             return self._json(404, {"error": f"not found: {parsed.path}"})
 
     httpd = ThreadingHTTPServer(bind, Handler)
+    if tls_context is not None:
+        httpd.socket = tls_context.wrap_socket(httpd.socket, server_side=True)
     th = threading.Thread(target=httpd.serve_forever, daemon=True)
     th.start()
     return httpd, th
