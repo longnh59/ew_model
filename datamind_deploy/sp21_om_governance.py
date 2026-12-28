@@ -1437,14 +1437,22 @@ class SP21GovernanceRuntime:
     def ensure_schema(self) -> None:
         with self._lock:
             if self._is_pg:
+                import pathlib as _pl
                 import sp08_runtime_core as sp08_core
-                pg_sql = (
-                    SP21_SCHEMA_SQL
-                    .replace("INTEGER NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT FALSE")
-                    .replace("INTEGER NOT NULL DEFAULT 1", "BOOLEAN NOT NULL DEFAULT TRUE")
-                )
-                for stmt in sp08_core._split_sql_statements(pg_sql):
-                    self.con.execute(stmt)
+                up_sql_path = _pl.Path(__file__).resolve().parent.parent / "deploy" / "migrations" / "up" / "007_sp21_om_governance_up.sql"
+                if up_sql_path.is_file():
+                    raw_pg_sql = up_sql_path.read_text(encoding="utf-8")
+                    # Execute only CREATE TABLE / CREATE INDEX for sp21_* here; handle ALTER TABLE safely via information_schema below
+                    pg_stmts = [
+                        s for s in sp08_core._split_sql_statements(raw_pg_sql)
+                        if not s.strip().upper().startswith("ALTER TABLE")
+                        and "ix_spm05_" not in s
+                    ]
+                    for stmt in pg_stmts:
+                        self.con.execute(stmt)
+                else:
+                    for stmt in sp08_core._split_sql_statements(SP21_SCHEMA_SQL):
+                        self.con.execute(stmt)
                 try:
                     existing_cols = {
                         (str(r["table_name"]), str(r["column_name"]))
@@ -1467,6 +1475,8 @@ class SP21GovernanceRuntime:
                     ):
                         if (tbl, col) not in existing_cols:
                             self.con.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col} TEXT")
+                    self.con.execute("CREATE INDEX IF NOT EXISTS ix_spm05_inc_asset_id ON spm05_incident(asset_id)")
+                    self.con.execute("CREATE INDEX IF NOT EXISTS ix_spm05_mon_asset_id ON spm05_monitor(asset_id)")
             else:
                 self.con.executescript(SP21_SCHEMA_SQL)
                 for tbl, col in (

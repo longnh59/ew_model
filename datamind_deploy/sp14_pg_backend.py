@@ -175,6 +175,10 @@ class BackendPG(unittest.TestCase):
                 # 1. Migrations 005, 006 & 007 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
                 for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
+                        if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
+                            cur.execute("SELECT to_regclass('spm05_incident')")
+                            if cur.fetchone()[0] is None:
+                                continue
                         cur.execute(stmt)
                 raw_pg.commit()
                 for fname in ("007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
@@ -183,6 +187,10 @@ class BackendPG(unittest.TestCase):
                 raw_pg.commit()
                 for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
+                        if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
+                            cur.execute("SELECT to_regclass('spm05_incident')")
+                            if cur.fetchone()[0] is None:
+                                continue
                         cur.execute(stmt)
                 raw_pg.commit()
 

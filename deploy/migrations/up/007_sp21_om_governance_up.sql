@@ -151,11 +151,7 @@ CREATE TABLE IF NOT EXISTS sp21_sp20_limit_backup (
     UNIQUE (migration_batch_id, user_id)
 );
 
--- Additive columns on existing runtime tables (preserve SP-17/SP-18/SP-20 history)
-ALTER TABLE spm05_incident ADD COLUMN IF NOT EXISTS asset_id TEXT;
-ALTER TABLE spm05_incident ADD COLUMN IF NOT EXISTS owner_team_id TEXT;
-ALTER TABLE spm05_incident ADD COLUMN IF NOT EXISTS oncall_team_id TEXT;
-ALTER TABLE spm05_monitor ADD COLUMN IF NOT EXISTS asset_id TEXT;
-ALTER TABLE spm05_plan ADD COLUMN IF NOT EXISTS asset_id TEXT;
-CREATE INDEX IF NOT EXISTS ix_spm05_inc_asset_id ON spm05_incident(asset_id);
-CREATE INDEX IF NOT EXISTS ix_spm05_mon_asset_id ON spm05_monitor(asset_id);
+-- Additive columns on existing runtime tables (asset_id, owner_team_id, oncall_team_id on spm05_incident;
+-- asset_id on spm05_monitor and spm05_plan) are created in SCHEMA_SQL for fresh DBs and added idempotently
+-- via information_schema in SP21GovernanceRuntime.ensure_schema() for upgraded DBs so /docker-entrypoint-initdb.d
+-- succeeds safely before web initializes spm05_* tables.

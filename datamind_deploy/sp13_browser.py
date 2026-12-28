@@ -483,8 +483,9 @@ def check_sp21_playwright(browser, base, svc):
     errs = []
     p_adm.on("pageerror", lambda e: errs.append(str(e)))
     p_adm.goto(base + "/#/governance")
-    p_adm.locator("#demoUserSelect").select_option("sess-admin-sys")
-    p_adm.locator("#btnDemoEnter").click()
+    p_adm.locator("#loginUser").select_option("sess-admin-sys")
+    p_adm.locator("#loginDemo").click()
+    p_adm.locator('[data-gov-tab="org_tree"]').wait_for()
     p_adm.locator('[data-gov-tab="org_tree"]').click()
     p_adm.locator("[data-sp21-governance]").wait_for()
     if p_adm.locator("[data-load-sp21-demo]").count() > 0:
@@ -554,10 +555,9 @@ def check_sp21_playwright(browser, base, svc):
     p_sw = browser.new_page(viewport={"width": 1366, "height": 768})
     try:
         p_sw.goto(base + "/#/incident/INC-003")
-        p_sw.locator("#demoUserSelect").select_option("sess-de-ecom")
-        p_sw.locator("#btnDemoEnter").click()
+        p_sw.locator("#loginUser").select_option("sess-de-ecom")
         with p_sw.expect_response(lambda r: "/api/v2/incidents/INC-003" in r.url) as deny_resp:
-            p_sw.goto(base + "/#/incident/INC-003")
+            p_sw.locator("#loginDemo").click()
         assert deny_resp.value.status == 403, f"Expected 403 for cross-domain old URL, got {deny_resp.value.status}"
     finally:
         p_sw.close()
