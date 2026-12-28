@@ -25,17 +25,50 @@ jobs:
 
       - name: Run dq_ew core, extension, SP-M02..SP-M04 model tests (RB-02)
         working-directory: dq_ew
-        run: python -W default -m unittest test_doc test_extensions test_spm02_holiday_calendar test_spm02_hybrid_eta test_spm02_seasonality_drift_schema test_spm02_1_eta_correctness test_spm02_1_engine_parity test_spm02_1_recovery_and_history test_spm03_input_contracts test_spm03_batch_lifecycle test_spm03_expected_total test_spm03_uncertainty_eta test_spm04_catalog_summary test_spm04_core_dimensions test_spm04_statistical test_spm04_pipeline_contract test_spm04_reconciliation -v
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -W default -m unittest discover -s . -p "test_*.py" -v 2>&1 | tee /tmp/test_dq_ew.log
+          echo "N_DQ=$(grep -Eo 'Ran [0-9]+ tests?' /tmp/test_dq_ew.log | tail -n 1 | awk '{print $2}')" >> "$GITHUB_ENV"
 
       - name: Run live_lab flow, config API, AI Ops, multi-DB, asset spec, and regression tests
-        run: python -W default -m unittest live_lab.test_flow live_lab.test_config_api live_lab.test_ai_ops live_lab.test_multi_db_domains live_lab.test_asset_spec live_lab.test_improvements -v
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -W default -m unittest live_lab.test_flow live_lab.test_config_api live_lab.test_ai_ops live_lab.test_multi_db_domains live_lab.test_asset_spec live_lab.test_improvements -v 2>&1 | tee /tmp/test_live_lab.log
+          echo "N_LL=$(grep -Eo 'Ran [0-9]+ tests?' /tmp/test_live_lab.log | tail -n 1 | awk '{print $2}')" >> "$GITHUB_ENV"
 
-      - name: Run datamind_deploy & SP-01..SP-18.2 hardening tests
+      - name: Run datamind_deploy & SP-01..SP-18.3 hardening tests
         working-directory: datamind_deploy
-        run: python -W default -m unittest test_datamind test_sp02_iam_catalog test_sp03_integration_sync test_sp04_sp05_ai_prototype test_sp05b_sync_hardening test_sp05b_iam_governance test_sp05b_ai_diagnostics test_sp05b_e2e_workspace test_sp05c_persistence_recovery test_sp05c_incident_consistency test_sp05c_evidence_ai_quality test_sp05c_realistic_source_catalog test_sp05c_ui_ux test_sp05c1_integrity_fixes test_spm01_1_integration_fixes test_spm02_integration_events test_spm03_notification_reliability test_spm04_lineage_impact test_spm05_iam test_spm05_journeys test_sp06_iam_catalog test_sp06_collector_business test_sp06_ux_ai_ops test_sp07_integrated_ops test_sp08_findings_repro test_sp08_continuous_runtime test_sp09_findings_repro test_sp10_findings_f84_f88 test_sp10_recovery_verifier test_sp11_findings_f89_f91 test_sp11_om_preflight test_sp11_pg16_integration test_sp11_e2e_and_16dq_parity test_sp12_deployment_f92_f95 test_sp12_multi_db_connector test_sp12_16dq_e2e_matrix test_sp12a_real_llm_workspace test_sp12b_authentic_runtime test_sp13_acceptance test_sp17_om_source_import test_sp18_ai_action_plans test_sp18_1_execution_correctness test_sp18_2_execution_integrity -v
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -W default -m unittest discover -s . -p "test_*.py" -v 2>&1 | tee /tmp/test_datamind.log
+          echo "N_DM=$(grep -Eo 'Ran [0-9]+ tests?' /tmp/test_datamind.log | tail -n 1 | awk '{print $2}')" >> "$GITHUB_ENV"
 
       - name: Run SP-M01..SP-M04, SP-09 & SP-10 benchmark tests
-        run: python -W default -m unittest benchmarks.early_warning.test_benchmark benchmarks.early_warning_v2.test_benchmark benchmarks.early_warning_v2_1.test_benchmark benchmarks.early_warning_v2_2.test_benchmark benchmarks.early_warning_v2_3.test_benchmark benchmarks.enterprise_dq_v1.test_benchmark benchmarks.enterprise_validation_v2.test_benchmark benchmarks.runtime_qualification_v3.test_benchmark -v
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -W default -m unittest benchmarks.early_warning.test_benchmark benchmarks.early_warning_v2.test_benchmark benchmarks.early_warning_v2_1.test_benchmark benchmarks.early_warning_v2_2.test_benchmark benchmarks.early_warning_v2_3.test_benchmark benchmarks.enterprise_dq_v1.test_benchmark benchmarks.enterprise_validation_v2.test_benchmark benchmarks.runtime_qualification_v3.test_benchmark -v 2>&1 | tee /tmp/test_benchmarks.log
+          echo "N_BM=$(grep -Eo 'Ran [0-9]+ tests?' /tmp/test_benchmarks.log | tail -n 1 | awk '{print $2}')" >> "$GITHUB_ENV"
+
+      - name: Report actual CI test counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          N_TOT=$((N_DQ + N_LL + N_DM + N_BM))
+          {
+            echo "### Actual CI Test Counts (Python ${{ matrix.python-version }})"
+            echo "| Suite | Ran |"
+            echo "|---|---|"
+            echo "| \`dq_ew\` | $N_DQ |"
+            echo "| \`live_lab\` | $N_LL |"
+            echo "| \`datamind_deploy\` | $N_DM |"
+            echo "| \`benchmarks\` | $N_BM |"
+            echo "| **TOTAL** | **$N_TOT** |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=CI Actual Test Counts (Python ${{ matrix.python-version }})::dq_ew=$N_DQ live_lab=$N_LL datamind_deploy=$N_DM benchmarks=$N_BM total=$N_TOT"
 
   sp13-browser:
     runs-on: ubuntu-latest
