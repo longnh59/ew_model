@@ -1,25 +1,24 @@
-# SP-18.3 — Quyết định Phát hành (Release Decision)
+# SP-18.3 — Quyết định Phát hành (Release Decision — Hotfix F-106/F-107)
 
 - **Nhánh:** `fix/sp18-1-execution-correctness`
-- **Base SHA:** `43fbcb37f50afb8f3c83a93f9a48da813e5b127a`
-- **Code SHA đã xác minh CI 4/4 GREEN:** `b48df93cdb2c5f7dd10338fcb18c6c46b2766248` ([Run 51766933889](https://github.com/longnh59/ew_model/actions/runs/51766933889))
-- **Trạng thái hiện tại:** **SẴN SÀNG BÀN GIAO ĐỂ CHIEF ARCHITECT THẨM ĐỊNH — KHÔNG MERGE `main`**
+- **Base SHA SP-18.3:** `43fbcb37f50afb8f3c83a93f9a48da813e5b127a`
+- **Code SHA đã xác minh CI 4/4 GREEN:** `417dc6a0dd70a6bbd077268264209b0c7fe73ddb` ([Run 52208431530](https://github.com/longnh59/ew_model/actions/runs/52208431530))
+- **Trạng thái hiện tại:** **SẴN SÀNG TRÌNH CHIEF ARCHITECT QUYẾT ĐỊNH MERGE — KHÔNG TỰ MERGE `main`**
 
-## Checklist nghiệm thu SP-18.3
+## Checklist nghiệm thu SP-18.3 (sau Hotfix F-106 & F-107)
 
 | Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
 | Không tạo nhánh mới, không merge `main`, không force push | **PASS** | Giữ nguyên `fix/sp18-1-execution-correctness` |
-| Không sửa thuật toán `dq_ew` detection/ML, không skip/nới assertion | **PASS** | Chỉ siết chặt kiểm thử & sửa lỗi F-104/F-105 |
-| F-96..F-103 không hồi quy | **PASS** | `SP-18.1` **7/7**, `SP-18.2` **14/14**, `SP-18` **4/4** |
-| F-104 (10 ca bắt buộc) & F-105 (HTTP + concurrent + RBAC) RED → GREEN | **PASS** | RED `failures=4, errors=8` → GREEN **13/13** (cục bộ 38/38 OK) |
-| Python 3.11 & 3.13 trên GitHub Actions | **PASS** | [Run 51766933889](https://github.com/longnh59/ew_model/actions/runs/51766933889) — `test (3.11)` & `test (3.13)` **success** (416/416) |
-| PostgreSQL 16 (`sp13-postgres`) gồm F-104/F-105 & assert nghiêm ngặt | **PASS** | `sp13-postgres` **success** (`09:59:58 -> 10:01:23`) |
-| Browser/Playwright (`sp13-browser`) tách Flow 1 (`FAILED`) & Flow 2 (`COMPLETED -> VERIFIED`) | **PASS** | `sp13-browser` **success** (`10:00:09 -> 10:00:47`), artifact `1,855,263` bytes |
-| QA Drill (`QA-SP18-1-629319`) | **PASS (có ghi nhận môi trường)** | 15 PASS / 0 FAIL / 1 BLOCKED (`QA-ENV-PG16` local) / 1 NOT_CONFIGURED (`QA-ENV-LLM` HTTP 412) |
-| Không giả lập LLM, không triển khai OpenMetadata | **PASS** | Giữ `412 AI_NOT_CONFIGURED` |
+| Không mở rộng chức năng Agent, không sửa thuật toán `dq_ew` detection/ML | **PASS** | Chỉ sửa cô lập `external_job_id` (F-106) & cấu hình CI (F-107) |
+| F-96..F-105 không hồi quy | **PASS** | `datamind_deploy` **232/232 OK** (`-W default`) |
+| F-106 (8 ca + HTTP/restart + PG16) RED → GREEN | **PASS** | RED `failures=8` (gồm HTTP trả sai `200 COMPLETED 2/2`) → GREEN **22/22 OK** + `sp13-postgres` **success** |
+| F-107 (CI chạy thiếu `test_sp18_3_execution_integrity`: 403 thực tế thay vì 416) | **PASS** | Chuyển sang `unittest discover`, thêm guard `test_f107`, đọc trực tiếp annotation CI: **`425/425`** ở cả Python 3.11 & 3.13 |
+| GitHub Actions 4/4 jobs | **PASS** | [Run 52208431530](https://github.com/longnh59/ew_model/actions/runs/52208431530): `test (3.11)`, `test (3.13)`, `sp13-postgres`, `sp13-browser` đều **success** |
+| Kế hoạch SP-19 (chỉ tài liệu, chưa viết code) | **PASS** | [SP19_OPENMETADATA_DEV_EXECUTION_PLAN.md](SP19_OPENMETADATA_DEV_EXECUTION_PLAN.md) (14 mục đầy đủ) |
+| Không giả lập LLM, không gọi OpenMetadata thật | **PASS** | Giữ `412 AI_NOT_CONFIGURED` |
 
-## Tồn đọng thực tế (trung thực)
-- Máy Windows cục bộ chưa cài driver PostgreSQL (`psycopg`/`psycopg2`) và chưa bật Docker; PG16 live được xác minh qua job `sp13-postgres` trên GitHub Actions.
-- Checkout Git trên Windows đổi LF→CRLF ở `benchmarks/enterprise_dq_v1/scenario_generator.py` làm lệch SHA-256 cục bộ (bản LF khớp hoàn toàn manifest và PASS 48/48 trên Linux CI).
-- Chưa có API key LLM thương mại cục bộ; giữ chế độ `NOT_CONFIGURED` trung thực.
+## Đính chính báo cáo trước & Tồn đọng thực tế
+- **Đính chính F-107:** Ở báo cáo `8dceb59`, do `ci.yml` thiếu `test_sp18_3_execution_integrity`, số test CI thực tế chỉ là **403** (không phải 416). Từ `cc68912`/`417dc6a` trở đi, CI tự động discover và báo cáo thực tế **425** test (`dq_ew=82`, `live_lab=63`, `datamind_deploy=232`, `benchmarks=48`).
+- **Môi trường cục bộ Windows:** Chưa cài `psycopg`/`psycopg2` và Docker (PG16 thật được kiểm chứng qua `sp13-postgres` trên CI). Checkout LF→CRLF làm lệch SHA-256 ở `benchmarks/enterprise_dq_v1/scenario_generator.py` cục bộ (Linux CI PASS 48/48).
+- **SP-19:** Đang chờ Chief Architect / quản trị viên phê duyệt kế hoạch và cung cấp checklist kết nối OpenMetadata DEV trước khi triển khai code.
