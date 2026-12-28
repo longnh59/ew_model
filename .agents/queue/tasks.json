@@ -24,6 +24,26 @@
       "auto_merge": false,
       "production_access": false,
       "stop_at": "REVIEW"
+    },
+    {
+      "task_id": "SP-21",
+      "title": "OpenMetadata-first governance, asset access and operator UX",
+      "status": "READY",
+      "assigned_to": "antigravity",
+      "base_branch": "feat/sp20-account-ux",
+      "base_commit": "3bbbe3ea779173319f307f2fb577ae802b008bdb",
+      "target_branch": "feat/sp21-om-governance",
+      "instruction_file": ".agents/tasks/SP-21.md",
+      "instruction_sha256": "94b41165c9757d56c650eb9d381c12ff7d8ff651eef288a6a37245cda655fea6",
+      "approval_required": true,
+      "approval_policy": "Require independent owner authorization of the exact queue revision and instruction hash. READY alone is not approval. If missing, stop before claim.",
+      "status_file": ".agents/status/SP-21.json",
+      "report_file": ".agents/reports/SP-21_REPORT.md",
+      "attempt_count": 0,
+      "max_attempts": 3,
+      "auto_merge": false,
+      "production_access": false,
+      "stop_at": "REVIEW"
     }
   ]
 }
