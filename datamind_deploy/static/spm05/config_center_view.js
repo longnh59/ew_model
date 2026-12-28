@@ -700,11 +700,11 @@
         <div class="page-header">
           <div>
             <h1>Nguồn dữ liệu</h1>
-            <p class="page-subtitle">Ưu tiên chọn tài sản từ OpenMetadata, liên kết kết nối chỉ đọc được duyệt và tạo giám sát chính xác.</p>
+            <p class="page-subtitle">Chọn bảng từ danh mục hoặc khai báo kết nối CSDL mới.</p>
           </div>
           <div class="row-wrap">
             ${manage ? '<button type="button" class="btn btn-primary" id="btnOpenOmImport" aria-expanded="false" aria-controls="omImportPanel">Nhập từ OpenMetadata</button>' : ""}
-            ${manage ? '<button type="button" class="btn" id="newDatabase" aria-expanded="false" aria-controls="dbForm">Thêm thủ công</button>' : ""}
+            ${manage ? '<button type="button" class="btn" id="newDatabase" aria-expanded="false" aria-controls="dbForm">Thêm thủ công · CSDL</button>' : ""}
           </div>
         </div>
         <div class="grid-2">
@@ -713,7 +713,7 @@
               <h2 class="card-title">OpenMetadata · Danh mục</h2>
               ${UI.statusBadge(cat.catalog_mode === "OM_REST_LIVE" && !cat.is_stale ? "PASS" : (cat.catalog_mode === "UNREACHABLE" ? "FAIL" : "WARN"), omModeLabel)}
             </div>
-            <p class="small">Chỉ đọc metadata định danh (Service, Database, Schema, Table, Owner, Domain). Không bao giờ tự nhập mật khẩu hay cấu hình bí mật từ OpenMetadata.</p>
+            <p class="small">Nhập tên bảng, miền dữ liệu và chủ sở hữu từ danh mục. Mật khẩu và quyền truy vấn không được sao chép.</p>
             <div class="row-wrap">
               <span class="small muted">${UI.esc(omState)}</span>
               ${governance ? '<button type="button" class="btn btn-sm" id="sourceCatalog">Xem cấu hình OpenMetadata</button>' : ""}
@@ -722,7 +722,7 @@
           </section>
           <section class="card stack-sm">
             <h2 class="card-title">EW · Kết nối chỉ đọc</h2>
-            <p class="small" id="sourceAccess">${manage ? "Thêm kết nối chỉ đọc hoặc liên kết tài sản từ OpenMetadata rồi bấm Tạo giám sát. SQLite và DuckDB kiểm tra tệp cục bộ; 5 CSDL máy chủ tách kiểm tra cấu hình khỏi Kiểm tra truy cập thật." :
+            <p class="small" id="sourceAccess">${manage ? "Dùng Thêm thủ công để khai báo CSDL, kiểm tra quyền đọc rồi chọn Tạo giám sát. Kiểm tra cấu hình thành công chưa xác nhận truy cập máy chủ." :
               "Chỉ quản trị viên có quyền thêm database hoặc nhập nguồn. Hãy gửi tên nguồn, hệ CSDL và bảng cần đo cho quản trị viên. Không gửi mật khẩu."}</p>
             ${!manage && state.identities.length ? '<p class="small muted">Trong demo, chọn Quản trị hệ thống ở danh sách danh tính để thêm hoặc nhập nguồn.</p>' : ""}
           </section>

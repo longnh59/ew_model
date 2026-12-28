@@ -5,12 +5,15 @@
   async function renderMyWorkspace(container, state, navigate) {
     container.innerHTML = UI.skeletonBlock(5);
     const f = state.workspaceFilters;
+    const request = Symbol();
+    container.workspaceRequest = request;
     const qs = new URLSearchParams({
       scope: f.scope, search: f.search, priority: f.priority, status: f.status,
       page: String(f.page), page_size: "10",
     });
     try {
       const data = await API.get("/api/v2/my-workspace?" + qs.toString());
+      if (container.workspaceRequest !== request || container.dataset.view !== "my_workspace" || f !== state.workspaceFilters) return;
       const k = data.kpis || {};
       const items = data.items || [];
       const plans = data.pending_plans || [];
@@ -20,46 +23,28 @@
         <div class="page-header">
           <div>
             <h1>Công việc của tôi</h1>
-            <p class="page-subtitle">Sắp xếp ưu tiên tự động: P1 &rarr; Quá hạn &rarr; Sắp hết SLA &rarr; Chưa tiếp nhận.</p>
+            <p class="page-subtitle">Tổng quan toàn bộ phạm vi bạn được phép xem. Bộ lọc chỉ áp dụng cho danh sách sự cố.</p>
           </div>
           <div class="row-wrap">
-            <button type="button" class="btn btn-sm" data-ws-saved="p1_urgent">Chế độ xem: P1 khẩn cấp</button>
-            <button type="button" class="btn btn-sm" data-ws-saved="reset">Mặc định</button>
+            ${state.navigation.some(item => item.id === "sources") ? `<button type="button" class="btn" data-nav-target="sources">${UI.icon("database")} Nguồn dữ liệu</button>` : ""}
+            <button type="button" class="btn btn-primary" data-ws-saved="p1_urgent">${UI.icon("incident")} Xem P1</button>
           </div>
         </div>
 
-        <section class="kpi-grid" aria-label="Tổng quan công việc">
-          <div class="kpi-card">
-            <span class="kpi-label">Sự cố khẩn cấp (P1)</span>
-            <span class="kpi-value tabular">${UI.esc(k.urgent_p1)}</span>
-            <span class="kpi-sub">Ưu tiên xử lý ngay trong phạm vi</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Sắp quá hạn / Quá hạn SLA</span>
-            <span class="kpi-value tabular">${UI.esc(k.near_or_overdue_sla)}</span>
-            <span class="kpi-sub">Còn &le; 30 phút hoặc đã vượt hạn</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Đang xử lý</span>
-            <span class="kpi-value tabular">${UI.esc(k.in_progress)}</span>
-            <span class="kpi-sub">Đã tiếp nhận / đang khắc phục</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Chờ tôi phê duyệt</span>
-            <span class="kpi-value tabular">${UI.esc(k.pending_approvals)}</span>
-            <span class="kpi-sub">Kế hoạch xử lý HITL cần duyệt</span>
-          </div>
+        <section class="kpi-grid ws-metrics" aria-label="Tổng quan công việc">
+          ${[
+            ["incident", "Khẩn cấp", k.urgent_p1, "Sự cố P1 đang mở"],
+            ["bell", "Cần chú ý SLA", k.near_or_overdue_sla, "Còn tối đa 30 phút hoặc đã quá hạn"],
+            ["health", "Đang xử lý", k.in_progress, "Từ tiếp nhận đến chờ phục hồi"],
+            ["gov", "Chờ tôi duyệt", k.pending_approvals, "Phương án cần quyết định"]
+          ].map(([icon, label, count, hint]) => `
+            <div class="kpi-card">
+              <span class="metric-icon">${UI.icon(icon)}</span>
+              <span class="kpi-label">${label}</span>
+              <strong class="kpi-value">${UI.esc(count ?? "—")}</strong>
+              <span class="kpi-sub">${hint}</span>
+            </div>`).join("")}
         </section>
-
-        ${prov.breakdown && prov.breakdown.length ? `
-        <section class="card stack-sm" aria-label="Thống kê nguồn sự cố động (F-74)">
-          <div class="row-wrap">
-            <strong class="small">Nguồn sự cố thực tế trong DB (${UI.esc(prov.total)} sự cố):</strong>
-            ${prov.breakdown.map(function (b) {
-              return `<span class="badge badge-info">${UI.esc(b.provenance)}: <strong class="tabular">${UI.esc(b.total)}</strong> (Mở: ${UI.esc(b.open)})</span>`;
-            }).join("")}
-          </div>
-        </section>` : ""}
 
         ${plans.length ? `
         <section class="card">
@@ -86,14 +71,18 @@
           </div>
         </section>` : ""}
 
-        <section class="card">
+        <section class="card ws-queue" aria-labelledby="queueTitle">
+          <div class="card-header">
+            <h2 class="card-title" id="queueTitle">Sự cố cần xử lý <span class="ws-total tabular">${UI.esc(data.total)}</span></h2>
+            <span class="small muted">Ưu tiên P1, sau đó đến hạn SLA</span>
+          </div>
           <div class="table-toolbar">
             <div class="toolbar-group">
-              <button type="button" class="btn btn-sm ${f.scope === "all" ? "btn-primary" : ""}" data-ws-scope="all">Tất cả phạm vi</button>
-              <button type="button" class="btn btn-sm ${f.scope === "mine" ? "btn-primary" : ""}" data-ws-scope="mine">Việc cá nhân</button>
-              <button type="button" class="btn btn-sm ${f.scope === "team" ? "btn-primary" : ""}" data-ws-scope="team">Việc của Team</button>
+              <button type="button" class="btn btn-sm ${f.scope === "all" ? "btn-primary" : ""}" aria-pressed="${f.scope === "all"}" data-ws-scope="all">Tất cả</button>
+              <button type="button" class="btn btn-sm ${f.scope === "mine" ? "btn-primary" : ""}" aria-pressed="${f.scope === "mine"}" data-ws-scope="mine">Của tôi</button>
+              <button type="button" class="btn btn-sm ${f.scope === "team" ? "btn-primary" : ""}" aria-pressed="${f.scope === "team"}" data-ws-scope="team">Của nhóm</button>
             </div>
-            <div class="toolbar-group">
+            <form class="toolbar-group ws-filter" role="search">
               <input type="search" class="input" id="wsSearch" placeholder="Tìm mã, tiêu đề, bảng..." value="${UI.esc(f.search)}" aria-label="Tìm công việc">
               <select class="select" id="wsPri" aria-label="Lọc mức độ">
                 <option value="">Mọi mức độ</option>
@@ -101,22 +90,22 @@
                 <option value="P2" ${f.priority === "P2" ? "selected" : ""}>P2 · Cao</option>
                 <option value="P3" ${f.priority === "P3" ? "selected" : ""}>P3 · Trung bình</option>
               </select>
-            </div>
+              <button class="btn btn-sm" type="submit">${UI.icon("search")} Tìm</button>
+              <button class="btn btn-sm btn-ghost" type="button" data-ws-saved="reset">Đặt lại</button>
+            </form>
           </div>
 
-          ${items.length === 0 ? UI.emptyState("Không có sự cố tồn đọng khớp bộ lọc", "Thử nới bộ lọc hoặc chuyển sang tab Việc của Team.") : `
+          ${items.length === 0 ? UI.emptyState("Không có sự cố tồn đọng khớp bộ lọc", "Thử nới bộ lọc hoặc chuyển sang tab Của nhóm.") : `
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
                   <th scope="col">Mức độ</th>
                   <th scope="col">Sự cố</th>
-                  <th scope="col">Tài sản (Asset)</th>
-                  <th scope="col">Domain</th>
+                  <th scope="col">Bảng / Miền</th>
                   <th scope="col">SLA còn lại</th>
-                  <th scope="col">Phụ trách</th>
-                  <th scope="col">Trạng thái</th>
-                  <th scope="col">Hành động tiếp theo</th>
+                  <th scope="col">Trạng thái / Phụ trách</th>
+                  <th scope="col">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -127,18 +116,16 @@
                   return `<tr>
                     <td>${UI.priorityBadge(inc.priority)}</td>
                     <td>
-                      <button type="button" class="btn btn-ghost btn-sm" data-open-incident="${UI.esc(inc.incident_id)}"><strong>${UI.esc(inc.incident_id)}</strong> · ${UI.esc(inc.title)}</button>
-                      <div class="xs muted">${UI.esc(inc.dq_code)} · ${UI.esc(inc.provenance)}</div>
+                      <button type="button" class="ws-link" data-open-incident="${UI.esc(inc.incident_id)}">${UI.esc(inc.title)}</button>
+                      <div class="xs muted">${UI.esc(inc.incident_id)} · ${UI.esc(inc.dq_code)} · ${UI.esc(inc.provenance)}</div>
                     </td>
-                    <td class="mono">${UI.esc(inc.asset_name)}</td>
-                    <td>${UI.esc(inc.domain)}</td>
+                    <td><span class="mono">${UI.esc(inc.asset_name)}</span><div class="xs muted">${UI.esc(inc.domain)}</div></td>
                     <td class="tabular"><span class="badge ${slaCls}">${UI.esc(slaText)}</span></td>
-                    <td>${UI.esc(inc.assignee_id || (inc.assignment_status === "OWNERLESS_QUEUE" ? "Hàng đợi thiếu owner" : "Chưa giao"))}</td>
-                    <td>${UI.statusBadge(inc.incident_status)}</td>
-                    <td class="row-wrap">
+                    <td>${UI.statusBadge(inc.incident_status)}<div class="xs muted">${UI.esc(inc.assignee_id || (inc.assignment_status === "OWNERLESS_QUEUE" ? "Chưa có chủ sở hữu" : "Chưa giao"))}</div></td>
+                    <td><div class="ws-actions">
                       ${canClaim ? `<button type="button" class="btn btn-sm btn-primary" data-quick-claim="${UI.esc(inc.incident_id)}" data-ver="${inc.version}">Tiếp nhận</button>` : ""}
                       <button type="button" class="btn btn-sm" data-open-incident="${UI.esc(inc.incident_id)}">Điều tra</button>
-                    </td>
+                    </div></td>
                   </tr>`;
                 }).join("")}
               </tbody>
@@ -153,6 +140,11 @@
           </div>`}
         </section>
 
+        ${prov.breakdown && prov.breakdown.length ? `
+        <details class="card ws-origin">
+          <summary>Nguồn sự cố · ${UI.esc(prov.total)} sự cố trong phạm vi truy cập</summary>
+          <div class="row-wrap">${prov.breakdown.map(b => `<span class="badge badge-info">${UI.esc(b.provenance)} · ${UI.esc(b.open)} đang mở / ${UI.esc(b.total)}</span>`).join("")}</div>
+        </details>` : ""}
         <section class="card">
           <div class="card-header"><h2 class="card-title">Lịch sử hoạt động gần đây</h2></div>
           <div class="timeline">
@@ -174,9 +166,9 @@
         });
       });
       const sInp = container.querySelector("#wsSearch");
-      if (sInp) sInp.addEventListener("change", function () { f.search = sInp.value; f.page = 1; renderMyWorkspace(container, state, navigate); });
+      sInp.form.addEventListener("submit", function (event) { event.preventDefault(); f.search = sInp.value.trim(); f.page = 1; renderMyWorkspace(container, state, navigate); });
       const pSel = container.querySelector("#wsPri");
-      if (pSel) pSel.addEventListener("change", function () { f.priority = pSel.value; f.page = 1; renderMyWorkspace(container, state, navigate); });
+      if (pSel) pSel.addEventListener("change", function () { f.search = sInp.value.trim(); f.priority = pSel.value; f.page = 1; renderMyWorkspace(container, state, navigate); });
       container.querySelectorAll("[data-ws-page]").forEach(function (btn) {
         btn.addEventListener("click", function () { f.page = Number(btn.dataset.wsPage); renderMyWorkspace(container, state, navigate); });
       });
@@ -200,6 +192,7 @@
         });
       });
     } catch (err) {
+      if (container.workspaceRequest !== request || container.dataset.view !== "my_workspace") return;
       container.innerHTML = UI.errorState(err.message, 'data-retry-ws="1"');
       const rBtn = container.querySelector("[data-retry-ws]");
       if (rBtn) rBtn.addEventListener("click", function () { renderMyWorkspace(container, state, navigate); });

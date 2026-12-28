@@ -42,8 +42,34 @@
     const savedTheme = localStorage.getItem("spm05_theme") || "light";
     document.documentElement.setAttribute("data-theme", savedTheme);
 
-    document.getElementById("btnCollapseSidebar").addEventListener("click", function () {
-      document.getElementById("appShell").classList.toggle("sidebar-collapsed");
+    const shell = document.getElementById("appShell");
+    const toggle = document.getElementById("btnCollapseSidebar");
+    const narrow = window.matchMedia("(max-width: 760px)");
+    const nav = document.getElementById("sidebarNav");
+    nav.setAttribute("aria-label", "Chức năng theo quyền truy cập");
+    toggle.setAttribute("aria-controls", "sidebarNav");
+    function setCompact(compact) {
+      shell.classList.toggle("sidebar-collapsed", compact);
+      toggle.setAttribute("aria-expanded", String(!compact));
+      toggle.title = compact ? "Mở điều hướng" : "Thu gọn điều hướng";
+      toggle.setAttribute("aria-label", toggle.title);
+    }
+    const tablet = window.matchMedia("(max-width: 1100px)");
+    setCompact(tablet.matches);
+    tablet.addEventListener("change", () => setCompact(tablet.matches));
+    narrow.addEventListener("change", () => setCompact(tablet.matches));
+    toggle.addEventListener("click", () => setCompact(!shell.classList.contains("sidebar-collapsed")));
+    nav.addEventListener("click", function (event) {
+      if (narrow.matches && event.target.closest("[data-nav-id]")) {
+        setCompact(true);
+        toggle.focus();
+      }
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && narrow.matches && !shell.classList.contains("sidebar-collapsed")) {
+        setCompact(true);
+        toggle.focus();
+      }
     });
     document.getElementById("btnThemeToggle").addEventListener("click", function () {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -106,11 +132,16 @@
 
   function renderNav() {
     const navEl = document.getElementById("sidebarNav");
+    let previousGroup = "";
     navEl.innerHTML = state.navigation.map(function (item) {
+      const group = ["sources", "monitor_config"].includes(item.id) ? "Dữ liệu & giám sát" :
+        (item.id === "governance" ? "Hệ thống" : "Vận hành");
+      const heading = group === previousGroup ? "" : `<div class="nav-section">${group}</div>`;
+      previousGroup = group;
       const active = state.currentView === item.id ||
         (item.id === "incident_center" && state.currentView === "incident_detail") ||
         (item.id === "data_health" && state.currentView === "asset_detail");
-      return `<button type="button" class="nav-item ${active ? "active" : ""}" data-nav-id="${UI.esc(item.id)}" aria-current="${active ? "page" : "false"}">
+      return `${heading}<button type="button" title="${UI.esc(item.label)}" aria-label="${UI.esc(item.label)}" class="nav-item ${active ? "active" : ""}" data-nav-id="${UI.esc(item.id)}" aria-current="${active ? "page" : "false"}">
         ${UI.icon(item.icon)}
         <span class="nav-label">${UI.esc(item.label)}</span>
       </button>`;
@@ -160,6 +191,8 @@
     updateHash(view, params);
     renderNav();
     const main = document.getElementById("mainView");
+    main.dataset.view = view;
+    window.scrollTo(0, 0);
 
     if (!state.navigation.length) {
       renderBreadcrumb(["Không có quyền truy cập"]);
@@ -209,6 +242,8 @@
       window.AiAdvisorView.abortActiveStream();
     }
     API.setSession(sessionId);
+    state.workspaceFilters = { scope: "all", search: "", priority: "", status: "", page: 1 };
+    document.getElementById("globalSearchInput").value = "";
     localStorage.setItem("spm05_session", sessionId);
     state.currentIncidentId = null;
     state.currentAssetFqn = null;
