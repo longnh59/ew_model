@@ -50,7 +50,7 @@
                   <th scope="col">Ưu tiên / Chuyển cấp</th>
                   <th scope="col">Sự cố &amp; Kỳ dữ liệu</th>
                   <th scope="col">Loại &amp; SLA</th>
-                  <th scope="col">Domain / Asset</th>
+                  <th scope="col">Miền / Tài sản</th>
                   <th scope="col">Trạng thái sự cố</th>
                   <th scope="col">Phục hồi / Thông báo thực tế</th>
                   <th scope="col">Phụ trách</th>
@@ -146,20 +146,20 @@
                   : "Kiểm tra bằng chứng và ảnh hưởng trước khi đề xuất phương án."))));
         const recoveryTxt = inc.recovery_status === "VERIFIED"
           ? "Đã phục hồi và đóng xác minh"
-          : (inc.recovery_status === "REMEASURED_PASS" ? "Đã đo lại PASS — chờ xác nhận downstream" : "Chưa phục hồi (" + inc.recovery_status + ")");
+          : (inc.recovery_status === "REMEASURED_PASS" ? "Đo lại đạt, chờ xác minh tài sản phụ thuộc" : "Chưa xác minh phục hồi");
         tabBody = `
           <div class="stack-md">
             <section class="card stack-sm">
               <h2 class="card-title">Tóm tắt nhanh 5 câu hỏi vận hành</h2>
               <div class="kv-row"><span>1. Đang có vấn đề gì?</span><strong>${UI.esc(inc.title)} (${UI.esc(inc.priority)})</strong></div>
-              <div class="kv-row"><span>2. Ảnh hưởng đến đâu?</span><strong>${inc.downstreams.length} tài sản phụ thuộc · Miền ${UI.esc(inc.domain)}</strong></div>
+              <div class="kv-row"><span>2. Ảnh hưởng đến đâu?</span><strong>${inc.downstreams.length} tài sản phụ thuộc · Miền ${UI.esc(UI.unitVi(inc.domain))}</strong></div>
               <div class="kv-row"><span>3. Ai chịu trách nhiệm?</span><strong>${UI.esc(inc.assignee_id || inc.owner_id || inc.team_id || "Hàng đợi chưa có chủ sở hữu")}</strong></div>
               <div class="kv-row"><span>4. Cần làm gì tiếp theo?</span><strong>${UI.esc(nextStepTxt)}</strong></div>
               <div class="kv-row"><span>5. Đã phục hồi chưa?</span>${UI.statusBadge(inc.recovery_status === "VERIFIED" || inc.recovery_status === "REMEASURED_PASS" ? "PASS" : "WARN", recoveryTxt)}</div>
             </section>
             <div class="grid-2">
             <section class="card stack-sm">
-              <h2 class="card-title">Chuyện gì đã xảy ra? (Ngôn ngữ nghiệp vụ)</h2>
+              <h2 class="card-title">Chuyện gì đã xảy ra?</h2>
               <p>${UI.esc(inc.description_vi)}</p>
               <div class="kv-row"><span>Giá trị thực tế</span><strong class="tabular">${inc.observed_value == null ? "Thiếu dữ liệu" : UI.esc(inc.observed_value)}</strong></div>
               <div class="kv-row"><span>Dải kỳ vọng</span><span class="tabular">${inc.expected_range ? UI.esc(inc.expected_range.join(" – ")) : "Chưa có"}</span></div>
@@ -167,28 +167,24 @@
               <div class="kv-row"><span>Ngưỡng / Quy tắc</span><span>${UI.esc(inc.threshold_text)}</span></div>
               <div class="kv-row"><span>Độ tin cậy &amp; Phương pháp</span><span>${UI.esc(inc.confidence)} · ${UI.esc(inc.detection_method)} (${UI.esc(inc.detection_type)})</span></div>
               <div class="kv-row"><span>Kỳ dữ liệu &amp; Hạn SLA</span><span>${UI.esc((inc.original_evidence && (inc.original_evidence.observed_for || inc.original_evidence.period)) || "—")} · Hạn: ${UI.esc(inc.sla_deadline_at || "—")} (${UI.esc(slaText)})</span></div>
-              <div class="kv-row"><span>Trạng thái gửi thông báo thực tế (F-89)</span>${UI.statusBadge(inc.notification_status)}</div>
+              <div class="kv-row"><span>Trạng thái gửi thông báo thực tế</span>${UI.statusBadge(inc.notification_status)}</div>
               ${(inc.escalation_history && inc.escalation_history.length) ? `
-              <div class="kv-row"><span>Chuyển cấp ưu tiên (F-90)</span><span class="badge badge-fail">${UI.esc(inc.escalation_history.map(function (e) { return e.from_priority + " -> " + e.to_priority + " (" + e.observed_for + ")"; }).join("; "))}</span></div>` : ""}
+              <div class="kv-row"><span>Chuyển cấp ưu tiên</span><span class="badge badge-fail">${UI.esc(inc.escalation_history.map(function (e) { return e.from_priority + " -> " + e.to_priority + " (" + e.observed_for + ")"; }).join("; "))}</span></div>` : ""}
               ${(inc.remeasure_evidence && inc.remeasure_evidence.recovery_verification) ? `
-              <div class="kv-row"><span>Xác minh phục hồi 7 trạng thái (F-91)</span>${UI.statusBadge(inc.remeasure_evidence.recovery_verification.recovery_state)} <span class="xs muted">${UI.esc(inc.remeasure_evidence.recovery_verification.reason_code)}</span></div>` : ""}
-              <div class="kv-row"><span>Nguồn gốc sự kiện</span><span class="badge badge-info">${UI.esc(inc.provenance)}</span></div>
+              <div class="kv-row"><span>Xác minh phục hồi</span>${UI.statusBadge(inc.remeasure_evidence.recovery_verification.recovery_state)} <span class="xs muted">${UI.esc(inc.remeasure_evidence.recovery_verification.reason_code)}</span></div>` : ""}
+              <div class="kv-row"><span>Nguồn gốc sự kiện</span><span class="badge badge-info">${UI.esc(UI.originVi(inc.provenance))}</span></div>
             </section>
             <section class="card stack-sm">
               <h2 class="card-title">Ảnh hưởng &amp; Hành động tiếp theo</h2>
               <div class="kv-row"><span>Tài sản ảnh hưởng trực tiếp</span><strong>${inc.downstreams.length} tài sản phụ thuộc</strong></div>
-              <div class="kv-row"><span>Chủ sở hữu (OpenMetadata)</span><span>${UI.esc(inc.owner_id || "Thiếu owner")}</span></div>
-              <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu owner")}</span></div>
+              <div class="kv-row"><span>Chủ sở hữu (OpenMetadata)</span><span>${UI.esc(inc.owner_id || "Thiếu chủ sở hữu")}</span></div>
+              <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu chủ sở hữu")}</span></div>
               <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(inc.assignee_id || "Chưa tiếp nhận")}</strong></div>
               <div class="kv-row"><span>Nguyên nhân đã xác minh</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Chưa xác định")}</span></div>
               ${omLinks.table_url ? `
-              <div class="kv-row"><span>Deep link OpenMetadata (v${UI.esc(omLinks.om_version || "1.5")})</span><span class="mono xs">${UI.esc(omLinks.table_url)}</span></div>
+              <div class="kv-row"><span>Liên kết OpenMetadata (v${UI.esc(omLinks.om_version || "1.5")})</span><span class="mono xs">${UI.esc(omLinks.table_url)}</span></div>
               <div class="kv-row"><span>Liên kết ngược OM &rarr; EW</span><span class="mono xs">${UI.esc(ewLinks.incident_url || "")}</span></div>` : ""}
-              <div class="row-wrap">
-                <button type="button" class="btn btn-sm" data-switch-tab="evidence">Mở bằng chứng</button>
-                <button type="button" class="btn btn-sm" data-switch-tab="lineage">Xem downstream</button>
-                <button type="button" class="btn btn-sm btn-primary" data-open-ai-now="1">Phân tích với AI</button>
-              </div>
+
             </section>
             </div>
           </div>`;
@@ -227,7 +223,7 @@
                     <label for="srcScenarioSel">Trạng thái dữ liệu nguồn SQLite tổng hợp (Tách biệt khỏi nút đo lại — F-20/F-72)</label>
                     <div class="row-wrap">
                       <select class="select" id="srcScenarioSel">
-                        <option value="still_failing" ${inc.source_scenario === "still_failing" ? "selected" : ""}>Nguồn chưa khắc phục (vẫn FAIL)</option>
+                        <option value="still_failing" ${inc.source_scenario === "still_failing" ? "selected" : ""}>Nguồn vẫn còn lỗi</option>
                         <option value="partially_fixed" ${inc.source_scenario === "partially_fixed" ? "selected" : ""}>Khắc phục một phần (WARN)</option>
                         <option value="fully_fixed_pass" ${inc.source_scenario === "fully_fixed_pass" ? "selected" : ""}>Đã khắc phục hoàn toàn (PASS)</option>
                         <option value="insufficient_samples" ${inc.source_scenario === "insufficient_samples" ? "selected" : ""}>Thiếu mẫu (INSUFFICIENT_DATA)</option>
@@ -248,10 +244,10 @@
               ${UI.renderLineageSvg(inc.asset_name, data.upstreams, inc.downstreams)}
             </section>
             <section class="card">
-              <div class="card-header"><h2 class="card-title">Danh sách tài sản &amp; Dashboard chịu ảnh hưởng (${inc.downstreams.length})</h2></div>
-              ${!inc.downstreams.length ? UI.emptyState("Không ghi nhận downstream trực tiếp", "") : `
+              <div class="card-header"><h2 class="card-title">Danh sách tài sản và báo cáo chịu ảnh hưởng (${inc.downstreams.length})</h2></div>
+              ${!inc.downstreams.length ? UI.emptyState("Chưa ghi nhận tài sản phụ thuộc trực tiếp", "") : `
               <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Tài sản</th><th scope="col">Loại</th><th scope="col">Domain</th><th scope="col">Trạng thái phục hồi</th></tr></thead>
+                <thead><tr><th scope="col">Tài sản</th><th scope="col">Loại</th><th scope="col">Miền</th><th scope="col">Trạng thái phục hồi</th></tr></thead>
                 <tbody>${inc.downstreams.map(function (d) {
                   const isVer = inc.verified_downstreams.indexOf(d.fqn) >= 0;
                   return `<tr>
@@ -441,7 +437,7 @@
           <div class="form-group">
             <label for="closeReason">Lý do đóng sự cố</label>
             <select class="select" id="closeReason">
-              <option value="đã sửa">đã sửa (Yêu cầu đo lại PASS + xác minh đủ downstream)</option>
+              <option value="đã sửa">Đã sửa và xác minh đủ tài sản phụ thuộc</option>
               <option value="báo động giả">báo động giả</option>
               <option value="thay đổi có chủ đích">thay đổi có chủ đích</option>
               <option value="không xử lý">không xử lý</option>

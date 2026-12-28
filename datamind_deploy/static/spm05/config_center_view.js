@@ -337,7 +337,7 @@
             <section class="card stack-sm">
               <div class="card-header">
                 <h2 class="card-title">Tham số Detector thống kê &amp; Danh mục ${UI.esc(cc.templates_count || 32)} Mẫu Monitor</h2>
-                <button type="button" class="btn btn-sm" id="btnGoTemplates">Mở 32 Mẫu Monitor &rarr;</button>
+                <button type="button" class="btn btn-sm" id="btnGoTemplates">Xem mẫu giám sát &rarr;</button>
               </div>
               <div class="grid-4">
                 <div class="form-group"><label for="detMadZ">Ngưỡng MAD z-score (1.5..10)</label><input class="input" type="number" step="0.1" id="detMadZ" value="${UI.esc(det.mad_z_thresh || 3.5)}"></div>
@@ -386,7 +386,7 @@
                 </div>
               </div>
               <div class="form-group"><label for="schReason">Lý do cập nhật lịch chạy</label><input class="input" id="schReason" placeholder="Ví dụ: Điều chỉnh chu kỳ thu thập định kỳ"></div>
-              ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSaveSched">Lưu cấu hình Scheduler</button></div>' : ""}
+              ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSaveSched">Lưu lịch chạy</button></div>' : ""}
             </section>
             <section class="card stack-sm">
               <h2 class="card-title">Cửa sổ bảo trì đang cấu hình (${mws.length})</h2>
@@ -456,7 +456,7 @@
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">#</th><th scope="col">Phân hệ</th><th scope="col">Phiên bản</th><th scope="col">Người sửa</th><th scope="col">Lý do</th><th scope="col">Thời điểm</th><th scope="col">Khôi phục</th></tr></thead>
                 <tbody>${hist.map(function (h) {
-                  return `<tr><td class="tabular">${h.history_id}</td><td class="mono">${UI.esc(h.section)}</td><td class="tabular">v${h.version}</td><td>${UI.esc(h.actor_id)}</td><td class="small">${UI.esc(h.reason)}</td><td class="xs muted">${UI.esc(h.recorded_at)}</td><td>${canManage ? `<button type="button" class="btn btn-sm btn-danger" data-cfg-rb="${h.history_id}" data-cfg-sec="${UI.esc(h.section)}">Rollback</button>` : "—"}</td></tr>`;
+                  return `<tr><td class="tabular">${h.history_id}</td><td class="mono">${UI.esc(h.section)}</td><td class="tabular">v${h.version}</td><td>${UI.esc(h.actor_id)}</td><td class="small">${UI.esc(h.reason)}</td><td class="xs muted">${UI.esc(h.recorded_at)}</td><td>${canManage ? `<button type="button" class="btn btn-sm btn-danger" data-cfg-rb="${h.history_id}" data-cfg-sec="${UI.esc(h.section)}">Khôi phục</button>` : "—"}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>`}
             </section>
@@ -608,7 +608,7 @@
       const saveDetBtn = container.querySelector("#btnSaveDet");
       if (saveDetBtn) saveDetBtn.addEventListener("click", function () {
         const reason = (container.querySelector("#detReason").value || "").trim() || "Điều chỉnh tham số Detector";
-        UI.confirmDialog("Xác nhận lưu tham số Detector", "Áp dụng tham số thống kê mới cho các chu kỳ phát hiện tiếp theo?", async function () {
+        UI.confirmDialog("Lưu tham số phát hiện", "Áp dụng tham số thống kê mới cho các chu kỳ phát hiện tiếp theo?", async function () {
           try {
             await API.post("/api/v2/config/sections/detector_parameters", {
               reason: reason,
@@ -642,7 +642,7 @@
       if (saveSchBtn) saveSchBtn.addEventListener("click", function () {
         const curSc = (secs.scheduler_and_maintenance && secs.scheduler_and_maintenance.value) || {};
         const reason = (container.querySelector("#schReason").value || "").trim() || "Cập nhật cấu hình Scheduler";
-        UI.confirmDialog("Xác nhận lưu cấu hình Scheduler", "Cập nhật chu kỳ và giới hạn đồng thời của Scheduler?", async function () {
+        UI.confirmDialog("Lưu lịch chạy", "Cập nhật chu kỳ và giới hạn đồng thời của Scheduler?", async function () {
           try {
             await API.post("/api/v2/config/sections/scheduler_and_maintenance", {
               reason: reason,
@@ -742,13 +742,13 @@
         b.addEventListener("click", function () {
           const hid = b.dataset.cfgRb;
           const sec = b.dataset.cfgSec;
-          UI.confirmDialog("Xác nhận Rollback cấu hình", `Khôi phục phân hệ '${sec}' về trạng thái trước lịch sử #${hid}?`, async function () {
+          UI.confirmDialog("Xác nhận khôi phục cấu hình", `Khôi phục phân hệ '${sec}' về trạng thái trước lịch sử #${hid}?`, async function () {
             try {
               await API.post(`/api/v2/config/history/${hid}/rollback`, { reason: `Rollback từ giao diện Quản trị hệ thống (#${hid})` });
               UI.showToast(`Đã khôi phục cấu hình '${sec}'`, "success");
               renderConfigCenter(container, state, navigate, { tab: "audit" });
             } catch (err) { UI.showToast(err.message, "error"); }
-          }, "Rollback ngay");
+          }, "Khôi phục ngay");
         });
       });
     } catch (err) {
@@ -873,7 +873,7 @@
               <td>${UI.statusBadge(m.status === "LINKED" ? "PASS" : "WARN", m.status)}</td>
               <td><div class="row-wrap">
                 ${monitor ? `<button type="button" class="btn btn-sm btn-primary" data-map-monitor="${UI.esc(m.mapping_id)}">Tạo giám sát</button>` : ""}
-                ${manage ? `<button type="button" class="btn btn-sm btn-danger" data-map-rollback="${UI.esc(m.mapping_id)}">Rollback</button>` : ""}
+                ${manage ? `<button type="button" class="btn btn-sm btn-danger" data-map-rollback="${UI.esc(m.mapping_id)}">Khôi phục</button>` : ""}
               </div></td></tr>`).join("")}</tbody></table></div>` : UI.emptyState("Chưa có ánh xạ OpenMetadata", manage ? "Nhấn Nhập từ OpenMetadata để chọn bảng và liên kết với kết nối EW." : "Quản trị viên chưa nhập ánh xạ nguồn trong phạm vi domain của bạn.")}
         </section>
         ${governance ? `<details class="card"><summary>Hệ CSDL và trình điều khiển (${drivers.length})</summary>

@@ -116,7 +116,7 @@
                     <td>${UI.priorityBadge(inc.priority)}</td>
                     <td>
                       <button type="button" class="ws-link" data-open-incident="${UI.esc(inc.incident_id)}">${UI.esc(inc.title)}</button>
-                      <div class="xs muted">${UI.esc(inc.incident_id)} · ${UI.esc(inc.dq_code)} · ${UI.esc(inc.provenance)}</div>
+                      <div class="xs muted">${UI.esc(inc.incident_id)} · ${UI.esc(inc.dq_code)} · ${UI.esc(UI.originVi(inc.provenance))}</div>
                     </td>
                     <td><span class="mono">${UI.esc(inc.asset_name)}</span><div class="xs muted">${UI.esc(UI.unitVi(inc.domain))}</div></td>
                     <td class="tabular"><span class="badge ${slaCls}">${UI.esc(slaText)}</span></td>
@@ -141,7 +141,7 @@
         ${prov.breakdown && prov.breakdown.length ? `
         <details class="card ws-origin">
           <summary>Nguồn sự cố · ${UI.esc(prov.total)} sự cố trong phạm vi truy cập</summary>
-          <div class="row-wrap">${prov.breakdown.map(b => `<span class="badge badge-info">${UI.esc(b.provenance)} · ${UI.esc(b.open)} đang mở / ${UI.esc(b.total)}</span>`).join("")}</div>
+          <div class="row-wrap">${prov.breakdown.map(b => `<span class="badge badge-info">${UI.esc(UI.originVi(b.provenance))} · ${UI.esc(b.open)} đang mở / ${UI.esc(b.total)}</span>`).join("")}</div>
         </details>` : ""}
         <section class="card">
           <div class="card-header"><h2 class="card-title">Lịch sử hoạt động gần đây</h2></div>

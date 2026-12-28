@@ -450,7 +450,7 @@ def check_account_access(browser, base):
     page.locator('[data-nav-id="governance"]').click()
     page.locator('[data-gov-tab="iam"]').click()
     for tab in ["units","groups","roles","iam"]:
-        page.locator(f'[data-gov-tab="{tab}"]').click()
+        page.locator(f'[data-gov-tab="{tab}"][aria-pressed]').click()
         page.locator(f'[data-gov-tab="{tab}"][aria-pressed="true"]').wait_for()
     page.locator('[data-account="usr_de_bank"]').click()
     assert page.locator("#unit").input_value() == "banking"
