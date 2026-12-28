@@ -457,6 +457,7 @@ def check_account_access(browser, base):
     assert page.locator("#group").input_value() == "DE"
     page.locator('[value="claim_incident"]').uncheck()
     page.locator('[value="view_monitors"]').uncheck()
+    page.evaluate("window.scrollTo(0,0)")
     page.screenshot(path="sp13-access.png", full_page=True)
     page.locator("#accessEditor button[type=submit]").click()
     page.locator("[data-confirm-ok]").click()

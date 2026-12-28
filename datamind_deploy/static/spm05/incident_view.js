@@ -123,10 +123,10 @@
       const slaText = inc.incident_status === "RESOLVED" ? "Đã hoàn tất" : (inc.overdue ? `Quá hạn ${Math.abs(inc.sla_minutes_left)} phút` : `Còn ${inc.sla_minutes_left} phút`);
 
       const tabs = [
-        ["overview", "1. Tổng quan"],
-        ["evidence", "2. Bằng chứng"],
-        ["lineage", "3. Phạm vi ảnh hưởng"],
-        ["ai", "4. Phương án xử lý (" + plans.length + ")"],
+        ["overview", "Tổng quan"],
+        ["evidence", "Bằng chứng"],
+        ["lineage", "Ảnh hưởng"],
+        ["ai", "Phương án (" + plans.length + ")"],
         ["history", "Lịch sử (" + (data.audit_timeline || []).length + ")"],
       ];
 

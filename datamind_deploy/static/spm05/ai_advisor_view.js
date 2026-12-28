@@ -7,7 +7,7 @@
     "Những giả thuyết nguyên nhân gốc có bằng chứng là gì?",
     "Những báo cáo downstream nào chịu ảnh hưởng?",
     "Gợi ý câu lệnh SQL kiểm tra chỉ đọc",
-    "Đề xuất phương án xử lý HITL có bước rollback",
+    "Đề xuất phương án cần phê duyệt và cách khôi phục",
     "Điều kiện bắt buộc để xác minh phục hồi là gì?",
   ];
 
@@ -156,7 +156,7 @@
             <p class="small muted">Thiết lập LLM để hỏi AI hoặc xem số liệu đã đo.</p>
             <div class="row-wrap">
               <button type="button" class="btn btn-primary" id="btnCtaSetupAi">Thiết lập AI</button>
-              <button type="button" class="btn" id="btnViewSystemEvidenceOnly">Xem Bằng chứng hệ thống</button>
+              <button type="button" class="btn" id="btnViewSystemEvidenceOnly">Xem bằng chứng</button>
             </div>
           </div>`;
       }
@@ -211,7 +211,7 @@
           <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
         </div>
         <div class="row-wrap">
-          <span class="xs muted">${sysEv.offline_only ? "Môi trường demo" : "Nguồn sự cố"} · ${UI.esc(inc.provenance || "Chưa xác định")}</span>
+          <span class="xs muted">${sysEv.offline_only ? "Môi trường demo" : "Nguồn sự cố"} · ${UI.esc(UI.originVi(inc.provenance) || "Chưa xác định")}</span>
           <span class="xs muted" id="aiVerifyStatus"></span>
           <span class="xs muted" id="aiBaselineStatus"></span>
           <button type="button" class="btn btn-sm is-hidden" id="btnAiLatest">Tin nhắn mới nhất</button>
@@ -280,7 +280,7 @@
             if (sk === "organization_gateway") payload.session_key = mid;
             else payload.message_id = mid;
             const res = await API.post(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/plans/from-ai`, payload);
-            UI.showToast(`Đã tạo bản nháp ${res.plan_id} (DRAFT v${res.version || 1})`, "success");
+            UI.showToast(`Đã tạo bản nháp ${res.plan_id} (phiên bản ${res.version || 1})`, "success");
             openPlanEditorModal(res.plan, function () { if (typeof refreshFn === "function") refreshFn("ai"); });
           } catch (err) {
             UI.showToast(err.message, "error");
@@ -564,13 +564,13 @@
           <input class="input" id="edPlanStop" value="${UI.esc(plan.stop_conditions || "")}" placeholder="Ví dụ: Dừng ngay nếu nguồn mất kết nối hoặc sai lệch tăng">
         </div>
         <div class="form-group">
-          <label for="edPlanRollback">Phương án Rollback (bắt buộc trước khi gửi duyệt)</label>
+          <label for="edPlanRollback">Cách khôi phục (bắt buộc trước khi gửi duyệt)</label>
           <input class="input" id="edPlanRollback" value="${UI.esc(plan.rollback_plan || "")}" placeholder="Mô tả điều kiện và cách khôi phục">
         </div>
       </div>
     `, `<button type="button" class="btn" data-close-modal>Đóng</button>
-        <button type="button" class="btn" id="btnEdSaveDraft">Lưu nháp (DRAFT)</button>
-        <button type="button" class="btn btn-primary" id="btnEdSubmitApprove">Lưu &amp; Gửi duyệt</button>`);
+        <button type="button" class="btn" id="btnEdSaveDraft">Lưu nháp</button>
+        <button type="button" class="btn btn-primary" id="btnEdSubmitApprove">Lưu và gửi duyệt</button>`);
 
     const parseSteps = function () {
       return parseAllowlistSteps(modal.querySelector("#edPlanSteps").value);
@@ -598,7 +598,7 @@
           });
           UI.showToast(`Đã lưu v${upd.plan.version} và gửi phê duyệt`, "success");
         } else {
-          UI.showToast(`Đã lưu nháp ${plan.plan_id} v${upd.plan.version} (DRAFT)`, "success");
+          UI.showToast(`Đã lưu nháp ${plan.plan_id} v${upd.plan.version}`, "success");
         }
         UI.closeModal();
         if (typeof onDone === "function") onDone();
@@ -613,7 +613,7 @@
 
   function openCreatePlanModal(inc, onDone) {
     const idemKey = "manual-" + inc.incident_id + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-    const modal = UI.openModal("Đề xuất phương án xử lý (HITL)", `
+    const modal = UI.openModal("Đề xuất phương án xử lý", `
       <div class="form-group">
         <label for="planTitle">Tiêu đề phương án</label>
         <input class="input" id="planTitle" value="Khắc phục ${UI.esc(inc.asset_name)} và đo lại độc lập">
@@ -631,10 +631,10 @@
         <textarea class="textarea" id="planSteps" placeholder="Nhập các bước dựa trên bằng chứng của sự cố"></textarea>
       </div>
       <div class="form-group">
-        <label for="planRollback">Phương án Rollback (bắt buộc khi gửi duyệt)</label>
+        <label for="planRollback">Cách khôi phục (bắt buộc khi gửi duyệt)</label>
         <input class="input" id="planRollback" placeholder="Mô tả điều kiện và cách khôi phục">
       </div>
-      <label class="small"><input type="checkbox" id="planSubmitNow"> Gửi phê duyệt ngay (PENDING_APPROVAL) — bỏ chọn để lưu nháp DRAFT</label>
+      <label class="small"><input type="checkbox" id="planSubmitNow"> Gửi duyệt ngay — bỏ chọn để lưu nháp</label>
     `, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" id="btnSavePlan">Lưu kế hoạch</button>`);
 
     const saveBtn = modal.querySelector("#btnSavePlan");
@@ -653,7 +653,7 @@
           idempotency_key: idemKey,
         });
         UI.closeModal();
-        UI.showToast(submitNow ? "Đã gửi phương án xử lý HITL" : "Đã lưu bản nháp DRAFT", "success");
+        UI.showToast(submitNow ? "Đã gửi phương án xử lý" : "Đã lưu bản nháp", "success");
         if (typeof onDone === "function") onDone();
       } catch (err) {
         UI.showToast(err.message, "error");
@@ -715,16 +715,16 @@
             </div>
             <ol class="small">${(pl.steps || []).map(renderPlanStepItem).join("")}</ol>
             ${pl.stop_conditions ? `<div class="small"><strong>Điều kiện dừng:</strong> ${UI.esc(pl.stop_conditions)}</div>` : ""}
-            <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung (cần điền trước khi gửi duyệt)")}</div>
+            <div class="small"><strong>Cách khôi phục:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung (cần điền trước khi gửi duyệt)")}</div>
             ${pl.decision_reason ? `<div class="small"><strong>Lý do phê duyệt / từ chối:</strong> ${UI.esc(pl.decision_reason)}</div>` : ""}
             ${pl.simulation_result ? `<div class="badge badge-pass">${UI.esc(pl.simulation_result.summary || "Đã chạy Dry-Run")}</div>` : ""}
             <div class="row-wrap">
-              <button type="button" class="btn btn-sm" data-plan-detail="${UI.esc(pl.plan_id)}">Chi tiết / Diff / Tiến trình Agent</button>
+              <button type="button" class="btn btn-sm" data-plan-detail="${UI.esc(pl.plan_id)}">Chi tiết và tiến độ</button>
               ${canEdit ? `<button type="button" class="btn btn-sm" data-plan-edit="${UI.esc(pl.plan_id)}">Chỉnh sửa</button>` : ""}
               ${canSubmit ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="submit" data-plan-id="${UI.esc(pl.plan_id)}">Gửi phê duyệt</button>` : ""}
               ${canApprove ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="approve" data-plan-id="${UI.esc(pl.plan_id)}">Phê duyệt</button>` : ""}
               ${canApprove ? `<button type="button" class="btn btn-sm btn-danger" data-plan-act="reject" data-plan-id="${UI.esc(pl.plan_id)}">Từ chối</button>` : ""}
-              ${canSim ? `<button type="button" class="btn btn-sm" data-plan-act="simulate" data-plan-id="${UI.esc(pl.plan_id)}">Chạy thử Dry-Run</button>` : ""}
+              ${canSim ? `<button type="button" class="btn btn-sm" data-plan-act="simulate" data-plan-id="${UI.esc(pl.plan_id)}">Mô phỏng</button>` : ""}
               ${canRunReal ? `<button type="button" class="btn btn-sm btn-primary" data-plan-execute="${UI.esc(pl.plan_id)}">Chạy tác vụ đã duyệt</button>` : ""}
               ${canVerify && pl.state === "SIMULATED" ? `<button type="button" class="btn btn-sm" data-plan-act="verify" data-plan-id="${UI.esc(pl.plan_id)}">Xác minh phục hồi</button>` : ""}
               ${(pl.state === "PENDING_APPROVAL" && isProposer) ? `<span class="xs muted">Chính sách tách người lập &amp; người duyệt: chuyển sang Data Owner để duyệt.</span>` : ""}
@@ -755,7 +755,7 @@
         Chat riêng KHÔNG chia sẻ cho người duyệt.
       </div>
       <div><strong>Giả thuyết AI (chưa xác minh):</strong><p class="small">${UI.esc(pl.hypothesis || "Không có")}</p></div>
-      <div class="small"><strong>Rollback:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung")}</div>
+      <div class="small"><strong>Cách khôi phục:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung")}</div>
       <div><strong>Thay đổi so với bản trước (${diffs.length}):</strong>
         <ul class="xs">${diffs.map(function (d) { return `<li><strong>${UI.esc(d.field)}</strong>: ${UI.esc(JSON.stringify(d.before))} &rarr; ${UI.esc(JSON.stringify(d.after))}</li>`; }).join("") || "<li>Bản đầu tiên</li>"}</ul>
       </div>
@@ -946,10 +946,10 @@
       container.innerHTML = `
         <div class="page-header">
           <div>
-            <h1>Trợ lý AI &amp; Hàng đợi Phê duyệt HITL</h1>
+            <h1>Trợ lý AI &amp; Phương án chờ duyệt</h1>
             <p class="page-subtitle">Tích hợp LLM cá nhân thật (chế độ chỉ đọc, lọc PII/bí mật, không tự sinh câu trả lời giả).</p>
           </div>
-          <button type="button" class="btn btn-primary" id="btnHubOpenPersonalAi">Cài đặt Kết nối AI (${conns.length})</button>
+          <button type="button" class="btn btn-primary" id="btnHubOpenPersonalAi">Kết nối AI (${conns.length})</button>
         </div>
         ${!conns.length ? `
           <section class="card">
@@ -960,7 +960,7 @@
             </div>
           </section>` : ""}
         <section class="card stack-md">
-          <h2 class="card-title">Danh sách phương án xử lý HITL (${plans.length})</h2>
+          <h2 class="card-title">Danh sách phương án xử lý (${plans.length})</h2>
           ${!plans.length ? UI.emptyState("Chưa có phương án nào", "") : `
           <div class="table-wrap"><table class="data-table">
             <thead><tr><th scope="col">Mã kế hoạch</th><th scope="col">Sự cố</th><th scope="col">Nội dung</th><th scope="col">Người lập / Duyệt</th><th scope="col">Trạng thái</th><th scope="col">Mở</th></tr></thead>

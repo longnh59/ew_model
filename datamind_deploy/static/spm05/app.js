@@ -284,7 +284,7 @@
     if (avName && boot.user) avName.textContent = boot.user.display_name || boot.user.user_id;
     if (avRole && boot.user) avRole.textContent = `${UI.roleVi(boot.user.role)} · ${(boot.user.domains || []).join(", ") || "Không"}`;
 
-    document.getElementById("demoBannerText").textContent = (boot.demo && boot.demo.banner) || "Đã kết nối hệ thống định danh";
+    document.getElementById("demoBannerText").textContent = boot.demo?.allow_demo_switch ? "Bản thử nghiệm · Tài khoản mô phỏng" : "Đã đăng nhập qua hệ thống định danh";
     document.getElementById("userContextMeta").textContent = `${UI.roleVi(boot.user.role)} · ${boot.user.organization ? UI.unitVi(boot.user.organization.unit)+" / "+boot.user.organization.group : (boot.user.teams || []).join(", ")}`;
     const sysInfoEl = document.getElementById("systemBuildInfo");
     if (sysInfoEl && boot.system_info) {
