@@ -37,16 +37,31 @@ OM_TO_EW_ROLE_MAP: dict[str, str] = {
     "Administrator": "Administrator",
 }
 
-# Thứ tự ưu tiên chọn vai trò khi 1 user có nhiều role trong OM (từ thấp đến cao, chỉ trong danh sách được ánh xạ).
-_ROLE_RANK = {
-    "NoAccess": 0,
-    "Manager": 1,
-    "Data Steward": 2,
-    "Data Engineer": 3,
-    "Data Owner": 4,
-    "Data Platform Ops": 5,
-    "Administrator": 6,
-}
+# Bảo lưu tương thích ngược cho ánh xạ vai trò tạm thời (Q-26 vẫn OPEN_UNDECIDED; không dùng thứ bậc để cắt bỏ vai trò khác).
+def _dedupe_str_list(items: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for x in items:
+        s = str(x or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _extract_domains(entity: dict[str, Any]) -> list[str]:
+    doms: list[str] = []
+    dom_ref = entity.get("domain")
+    if isinstance(dom_ref, dict) and dom_ref.get("name"):
+        doms.append(str(dom_ref["name"]).strip().lower())
+    elif isinstance(dom_ref, str) and dom_ref.strip():
+        doms.append(dom_ref.strip().lower())
+    for dref in entity.get("domains") or []:
+        if isinstance(dref, dict) and dref.get("name"):
+            doms.append(str(dref["name"]).strip().lower())
+        elif isinstance(dref, str) and dref.strip():
+            doms.append(dref.strip().lower())
+    return _dedupe_str_list(doms)
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -247,18 +262,35 @@ class OpenMetadataRestIamCatalog:
         self.last_sync_mode: str = "never"
         self.sync_count: int = 0
 
-    def _map_ew_role(self, om_user: dict[str, Any]) -> str:
+    def _collect_role_bindings(self, om_user: dict[str, Any], team_default_roles: dict[str, list[str]]) -> tuple[list[dict[str, Any]], list[str], str]:
+        """Thu thập đầy đủ role trực tiếp & kế thừa từ team (KHÔNG loại bỏ vai trò bằng _ROLE_RANK)."""
+        bindings: list[dict[str, Any]] = []
+        mapped_roles: list[str] = []
         if om_user.get("isAdmin") is True:
-            return "Administrator"
-        best = "NoAccess"
-        best_rank = 0
+            bindings.append({"om_role": "Admin", "ew_role": "Administrator", "origin": "direct_is_admin", "source_id": str(om_user.get("name") or "")})
+            mapped_roles.append("Administrator")
         for r in om_user.get("roles") or []:
             rname = str((r.get("name") if isinstance(r, dict) else r) or "").strip()
-            mapped = self.role_map.get(rname)
-            if mapped and _ROLE_RANK.get(mapped, 0) > best_rank:
-                best = mapped
-                best_rank = _ROLE_RANK[mapped]
-        return best
+            if not rname:
+                continue
+            mapped = self.role_map.get(rname, "NoAccess")
+            bindings.append({"om_role": rname, "ew_role": mapped, "origin": "direct", "source_id": str(om_user.get("name") or "")})
+            if mapped != "NoAccess":
+                mapped_roles.append(mapped)
+        for t in om_user.get("teams") or []:
+            tname = str((t.get("name") if isinstance(t, dict) else t) or "").strip()
+            for rname in team_default_roles.get(tname, []):
+                mapped = self.role_map.get(rname, "NoAccess")
+                bindings.append({"om_role": rname, "ew_role": mapped, "origin": "team_default", "source_id": tname})
+                if mapped != "NoAccess":
+                    mapped_roles.append(mapped)
+        ew_roles = _dedupe_str_list(mapped_roles)
+        primary = ew_roles[0] if ew_roles else "NoAccess"
+        return bindings, ew_roles, primary
+
+    def _map_ew_role(self, om_user: dict[str, Any]) -> str:
+        _, _, primary = self._collect_role_bindings(om_user, {})
+        return primary
 
     def sync_all(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
         """Đồng bộ toàn bộ thực thể IAM & Catalog từ OpenMetadata REST API (không fallback fixture khi production_mode=True)."""
@@ -303,25 +335,34 @@ class OpenMetadataRestIamCatalog:
             }
 
         new_teams: dict[str, dict[str, Any]] = {}
-        team_domain_by_name: dict[str, str] = {}
+        team_domains_by_name: dict[str, list[str]] = {}
+        team_default_roles_by_name: dict[str, list[str]] = {}
         for t in raw_teams:
             tid = str(t.get("name") or t.get("id") or "").strip()
             if not tid:
                 continue
-            dom_obj = t.get("domain") or {}
-            dom_name = str(dom_obj.get("name") or "").strip().lower()
-            if not dom_name and t.get("domains"):
-                dom_name = str((t["domains"][0] or {}).get("name") or "").strip().lower()
+            dom_list = _extract_domains(t)
+            default_roles = [
+                str((r.get("name") if isinstance(r, dict) else r) or "").strip()
+                for r in (t.get("defaultRoles") or [])
+                if (r.get("name") if isinstance(r, dict) else r)
+            ]
             new_teams[tid] = {
                 "team_id": tid,
                 "om_id": str(t.get("id") or tid),
                 "name": str(t.get("displayName") or tid),
-                "domain": dom_name,
+                "team_type": str(t.get("teamType") or "Group"),
+                "domain": dom_list[0] if dom_list else "",
+                "domains": dom_list,
+                "default_roles": _dedupe_str_list(default_roles),
+                "parents": [str(p.get("name") or p.get("id") or "") for p in (t.get("parents") or []) if isinstance(p, dict)],
                 "users": [u.get("name", "") for u in (t.get("users") or []) if isinstance(u, dict)],
                 "om_managed": True,
             }
-            if dom_name:
-                team_domain_by_name[tid] = dom_name
+            if dom_list:
+                team_domains_by_name[tid] = dom_list
+            if default_roles:
+                team_default_roles_by_name[tid] = _dedupe_str_list(default_roles)
 
         new_users: dict[str, dict[str, Any]] = {}
         new_lookup: dict[str, str] = {}
@@ -332,29 +373,29 @@ class OpenMetadataRestIamCatalog:
             deleted = bool(u.get("deleted", False))
             active = (not deleted) and (u.get("isActive", True) is not False)
             teams = [t.get("name", "") for t in (u.get("teams") or []) if isinstance(t, dict) and t.get("name")]
-            ew_role = self._map_ew_role(u)
-            doms = []
-            for dref in u.get("domains") or []:
-                if isinstance(dref, dict) and dref.get("name"):
-                    doms.append(str(dref["name"]).strip().lower())
-            if isinstance(u.get("domain"), dict) and u["domain"].get("name"):
-                doms.append(str(u["domain"]["name"]).strip().lower())
+            role_bindings, ew_roles, ew_role = self._collect_role_bindings(u, team_default_roles_by_name)
+            doms = _extract_domains(u)
             for tname in teams:
-                if tname in team_domain_by_name:
-                    doms.append(team_domain_by_name[tname])
-            if ew_role in ("Administrator", "Data Platform Ops", "Manager") and not doms:
-                # Chỉ các vai trò quản trị/điều phối toàn cục có thể nhận phạm vi "*" khi OM không khóa domain riêng
-                doms = ["*"] if u.get("isAdmin") or ew_role == "Administrator" else sorted(set(doms))
+                doms.extend(team_domains_by_name.get(tname, []))
+            if ew_role == "Administrator" and not doms:
+                doms = ["*"]
             else:
                 doms = sorted(set(doms))
 
-            perms = sorted(spm05_iam.ROLE_PERMISSIONS.get(ew_role, frozenset())) if active else []
+            perm_union: set[str] = set()
+            if active:
+                for er in ew_roles:
+                    perm_union.update(spm05_iam.ROLE_PERMISSIONS.get(er, frozenset()))
+            perms = sorted(perm_union)
             rec = {
                 "user_id": uid,
                 "om_id": str(u.get("id") or uid),
                 "email": str(u.get("email") or "").strip().lower(),
                 "display_name": str(u.get("displayName") or uid),
                 "role": ew_role,
+                "ew_roles": ew_roles,
+                "role_bindings": role_bindings,
+                "role_mapping_status": "PROVISIONAL_Q26_OPEN",
                 "om_roles": [r.get("name", "") for r in (u.get("roles") or []) if isinstance(r, dict)],
                 "teams": teams,
                 "domains": doms,
@@ -374,10 +415,8 @@ class OpenMetadataRestIamCatalog:
             if not fqn:
                 continue
             owners = _normalize_owners(tbl)
-            dom_ref = tbl.get("domain") or {}
-            dom_name = str(dom_ref.get("name") or "").strip().lower()
-            if not dom_name and tbl.get("domains"):
-                dom_name = str((tbl["domains"][0] or {}).get("name") or "").strip().lower()
+            dom_list = _extract_domains(tbl)
+            dom_name = dom_list[0] if dom_list else ""
             tier = self.adapter._extract_tier(tbl.get("tags"))
             active_owners = []
             inactive_owners = []
@@ -401,11 +440,13 @@ class OpenMetadataRestIamCatalog:
                 "fqn": fqn,
                 "name": str(tbl.get("name") or fqn.split(".")[-1]),
                 "domain": dom_name,
+                "domains": dom_list,
                 "tier": tier if tier is not None else 3,
                 "owners": owners,
                 "active_owners": active_owners,
                 "inactive_owners": inactive_owners,
                 "owner_status": owner_status,
+                "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
                 "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
                 "source": "OPENMETADATA_REST",
             }
@@ -425,14 +466,16 @@ class OpenMetadataRestIamCatalog:
             pfqn = str(p.get("fullyQualifiedName") or p.get("name") or "").strip()
             if not pfqn:
                 continue
-            pdom = str(((p.get("domain") or {}).get("name")) or "").strip().lower()
+            pdoms = _extract_domains(p)
             new_pipelines[pfqn] = {
                 "asset_id": str(p.get("id") or pfqn),
                 "fqn": pfqn,
                 "name": str(p.get("name") or pfqn.split(".")[-1]),
                 "type": "pipeline",
-                "domain": pdom,
+                "domain": pdoms[0] if pdoms else "",
+                "domains": pdoms,
                 "owners": _normalize_owners(p),
+                "lifecycle_status": "DELETED_IN_OM" if bool(p.get("deleted", False)) else "ACTIVE",
                 "source": "OPENMETADATA_REST",
             }
 
@@ -445,14 +488,16 @@ class OpenMetadataRestIamCatalog:
             dfqn = str(db.get("fullyQualifiedName") or db.get("name") or "").strip()
             if not dfqn:
                 continue
-            ddom = str(((db.get("domain") or {}).get("name")) or "").strip().lower()
+            ddoms = _extract_domains(db)
             new_dashboards[dfqn] = {
                 "asset_id": str(db.get("id") or dfqn),
                 "fqn": dfqn,
                 "name": str(db.get("name") or dfqn.split(".")[-1]),
                 "type": "dashboard",
-                "domain": ddom,
+                "domain": ddoms[0] if ddoms else "",
+                "domains": ddoms,
                 "owners": _normalize_owners(db),
+                "lifecycle_status": "DELETED_IN_OM" if bool(db.get("deleted", False)) else "ACTIVE",
                 "source": "OPENMETADATA_REST",
             }
 
@@ -496,16 +541,16 @@ class OpenMetadataRestIamCatalog:
             raise RuntimeError("Thiếu OpenMetadataAdapter — không thể đồng bộ tăng dần")
         cursor = self.last_sync_cursor_ms
         delta_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size, updated_after=cursor)
+        next_tables = dict(self.tables_by_fqn)
+        next_lineage = dict(self.lineage_by_fqn)
         updated_fqns = []
         for tbl in delta_tables or []:
             fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
             if not fqn:
                 continue
             owners = _normalize_owners(tbl)
-            dom_ref = tbl.get("domain") or {}
-            dom_name = str(dom_ref.get("name") or "").strip().lower()
-            if not dom_name and tbl.get("domains"):
-                dom_name = str((tbl["domains"][0] or {}).get("name") or "").strip().lower()
+            dom_list = _extract_domains(tbl)
+            dom_name = dom_list[0] if dom_list else ""
             tier = self.adapter._extract_tier(tbl.get("tags"))
             active_owners, inactive_owners = [], []
             for o in owners:
@@ -523,25 +568,30 @@ class OpenMetadataRestIamCatalog:
                 else ("INACTIVE_OWNER_ONLY" if not active_owners
                       else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
             )
-            self.tables_by_fqn[fqn] = {
+            next_tables[fqn] = {
                 "asset_id": str(tbl.get("id") or fqn),
                 "fqn": fqn,
                 "name": str(tbl.get("name") or fqn.split(".")[-1]),
                 "domain": dom_name,
+                "domains": dom_list,
                 "tier": tier if tier is not None else 3,
                 "owners": owners,
                 "active_owners": active_owners,
                 "inactive_owners": inactive_owners,
                 "owner_status": owner_status,
+                "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
                 "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
                 "source": "OPENMETADATA_REST",
             }
             updated_fqns.append(fqn)
             if include_lineage:
                 try:
-                    self.lineage_by_fqn[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
+                    next_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
                 except Exception:
-                    self.lineage_by_fqn.setdefault(fqn, {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []})
+                    next_lineage.setdefault(fqn, {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []})
+
+        self.tables_by_fqn = next_tables
+        self.lineage_by_fqn = next_lineage
 
         self.last_synced_at = time.time()
         self.last_sync_cursor_ms = int(self.last_synced_at * 1000)
