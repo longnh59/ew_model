@@ -105,6 +105,27 @@
     }
   }
 
+  // Việc kế tiếp theo trạng thái: một nút chính, các thao tác khác nằm trong menu.
+  function nextStep(inc, act, plans) {
+    const has = st => plans.some(p => st.includes(p.state));
+    if (inc.incident_status === "RESOLVED") return { text: "Sự cố đã đóng." };
+    if (["UNASSIGNED", "OWNERLESS_QUEUE", "TEAM_QUEUE"].includes(inc.assignment_status)) return { text: "Tiếp nhận sự cố để bắt đầu xử lý.", btn: act.claim && "claim" };
+    if (inc.recovery_status === "REMEASURED_PASS") return { text: "Đo lại đã đạt. Xác nhận các bảng phía sau rồi đóng sự cố.", btn: act.close && "close" };
+    if (has(["PENDING_APPROVAL"])) return { text: "Phương án đang chờ duyệt.", btn: "plans" };
+    if (has(["APPROVED", "SIMULATED"])) return { text: "Thực hiện phương án đã duyệt rồi đo lại.", btn: "plans" };
+    if (has(["VERIFIED"]) || inc.recovery_status === "REMEASURED_FAIL") return { text: "Đo lại dữ liệu để biết đã phục hồi chưa.", btn: act.remeasure && "remeasure" };
+    if (has(["DRAFT"])) return { text: "Hoàn thiện bản nháp phương án và gửi duyệt.", btn: "plans" };
+    return { text: "Xem bằng chứng rồi đề xuất phương án xử lý.", btn: act.propose_plan && "propose" };
+  }
+
+  function progressHtml(inc, plans) {
+    const done = [true, !["UNASSIGNED", "OWNERLESS_QUEUE", "TEAM_QUEUE"].includes(inc.assignment_status), plans.some(p => ["APPROVED", "SIMULATED", "VERIFIED"].includes(p.state)),
+      ["REMEASURED_PASS", "VERIFIED"].includes(inc.recovery_status), inc.incident_status === "RESOLVED"];
+    const now = done.indexOf(false);
+    return `<ol class="inc-progress" aria-label="Tiến độ xử lý">${["Phát hiện", "Tiếp nhận", "Duyệt phương án", "Đo lại đạt", "Đóng"].map((t, i) =>
+      `<li class="${done[i] ? "done" : i === now ? "now" : ""}" ${i === now ? 'aria-current="step"' : ""}><span aria-hidden="true">${done[i] ? "✓" : i + 1}</span>${t}<span class="sr-only">${done[i] ? " (xong)" : i === now ? " (đang làm)" : " (chưa làm)"}</span></li>`).join("")}</ol>`;
+  }
+
   async function renderIncidentDetail(container, state, navigate, incidentId, activeTab) {
     container.innerHTML = UI.skeletonBlock(6);
     const requested = activeTab || state.incidentTab || "overview";
@@ -119,7 +140,6 @@
       const plans = data.plans || [];
       const dlinks = data.deep_links || {};
       const omLinks = dlinks.ew_to_om || {};
-      const ewLinks = dlinks.om_to_ew || {};
       const slaText = inc.incident_status === "RESOLVED" ? "Đã hoàn tất" : (inc.overdue ? `Quá hạn ${Math.abs(inc.sla_minutes_left)} phút` : `Còn ${inc.sla_minutes_left} phút`);
 
       const tabs = [
@@ -131,32 +151,21 @@
       ];
 
       if (!hasAi) tabs.splice(3,1);
+      const ACTIONS = { claim: ["btnClaim", "Tiếp nhận"], assign: ["btnAssign", "Phân công"], propose: ["btnProposePlan", "Đề xuất phương án"], remeasure: ["btnHeaderRemeasure", "Đo lại dữ liệu"], close: ["btnCloseInc", "Đóng sự cố"] };
+      const step = nextStep(inc, act, plans);
+      if (step.btn === "plans" && !hasAi) step.btn = "";
+      const actionBtn = (k, main) => k === "plans" ? '<button type="button" class="btn btn-primary" data-go-tab="ai">Xem phương án</button>'
+        : `<button type="button" id="${ACTIONS[k][0]}" ${main ? 'class="btn btn-primary"' : ""}>${ACTIONS[k][1]}</button>`;
+      const others = ["assign", "propose", "remeasure", "close"].filter(k => act[k === "propose" ? "propose_plan" : k] && k !== step.btn);
+      if (state.aiPanelOpen == null) {
+        const ai = hasAi ? await API.get("/api/v2/me/ai-connections") : {};
+        state.aiPanelOpen = !!(ai.organization_gateway_available || (ai.connections || []).some(c => c.enabled));
+      }
       let tabBody = "";
       if (tab === "overview") {
-        const nextStepTxt = inc.incident_status === "RESOLVED"
-          ? "Sự cố đã đóng và xác minh phục hồi."
-          : (inc.recovery_status === "REMEASURED_PASS"
-            ? "Xác nhận đủ tài sản phụ thuộc rồi đóng sự cố thủ công."
-            : (inc.assignment_status === "UNASSIGNED"
-              ? "Tiếp nhận sự cố và kiểm tra bằng chứng nguồn."
-              : (plans.some(function (p) { return p.state === "APPROVED"; })
-                ? "Thực hiện phương án đã duyệt, sau đó đo lại độc lập."
-                : (plans.some(function (p) { return p.state === "PENDING_APPROVAL"; })
-                  ? "Theo dõi yêu cầu phê duyệt trước khi thay đổi nguồn."
-                  : "Kiểm tra bằng chứng và ảnh hưởng trước khi đề xuất phương án."))));
-        const recoveryTxt = inc.recovery_status === "VERIFIED"
-          ? "Đã phục hồi và đóng xác minh"
-          : (inc.recovery_status === "REMEASURED_PASS" ? "Đo lại đạt, chờ xác minh tài sản phụ thuộc" : "Chưa xác minh phục hồi");
+        const userName = id => ((data.assignable_users || []).find(u => u.user_id === id) || {}).display_name || id;
         tabBody = `
           <div class="stack-md">
-            <section class="card stack-sm">
-              <h2 class="card-title">Tóm tắt nhanh 5 câu hỏi vận hành</h2>
-              <div class="kv-row"><span>1. Đang có vấn đề gì?</span><strong>${UI.esc(inc.title)} (${UI.esc(inc.priority)})</strong></div>
-              <div class="kv-row"><span>2. Ảnh hưởng đến đâu?</span><strong>${inc.downstreams.length} tài sản phụ thuộc · Miền ${UI.esc(UI.unitVi(inc.domain))}</strong></div>
-              <div class="kv-row"><span>3. Ai chịu trách nhiệm?</span><strong>${UI.esc(inc.assignee_id || inc.owner_id || inc.team_id || "Hàng đợi chưa có chủ sở hữu")}</strong></div>
-              <div class="kv-row"><span>4. Cần làm gì tiếp theo?</span><strong>${UI.esc(nextStepTxt)}</strong></div>
-              <div class="kv-row"><span>5. Đã phục hồi chưa?</span>${UI.statusBadge(inc.recovery_status === "VERIFIED" || inc.recovery_status === "REMEASURED_PASS" ? "PASS" : "WARN", recoveryTxt)}</div>
-            </section>
             <div class="grid-2">
             <section class="card stack-sm">
               <h2 class="card-title">Chuyện gì đã xảy ra?</h2>
@@ -165,9 +174,10 @@
               <div class="kv-row"><span>Dải kỳ vọng</span><span class="tabular">${inc.expected_range ? UI.esc(inc.expected_range.join(" – ")) : "Chưa có"}</span></div>
               <div class="kv-row"><span>Mức sai lệch</span><span class="tabular">${inc.deviation_pct != null ? UI.esc(inc.deviation_pct + "%") : "—"}</span></div>
               <div class="kv-row"><span>Ngưỡng / Quy tắc</span><span>${UI.esc(inc.threshold_text)}</span></div>
-              <div class="kv-row"><span>Độ tin cậy &amp; Phương pháp</span><span>${UI.esc(inc.confidence)} · ${UI.esc(inc.detection_method)} (${UI.esc(inc.detection_type)})</span></div>
-              <div class="kv-row"><span>Kỳ dữ liệu &amp; Hạn SLA</span><span>${UI.esc((inc.original_evidence && (inc.original_evidence.observed_for || inc.original_evidence.period)) || "—")} · Hạn: ${UI.esc(inc.sla_deadline_at || "—")} (${UI.esc(slaText)})</span></div>
-              <div class="kv-row"><span>Trạng thái gửi thông báo thực tế</span>${UI.statusBadge(inc.notification_status)}</div>
+              <div class="kv-row"><span>Kỳ dữ liệu</span><span>${UI.esc((inc.original_evidence && (inc.original_evidence.observed_for || inc.original_evidence.period)) || "—")}</span></div>
+              <div class="kv-row"><span>Hạn xử lý</span><span>${UI.esc(UI.time(inc.sla_deadline_at) || "—")} (${UI.esc(slaText)})</span></div>
+              <div class="kv-row"><span>Gửi thông báo</span>${UI.statusBadge(inc.notification_status)}</div>
+              <div class="kv-row"><span>Đồng bộ OpenMetadata</span>${UI.statusBadge(inc.om_sync_status)}</div>
               ${(inc.escalation_history && inc.escalation_history.length) ? `
               <div class="kv-row"><span>Chuyển cấp ưu tiên</span><span class="badge badge-fail">${UI.esc(inc.escalation_history.map(function (e) { return e.from_priority + " -> " + e.to_priority + " (" + e.observed_for + ")"; }).join("; "))}</span></div>` : ""}
               ${(inc.remeasure_evidence && inc.remeasure_evidence.recovery_verification) ? `
@@ -175,15 +185,14 @@
               <div class="kv-row"><span>Nguồn gốc sự kiện</span><span class="badge badge-info">${UI.esc(UI.originVi(inc.provenance))}</span></div>
             </section>
             <section class="card stack-sm">
-              <h2 class="card-title">Ảnh hưởng &amp; Hành động tiếp theo</h2>
-              <div class="kv-row"><span>Tài sản ảnh hưởng trực tiếp</span><strong>${inc.downstreams.length} tài sản phụ thuộc</strong></div>
-              <div class="kv-row"><span>Chủ sở hữu (OpenMetadata)</span><span>${UI.esc(inc.owner_id || "Thiếu chủ sở hữu")}</span></div>
+              <h2 class="card-title">Ảnh hưởng và người phụ trách</h2>
+              <div class="kv-row"><span>Bảng và báo cáo phía sau</span><button type="button" class="btn btn-sm btn-ghost" data-go-tab="lineage">${inc.downstreams.length} tài sản</button></div>
+              <div class="kv-row"><span>Chủ sở hữu</span><span>${UI.esc(userName(inc.owner_id) || "Thiếu chủ sở hữu")}</span></div>
               <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu chủ sở hữu")}</span></div>
-              <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(inc.assignee_id || "Chưa tiếp nhận")}</strong></div>
+              <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(userName(inc.assignee_id) || "Chưa tiếp nhận")}</strong></div>
               <div class="kv-row"><span>Nguyên nhân đã xác minh</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Chưa xác định")}</span></div>
               ${omLinks.table_url ? `
-              <div class="kv-row"><span>Liên kết OpenMetadata (v${UI.esc(omLinks.om_version || "1.5")})</span><span class="mono xs">${UI.esc(omLinks.table_url)}</span></div>
-              <div class="kv-row"><span>Liên kết ngược OM &rarr; EW</span><span class="mono xs">${UI.esc(ewLinks.incident_url || "")}</span></div>` : ""}
+              <div class="kv-row"><span>OpenMetadata</span>${/^https?:/.test(omLinks.table_url) ? `<a href="${UI.esc(omLinks.table_url)}" target="_blank" rel="noopener noreferrer">Mở bảng trong OpenMetadata</a>` : '<span class="muted">Chưa có liên kết</span>'}</div>` : ""}
 
             </section>
             </div>
@@ -199,28 +208,28 @@
             </section>
             <div class="grid-2">
               <section class="card stack-sm">
-                <h2 class="card-title">Bằng chứng gốc (Bất biến — F-19 / F-72)</h2>
+                <h2 class="card-title">Bằng chứng gốc</h2>
                 <div class="kv-row"><span>Mã bằng chứng</span><strong class="mono">${UI.esc(inc.original_evidence.evidence_id)}</strong></div>
                 <div class="kv-row"><span>Kỳ dữ liệu</span><span>${UI.esc(inc.original_evidence.period)}</span></div>
                 <div class="kv-row"><span>Giá trị gốc</span><strong class="tabular">${inc.original_evidence.observed_value == null ? "Thiếu dữ liệu" : UI.esc(inc.original_evidence.observed_value)}</strong></div>
                 <div class="kv-row"><span>Mẫu số</span><span class="tabular">${inc.denominator == null ? "Không áp dụng" : UI.esc(inc.denominator)}</span></div>
                 <div class="kv-row"><span>Nguồn &amp; Detector</span><span class="mono xs">${UI.esc(inc.original_evidence.source || "—")} · ${UI.esc(inc.original_evidence.detector_version || "—")}</span></div>
-                ${inc.original_evidence.eta_details ? `<div class="kv-row"><span>Dự báo ETA (F-71)</span><span class="mono xs">Central=${UI.esc(inc.original_evidence.eta_details.central_finish_min)}p · Slack=${UI.esc(inc.original_evidence.eta_details.sla_slack_central_min)}p · ${UI.esc(inc.original_evidence.eta_details.reason_code)}</span></div>` : ""}
-                <div class="kv-row"><span>Thời điểm đo</span><span class="xs">${UI.esc(inc.original_evidence.measured_at)}</span></div>
+                ${inc.original_evidence.eta_details ? `<div class="kv-row"><span>Dự báo giờ xong</span><span class="mono xs">Central=${UI.esc(inc.original_evidence.eta_details.central_finish_min)}p · Slack=${UI.esc(inc.original_evidence.eta_details.sla_slack_central_min)}p · ${UI.esc(inc.original_evidence.eta_details.reason_code)}</span></div>` : ""}
+                <div class="kv-row"><span>Thời điểm đo</span><span class="xs">${UI.esc(UI.time(inc.original_evidence.measured_at))}</span></div>
               </section>
               <section class="card stack-sm">
-                <h2 class="card-title">Bằng chứng đo lại &amp; Xác minh phục hồi (F-72)</h2>
+                <h2 class="card-title">Đo lại</h2>
                 ${inc.remeasure_evidence ? `
                   <div class="kv-row"><span>Mã bằng chứng đo lại</span><strong class="mono">${UI.esc(inc.remeasure_evidence.evidence_id)}</strong></div>
                   <div class="kv-row"><span>Trạng thái đo lại</span>${UI.statusBadge(inc.remeasure_evidence.status)}</div>
                   <div class="kv-row"><span>Giá trị mới</span><strong class="tabular">${inc.remeasure_evidence.observed_value == null ? "Không khả dụng" : UI.esc(inc.remeasure_evidence.observed_value)}</strong></div>
                   <div class="kv-row"><span>Nguồn &amp; Detector</span><span class="mono xs">${UI.esc(inc.remeasure_evidence.source || "—")} · ${UI.esc(inc.remeasure_evidence.detector_version || "—")}</span></div>
-                  <div class="kv-row"><span>Thời điểm đo lại</span><span class="xs">${UI.esc(inc.remeasure_evidence.measured_at)}</span></div>
+                  <div class="kv-row"><span>Thời điểm đo lại</span><span class="xs">${UI.esc(UI.time(inc.remeasure_evidence.measured_at))}</span></div>
                   <p class="small muted">${UI.esc(inc.remeasure_evidence.detail)}</p>
                 ` : UI.emptyState("Chưa có phép đo lại nào", "Bấm 'Đo lại dữ liệu' sau khi nguồn đã được khắc phục.")}
-                ${act.remeasure ? `
+                ${act.remeasure && !(state.systemInfo && state.systemInfo.runtime_mode !== "DEMO") ? `
                   <div class="form-group">
-                    <label for="srcScenarioSel">Trạng thái dữ liệu nguồn SQLite tổng hợp (Tách biệt khỏi nút đo lại — F-20/F-72)</label>
+                    <label for="srcScenarioSel">Giả lập trạng thái nguồn (chỉ có ở bản thử nghiệm)</label>
                     <div class="row-wrap">
                       <select class="select" id="srcScenarioSel">
                         <option value="still_failing" ${inc.source_scenario === "still_failing" ? "selected" : ""}>Nguồn vẫn còn lỗi</option>
@@ -230,7 +239,6 @@
                         <option value="source_disconnected" ${inc.source_scenario === "source_disconnected" ? "selected" : ""}>Mất kết nối nguồn (HTTP 503)</option>
                       </select>
                       <button type="button" class="btn btn-sm" id="btnSetSource">Áp dụng nguồn</button>
-                      <button type="button" class="btn btn-sm btn-primary" id="btnRemeasureNow">Đo lại ngay</button>
                     </div>
                   </div>` : ""}
               </section>
@@ -240,7 +248,7 @@
         tabBody = `
           <div class="stack-md">
             <section class="card">
-              <div class="card-header"><h2 class="card-title">Sơ đồ ảnh hưởng Upstream &rarr; Sự cố &rarr; Downstream</h2></div>
+              <div class="card-header"><h2 class="card-title">Nguồn vào và nơi chịu ảnh hưởng</h2></div>
               ${UI.renderLineageSvg(inc.asset_name, data.upstreams, inc.downstreams)}
             </section>
             <section class="card">
@@ -265,13 +273,13 @@
       } else {
         tabBody = `
           <section class="card">
-            <div class="card-header"><h2 class="card-title">Dòng thời gian kiểm toán (Audit Timeline)</h2></div>
+            <div class="card-header"><h2 class="card-title">Lịch sử xử lý</h2></div>
             <div class="timeline">
               ${(data.audit_timeline || []).map(function (a) {
                 return `<div class="timeline-item">
                   <div><strong>${UI.esc(a.action)}</strong> · ${UI.esc(a.actor_id)} (${UI.esc(a.actor_role)})</div>
                   <div class="small">${UI.esc(a.detail)}</div>
-                  <div class="xs muted">${UI.esc(a.before_state || "—")} &rarr; ${UI.esc(a.after_state || "—")} · ${UI.esc(a.recorded_at)}</div>
+                  <div class="xs muted">${UI.esc(a.before_state || "—")} &rarr; ${UI.esc(a.after_state || "—")} · ${UI.esc(UI.time(a.recorded_at))}</div>
                 </div>`;
               }).join("") || '<p class="small muted">Chưa có sự kiện nào.</p>'}
             </div>
@@ -288,29 +296,16 @@
               ${UI.statusBadge(inc.incident_status)}
             </div>
             <h1>${UI.esc(inc.title)}</h1>
-            <p class="page-subtitle">Tài sản: <span class="mono">${UI.esc(inc.asset_fqn)}</span>${inc.asset_id ? ` · ID: <span class="mono">${UI.esc(inc.asset_id)}</span>` : ""} · SLA: <strong>${UI.esc(slaText)}</strong> · Phát hiện lúc: ${UI.esc(inc.detected_at)}</p>
+            <p class="page-subtitle"><span class="mono">${UI.esc(inc.asset_fqn)}</span> · Hạn xử lý: <strong>${UI.esc(slaText)}</strong> · Phát hiện ${UI.esc(UI.time(inc.detected_at))}</p>
           </div>
           <div class="row-wrap">
-            ${act.claim ? `<button type="button" class="btn btn-primary" id="btnClaim">Tiếp nhận</button>` : ""}
+            ${step.btn ? actionBtn(step.btn, true) : ""}
             ${act.ai_diagnose ? `<button type="button" class="btn" id="btnToggleAiPanel">${state.aiPanelOpen ? "Ẩn trợ lý AI" : "Mở trợ lý AI"}</button>` : ""}
-            ${act.assign || act.propose_plan || act.remeasure || act.close ? `<details class="extra-actions">
-              <summary class="btn">Thao tác khác ▾</summary><div class="card stack-sm">
-            ${act.assign ? `<button type="button" class="btn" id="btnAssign">Phân công</button>` : ""}
-            ${act.propose_plan ? `<button type="button" class="btn" id="btnProposePlan">Đề xuất xử lý</button>` : ""}
-            ${act.remeasure ? `<button type="button" class="btn" id="btnHeaderRemeasure">Đo lại dữ liệu</button>` : ""}
-            ${act.close ? `<button type="button" class="btn btn-danger" id="btnCloseInc">Đóng sự cố</button>` : ""}
-              </div></details>` : ""}
+            ${others.length ? UI.menu("Thao tác khác", others.map(k => actionBtn(k, false)).join("")) : ""}
           </div>
         </div>
 
-        <section class="status-strip" aria-label="6 trạng thái vận hành tách bạch">
-          <div class="status-pill-box"><span class="xs muted">1. Sự cố</span>${UI.statusBadge(inc.incident_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">2. Phân công</span>${UI.statusBadge(inc.assignment_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">3. Phê duyệt</span>${UI.statusBadge(inc.approval_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">4. Gửi thông báo</span>${UI.statusBadge(inc.notification_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">5. Phục hồi dữ liệu</span>${UI.statusBadge(inc.recovery_status)}</div>
-          <div class="status-pill-box"><span class="xs muted">6. Đồng bộ danh mục</span>${UI.statusBadge(inc.om_sync_status)}</div>
-        </section>
+        <section class="card stack-sm">${progressHtml(inc, plans)}<div class="small"><strong>Việc tiếp theo:</strong> ${UI.esc(step.text)}</div></section>
 
         <div class="incident-layout ${state.aiPanelOpen ? "" : "ai-closed"}">
           <div class="stack-md">
@@ -327,8 +322,8 @@
 
       // Bind navigation & tabs
       container.querySelector("[data-back-list]").addEventListener("click", function () { navigate(state.lastListView || "my_workspace"); });
-      container.querySelectorAll("[data-switch-tab]").forEach(function (btn) {
-        btn.addEventListener("click", function () { renderIncidentDetail(container, state, navigate, incidentId, btn.dataset.switchTab); });
+      container.querySelectorAll("[data-switch-tab], [data-go-tab]").forEach(function (btn) {
+        btn.addEventListener("click", function () { renderIncidentDetail(container, state, navigate, incidentId, btn.dataset.switchTab || btn.dataset.goTab); });
       });
 
       const refresh = function (nextTab) { renderIncidentDetail(container, state, navigate, incidentId, nextTab || tab); };
@@ -418,8 +413,6 @@
       };
       const btnHRem = container.querySelector("#btnHeaderRemeasure");
       if (btnHRem) btnHRem.addEventListener("click", doRemeasure);
-      const btnRemNow = container.querySelector("#btnRemeasureNow");
-      if (btnRemNow) btnRemNow.addEventListener("click", doRemeasure);
       const btnSetSrc = container.querySelector("#btnSetSource");
       if (btnSetSrc) btnSetSrc.addEventListener("click", async function () {
         const val = container.querySelector("#srcScenarioSel").value;

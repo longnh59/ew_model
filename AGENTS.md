@@ -81,7 +81,9 @@ Nguyên tắc:
 - R-23. Trạng thái gửi thông báo phải phản ánh đúng kết quả (`SENT` hoặc `FAILED` kèm lỗi). Bản ghi `FAILED` được gửi lại ở chu kỳ sau (BUG-06).
 
 ### 3.7. Dữ liệu, bảo mật và tuân thủ
-- R-24. Không commit bí mật. Cấu hình chỉ lưu tên biến môi trường; `ConfigStore._reject_credentials` phải tiếp tục chặn.
+- R-24. Không commit bí mật. Cấu hình không lưu bí mật dạng rõ; `ConfigStore._reject_credentials` và `reject_plaintext_secrets` phải tiếp tục chặn. Bí mật chỉ được lưu theo một trong hai cách:
+  - tên biến môi trường;
+  - bản mã AES-256-GCM do kho khóa của `datamind_deploy` tạo, cho mật khẩu kết nối CSDL (DEC-63) và khóa AI cá nhân. API không bao giờ trả lại bản rõ hoặc bản mã.
 - R-25. Không gửi PII thô ra LLM, log hoặc thông báo. Băm khóa phân đoạn người dùng bằng `ai_ops.hash_user_segment`.
 - R-26. Mã chạy ở production không được gọi bộ sinh dữ liệu giả lập (CON-01). Mã lab chỉ chạy khi bật cờ lab.
 - R-27. Đặc tả tài sản dữ liệu:

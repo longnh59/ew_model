@@ -815,6 +815,10 @@ def _is_ip_blocked_metadata(ip_str: str) -> bool:
         return False
 
 
+# Mô hình có suy luận thường tiêu hết giới hạn token trước khi viết câu trả lời, nên nói rõ chỗ cần tăng.
+EMPTY_REPLY_VI = "Mô hình không trả lời nội dung nào. Nếu là mô hình có suy luận, hãy tăng số token tối đa trong phần Cấu hình AI rồi hỏi lại."
+
+
 def endpoint_routes(base, protocol, model_id="", stream=False):
     """Dùng chung cho xem trước, tải model và suy luận."""
     if protocol == "ollama_chat":
@@ -1229,7 +1233,7 @@ def call_provider_chat(
 
     content = content.strip()
     if not content:
-        raise LLMProviderError("INVALID_RESPONSE", "Model trả nội dung rỗng — không chấp nhận phản hồi trống", http_status=502, request_id=req_id, latency_ms=lat)
+        raise LLMProviderError("INVALID_RESPONSE", EMPTY_REPLY_VI, http_status=502, request_id=req_id, latency_ms=lat)
 
     return {
         "ok": True,
@@ -1346,7 +1350,7 @@ def stream_provider_chat(
     full_text = "".join(full_chunks).strip()
     lat = round((time.monotonic() - t0) * 1000.0, 1)
     if not full_text:
-        raise LLMProviderError("INVALID_RESPONSE", "Stream kết thúc nhưng model trả nội dung rỗng", http_status=502, request_id=req_id, latency_ms=lat)
+        raise LLMProviderError("INVALID_RESPONSE", EMPTY_REPLY_VI, http_status=502, request_id=req_id, latency_ms=lat)
     yield {
         "event": "done",
         "content": full_text,

@@ -365,7 +365,7 @@
     fieldErrors, menu, time,
     originVi: key => ({ENGINE_GENERATED:"Hệ thống phát hiện",MOCK_DELIVERY:"Mô phỏng gửi tin",WORKFLOW_FIXTURE:"Tình huống thử nghiệm",SYNTHETIC:"Dữ liệu mô phỏng",LIVE:"Nguồn thực"})[key] || key,
     roleVi: value => String(value || "").replace("Data Engineer","Kỹ sư dữ liệu").replace("Data Owner","Chủ sở hữu dữ liệu").replace("Data Steward","Quản lý chất lượng dữ liệu").replace("Data Platform Ops","Vận hành nền tảng").replace("Administrator","Quản trị viên").replace("Manager","Quản lý").replace("NoAccess","Chưa cấp quyền"),
-    unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",central:"Toàn hệ thống"})[key] || key,
+    unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",central:"Toàn hệ thống",unassigned:"Chưa gán miền"})[key] || key,
     esc, icon, statusBadge, priorityBadge, gridGlyph,
     renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg,
     showToast, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,

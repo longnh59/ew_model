@@ -50,7 +50,7 @@ flowchart TB
 
 ## 2. Quy Trình Xuyên Suốt 14 Bước (Closed-Loop Operations)
 
-1. **Cấu hình nguồn & giám sát:** Quản trị/Steward khai báo kết nối OpenMetadata, kết nối CSDL (chỉ lưu tên biến môi trường mật khẩu, R-24), tham số detector, Tier/SLA, lịch chạy và tạo monitor qua Wizard 6 bước (mặc định `SHADOW`, Admin phê duyệt lên `ACTIVE`).
+1. **Cấu hình nguồn & giám sát:** Quản trị/Steward khai báo kết nối OpenMetadata, kết nối CSDL (mật khẩu mã hóa trong CSDL hoặc tên biến môi trường, R-24, DEC-63), tham số detector, Tier/SLA, lịch chạy và tạo monitor qua Wizard 6 bước (mặc định `SHADOW`, Admin phê duyệt lên `ACTIVE`).
 2. **Thu thập tự động theo lịch:** `SP07MonitoringScheduler` kiểm tra cửa sổ bảo trì, giữ khóa toàn cục (chặn chồng chéo `BUSY_409`), gọi `MultiDBConnector` thực thi truy vấn chỉ đọc (`mode=ro`, `PRAGMA query_only=1`, timeout, `fetchmany`).
 3. **Phát hiện bằng lõi duy nhất:** Dữ liệu tổng hợp và lịch sử được đưa vào `dq_ew.Engine` để tính trạng thái (`PASS`, `WARN`, `FAIL`, `INSUFFICIENT_DATA`, `UNAVAILABLE`), ETA từ checkpoint thực hoặc backtest lịch sử thực.
 4. **Sinh sự cố & định tuyến trách nhiệm:**
@@ -84,4 +84,4 @@ flowchart TB
 - **R-04..R-07:** Mọi truy vấn chỉ đọc dùng tham số hóa, `validate_identifier` + `adapter.qid()`, `mode=ro` + `PRAGMA query_only=1` + timeout + `fetchmany`.
 - **R-08..R-13:** UI thoát ký tự qua `esc()`, gắn sự kiện bằng `data-*`, không `style=""`, không `onclick=`, không CDN ngoài, có hộp xác nhận cho thao tác thay đổi cấu hình/rollback/reset/replay.
 - **R-14..R-20:** Không dùng `X-DQ-Actor`, khai báo route tập trung trong `ROUTES_V2`, đóng kết nối SQLite chuẩn, khóa luồng `RLock` và khóa chu kỳ `BUSY_409`.
-- **R-24 / R-25 / R-28:** Cấm lưu mật khẩu/token dạng rõ (chỉ lưu tên biến môi trường); chặn PII/bí mật trước khi ra AI Gateway; không tự chốt các quyết định `Q-26`, `Q-58`, `Q-59`.
+- **R-24 / R-25 / R-28:** Cấm lưu mật khẩu/token dạng rõ (chỉ lưu tên biến môi trường hoặc bản mã theo DEC-63); chặn PII/bí mật trước khi ra AI Gateway; không tự chốt các quyết định `Q-26`, `Q-58`, `Q-59`.

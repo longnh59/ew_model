@@ -293,6 +293,40 @@ class TestAIWrites(_Base):
         self.assertNotIn("ew-write", call.call_args.kwargs["messages"][0]["content"])
 
 
+class TestNotifications(_Base):
+    def send(self, sid=ADMIN, channel="kafka"):
+        return self.svc.send_test_notification(sid, {"channel": channel})
+
+    def test_test_send_reports_the_real_outcome(self):
+        self.assertEqual(self.send(DE)["status_code"], 403)
+        self.assertEqual(self.send(channel="fax")["status_code"], 400)
+        self.assertFalse(self.send()["sent"])  # bản thử nghiệm không gửi ra ngoài
+        self.svc.production_mode = True
+        with patch.dict("os.environ", {"DQ_KAFKA_BROKERS": ""}):
+            self.assertIn("chưa khai báo", self.send()["cause"])
+        with patch.dict("os.environ", {"DQ_KAFKA_BROKERS": "kafka:9092"}), \
+                patch.object(sp08_core.notifiers, "publish_kafka_alert", return_value={"sent": True}) as pub:
+            self.assertTrue(self.send()["sent"])  # trước đây gọi hàm notifiers.send_kafka không tồn tại
+            pub.return_value = {"sent": False, "reason": "broker từ chối"}
+            r = self.send()
+        self.assertFalse(r["sent"])
+        self.assertIn("broker từ chối", r["technical_detail"])
+        rows = self.svc.con.execute("SELECT after_state FROM spm05_audit WHERE action='notification_test' ORDER BY rowid").fetchall()
+        self.assertEqual([x[0] for x in rows], ["FAILED", "FAILED", "SENT", "FAILED"])
+
+
+    def test_kafka_dry_run_is_not_counted_as_delivered(self):
+        r = sp08_core.ProductionNotificationTransport(dry_run=True).send(channel="kafka", idempotency_key="k", priority="P1", recipient="u", message="m")
+        self.assertTrue(r.dry_run)
+        self.assertFalse(r.accepted_by_receiver)
+
+
+class TestDemoLogout(_Base):
+    def test_shared_demo_account_can_sign_in_again(self):
+        self.svc.logout_session(DE)
+        self.assertEqual(self.svc.get_bootstrap(DE)["status_code"], 200)
+
+
 class BlankValueSqlTests(unittest.TestCase):
     def test_blank_check_casts_to_text_outside_sqlite(self):
         """Cột số: PostgreSQL báo lỗi khi so với '', MySQL/SingleStore coi 0 = ''. Đã chạy thật trên PostgreSQL 16."""

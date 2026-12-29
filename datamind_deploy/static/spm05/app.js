@@ -18,7 +18,8 @@
     currentIncidentId: null,
     currentAssetFqn: null,
     incidentTab: "overview",
-    aiPanelOpen: true,
+    aiPanelOpen: null, // null: mở sẵn khi đã có mô hình AI
+    selectedAgentId: null,
     aiConnections: [],
     selectedAiConnId: "",
     activeConversationId: null,
@@ -58,7 +59,7 @@
     narrow.addEventListener("change", () => setCompact(tablet.matches));
     toggle.addEventListener("click", () => setCompact(!shell.classList.contains("sidebar-collapsed")));
     nav.addEventListener("click", function (event) {
-      if (narrow.matches && event.target.closest("[data-nav-id]")) {
+      if (narrow.matches && event.target.closest("[data-nav-id], [data-gov-tab]")) {
         setCompact(true);
         toggle.focus();
       }
@@ -98,27 +99,24 @@
         navigate("ai_advisor");
       });
     }
-    document.getElementById("globalSearchInput").addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter") {
-        state.incidentFilters.search = ev.target.value;
-        state.incidentFilters.bucket = "all";
-        navigate("incident_center");
-      }
+    document.getElementById("globalSearchInput").addEventListener("keydown", ev => {
+      if (ev.key !== "Enter" || !ev.target.value.trim()) return;
+      ev.preventDefault(); // nếu không, chính phím Enter này sẽ bấm nút Đóng vừa được focus trong ngăn kết quả
+      globalSearch(ev.target.value.trim());
     });
     document.getElementById("btnNotifDrawer").addEventListener("click", async function () {
       try {
         const ws = await API.get("/api/v2/my-workspace?scope=all&page=1&page_size=5");
         const p1s = (ws.items || []).filter(function (i) { return i.priority === "P1"; });
-        UI.openDrawer("Trung tâm thông báo & Cảnh báo P1", `
+        UI.openDrawer("Sự cố khẩn cấp", `
           <div class="stack-sm">
-            <p class="xs muted">Chỉ hiển thị thông báo thuộc phạm vi quyền hiện tại. Trạng thái gửi thật đọc từ Outbox F-56.</p>
             ${p1s.map(function (i) {
               return `<div class="card stack-sm">
                 <div class="row-wrap">${UI.priorityBadge(i.priority)} ${UI.statusBadge(i.notification_status)}</div>
                 <strong class="small">${UI.esc(i.incident_id)} · ${UI.esc(i.title)}</strong>
                 <button type="button" class="btn btn-sm btn-primary" data-notif-open="${UI.esc(i.incident_id)}">Mở sự cố</button>
               </div>`;
-            }).join("") || UI.emptyState("Không có cảnh báo P1 mới", "")}
+            }).join("") || UI.emptyState("Không có sự cố khẩn cấp", "")}
           </div>
         `);
         document.querySelectorAll("[data-notif-open]").forEach(function (b) {
@@ -128,25 +126,52 @@
     });
   }
 
+  async function globalSearch(q) {
+    UI.openDrawer(`Kết quả cho “${q}”`, `<div id="searchResult" role="status">${UI.skeletonBlock(4)}</div>`);
+    const may = id => state.navigation.some(n => n.id === id);
+    const get = (ok, path) => ok ? API.get(path).catch(err => ({ failed: err.message })) : Promise.resolve({});
+    const term = q.toLowerCase(), hit = (...xs) => xs.some(x => String(x || "").toLowerCase().includes(term));
+    const [inc, ast, mon] = await Promise.all([
+      get(may("incident_center"), "/api/v2/incidents?" + new URLSearchParams({ bucket: "all", search: q })),
+      get(may("data_health"), "/api/v2/explore/assets?" + new URLSearchParams({ search: q })),
+      get(may("monitor_config"), "/api/v2/monitors"),
+    ]);
+    const box = document.getElementById("searchResult");
+    if (!box) return; // người dùng đã đóng ngăn kết quả
+    const mons = (mon.monitors || []).filter(m => hit(m.name_vi, m.asset_fqn, m.monitor_id));
+    const group = (title, res, rows) => res.failed ? `<h3>${title}</h3><div class="inline-error">${UI.esc(res.failed)}</div>` : rows.length ? `<h3>${title} (${rows.length})</h3><div class="stack-sm">${rows.slice(0, 10).join("")}</div>` : "";
+    const row = (kind, id, main, sub) => `<button type="button" class="search-hit" data-hit="${kind}" data-hit-id="${UI.esc(id)}"><strong>${UI.esc(main)}</strong><span class="small muted">${UI.esc(sub)}</span></button>`;
+    box.innerHTML = (group("Bảng", ast, (ast.items || []).filter(a => hit(a.name, a.fqn)).map(a => row("asset", a.fqn, a.name, a.fqn)))
+      + group("Giám sát", mon, mons.map(m => row("monitor", m.monitor_id, m.name_vi, m.asset_fqn)))
+      + group("Sự cố", inc, (inc.incidents || inc.items || []).map(i => row("incident", i.incident_id, i.title, i.incident_id)))) || UI.emptyState("Không tìm thấy", "Thử tên bảng, tên giám sát hoặc mã sự cố.");
+    box.querySelectorAll("[data-hit]").forEach(b => b.addEventListener("click", () => {
+      UI.closeDrawer();
+      if (b.dataset.hit === "asset") navigate("asset_detail", { fqn: b.dataset.hitId });
+      else if (b.dataset.hit === "incident") navigate("incident_detail", { incidentId: b.dataset.hitId });
+      else navigate("monitor_config", { tab: "list" });
+    }));
+  }
+
+  // Trang con của Quản trị: đi thẳng từ menu trái thay vì qua hai tầng tab.
+  const ADMIN_PAGES = [["ops", "Tình trạng hệ thống", "health"], ["om", "OpenMetadata", "database"], ["iam", "Người dùng và quyền", "gov"], ["assets", "Bảng và chủ sở hữu", "database"], ["detector", "Tham số phát hiện", "config"],
+    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "Cổng AI", "ai"], ["agents", "Tác tử xử lý sự cố", "ai"], ["audit", "Nhật ký", "search"]];
+  const IAM_PAGES = ["units", "groups", "roles", "org_tree", "om_users", "om_roles", "om_policies", "why_access"];
+
   function renderNav() {
     const navEl = document.getElementById("sidebarNav");
-    let previousGroup = "";
-    navEl.innerHTML = state.navigation.map(function (item) {
-      const group = ["sources", "monitor_config"].includes(item.id) ? "Dữ liệu & giám sát" :
-        (item.id === "governance" ? "Hệ thống" : "Vận hành");
-      const heading = group === previousGroup ? "" : `<div class="nav-section">${group}</div>`;
-      previousGroup = group;
-      const active = state.currentView === item.id ||
-        (item.id === "incident_center" && state.currentView === "incident_detail") ||
-        (item.id === "data_health" && state.currentView === "asset_detail");
-      return `${heading}<button type="button" title="${UI.esc(item.label)}" aria-label="${UI.esc(item.label)}" class="nav-item ${active ? "active" : ""}" data-nav-id="${UI.esc(item.id)}" aria-current="${active ? "page" : "false"}">
-        ${UI.icon(item.icon)}
-        <span class="nav-label">${UI.esc(item.label)}</span>
-      </button>`;
-    }).join("");
-    navEl.querySelectorAll("[data-nav-id]").forEach(function (btn) {
-      btn.addEventListener("click", function () { navigate(btn.dataset.navId); });
-    });
+    const top = navEl.scrollTop;
+    const items = id => state.navigation.filter(n => n.id === id);
+    const button = (label, icon, active, attrs) => `<button type="button" title="${UI.esc(label)}" aria-label="${UI.esc(label)}" class="nav-item ${active ? "active" : ""}" ${attrs} aria-current="${active ? "page" : "false"}">${UI.icon(icon)}<span class="nav-label">${UI.esc(label)}</span></button>`;
+    const isOn = id => state.currentView === id || (id === "incident_center" && state.currentView === "incident_detail") || (id === "data_health" && state.currentView === "asset_detail");
+    const tab = IAM_PAGES.includes(state.govTab) ? "iam" : state.govTab === "wizard" ? "ops" : state.govTab;
+    const group = (title, html) => html ? `<div class="nav-section">${title}</div>${html}` : "";
+    const plain = ids => ids.flatMap(items).map(n => button(n.label, n.icon, isOn(n.id), `data-nav-id="${UI.esc(n.id)}"`)).join("");
+    navEl.innerHTML = group("Vận hành", plain(["my_workspace", "incident_center", "data_health"]))
+      + group("Thiết lập giám sát", plain(["sources", "monitor_config"]))
+      + (items("governance").length ? group("Quản trị", ADMIN_PAGES.map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("")) : "");
+    navEl.scrollTop = top;
+    navEl.querySelectorAll("[data-nav-id], [data-gov-tab]").forEach(btn => btn.addEventListener("click", () =>
+      navigate(btn.dataset.navId || "governance", btn.dataset.navId === "governance" ? { tab: "ops" } : { tab: btn.dataset.govTab })));
   }
 
   function renderBreadcrumb(parts) {
@@ -192,9 +217,13 @@
     if (view === "my_workspace" || view === "incident_center") state.lastListView = view;
     if (params.incidentId) state.currentIncidentId = params.incidentId;
     if (params.fqn) state.currentAssetFqn = params.fqn;
+    if (view === "governance") state.govTab = params.tab || state.govTab;
     updateHash(view, params);
     renderNav();
-    const main = document.getElementById("mainView");
+    // Thay hẳn khung nội dung: màn hình cũ còn chờ máy chủ sẽ ghi vào khung đã gỡ, không đè lên trang mới.
+    const old = document.getElementById("mainView");
+    const main = old.cloneNode(false);
+    old.replaceWith(main);
     main.dataset.view = view;
     window.scrollTo(0, 0);
 
@@ -214,10 +243,10 @@
       renderBreadcrumb(["Sức khỏe dữ liệu", params.fqn || state.currentAssetFqn || "Tài sản"]);
       DataHealthView.renderAsset(main, state, navigate, params.fqn || state.currentAssetFqn);
     } else if (view === "incident_center") {
-      renderBreadcrumb(["Trung tâm sự cố"]);
+      renderBreadcrumb(["Sự cố"]);
       IncidentView.renderCenter(main, state, navigate);
     } else if (view === "incident_detail") {
-      renderBreadcrumb(["Trung tâm sự cố", params.incidentId || state.currentIncidentId]);
+      renderBreadcrumb(["Sự cố", params.incidentId || state.currentIncidentId]);
       IncidentView.renderDetail(main, state, navigate, params.incidentId || state.currentIncidentId, params.tab);
     } else if (view === "ai_advisor") {
       renderBreadcrumb(["Trợ lý AI"]);
@@ -232,7 +261,7 @@
       renderBreadcrumb(["Giám sát"]);
       MonitorGovView.renderMonitors(main, state, navigate, params);
     } else if (view === "governance") {
-      renderBreadcrumb(["Quản trị hệ thống"]);
+      renderBreadcrumb(["Quản trị", ADMIN_PAGES.find(p => p[0] === state.govTab)?.[1] || (IAM_PAGES.includes(state.govTab) ? "Người dùng và quyền" : "Thiết lập ban đầu")]);
       ConfigCenterView.render(main, state, navigate, params);
     } else {
       navigate("my_workspace");
@@ -262,8 +291,12 @@
     state.user = boot.user;
     state.incidentTab = "overview";
     state.govTab = "ops";
-    state.aiPanelOpen = boot.user.permissions.includes("use_ai_advisor");
-    for (const id of ["btnMenuAiHub","btnMenuPersonalAi"]) document.getElementById(id).classList.toggle("is-hidden", !state.aiPanelOpen);
+    state.aiPanelOpen = null;
+    state.selectedAgentId = null;
+    for (const id of ["btnMenuAiHub","btnMenuPersonalAi"]) document.getElementById(id).classList.toggle("is-hidden", !boot.user.permissions.includes("use_ai_advisor"));
+    const notice = document.getElementById("accessNotice");
+    notice.classList.toggle("is-hidden", !boot.access_notice);
+    notice.innerHTML = boot.access_notice ? `<strong>${UI.esc(boot.access_notice.message)}</strong> ${UI.esc(boot.access_notice.next_step)}` : "";
     if (boot.demo?.allow_demo_switch) sessionStorage.setItem("spm05_session", sessionId);
     document.getElementById("loginPage").classList.add("is-hidden");
     document.getElementById("accessForm").replaceChildren();
@@ -339,9 +372,14 @@
       error.textContent = "";
       try { await bootstrapWithSession(sid,true); }
       catch (err) {
+        if (err.unavailable) { // lỗi máy chủ, không phải lỗi tài khoản: giữ phiên để thử lại
+          error.innerHTML = `${UI.esc(err.message)} <button type="button" class="btn btn-sm" id="retryEnter">Thử lại</button>`;
+          document.getElementById("retryEnter").addEventListener("click", () => enter(sid));
+          return;
+        }
         sessionStorage.removeItem("spm05_session");
         API.setSession("");
-        error.textContent = "Không mở được phiên. Kiểm tra tài khoản và quyền truy cập.";
+        error.textContent = err.status === 401 ? "Phiên đã hết hạn. Hãy đăng nhập lại." : "Tài khoản không vào được hệ thống: " + err.message;
       }
     };
     try {
@@ -361,7 +399,7 @@
       } else {
         form.innerHTML = `<p class="small muted">Đăng nhập bằng tài khoản <strong>OpenMetadata</strong> của bạn (EW không lưu mật khẩu cục bộ).</p>
           <form id="omAccountLoginForm" class="stack-md">
-            <label class="form-group">Email tài khoản<input id="loginEmail" class="input" type="email" autocomplete="username" placeholder="admin@open-metadata.org" required></label>
+            <label class="form-group">Email tài khoản<input id="loginEmail" class="input" type="email" autocomplete="username" placeholder="ten@congty.vn" required></label>
             <label class="form-group">Mật khẩu<input id="loginPassword" class="input" type="password" autocomplete="current-password" required></label>
             <button id="loginSubmit" class="btn btn-primary" type="submit">Đăng nhập</button>
           </form>
@@ -403,7 +441,10 @@
         const saved = sessionStorage.getItem("spm05_session");
         if (saved) await enter(saved);
       }
-    } catch (_) { form.textContent = "Không kết nối được máy chủ. Hãy tải lại trang."; }
+    } catch (err) {
+      form.innerHTML = `<p>${UI.esc(err.message || "Máy chủ chưa sẵn sàng.")}</p><button type="button" class="btn btn-primary" id="retryStart">Thử lại</button>`;
+      document.getElementById("retryStart").addEventListener("click", () => location.reload());
+    }
   }
   start();
 })();

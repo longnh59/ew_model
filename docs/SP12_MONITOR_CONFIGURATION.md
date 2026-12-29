@@ -1,5 +1,7 @@
 # SP-12 — Trình Hướng dẫn Cấu hình Monitor 10 Bước (16 Nhóm DQ)
 
+> Từ SP-22, 10 bước dưới đây nằm trên một trang nhập duy nhất, chỉ hiện trường cần cho loại giám sát đã chọn. Nội dung kiểm tra của từng bước không đổi. Xem `docs/SP22_THAO_TAC_VA_AI_GHI.md`.
+
 **Tệp mã nguồn:**
 - Frontend: `datamind_deploy/static/spm05/monitor_gov_view.js`, `datamind_deploy/static/spm05/app.js`
 - Backend API: `datamind_deploy/om_spm05_service.py` (`get_monitor_config_data`, `preview_monitor_wizard`, `save_monitor`)

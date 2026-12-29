@@ -1005,7 +1005,7 @@ class SP17OpenMetadataSourceManager:
                             "fqn": rec["fqn"],
                             "name": rec["physical_table"],
                             "type": "table",
-                            "domain": rec["domain"] or "banking",
+                            "domain": rec["domain"] or "unassigned",  # không đoán miền: chỉ người có phạm vi toàn bộ thấy, giống luật bảng OpenMetadata chưa gán miền
                             "tier": 3,
                             "owners": rec["owners"],
                             "owner_status": "ACTIVE_OWNER" if rec["owners"] else "MISSING_OWNER",

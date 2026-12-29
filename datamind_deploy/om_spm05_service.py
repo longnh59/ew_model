@@ -1353,8 +1353,7 @@ class SPM05OperatorService:
                     self.iam.revoke_token(jti)
             except Exception:
                 pass
-        elif hasattr(self.iam, "revoke_session") and sid:
-            self.iam.revoke_session(sid)
+        # Phiên thử nghiệm là mã cố định dùng chung: thu hồi sẽ khóa tài khoản đó với mọi người tới khi khởi động lại.
         return {"status_code": 200, "ok": True}
 
     def _access_notice(self, user):
@@ -2768,7 +2767,7 @@ class SPM05OperatorService:
                         "fqn": mp["fqn"],
                         "name": mp["physical_table"] or mp["table_name"],
                         "type": "table",
-                        "domain": mp["domain"] or "banking",
+                        "domain": mp["domain"] or "unassigned",
                         "tier": 3,
                         "owners": mp["owners"],
                         "owner_status": "ACTIVE_OWNER" if mp["owners"] else "MISSING_OWNER",
@@ -2830,7 +2829,7 @@ class SPM05OperatorService:
                 "fqn": mapped_rec["fqn"],
                 "name": mapped_rec["physical_table"] or mapped_rec["table_name"],
                 "type": "table",
-                "domain": mapped_rec["domain"] or "banking",
+                "domain": mapped_rec["domain"] or "unassigned",
                 "tier": 3,
                 "owners": mapped_rec["owners"],
                 "owner_status": "ACTIVE_OWNER" if mapped_rec["owners"] else "MISSING_OWNER",
@@ -3602,6 +3601,11 @@ class SPM05OperatorService:
                 "db_connections": conns,
                 "assets_ownership": assets_owner,
                 "templates_count": len(self.catalog_doc.get("templates") or []),
+                "agent_options": {
+                    "tools": [{"code": k, "label": v["label_vi"]} for k, v in sp18_mod.ALLOWED_PLAN_TOOLS.items()],
+                    "writes": [{"code": k, "label": v} for k, v in sp22_ai.WRITE_ACTIONS.items()],
+                },
+                "notification_runtime": self._notification_runtime(),
                 "scheduler": sched_st,
                 "history": history,
                 "om_runtime": {
@@ -3899,6 +3903,40 @@ class SPM05OperatorService:
             return {"status_code": 200, **res}
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}
+
+    @staticmethod
+    def _notification_runtime():
+        """Kênh nào máy chủ đã khai báo địa chỉ. Địa chỉ webhook là bí mật nên chỉ trả có/không."""
+        return {"oncall_chat": bool(os.environ.get("DQ_WEBHOOK_URL")), "email": bool(os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO")), "kafka": bool(os.environ.get("DQ_KAFKA_BROKERS"))}
+
+    def send_test_notification(self, session_id, body):
+        """Gửi một tin thử qua đúng kênh đang cấu hình; người bấm thấy ngay kết quả thật (R-23)."""
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        channel = str(body.get("channel") or "")
+        if channel not in self._notification_runtime():
+            return {"status_code": 400, "field": "channel", "error": "Kênh thông báo không hợp lệ."}
+        actor = auth["user"]
+        if not self.production_mode:
+            res = {"sent": False, "cause": "Bản thử nghiệm không gửi thông báo ra ngoài."}
+        elif not self._notification_runtime()[channel]:
+            res = {"sent": False, "cause": "Máy chủ chưa khai báo địa chỉ của kênh này."}
+        else:
+            # Tin thử không đi qua chế độ mô phỏng: người bấm cần biết kênh có gửi được thật không
+            tr = sp08_core.ProductionNotificationTransport(
+                dry_run=False, webhook_url=os.environ.get("DQ_WEBHOOK_URL") or None, smtp_host=os.environ.get("DQ_SMTP_HOST") or None,
+                kafka_brokers=os.environ.get("DQ_KAFKA_BROKERS") or None, kafka_topic=os.environ.get("DQ_KAFKA_TOPIC", "dq.alerts.out"),
+            )
+            try:
+                r = tr.send(channel=channel, idempotency_key=f"test-{uuid.uuid4().hex}", priority="P3", recipient=actor["user_id"], message="Tin thử từ hệ thống cảnh báo sớm chất lượng dữ liệu.")
+                res = {"sent": bool(r.ok), "cause": "" if r.ok else "Kênh không nhận tin. Xem chi tiết kỹ thuật.", "technical_detail": str(r.error or "")[:500]}
+            except Exception as exc:  # lỗi mạng/thư viện của từng kênh: trả nguyên nhân cho người bấm, không làm hỏng trang
+                res = {"sent": False, "cause": "Không gửi được qua kênh này.", "technical_detail": f"{type(exc).__name__}: {exc}"[:500]}
+        with self._lock:
+            self._audit(actor["user_id"], actor["role"], "notification_test", "config", channel, "all", None, "SENT" if res["sent"] else "FAILED", res.get("cause") or "Đã gửi tin thử")
+            self.con.commit()
+        return {"status_code": 200, "channel": channel, **res}
 
     def test_ai_gateway(self, session_id):
         """SP-12A (Agent 7): KHÔNG trả ok=True khi chưa cấu hình AI Gateway; tách rõ CONFIG_VALID vs kiểm chứng sống."""

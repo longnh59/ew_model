@@ -924,8 +924,8 @@ class ProductionNotificationTransport:
             if self.dry_run:
                 ack = f"kafka-dryrun-{uuid.uuid4().hex[:10]}"
                 self.sent_audit_log.append({"channel": "kafka", "topic": self.kafka_topic, "priority": priority, "recipient": recipient, "message": safe_msg, "ack_id": ack, "dry_run": True})
-                return dr.TransportResponse(ok=True, http_status=200, accepted_by_receiver=True, ack_id=ack)
-            res = notifiers.send_kafka({"priority": priority, "recipient": recipient, "message": safe_msg, "idempotency_key": idempotency_key}, brokers=self.kafka_brokers, topic=self.kafka_topic)
+                return dr.TransportResponse(ok=True, http_status=200, accepted_by_receiver=False, ack_id=ack, dry_run=True)  # F-89: mô phỏng không phải đã giao
+            res = notifiers.publish_kafka_alert({"priority": priority, "recipient": recipient, "message": safe_msg, "idempotency_key": idempotency_key}, brokers=self.kafka_brokers, topic=self.kafka_topic)
             if res.get("sent"):
                 return dr.TransportResponse(ok=True, http_status=200, accepted_by_receiver=True, ack_id=f"kafka-{idempotency_key[:12]}")
             return dr.TransportResponse(ok=False, http_status=503, accepted_by_receiver=False, retryable=True, error=str(res.get("reason") or "kafka_not_sent"))

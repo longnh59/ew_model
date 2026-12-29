@@ -24,9 +24,9 @@
       const grid = data.grid || { dates: [], rows: [] };
 
       const modes = [
-        ["overview", "Tổng quan Domain"],
+        ["overview", "Theo miền"],
         ["explore", "Khám phá dữ liệu"],
-        ["grid", "Status Grid (Airflow)"],
+        ["grid", "Theo ngày"],
         ["assets", "Danh sách tài sản (" + assets.length + ")"],
         ["dimensions", "16 Nhóm chất lượng"],
         ["pipelines", "Pipeline (" + (data.pipelines || []).length + ")"],
@@ -86,8 +86,8 @@
           <section class="card stack-md" data-sp21-explore>
             <div class="explore-toolbar">
               <input type="search" class="input" id="exploreSearchInput" data-explore-search aria-label="Tìm tài sản dữ liệu" placeholder="Tìm tên bảng, FQN, mã asset_id..." value="${UI.esc(ef.search)}">
-              <select class="select" id="exploreDomainFilter" data-explore-domain aria-label="Lọc Domain">
-                <option value="">Tất cả Domain</option>
+              <select class="select" id="exploreDomainFilter" data-explore-domain aria-label="Lọc miền">
+                <option value="">Tất cả miền</option>
                 ${(eFacets.domains || []).map(function (d) { return `<option value="${UI.esc(d.id)}" ${ef.domain === d.id ? "selected" : ""}>${UI.esc(d.id)} (${d.count})</option>`; }).join("")}
               </select>
               <select class="select" id="exploreServiceFilter" data-explore-service aria-label="Lọc Service">
@@ -98,8 +98,8 @@
                 <option value="">Tất cả Team</option>
                 ${(eFacets.teams || []).map(function (t) { return `<option value="${UI.esc(t.id)}" ${ef.team === t.id ? "selected" : ""}>${UI.esc(t.id)} (${t.count})</option>`; }).join("")}
               </select>
-              <select class="select" id="exploreProductFilter" data-explore-product aria-label="Lọc Data Product">
-                <option value="">Tất cả Data Product</option>
+              <select class="select" id="exploreProductFilter" data-explore-product aria-label="Lọc sản phẩm dữ liệu">
+                <option value="">Tất cả sản phẩm dữ liệu</option>
                 ${(eFacets.data_products || []).map(function (p) { return `<option value="${UI.esc(p.id)}" ${ef.data_product === p.id ? "selected" : ""}>${UI.esc(p.id)} (${p.count})</option>`; }).join("")}
               </select>
             </div>
@@ -144,22 +144,22 @@
               const pct = d.pass_ratio_pct != null ? (d.pass_ratio_pct + "%") : "Chưa đo";
               return `<article class="card stack-sm">
                 <div class="card-header">
-                  <strong>${UI.esc(d.name_vi)}</strong>
-                  ${d.p1_incidents > 0 ? UI.priorityBadge("P1") : UI.statusBadge("PASS", "Ổn định")}
+                  <strong>${UI.esc(d.name_vi || d.name || UI.unitVi(d.id))}</strong>
+                  ${d.p1_incidents > 0 ? UI.priorityBadge("P1") : !d.evaluated_count ? UI.statusBadge("NOT_EVALUATED", "Chưa đo") : d.fail_count || d.warn_count ? UI.statusBadge(d.fail_count ? "FAIL" : "WARN", d.fail_count ? "Có lỗi" : "Có cảnh báo") : UI.statusBadge("PASS", "Ổn định")}
                 </div>
-                <div class="xs muted">Data Product: ${UI.esc(d.data_product)}</div>
+                <div class="xs muted">Sản phẩm dữ liệu: ${UI.esc(d.data_product)}</div>
                 <div class="kv-row"><span>Tỷ lệ tài sản đạt</span><strong class="tabular">${UI.esc(pct)} (${d.pass_count}/${d.evaluated_count})</strong></div>
                 <div class="kv-row"><span>Lỗi / Cảnh báo / Thiếu DL</span><span class="tabular">${d.fail_count} / ${d.warn_count} / ${d.insufficient_count}</span></div>
-                <div class="kv-row"><span>Chưa đánh giá (tách khỏi PASS)</span><span class="tabular">${d.not_evaluated_count}</span></div>
+                <div class="kv-row"><span>Chưa đánh giá </span><span class="tabular">${d.not_evaluated_count}</span></div>
                 <div class="kv-row"><span>Sự cố mở</span><strong class="tabular">${d.open_incidents}</strong></div>
                 <div class="row-wrap">
-                  <button type="button" class="btn btn-sm btn-primary" data-drill-domain="${UI.esc(d.id)}">Drill-down tài sản</button>
-                  <button type="button" class="btn btn-sm" data-grid-domain="${UI.esc(d.id)}">Xem Grid</button>
+                  <button type="button" class="btn btn-sm btn-primary" data-drill-domain="${UI.esc(d.id)}">Xem các bảng</button>
+                  <button type="button" class="btn btn-sm" data-grid-domain="${UI.esc(d.id)}">Xem theo ngày</button>
                 </div>
               </article>`;
             }).join("")}
           </div>
-          <p class="xs muted">Ghi chú minh bạch: Tỷ lệ đạt = pass_count / evaluated_count. Các tài sản NOT_EVALUATED và INSUFFICIENT_DATA không được tính là PASS.</p>`;
+          <p class="xs muted">Tỷ lệ đạt chỉ tính trên các bảng đã đo. Bảng chưa đo hoặc thiếu dữ liệu không được coi là đạt.</p>`;
       } else if (mode === "grid") {
         bodyHtml = `
           <section class="card">
@@ -197,7 +197,7 @@
           <section class="card">
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th scope="col">Tài sản (FQN)</th><th scope="col">Loại</th><th scope="col">Domain</th><th scope="col">Tier</th><th scope="col">Trạng thái</th><th scope="col">Xu hướng 14 ngày</th><th scope="col">Sự cố mở</th><th scope="col">Chi tiết</th></tr></thead>
+                <thead><tr><th scope="col">Tài sản (FQN)</th><th scope="col">Loại</th><th scope="col">Miền</th><th scope="col">Tier</th><th scope="col">Trạng thái</th><th scope="col">Xu hướng 14 ngày</th><th scope="col">Sự cố mở</th><th scope="col">Chi tiết</th></tr></thead>
                 <tbody>
                   ${assets.map(function (a) {
                     return `<tr>
@@ -230,7 +230,7 @@
           <section class="card">
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th scope="col">Pipeline ID</th><th scope="col">FQN</th><th scope="col">Domain</th><th scope="col">Đội phụ trách</th></tr></thead>
+                <thead><tr><th scope="col">Pipeline ID</th><th scope="col">FQN</th><th scope="col">Miền</th><th scope="col">Đội phụ trách</th></tr></thead>
                 <tbody>
                   ${(data.pipelines || []).map(function (p) {
                     return `<tr><td class="mono">${UI.esc(p.pipeline_id)}</td><td class="mono">${UI.esc(p.fqn)}</td><td>${UI.esc(p.domain)}</td><td>${UI.esc(p.owner_team)}</td></tr>`;
@@ -244,13 +244,13 @@
       container.innerHTML = `
         <div class="page-header">
           <div>
-            <h1>Sức khỏe dữ liệu doanh nghiệp</h1>
-            <p class="page-subtitle">Drill-down: Enterprise &rarr; Domain &rarr; Data Product &rarr; Bảng &rarr; Monitor &rarr; Sự cố.</p>
+            <h1>Sức khỏe dữ liệu</h1>
+            <p class="page-subtitle">Bảng nào đang đạt, bảng nào có lỗi, bảng nào chưa được đo.</p>
           </div>
           <div class="row-wrap">
             <select class="select" id="healthDomSelect" aria-label="Lọc theo domain">
-              <option value="">Tất cả Domain được phép</option>
-              ${domains.map(function (d) { return `<option value="${UI.esc(d.id)}" ${domFilter === d.id ? "selected" : ""}>${UI.esc(d.name_vi)}</option>`; }).join("")}
+              <option value="">Tất cả miền</option>
+              ${domains.map(function (d) { return `<option value="${UI.esc(d.id)}" ${domFilter === d.id ? "selected" : ""}>${UI.esc(d.name_vi || d.name || UI.unitVi(d.id))}</option>`; }).join("")}
             </select>
           </div>
         </div>
@@ -384,11 +384,11 @@
         <div class="page-header">
           <div>
             <h1>${UI.esc(a.name)}</h1>
-            <p class="page-subtitle mono">${UI.esc(a.fqn)} · Domain: ${UI.esc(a.domain)} · Tier ${a.tier} · asset_id: ${UI.esc(a.asset_id)}</p>
+            <p class="page-subtitle mono">${UI.esc(a.fqn)} · Miền: ${UI.esc(UI.unitVi(a.domain))} · Tier ${a.tier}</p>
           </div>
           <div class="row-wrap">
             <button type="button" class="btn" data-back-health>Quay lại ${state.healthMode === "explore" ? "Khám phá dữ liệu" : "Sức khỏe dữ liệu"}</button>
-            <button type="button" class="btn btn-primary" data-create-mon="${UI.esc(a.fqn)}">Cấu hình Monitor mới</button>
+            <button type="button" class="btn btn-primary" data-create-mon="${UI.esc(a.fqn)}">Thêm giám sát</button>
           </div>
         </div>
         <div class="tabs" role="tablist" data-asset-detail-tabs>

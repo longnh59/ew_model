@@ -529,6 +529,11 @@ def _v2_ai_gateway_test(svc, _m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_notification_test(svc, _m, body, headers, query):
+    r = svc.send_test_notification(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
 def _v2_ops_status(svc, _m, _body, headers, query):
     r = svc.get_operations_status(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -781,6 +786,7 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/scheduler/status$"), _v2_scheduler_status),
     ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
     ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),
+    ("POST", re.compile(r"^/api/v2/config/notifications/test$"), _v2_notification_test),
     ("GET", re.compile(r"^/api/v2/operations/status$"), _v2_ops_status),
     ("POST", re.compile(r"^/api/v2/operations/sla-check$"), _v2_ops_sla_check),
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
