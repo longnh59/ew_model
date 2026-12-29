@@ -54,3 +54,40 @@
 - **OpenMetadata DEV/PROD thật**: chưa kết nối, chưa xác minh endpoint quyền hiệu lực theo từng người dùng (đang fail-closed ở production).
 - **Cô lập Multi-Tenant**: `tenant_isolation_supported = False`; `BusinessUnit` không phải tenant.
 - Không sửa `tasks.json`, `SP-06`, hay `.agents/approvals/`.
+
+---
+
+## 6. Bổ sung SP-21.1 — Integration Correctness (F-104..F-108)
+
+- **Base commit SP-21**: `acd10149dbe430cc662ad09ee9e41fc493b65672`
+- **Code verified SHA**: `5bb86d085600f1bcf3e58ec11f8d8fc79b0c8d3d`
+- **Final HEAD SHA**: `dc1d109b3788eb3dc7f62d268016de33f960f4ee` (nhánh `feat/sp21-om-governance`, không merge `main`, không force push)
+- **Trạng thái**: **`REVIEW`** (dừng chờ Chief Architect thẩm định độc lập; không tự phê duyệt).
+
+### Các commit SP-21.1
+1. `8391e4d` — `fix(sp21.1): resolve F-104..F-108 integration correctness and add migration 008`
+2. `7ae5447` — `fix(sp21.1): scope Playwright assertion to #mainView in F-104 check`
+3. `5bb86d0` — `fix(sp21.1): wait for active asset tab before asserting empty incidents in Playwright`
+4. `dc1d109` — `docs(sp21.1): record 4/4 GREEN CI run 52444614014 evidence in SP21_1_QA_REPORT.md`
+
+### Tóm tắt RED → GREEN (`datamind_deploy/test_sp21_1_integration_correctness.py`)
+- **RED baseline** (trước sửa): `Ran 5 tests in 4.084s — FAILED (failures=5)`
+- **GREEN** (sau sửa): `Ran 18 tests in 17.045s — OK` (5/5 F-104..F-108 + 13/13 SP-21 gốc giữ nguyên assertion)
+  - **F-104**: Cô lập monitor/incident/lịch sử tuyệt đối theo `asset_id`; đổi tên A, tạo B dùng lại FQN cũ, xóa A không rò rỉ dữ liệu sang B.
+  - **F-105**: Bỏ dùng `primary_domain` đơn lẻ; đánh giá trên toàn bộ `domains[]` bất biến theo hoán vị, `DENY` thắng trên mọi miền, thiếu miền → `DEFAULT_DENY / MISSING_DOMAIN_DENIED`.
+  - **F-106**: Định danh chuẩn 3 phần `(om_instance, entity_type, om_entity_id)`; tra cứu 2 phần mơ hồ trả `None` (fail-closed); bổ sung migration `008` UP/DOWN và helper `migrate_legacy_asset_ids` / `rollback_canonical_asset_ids`.
+  - **F-107**: Đồng bộ `Team`, `User`, `Membership`, `Role` cùng catalog trong một giao dịch nguyên tử; thu hồi thành viên có hiệu lực cả `full` và `incremental`; lỗi giữa chừng rollback toàn bộ.
+  - **F-108**: Thống nhất tham chiếu token bot với SP-19 (`OM_BOT_TOKEN` / `OM_JWT_TOKEN` + `om_trusted_root`); xóa sạch `OPENMETADATA_BOT_JWT` khỏi mã Python; không lộ token vào DB/log/response.
+
+### Kết quả GitHub Actions (**4/4 GREEN**)
+- **Run mã nguồn đã kiểm chứng (`5bb86d0`)**: [52444614014](https://github.com/longnh59/ew_model/actions/runs/52444614014) — **`conclusion: success`**
+  - `test (3.11)`: `success` (`dq_ew=82`, `live_lab=63`, `datamind_deploy=258`, `benchmarks=48`, **tổng `451`**)
+  - `test (3.13)`: `success` (`dq_ew=82`, `live_lab=63`, `datamind_deploy=258`, `benchmarks=48`, **tổng `451`**)
+  - `sp13-postgres`: `success` (PostgreSQL 16 thật + migration `005..008` UP→DOWN→UP + F-105/F-106/F-107)
+  - `sp13-browser`: `success` (Playwright: non-admin HTTP 403 `FORBIDDEN_INSPECT_OTHER_SUBJECT` + bảng B dùng lại FQN cô lập `0` sự cố, `0` monitor)
+
+### Tài liệu SP-21.1 trên `feat/sp21-om-governance`
+- `docs/SP21_1_FINDINGS.md`
+- `docs/SP21_1_QA_REPORT.md`
+- `docs/SP21_1_RELEASE_DECISION.md`
+- `docs/SP21_ROLLBACK.md` (đã bổ sung rollback migration `008`)
