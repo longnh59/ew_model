@@ -975,18 +975,21 @@ class SP21CatalogStore:
                 unsupported.extend(["multi_domain_on_assets", "data_products_inline_field"])
                 entity_fields = "owners,tags,columns,domain,database,service,databaseSchema"
                 lite_fields = "owners,tags,domain"
+                team_fields = "defaultRoles,parents"  # tên trường miền của đội ở bản 1.x chưa xác định, xin sai thì OpenMetadata trả 400
             else:
                 unsupported.extend(["singular_domain_field", "owner_rule_validation_endpoint"])
                 entity_fields = "owners,tags,columns,domains,dataProducts,database,service,databaseSchema"
                 lite_fields = "owners,tags,domains,dataProducts"
+                team_fields = "defaultRoles,parents,domains"
 
             extra_inc: dict[str, Any] = {}
             prev_snap = self.active_snapshot(om_instance)
             if mode == "incremental" and prev_snap and prev_snap.get("sync_cursor_ms"):
                 extra_inc["updatedAfter"] = str(int(prev_snap["sync_cursor_ms"]))
 
-            raw_users, p_u = self._fetch_all_strict(adapter, "/users", page_size=page_size)
-            raw_teams, p_t = self._fetch_all_strict(adapter, "/teams", page_size=page_size)
+            # OpenMetadata chỉ trả đội, vai trò, miền, đội cha khi được yêu cầu qua `fields`
+            raw_users, p_u = self._fetch_all_strict(adapter, "/users", page_size=page_size, extra_params={"fields": "teams,roles,domains"})
+            raw_teams, p_t = self._fetch_all_strict(adapter, "/teams", page_size=page_size, extra_params={"fields": team_fields})
             raw_tables, p_tb = self._fetch_all_strict(adapter, "/tables", page_size=page_size, extra_params={"fields": entity_fields, **extra_inc})
             total_pages += p_u + p_t + p_tb
 
@@ -1667,6 +1670,10 @@ class SP21PolicyDecisionPoint:
             target_full = {**target, "permissions": self.rt.svc.iam.effective(target)}
         else:
             target_full = dict(target)
+        # Quyền xem bảng chỉ được hỏi OpenMetadata lúc chính người đó đăng nhập. Tra người khác thì phải giả định, và nói rõ trong kết quả.
+        assumed = self.rt.svc.production_mode and target_user_id != req_uid
+        target_full["revoked"] = target_user_id in getattr(self.rt.svc.iam, "revoked_user_ids", ())
+        target_full["om_permissions_verified"] = assumed or bool(requester.get("om_permissions_verified"))
 
         # Look up asset domain from catalog or fixture (F-112: fail closed 409 on ambiguous bare FQN)
         asset_obj = self.rt.catalog.get_asset_by_id(asset_id, om_instance=om_instance)
@@ -1704,6 +1711,8 @@ class SP21PolicyDecisionPoint:
 
         dec = self.evaluate(target_full, asset_id=eff_asset_id, asset_type=asset_type, action=action, domains=eff_domains, om_instance=eff_om_inst, context=context)
         matched = dec.get("matched_rules") or []
+        if assumed and dec["allowed"]:
+            dec = {**dec, "om_decision": "UNVERIFIED", "reason_vi": f"{dec['reason_vi']} Kết quả này chỉ đúng khi OpenMetadata cho người đó xem bảng; hệ thống kiểm tra điều đó lúc họ đăng nhập."}
         return {
             "status_code": 200,
             **dec,
@@ -1716,7 +1725,7 @@ class SP21PolicyDecisionPoint:
             "inherited_grants": [r for r in matched if r["effect"] == "ALLOW" and r["grant_origin"] == "INHERITED"],
             "deny_sources": [r for r in matched if r["effect"] == "DENY"],
             "personal_limits": self.rt.svc.iam.account(target) if hasattr(self.rt.svc.iam, "account") and not self.rt.svc.production_mode else None,
-            "verification_mode": "UNVERIFIED" if self.rt.svc.production_mode else "OFFLINE_DECLARED_SIM",
+            "verification_mode": ("ASSUMES_OM_VIEW" if assumed else "OM_SESSION" if target_full["om_permissions_verified"] else "UNVERIFIED") if self.rt.svc.production_mode else "OFFLINE_DECLARED_SIM",
         }
 
     def filter_lineage_graph(self, subject: dict[str, Any] | None, nodes: list[str], edges: list[dict[str, Any]] | None = None, *, om_instance: str | None = None) -> tuple[list[str], list[dict[str, Any]]]:

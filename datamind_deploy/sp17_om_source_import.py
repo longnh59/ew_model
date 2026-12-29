@@ -24,6 +24,7 @@ import uuid
 
 import om_rest_iam_catalog as rest_iam_mod
 import openmetadata_adapter as om_adapter
+import sp21_om_governance as sp21_mod
 import sp19_om_pilot as pilot
 
 TZ_VN = timezone(timedelta(hours=7))
@@ -1001,7 +1002,7 @@ class SP17OpenMetadataSourceManager:
                     # Đảm bảo fixture runtime nhận diện được asset mới nhập để tạo monitor ngay (không sửa enterprise_lineage tĩnh!)
                     if rec["fqn"] not in self.svc.fixture["assets"]:
                         self.svc.fixture["assets"][rec["fqn"]] = {
-                            "asset_id": rec["om_entity_id"],
+                            "asset_id": sp21_mod.canonical_asset_id(self.svc._om_instance(), "table", rec["om_entity_id"]),
                             "fqn": rec["fqn"],
                             "name": rec["physical_table"],
                             "type": "table",

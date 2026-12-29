@@ -537,11 +537,15 @@ class SPM05OperatorService:
         """Agent 1: Làm mới danh mục tài sản, pipeline, dashboard và lineage từ OpenMetadata REST Catalog."""
         if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
             return
-        assets = {}
+        assets, legacy = {}, {}
         for fqn, t in self.iam.tables_by_fqn.items():
+            raw_id = str(t.get("asset_id") or "")
+            # cùng khóa với danh mục SP-21, nếu không một bảng thành hai và giám sát không khớp với bảng
+            aid = sp21_mod.canonical_asset_id(self._om_instance(), "table", raw_id) if raw_id and raw_id != fqn else fqn
+            legacy[raw_id] = (aid, t.get("domain", ""))
             owner_names = list(t.get("active_owners") or [o.get("name", "") for o in (t.get("owners") or []) if isinstance(o, dict)])
             assets[fqn] = {
-                "asset_id": t.get("asset_id", fqn),
+                "asset_id": aid,
                 "fqn": fqn,
                 "name": t.get("name", fqn.split(".")[-1]),
                 "type": "table",
@@ -573,6 +577,34 @@ class SPM05OperatorService:
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         if self.iam.om_version and self.iam.om_version != "unknown":
             self.om_version = self.iam.om_version
+        self._upgrade_legacy_asset_ids(legacy)
+
+    def _upgrade_legacy_asset_ids(self, legacy):
+        """Bản trước lưu id trần của OpenMetadata và bỏ trống miền: chuyển sang khóa chuẩn để không mất giám sát, sự cố, luật quyền cũ."""
+        targets = [(t, "asset_id", "") for t in ("spm05_monitor", "spm05_incident", "spm05_plan")]
+        targets.append(("sp21_om_policy_rule", "resource_scope_id", " AND resource_scope_type='asset_id'"))
+        changed = rules = 0
+        try:
+            for tbl, col, cond in targets:
+                rows = self.con.execute(f"SELECT DISTINCT {col} AS k FROM {tbl} WHERE {col} IS NOT NULL AND {col} NOT LIKE '%:%'{cond} ORDER BY {col}").fetchall()
+                for r in rows:
+                    aid, dom = legacy.get(str(r["k"]), (None, ""))
+                    if not aid or aid == r["k"]:
+                        continue
+                    if cond:
+                        self.con.execute(f"UPDATE {tbl} SET {col}=?, om_instance=COALESCE(NULLIF(om_instance,''),?) WHERE {col}=?{cond}", (aid, self._om_instance(), r["k"]))
+                        rules += 1
+                    else:
+                        self.con.execute(f"UPDATE {tbl} SET {col}=?, domain=CASE WHEN domain IN ('','unassigned') AND ?<>'' THEN ? ELSE domain END WHERE {col}=?", (aid, dom, dom, r["k"]))
+                    changed += 1
+            if changed:
+                self._audit("system", "Administrator", "asset_id_upgraded", "asset_catalog", "openmetadata", "all", "RAW_ID", "CANONICAL_3PART", f"Chuyển {changed} khóa bảng cũ sang khóa chuẩn")
+            self.con.commit()
+        except Exception:
+            self.con.rollback()
+            raise
+        if rules:
+            self.sp21.bump_policy_version("asset_id_upgraded")
 
     def _align_fixture_owners(self):
         dom_owner = {
@@ -2886,14 +2918,14 @@ class SPM05OperatorService:
                 if self._pdp_allow(user, asset_id=a.get("asset_id"), domain=a["domain"], action="view_monitors")["allowed"]
             ]
             # SP-17: Bổ sung tài sản đã nhập từ OpenMetadata (sp17_om_source_mapping) trong phạm vi domain
-            seen_fqns = {a.get("fqn") for a in assets}
+            seen_fqns = set(self.fixture["assets"])  # gồm cả bảng vừa bị từ chối ở trên, để không thêm lại qua đường này
             mappings = self.sp17_sources.list_mappings_for_user(user)
             for mp in mappings:
                 if mp.get("status") == "ROLLED_BACK":
                     continue
                 if mp["fqn"] not in seen_fqns:
                     assets.append({
-                        "asset_id": mp["om_entity_id"],
+                        "asset_id": sp21_mod.canonical_asset_id(self._om_instance(), "table", mp["om_entity_id"]),
                         "fqn": mp["fqn"],
                         "name": mp["physical_table"] or mp["table_name"],
                         "type": "table",
@@ -2955,7 +2987,7 @@ class SPM05OperatorService:
             return {"status_code": 400, "error": f"Mapping '{mapping_id}' đã bị rollback — không thể tạo monitor mới"}
         if not asset and mapped_rec:
             asset = {
-                "asset_id": mapped_rec["om_entity_id"],
+                "asset_id": sp21_mod.canonical_asset_id(self._om_instance(), "table", mapped_rec["om_entity_id"]),
                 "fqn": mapped_rec["fqn"],
                 "name": mapped_rec["physical_table"] or mapped_rec["table_name"],
                 "type": "table",

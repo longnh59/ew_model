@@ -2340,8 +2340,8 @@ class SP07MonitoringScheduler:
         if mon.get("asset_id"):
             existing = con.execute(
                 "SELECT incident_id, version, priority, severity, sla_minutes_left, sla_deadline_at, escalation_history_json, occurrences_json "
-                "FROM spm05_incident WHERE monitor_id=? AND asset_id=? AND incident_status != 'RESOLVED' LIMIT 1",
-                (mon["monitor_id"], str(mon["asset_id"])),
+                "FROM spm05_incident WHERE monitor_id=? AND (asset_id=? OR asset_id=(SELECT asset_id FROM spm05_monitor WHERE monitor_id=?)) AND incident_status != 'RESOLVED' LIMIT 1",
+                (mon["monitor_id"], str(mon["asset_id"]), mon["monitor_id"]),  # khóa bảng có thể vừa được chuyển trong lúc đang đo
             ).fetchone()
         else:
             existing = con.execute(

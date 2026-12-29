@@ -6,11 +6,13 @@ from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import threading
 import unittest
 from unittest.mock import patch
+import urllib.error
 import urllib.parse
 
 HERE = Path(__file__).resolve().parent
@@ -206,6 +208,34 @@ class TestOMAccountLogin(unittest.TestCase):
                 self.assertIsNone(boot["access_notice"])
             else:
                 self.assertIn(notice, boot["access_notice"]["message"])
+
+    def test_provision_creates_roles_by_policy_name_and_reports_failed_updates(self):
+        """OpenMetadata nhận tên chính sách khi tạo vai trò; lỗi cập nhật tài khoản có sẵn phải được báo ra."""
+        made, ops = [], []
+
+        class Client:
+            def __init__(self, url): pass
+            def login_admin(self, *a): return "t"
+            def safe_get(self, path):
+                if path.startswith("/policies"):
+                    return {"data": [{"id": "p-1", "name": "DataStewardPolicy"}]}
+                return {"id": "u-1"} if path.startswith("/users/name/") else {"data": []}
+            def safe_put(self, path, body):
+                if path == "/roles":
+                    if body["policies"] != ["DataStewardPolicy"]:
+                        return False, {}, "HTTP 404: policy not found"
+                    made.append(body["name"])
+                return True, {"id": body["name"]}, ""
+            def req(self, method, path, body=None, **kw):
+                ops.extend(o["op"] for o in body)
+                raise urllib.error.HTTPError(path, 400, "x", {}, io.BytesIO("sai trường".encode()))
+
+        env = {"OM_ADMIN_PASSWORD": "x" * 8, "DEMO_USER_PASSWORD": "y" * 8}
+        with patch.object(prov, "OMAdminClient", Client), patch.dict(os.environ, env):
+            out = prov.provision()
+        self.assertLessEqual({"DataEngineer", "DataOwner", "DataPlatformOps"}, set(made))
+        self.assertEqual(set(ops), {"add"})
+        self.assertEqual((out["ok"], out["errors_count"]), (False, len(prov.PROVISION_ACCOUNTS)))
 
     def test_05_provision_om_accounts_dry_run_and_reset_script_exist(self):
         buf = io.StringIO()

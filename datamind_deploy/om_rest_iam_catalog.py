@@ -15,6 +15,7 @@ import hmac
 import json
 import os
 import time
+import urllib.error
 from typing import Any
 
 import om_spm05_iam as spm05_iam
@@ -47,6 +48,9 @@ def _dedupe_str_list(items: list[str]) -> list[str]:
             seen.add(s)
             out.append(s)
     return out
+
+
+TABLE_FIELDS = "owners,tags,columns,extension,tableConstraints,database,service"
 
 
 def _extract_domains(entity: dict[str, Any]) -> list[str]:
@@ -292,6 +296,18 @@ class OpenMetadataRestIamCatalog:
         _, _, primary = self._collect_role_bindings(om_user, {})
         return primary
 
+    @staticmethod
+    def _fetch_with_domains(fetch, fields: str, **kw) -> list[dict[str, Any]]:
+        """OpenMetadata chỉ trả miền khi được yêu cầu; tên trường khác nhau giữa các bản, xin sai thì trả 400."""
+        for extra in (",domains", ",domain"):
+            try:
+                return fetch(fields=fields + extra, **kw)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 400:
+                    raise
+                exc.close()
+        return fetch(fields=fields, **kw)
+
     def sync_all(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
         """Đồng bộ toàn bộ thực thể IAM & Catalog từ OpenMetadata REST API (không fallback fixture khi production_mode=True)."""
         if self.adapter is None:
@@ -305,9 +321,9 @@ class OpenMetadataRestIamCatalog:
 
         raw_domains = self.adapter.fetch_domains(page_size=page_size)
         raw_roles = self.adapter.fetch_roles(page_size=page_size)
-        raw_teams = self.adapter.fetch_teams(page_size=page_size)
+        raw_teams = self._fetch_with_domains(self.adapter.fetch_teams, "users,defaultRoles,owns,parents", page_size=page_size)
         raw_users = self.adapter.fetch_users(page_size=page_size)
-        raw_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size)
+        raw_tables = self._fetch_with_domains(self.adapter.fetch_tables_raw, TABLE_FIELDS, database_schema=database_schema, page_size=page_size)
 
         new_domains: dict[str, dict[str, Any]] = {}
         for d in raw_domains:
@@ -542,7 +558,7 @@ class OpenMetadataRestIamCatalog:
         if self.adapter is None:
             raise RuntimeError("Thiếu OpenMetadataAdapter — không thể đồng bộ tăng dần")
         cursor = self.last_sync_cursor_ms
-        delta_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size, updated_after=cursor)
+        delta_tables = self._fetch_with_domains(self.adapter.fetch_tables_raw, TABLE_FIELDS, database_schema=database_schema, page_size=page_size, updated_after=cursor)
         next_tables = dict(self.tables_by_fqn)
         next_lineage = dict(self.lineage_by_fqn)
         updated_fqns = []

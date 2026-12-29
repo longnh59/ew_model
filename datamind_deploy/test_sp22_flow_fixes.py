@@ -11,6 +11,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.parse
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -392,7 +394,10 @@ class _FakeOM(om_adapter.OpenMetadataAdapter):
         if name.startswith("lineage"):
             self.lineage_calls += 1
             return {"entity": {"id": "t1", "fullyQualifiedName": "s.d.main.b1"}, "nodes": [], "upstreamEdges": [], "downstreamEdges": []}
-        return {"data": json.loads(json.dumps(self.data[name])), "paging": {}}
+        # OpenMetadata thật bỏ các trường quan hệ nếu không được yêu cầu qua `fields`
+        asked = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("fields", [""])[0].split(",")
+        hidden = {"teams", "roles", "domains", "owners", "tags", "columns", "parents", "defaultRoles", "policies"} - set(asked)
+        return {"data": [{k: v for k, v in row.items() if k not in hidden} for row in json.loads(json.dumps(self.data[name]))], "paging": {}}
 
 
 class TestOmRefresh(unittest.TestCase):
@@ -420,6 +425,46 @@ class TestOmRefresh(unittest.TestCase):
         self.assertNotIn("binh", self.svc.iam.users_by_id)
         self.assertTrue(self.svc.sp21.org.get_user_lifecycle("binh", om_instance="default")["deleted"])
         self.assertEqual(self.svc.sp21.catalog.get_asset_by_id("default:table:t2")["catalog_status"], "DELETED_IN_OM")
+
+    def test_snapshot_and_catalog_keep_relations_that_real_om_hides(self):
+        self.om.data["teams"][0].update(defaultRoles=[{"id": "r1", "name": "Admin"}], domains=[{"id": "d1", "name": "banking"}])
+        self.svc.refresh_openmetadata()
+        self.assertEqual(self.svc.sp21.org.get_user_effective_teams("an", om_instance="default"), ["g1"])
+        self.assertIn("Admin", self.svc.sp21.org.get_user_effective_roles("an", om_instance="default"))
+        self.assertEqual(self.svc.fixture["assets"]["s.d.main.b1"]["domain"], "banking")
+
+    def test_one_table_is_one_asset_and_old_rows_follow(self):
+        self.svc.con.execute("INSERT INTO spm05_monitor(monitor_id,alert_code,dq_code,name_vi,asset_fqn,domain,detector,mode,tier,config_json,version,history_json,created_by,updated_at,asset_id) "
+                             "VALUES('MON-CU','DQ03-T01','DQ-03','Cũ','s.d.main.b1','','X','SHADOW',3,'{}',1,'[]','t','2026-12-01','t1')")
+        self.svc.refresh_openmetadata()
+        ids = {a["asset_id"] for a in self.svc.fixture["assets"].values()}
+        self.assertEqual(ids, {a["asset_id"] for a in self.svc.sp21.catalog.list_assets()})
+        row = self.svc.con.execute("SELECT asset_id, domain FROM spm05_monitor WHERE monitor_id='MON-CU'").fetchone()
+        self.assertEqual((row["asset_id"], row["domain"]), ("default:table:t1", "banking"))
+
+    def test_old_om_rejecting_domains_field_still_syncs(self):
+        real = self.om._req
+        def v1(method, path, *a, **kw):
+            if path.startswith("/tables") and "domains" in urllib.parse.unquote(path):
+                raise urllib.error.HTTPError(path, 400, "Invalid field name", {}, None)
+            return real(method, path, *a, **kw)
+        with patch.object(self.om, "_req", v1):
+            self.assertEqual(self.svc.iam.sync_all(include_lineage=False)["tables"], 2)
+
+    def test_permission_lookup_matches_the_real_session(self):
+        self.om.data["users"][0]["isAdmin"] = True
+        self.om.data["users"][1]["roles"] = [{"id": "r1", "name": "DataEngineer"}]
+        self.om.data["users"][1]["domains"] = [{"id": "d1", "name": "banking"}]
+        self.svc.refresh_openmetadata()
+        self.svc.production_mode = True
+        self.addCleanup(setattr, self.svc, "production_mode", False)
+        me = {**self.svc.iam.users_by_id["an"], "om_permissions_verified": True}
+        ask = lambda uid: self.svc.sp21.pdp.explain_access(me, target_user_id=uid, asset_id="default:table:t1", context={"now_ms": self.clock.now_ms()})
+        self.assertEqual((ask("an")["allowed"], ask("an")["verification_mode"]), (True, "OM_SESSION"))
+        self.assertTrue(ask("binh")["allowed"])
+        self.assertIn("đăng nhập", ask("binh")["reason_vi"])
+        self.svc.iam.revoked_user_ids.add("binh")
+        self.assertFalse(ask("binh")["allowed"])
 
     def test_incremental_sync_is_not_taken_as_a_full_copy(self):
         self.svc.refresh_openmetadata()
