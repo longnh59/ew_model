@@ -43,6 +43,10 @@ def _now_iso() -> str:
 EVIDENCE_ID_RE = re.compile(r"\bEV-[A-Za-z0-9_-]{3,40}\b")
 
 
+# DEC-76: phương án tiếng Việt đủ bước dài hơn 1200 token nên bị cắt; người dùng đổi được trong khoảng 32..32768 (Q-76)
+DEFAULT_MAX_TOKENS = 4000
+
+
 class PersonalAIService:
     """Quản lý kết nối AI cá nhân, chính sách provider của Admin, ngữ cảnh thật, kiểm thử 3 mức và hội thoại AI."""
 
@@ -413,7 +417,7 @@ class PersonalAIService:
         model_id = str(body.get("model_id") or "").strip()
         api_key = str(body.get("api_key") or "").strip()
         temperature = float(body.get("temperature", 0.2))
-        max_tokens = int(body.get("max_tokens", 1200))
+        max_tokens = int(body.get("max_tokens", DEFAULT_MAX_TOKENS))
         timeout_s = float(body.get("timeout_s", spec.get("default_timeout_s", 30.0)))
         streaming = 1 if bool(body.get("streaming", True)) else 0
         is_default = 1 if bool(body.get("is_default", False)) else 0
@@ -1302,7 +1306,7 @@ class PersonalAIService:
             "agent": agent if can_write else None,
         }
 
-    def _save_assistant_outcome(self, prep: dict[str, Any], *, content: str | None, error_code: str | None, status_code: int, usage: dict[str, Any] | None, latency_ms: float | None, request_id: str | None) -> dict[str, Any]:
+    def _save_assistant_outcome(self, prep: dict[str, Any], *, content: str | None, error_code: str | None, status_code: int, usage: dict[str, Any] | None, latency_ms: float | None, request_id: str | None, cut: bool = False) -> dict[str, Any]:
         write_request, write_error = None, ""
         cited = sorted({m for m in EVIDENCE_ID_RE.findall(content or "") if m in prep["allowed_eids"]})
         now = _now_iso()
@@ -1311,6 +1315,9 @@ class PersonalAIService:
             if content and prep["agent"] and not error_code:
                 content, write_request, write_error = self.svc.ai_writes.capture(
                     content=content, message_id=msg_id, user=prep["user"], inc=prep["inc"], agent=prep["agent"], now=now)
+            if content and cut:
+                write_error = ""  # khối ghi hỏng vì bị cắt, báo một nguyên nhân là đủ
+                content += f"\n\n**Câu trả lời bị cắt giữa chừng** vì chạm giới hạn {prep['conn']['max_tokens']} token. Vào Cấu hình AI, sửa kết nối, tăng Độ dài tối đa câu trả lời rồi hỏi lại."
             if content is not None:
                 self.con.execute(
                     "INSERT INTO ai_message(message_id, conversation_id, owner_user_id, role, content, provider_id, model_id, status_code, error_code, evidence_refs_json, usage_json, latency_ms, request_id, created_at) "
@@ -1398,7 +1405,7 @@ class PersonalAIService:
 
         saved_msg = self._save_assistant_outcome(
             prep, content=res["content"], error_code=None, status_code=200,
-            usage=res["usage"], latency_ms=res["latency_ms"], request_id=res["request_id"],
+            usage=res["usage"], latency_ms=res["latency_ms"], request_id=res["request_id"], cut=bool(res.get("cut")),
         )
         return {
             "status_code": 200,
@@ -1466,7 +1473,7 @@ class PersonalAIService:
                 elif ev["event"] == "done":
                     saved = self._save_assistant_outcome(
                         prep, content=ev["content"], error_code=None, status_code=200,
-                        usage=ev.get("usage"), latency_ms=ev.get("latency_ms"), request_id=ev.get("request_id"),
+                        usage=ev.get("usage"), latency_ms=ev.get("latency_ms"), request_id=ev.get("request_id"), cut=bool(ev.get("cut")),
                     )
                     yield {"event": "done", "message": saved, "conversation_id": prep["conversation_id"]}
         except llm_mod.LLMProviderError as exc:

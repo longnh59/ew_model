@@ -1513,6 +1513,9 @@ class SPM05OperatorService:
             p_size = max(1, min(50, int(page_size)))
             p_num = max(1, int(page))
             sliced = filtered[(p_num - 1) * p_size : p_num * p_size]
+            name_of = lambda i: (self.iam.users_by_id.get(i) or {}).get("display_name") or (self.iam.teams_by_id.get(i) or {}).get("name") or i
+            sliced = [{**i, "assignee_name": name_of(i["assignee_id"])} for i in sliced]
+            pending_plans = [{**p, "proposer_name": name_of(p["proposer_id"])} for p in pending_plans]
 
             kpis = {
                 "urgent_p1": sum(1 for i in open_inc if i["priority"] == "P1"),
@@ -1938,6 +1941,7 @@ class SPM05OperatorService:
                 "approve_plan": is_open and ("approve_plan" in perms),
                 "remeasure": is_open and bool({"remeasure_incident", "verify_recovery"} & perms),
                 "execute_plan": is_open and ("execute_plan" in perms),
+                "rollback_repair": "execute_plan" in perms,
                 "close": is_open and ("close_incident" in perms),
             }
             assignable_users = [
@@ -1983,8 +1987,8 @@ class SPM05OperatorService:
                 "deep_links": deep_links,
                 "chart_points": history_pts,
                 "upstreams": ups,
-                "plans": plans,
-                "repair_options": self.repair_jobs.for_incident(inc) if "propose_plan" in perms else [],
+                "plans": [{**p, "last_run": self.sp18_plans.latest_run(p["plan_id"])} for p in plans],
+                "repair_options": self.repair_jobs.for_incident(inc) if perms & {"propose_plan", "approve_plan", "execute_plan"} else [],  # người duyệt phải thấy dữ liệu sẽ đổi ra sao
                 "repair_runs": self.repair_jobs.runs_for_incident(incident_id),
                 "plan_tools": [{"code": k, "label": v["label_vi"]} for k, v in sp18_mod.ALLOWED_PLAN_TOOLS.items()],
                 "ai_history": ai_hist,
@@ -2978,6 +2982,7 @@ class SPM05OperatorService:
                 "dialect_matrix": sp12_col.get_dialect_support_matrix(),
                 "can_configure": "configure_monitor" in user["permissions"],
                 "can_activate": "activate_monitor" in user["permissions"],
+                "default_consecutive_n": self.config_store.get_section("detector_parameters")["value"].get("consecutive_n_default", 1),
             }
 
     def preview_monitor_wizard(self, session_id, body):
@@ -3297,7 +3302,7 @@ class SPM05OperatorService:
             "watermark_col": body.get("watermark_col") or "updated_at",
             "baseline_history": body.get("baseline_history"),
             "rule_spec": preview.get("rule_spec_validated") or {},
-            "max_allowed": body.get("max_allowed", 0.0),
+            **({"max_allowed": body["max_allowed"]} if body.get("max_allowed") is not None else {}),
         }
         with self._lock:
             existing = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (mid,)).fetchone()
@@ -3810,9 +3815,12 @@ class SPM05OperatorService:
             history = self.config_store.list_history(limit=40)
             sched_st = self.scheduler.get_status(limit=25)
             assets_owner = []
-            # SP24-F14: lọc phạm vi trước khi cắt 60 dòng, nếu không người dùng có thể không thấy bảng của chính mình
+            # SP24-F14: lọc phạm vi trước khi cắt danh sách, nếu không người dùng có thể không thấy bảng của chính mình
             in_scope = [a for a in self.fixture["assets"].values() if self.iam.domain_in_scope(user, a.get("domain"))]
-            for a in in_scope[:60]:
+            # UX-08: bảng nghiệp vụ và bảng quan trọng lên trước, schema hệ thống của CSDL xuống cuối
+            system = ("information_schema", "pg_catalog", "performance_schema", "mysql", "sys", "pg_toast")
+            in_scope.sort(key=lambda a: (any(x in str(a.get("fqn")).split(".") for x in system), a.get("tier") or 9, str(a.get("fqn"))))
+            for a in in_scope[:300]:
                 owners = a.get("owners") or []
                 active_owners = sum(el.split_owners(owners, self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2], [])
                 ost = "MISSING_OWNER" if not owners else ("INACTIVE_OWNER_ONLY" if not active_owners else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))

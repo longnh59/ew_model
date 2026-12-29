@@ -23,6 +23,7 @@ from typing import Any, Callable
 import uuid
 
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
+import sp12_dq_collectors as sp12_col
 import sp22_connections as sp22_conn
 
 TZ_VN = timezone(timedelta(hours=7))
@@ -161,6 +162,10 @@ SP18_PG_SCHEMA_SQL = SP18_SCHEMA_SQL.replace(
     "enabled INTEGER NOT NULL DEFAULT 0",
     "enabled BOOLEAN NOT NULL DEFAULT FALSE",
 )
+
+
+REPAIR_TOOL = "rerun_isolated_registered_job"
+DONE_STEP = {"EXECUTED", "MANUAL_CONFIRMED", "SKIPPED"}  # SKIPPED: đo lại đã đạt nên không cần sửa
 
 
 def _now_dt() -> datetime:
@@ -463,6 +468,15 @@ class SP18PlanAndExecutorService:
         d["steps_result"] = json.loads(d.pop("steps_result_json") or "[]")
         d["evidence"] = json.loads(d.pop("evidence_json") or "{}")
         return d
+
+    def latest_run(self, plan_id: str) -> dict[str, Any] | None:
+        """Lần chạy gần nhất, chỉ phần cần để hiện tiến độ và kết quả từng bước trên thẻ phương án."""
+        r = self.con.execute("SELECT * FROM sp18_execution_run WHERE plan_id=? ORDER BY created_at DESC LIMIT 1", (plan_id,)).fetchone()
+        if not r:
+            return None
+        d = self._row_to_run(r)
+        steps = [{k: s.get(k) for k in ("step_id", "tool_code", "label", "status", "detail")} for s in d["steps_result"]]
+        return {**{k: d.get(k) for k in ("run_id", "status", "mode", "plan_version", "started_at", "finished_at", "error_clean")}, "blocked_reason": d["evidence"].get("blocked_reason"), "steps": steps}
 
     def get_revision(self, plan_id: str, version: int) -> dict[str, Any] | None:
         """F-96: Đọc chính xác revision theo `(plan_id, version)` — KHÔNG dùng latest thay cho version đã duyệt."""
@@ -1023,7 +1037,7 @@ class SP18PlanAndExecutorService:
 
     @staticmethod
     def _progress_meta(mode: str, steps_res: list[dict[str, Any]], expected_step_count: int) -> dict[str, Any]:
-        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
+        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else DONE_STEP
         total = max(int(expected_step_count or 0), len(steps_res))
         completed = sum(1 for s in steps_res if str(s.get("status") or "") in done_set)
         pending = sum(1 for s in steps_res if str(s.get("status") or "") in ("PENDING", "AWAITING_MANUAL_CONFIRMATION"))
@@ -1053,7 +1067,7 @@ class SP18PlanAndExecutorService:
         mode = run_data["mode"]
         orig_ev = inc.get("original_evidence") or {}
         err_msg: str | None = None
-        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
+        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else DONE_STEP
 
         # Đảm bảo steps_result luôn có đủ toàn bộ các bước theo kế hoạch
         if len(results) < len(plan["steps"]):
@@ -1100,6 +1114,8 @@ class SP18PlanAndExecutorService:
             t_code = str(step.get("tool_code") or "manual_review")
             params = step.get("params") or {}
             st_start = _now_iso()
+            # Bước sửa dữ liệu còn ở phía sau: đo trước khi sửa là để xác nhận lỗi, không phải để nghiệm thu
+            repairs_ahead = [r for r, s in zip(results[idx + 1:], plan["steps"][idx + 1:]) if s.get("tool_code") == REPAIR_TOOL and r.get("status") not in DONE_STEP]
             st_res.update({"step_id": sid, "step_index": idx, "tool_code": t_code, "label": str(step.get("label") or ""), "started_at": st_start})
 
             if mode == "DRY_RUN":
@@ -1165,7 +1181,7 @@ class SP18PlanAndExecutorService:
                             tbl_ok = not tbl or any(t.get("table") == tbl and (not schema or t.get("schema") == schema) for t in (disc.get("tables") or []))
                             st_res["status"] = "EXECUTED" if tbl_ok else "FAILED"
                             st_res["detail"] = (
-                                f"Truy cập thật '{cid}' thành công và xác nhận bảng '{tbl or 'tất cả'}' tồn tại."
+                                f"Kết nối được và bảng {tbl} đọc được." if tbl else "Kết nối được."
                                 if tbl_ok else f"Kết nối '{cid}' mở được nhưng không tìm thấy bảng '{tbl}'."
                             )
                         else:
@@ -1203,18 +1219,25 @@ class SP18PlanAndExecutorService:
                     if ev_id:
                         evidence_ids.append(ev_id)
                     r_stat = str(rem_ev.get("status") or rem_ev.get("stat_status") or "UNKNOWN").upper()
+                    val = rem_ev.get("observed_value")
+                    measured = sp12_col.plain_value(inc["dq_code"], val) if isinstance(val, (int, float)) else "không có số đo"
                     if rem_resp.get("status_code") == 503 or r_stat == "UNAVAILABLE":
                         st_res["status"] = "FAILED"
                         st_res["detail"] = str(rem_resp.get("error") or "Nguồn mất kết nối khi đo lại.")
                     elif r_stat == "PASS":
                         st_res["status"] = "EXECUTED"
-                        st_res["detail"] = f"Đo lại thật kỳ '{actual_obs}' đạt PASS (evidence={ev_id}, value={rem_ev.get('observed_value')})."
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: {measured}, đã đạt."
+                        for r in repairs_ahead:
+                            r.update({"status": "SKIPPED", "finished_at": _now_iso(), "detail": f"Không sửa vì kỳ {actual_obs} đo lại đã đạt."})
+                    elif repairs_ahead and r_stat in ("WARN", "FAIL", "INSUFFICIENT_DATA"):
+                        st_res["status"] = "EXECUTED"
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: {measured}, vẫn còn lỗi. Chuyển sang bước sửa."
                     elif r_stat in ("INSUFFICIENT_DATA", "SKIP", "UNKNOWN"):
                         st_res["status"] = "UNVERIFIED"
-                        st_res["detail"] = f"Đo lại kỳ '{actual_obs}' trả {r_stat} (evidence={ev_id})."
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: chưa đủ dữ liệu để kết luận."
                     else:
                         st_res["status"] = "FAILED"
-                        st_res["detail"] = f"Đo lại thật kỳ '{actual_obs}' vẫn {r_stat} (evidence={ev_id}, value={rem_ev.get('observed_value')})."
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: {measured}, vẫn chưa đạt."
                     st_res["evidence"] = {
                         "evidence_id": ev_id,
                         "incident_id": rem_ev.get("incident_id") or inc["incident_id"],
@@ -1244,13 +1267,13 @@ class SP18PlanAndExecutorService:
                     unver = [d["fqn"] for d in dns if d["fqn"] not in ver_set]
                     if open_dn_incs:
                         st_res["status"] = "FAILED"
-                        st_res["detail"] = f"Phát hiện {len(open_dn_incs)} sự cố mở trên bảng downstream."
+                        st_res["detail"] = f"Còn {len(open_dn_incs)} sự cố đang mở ở bảng phía sau."
                     elif unver:
                         st_res["status"] = "UNVERIFIED"
-                        st_res["detail"] = f"Còn {len(unver)}/{len(dns)} downstream chưa xác minh phục hồi."
+                        st_res["detail"] = f"Còn {len(unver)}/{len(dns)} bảng phía sau chưa được xác nhận là đã phục hồi."
                     else:
                         st_res["status"] = "EXECUTED"
-                        st_res["detail"] = f"Đã xác minh đủ {len(dns)} downstream, không có sự cố mở."
+                        st_res["detail"] = f"Đã kiểm tra {len(dns)} bảng và báo cáo phía sau, không có sự cố mở." if dns else "Không có bảng hay báo cáo nào phía sau."
                     st_res["evidence"] = {"downstream_count": len(dns), "unverified_downstreams": unver, "open_downstream_incidents": open_dn_incs}
 
                 elif t_code == "rerun_isolated_registered_job":
@@ -1355,6 +1378,9 @@ class SP18PlanAndExecutorService:
                     break
 
             st_res["finished_at"] = _now_iso()
+            if st_res["status"] == "FAILED" and repairs_ahead:
+                err_msg = st_res["detail"] + " Dừng trước bước sửa, dữ liệu chưa bị thay đổi."
+                break
             # F-99 & F-106: Checkpoint ngay sau mỗi bước xong; chỉ gắn step_ext_job_id của chính bước vừa chạy
             with self._lock:
                 pm = self._progress_meta(mode, results, len(plan["steps"]))
@@ -1485,7 +1511,7 @@ class SP18PlanAndExecutorService:
             return "UNVERIFIED"
         if mode == "DRY_RUN" and s_set <= {"PRECHECK_OK"}:
             return "COMPLETED"
-        if mode == "REAL_EXECUTION" and s_set <= {"EXECUTED", "MANUAL_CONFIRMED"}:
+        if mode == "REAL_EXECUTION" and s_set <= DONE_STEP:
             return "COMPLETED"
         return "UNVERIFIED"
 

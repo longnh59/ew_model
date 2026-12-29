@@ -84,6 +84,13 @@ class TestDetection(unittest.TestCase):
         self.assertEqual(_volume_status({"2026-12-01": 500}, "2026-12-01", {"min_rows": 100}), "PASS")
         self.assertEqual(_volume_status({"2026-12-01": 5}, "2026-12-01"), "INSUFFICIENT_DATA")
 
+    def test_incident_text_is_plain_and_names_the_breached_limit(self):
+        limit = col._static_threshold_status("DQ-02", {"min_rows": 1300}, 199.0)[1]
+        self.assertEqual(col.plain_incident_text("DQ-02", 199.0, None, "2026-12-29", limit), "Kỳ 2026-12-29 có 199 dòng. Ngưỡng đã đặt: ít nhất 1.300 dòng.")
+        self.assertEqual(col._static_threshold_status("DQ-03", {"warn_threshold": 0.01, "fail_threshold": 0.05}, 0.2), ("FAIL", "Ngưỡng đã đặt: cảnh báo khi trên 1%, sự cố khi trên 5%"))
+        self.assertEqual(col.plain_incident_text("DQ-04", 0.0251, [0.0, 0.005], "K"), "Kỳ K có 2,51% dòng trùng khóa. Mức chấp nhận được: không quá 0,5%.")
+        self.assertEqual(col.plain_incident_text("DQ-02", None, None, "K", limit), "")
+
     def test_threshold_input_is_checked(self):
         for spec in ({"warn_threshold": 0.5, "fail_threshold": 0.1}, {"warn_threshold": 5}, {"fail_threshold": -1}, {"fail_threshold": "abc"}, {"fail_threshold": float("nan")}):
             with self.assertRaises(ValueError, msg=spec):
@@ -172,6 +179,17 @@ class TestScheduler(_Base):
 
 
 class TestSp24Findings(_Base):
+    def test_duplicates_are_a_rate_and_blank_limits_mean_what_the_form_shows(self):
+        """1 dòng trùng trong 101 dòng: trước đây đo ra 1.0 (100%) và lượt đo thật dùng ngưỡng 0 dù form ghi 0,5%."""
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("UPDATE don_hang SET ma='N' || rowid WHERE ma IS NULL")
+            c.execute("INSERT INTO don_hang SELECT * FROM don_hang WHERE observed_for='2026-12-20' LIMIT 1")
+        self.assertEqual(self.svc.save_monitor(ADMIN, self.monitor("DQ-04"))["status_code"], 201)
+        ev = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")["evaluated"]
+        self.assertAlmostEqual(ev["observed_value"], 1 / 101, places=5)
+        self.assertEqual((ev["status"], ev["threshold_text"]), ("FAIL", "RULE (DQ-04) warn>0.0, fail>0.005"), ev)
+        self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-19")["evaluated"]["status"], "PASS")
+
     def test_run_is_limited_to_own_domains(self):
         # SP24-F06: kỹ sư Banking không chạy và không đọc được kết quả giám sát miền khác
         rows = self.svc.con.execute("SELECT monitor_id, domain FROM spm05_monitor").fetchall()
@@ -620,6 +638,18 @@ class TestAIWrites(_Base):
 
     def decide(self, req, decision="approve", session=DE, **kw):
         return self.svc.ai_writes.decide(session, req["request_id"], {"decision": decision, "payload_hash": req["payload_hash"], **kw})
+
+    def test_a_reply_cut_by_the_token_limit_says_so(self):
+        """DEC-76: khối đề nghị ghi bị cắt thì phải nói nguyên nhân thật, không báo JSON hỏng."""
+        for obj in ({"choices": [{"finish_reason": "length"}]}, {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}, {"stop_reason": "max_tokens"},
+                    {"candidates": [{"finishReason": "MAX_TOKENS"}]}, {"done_reason": "length"}):
+            self.assertTrue(llm_mod._was_cut(obj), obj)
+        for obj in ({"choices": [{"finish_reason": "stop"}]}, {"choices": []}, {"delta": None}, {}):
+            self.assertFalse(llm_mod._was_cut(obj), obj)
+        with patch.object(llm_mod, "call_provider_chat", return_value={"content": 'Đề nghị\n```ew-write\n{"action": "create', "cut": True, "usage": {}, "latency_ms": 1.0, "request_id": "r"}):
+            msg = self.svc.send_incident_ai_chat(DE, self.inc, prompt_text="Lập phương án", agent_id="lap-phuong-an")["message"]
+        self.assertIn("bị cắt giữa chừng", msg["content"])
+        self.assertEqual((msg["write_error"], msg["write_request"]), ("", None))
 
     def test_nothing_is_written_until_the_user_allows_it(self):
         n = self.plans()

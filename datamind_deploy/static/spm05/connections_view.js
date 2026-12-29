@@ -80,7 +80,7 @@
     page.innerHTML = `
       <div class="page-header">
         <div><h1>Kết nối dữ liệu</h1>
-          <p class="page-subtitle" id="sourceAccess">${manage ? "Khai báo cơ sở dữ liệu cần giám sát. Hệ thống chỉ đọc, không ghi vào nguồn." : "Bạn xem được kết nối và bảng. Cần thêm kết nối mới thì gửi yêu cầu cho quản trị viên, không gửi kèm mật khẩu."}</p></div>
+          <p class="page-subtitle" id="sourceAccess">${manage ? "Khai báo cơ sở dữ liệu cần giám sát. Kết nối ở đây chỉ đọc; sửa dữ liệu dùng tài khoản riêng ở trang Job sửa dữ liệu." : "Bạn xem được kết nối và bảng. Cần thêm kết nối mới thì gửi yêu cầu cho quản trị viên, không gửi kèm mật khẩu."}</p></div>
         ${manage ? `<div class="row-wrap"><button type="button" class="btn btn-primary" id="newDatabase" aria-expanded="false" aria-controls="dbForm">Thêm kết nối</button>
           <button type="button" class="btn" id="btnOpenOmImport" aria-expanded="false" aria-controls="omImportPanel">Liên kết bảng OpenMetadata</button></div>` : ""}
       </div>
@@ -311,12 +311,12 @@
           <label for="omPickConn">Kết nối dùng để đọc bảng</label>
           <select class="select" id="omPickConn">
             <option value="">Chọn kết nối</option>
-            ${sources.map(c => `<option value="${UI.esc(c.conn_id)}">${UI.esc(c.name)} (${UI.esc(c.db_type)})</option>`).join("")}
-          </select>
+            ${sources.map(c => `<option value="${UI.esc(c.conn_id)}" ${sources.length === 1 ? "selected" : ""}>${UI.esc(c.name)} (${UI.esc(c.db_type)})</option>`).join("")}
+          </select>${UI.help("Phải là kết nối tới đúng cơ sở dữ liệu chứa các bảng này.")}
         </div>
         <div class="form-group">
           <label for="omPickSearch">Tìm bảng</label>
-          <input class="input" id="omPickSearch" placeholder="Ví dụ: banking, orders...">
+          <input type="search" class="input" id="omPickSearch" placeholder="Gõ tên bảng hoặc schema">
         </div>
         <div class="form-group">
           <label for="omPickService">Dịch vụ dữ liệu</label>
@@ -324,7 +324,6 @@
         </div>
       </div>
       <div class="row-wrap">
-        <button type="button" class="btn btn-sm" id="omBrowseBtn">Tải lại danh sách</button>
         <button type="button" class="btn btn-sm" id="omPrevPage" disabled>Trang trước</button>
         <span class="xs muted" id="omPageMeta">Chưa tải</span>
         <button type="button" class="btn btn-sm" id="omNextPage" disabled>Trang sau</button>
@@ -332,8 +331,7 @@
       <div id="omPickerList" class="stack-sm"></div>
       <div id="omImportPreview" class="stack-sm" role="status"></div>
       <div class="row-wrap">
-        <button type="button" class="btn" id="omPreviewBtn" disabled>Xem trước</button>
-        <button type="button" class="btn btn-primary" id="omCommitBtn" disabled>Lưu liên kết</button>
+        <button type="button" class="btn btn-primary" id="omCommitBtn" disabled>Liên kết bảng đã chọn</button>
       </div>
     </section>`;
   }
@@ -356,6 +354,13 @@
         get("omPickSearch").focus();
       }
     };
+    function syncBtn() {
+      const n = selected.size;
+      lastPreview = null;
+      get("omImportPreview").innerHTML = n && !get("omPickConn").value ? '<p class="small">Chọn kết nối dùng để đọc các bảng này.</p>' : "";
+      get("omCommitBtn").disabled = !n || !get("omPickConn").value;
+      get("omCommitBtn").textContent = n ? `Liên kết ${n} bảng đã chọn` : "Liên kết bảng đã chọn";
+    }
     async function loadServices() {
       try {
         const res = await API.get("/api/v2/sources/om-catalog?level=service&page=1&page_size=50");
@@ -395,9 +400,7 @@
           const item = items.find(x => x.om_entity_id === cb.dataset.omPick);
           if (cb.checked && item) selected.set(item.om_entity_id, item);
           else selected.delete(cb.dataset.omPick);
-          get("omPreviewBtn").disabled = selected.size === 0 || !get("omPickConn").value;
-          lastPreview = null;
-          get("omCommitBtn").disabled = true;
+          syncBtn();
         }));
       } catch (err) {
         metaEl.textContent = "Không tải được danh mục";
@@ -410,44 +413,38 @@
     panel.addEventListener("keydown", ev => {
       if (ev.key === "Escape") { toggle(false); openBtn.focus(); }
     });
-    get("omBrowseBtn").addEventListener("click", () => loadTables(1));
+    let typing;
+    get("omPickSearch").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => loadTables(1), 300); });
     get("omPickService").addEventListener("change", () => loadTables(1));
-    get("omPickConn").addEventListener("change", () => { get("omPreviewBtn").disabled = selected.size === 0 || !get("omPickConn").value; });
+    get("omPickConn").addEventListener("change", syncBtn);
     get("omPrevPage").addEventListener("click", () => loadTables(Math.max(1, curPage - 1)));
     get("omNextPage").addEventListener("click", () => loadTables(curPage + 1));
 
-    get("omPreviewBtn").addEventListener("click", async () => {
-      const box = get("omImportPreview");
-      try {
-        const r = await API.post("/api/v2/sources/om-import/preview", {
-          conn_id: get("omPickConn").value,
-          entities: Array.from(selected.values()),
-        });
-        lastPreview = r;
-        const sm = r.summary || {};
-        box.innerHTML = `<div class="badge badge-info">Xem trước: ${sm.new_count} mới · ${sm.no_change_count} không đổi · ${sm.rename_count} đổi tên · ${sm.conflict_count} xung đột</div>
-          <ul class="small">${(r.items || []).map(x => `<li><strong>${UI.esc(x.action)}</strong> — <span class="mono">${UI.esc(x.fqn)}</span>: ${UI.esc(x.message)}</li>`).join("")}</ul>`;
-        get("omCommitBtn").disabled = !!r.has_blocking_conflicts;
-      } catch (err) {
-        box.innerHTML = `<div class="inline-error">${UI.esc(err.message)}</div>`;
-      }
-    });
-
+    // Một lần bấm: máy chủ so trước; chỉ dừng lại hỏi khi có bảng đổi tên hoặc xung đột
+    const ACTION = { RENAME_DETECTED: "Đổi tên", CONFLICT_FQN_IN_USE: "Tên bảng đang gắn với mục khác", CONFLICT_TARGET_CHANGE: "Đang gắn với bảng vật lý khác", DUPLICATE_IN_REQUEST: "Chọn trùng" };
     get("omCommitBtn").addEventListener("click", async () => {
-      if (!lastPreview) return;
-      get("omCommitBtn").disabled = true;
+      const btn = get("omCommitBtn"), box = get("omImportPreview");
+      const body = { conn_id: get("omPickConn").value, entities: Array.from(selected.values()) };
+      btn.disabled = true;
       try {
-        const r = await API.post("/api/v2/sources/om-import/commit", {
-          conn_id: get("omPickConn").value,
-          entities: Array.from(selected.values()),
-          expected_versions: lastPreview.expected_versions,
-          confirmed: true,
-        });
-        UI.showToast(`Đã liên kết ${r.summary.imported_count} bảng`, "success");
+        if (!lastPreview) {
+          const r = await API.post("/api/v2/sources/om-import/preview", body), sm = r.summary || {};
+          if (r.has_blocking_conflicts || sm.rename_count || sm.conflict_count) {
+            box.innerHTML = `<div class="notice-box small"><strong>${r.has_blocking_conflicts ? "Chưa liên kết được. Bỏ chọn các bảng xung đột rồi thử lại." : "Có bảng đã đổi tên trên OpenMetadata. Kiểm tra rồi bấm Liên kết lần nữa."}</strong>
+              <ul>${(r.items || []).filter(x => !["NEW_IMPORT", "NO_CHANGE"].includes(x.action)).map(x => `<li>${UI.esc(ACTION[x.action] || x.action)}: <span class="mono">${UI.esc(x.fqn)}</span>. ${UI.esc(UI.plain(x.message))}</li>`).join("")}</ul></div>`;
+            lastPreview = r.has_blocking_conflicts ? null : r;
+            btn.disabled = !!r.has_blocking_conflicts;
+            return;
+          }
+          lastPreview = r;
+        }
+        const r = await API.post("/api/v2/sources/om-import/commit", { ...body, expected_versions: lastPreview.expected_versions, confirmed: true });
+        UI.showToast(`Đã liên kết ${r.summary.imported_count} bảng. Mở mục Bảng đã liên kết để tạo giám sát.`, "success");
         await reload();
       } catch (err) {
-        get("omImportPreview").innerHTML = `<div class="inline-error">${UI.esc(err.message)}</div>`;
-        get("omCommitBtn").disabled = false;
+        lastPreview = null;
+        box.innerHTML = `<div class="inline-error" role="alert">${UI.esc(UI.plain(err.message))}</div>`;
+        btn.disabled = false;
       }
     });
   }

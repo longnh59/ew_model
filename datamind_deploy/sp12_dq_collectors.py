@@ -919,22 +919,20 @@ def collect_and_compute_dq_on_connection(
             "detail": f"Null rate={val} ({bad}/{n})",
         }
 
-    # --- DQ-04: Uniqueness (dup_rate hoặc duplicate_count) ---
+    # --- DQ-04: Uniqueness ---
     if dq_code == "DQ-04":
         row = _query_one(con, sql, params, row_limit=1)
         n = int(_row_val(row, 0, "n") or 0)
         uniq = int(_row_val(row, 1, "uniq_n") or 0)
         wm = str(_row_val(row, 2, "wm") or "")
         dups = max(0, n - uniq)
-        if str(metric or "").lower() == "duplicate_count":
-            val = float(dups) if n > 0 else None
-        else:
-            val = round(dups / n, 6) if n > 0 else None
+        # Ngưỡng của DQ-04 luôn là tỷ lệ (RATE_DQ_CODES), kể cả khi mẫu cảnh báo đặt tên chỉ số là duplicate_count: trả số đếm thì một dòng trùng đã thành 100%
+        val = round(dups / n, 6) if n > 0 else None
         return {
             "ok": True, "status": "OK" if n > 0 else "INSUFFICIENT_DATA", "observed_value": val, "denominator": n,
             "duplicate_count": dups,
             "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
-            "detail": f"Uniqueness {metric or 'dup_rate'}={val} ({dups}/{n})",
+            "detail": f"Tỷ lệ dòng trùng khóa={val} ({dups}/{n})",
         }
 
     # --- DQ-05 (Validity), DQ-06 (Consistency), DQ-07 (Referential Integrity) ---
@@ -1175,15 +1173,49 @@ def resolve_dq_code(monitor: dict[str, Any], explicit_dq_code: str = "") -> str:
     return "DQ-03"
 
 
+# Phần "gì" đã đo của từng nhóm, dùng trong câu mô tả sự cố
+_PLAIN_RATE = {
+    "DQ-03": "dòng để trống ở cột bắt buộc", "DQ-04": "dòng trùng khóa", "DQ-05": "dòng sai quy tắc giá trị", "DQ-06": "dòng không nhất quán",
+    "DQ-07": "dòng tham chiếu tới mã không có trong bảng danh mục", "DQ-11": "chênh lệch so với bảng đích", "DQ-13": "dòng về trễ hạn",
+}
+
+
+def plain_value(dq: str, v: float) -> str:
+    """Một số đo kèm đơn vị cho người đọc."""
+    if dq == "DQ-02":
+        return f"{v:,.0f} dòng".replace(",", ".")
+    return f"{v * 100:.2f}".rstrip("0").rstrip(".").replace(".", ",") + f"% {_PLAIN_RATE[dq]}" if dq in _PLAIN_RATE else f"{v:g}".replace(".", ",")
+
+
+def plain_incident_text(dq: str, observed: Any, expected: list[Any] | None, period: str, limit: str = "") -> str:
+    """Câu mô tả cho người đọc: đo được gì, bình thường là bao nhiêu, ngưỡng nào bị vượt. Không dùng tên thuật toán hay mã trạng thái. Trả '' khi không đủ số liệu."""
+    if limit:
+        base = plain_incident_text(dq, observed, expected, period)
+        return base and f"{base} {limit}."
+    if not isinstance(observed, (int, float)):
+        return ""
+    num = lambda v, d=2: f"{v:,.{d}f}".rstrip("0").rstrip(".").translate(str.maketrans(",.", ".,")) if d else f"{v:,.0f}".replace(",", ".")
+    lo, hi = expected if isinstance(expected, list) and len(expected) == 2 and all(isinstance(x, (int, float)) for x in expected) else (None, None)
+    if dq == "DQ-02":
+        return f"Kỳ {period} có {plain_value(dq, observed)}." + (f" Các kỳ trước có từ {num(lo, 0)} đến {num(hi, 0)} dòng." if hi is not None else "")
+    if dq in _PLAIN_RATE:
+        return f"Kỳ {period} có {plain_value(dq, observed)}." + (f" Mức chấp nhận được: {'không quá ' if hi else ''}{num(hi * 100)}%." if hi is not None else "")
+    if dq == "DQ-01":
+        return f"Dữ liệu cập nhật trễ {num(observed, 0)} phút." + (f" Mức chấp nhận được: không quá {num(hi, 0)} phút." if hi is not None else "")
+    if dq == "DQ-08":
+        return f"Cơ cấu giá trị của kỳ {period} lệch so với trước, độ lệch (PSI) {num(observed)}." + (f" Mức chấp nhận được: không quá {num(hi)}." if hi is not None else "")
+    return ""
+
+
 def _static_threshold_status(dq_code: str, spec: dict[str, Any], val: float) -> tuple[str, str]:
     """Kết luận theo ngưỡng người dùng nhập cho DQ-02/DQ-03; không nhập thì trả ('', '')."""
     if dq_code == "DQ-02" and spec.get("min_rows") is not None:
         m = float(spec["min_rows"])
-        return ("FAIL" if val < m else "PASS"), f"số dòng tối thiểu {m:g}"
+        return ("FAIL" if val < m else "PASS"), f"Ngưỡng đã đặt: ít nhất {m:,.0f} dòng".replace(",", ".")
     warn, fail = spec.get("warn_threshold"), spec.get("fail_threshold")
     if dq_code != "DQ-03" or (warn is None and fail is None):
         return "", ""
-    txt = "ngưỡng nhập" + (f" cảnh báo>{float(warn):g}" if warn is not None else "") + (f" sự cố>{float(fail):g}" if fail is not None else "")
+    txt = "Ngưỡng đã đặt: " + ", ".join(f"{name} khi trên {float(v) * 100:g}%" for name, v in (("cảnh báo", warn), ("sự cố", fail)) if v is not None)
     if fail is not None and val > float(fail):
         return "FAIL", txt
     return ("WARN" if warn is not None and val > float(warn) else "PASS"), txt
@@ -1304,7 +1336,7 @@ def evaluate_dq_via_real_engine(
                 return {"status": static_st or "INSUFFICIENT_DATA", "observed_value": float(val),
                         "denominator": n, "threshold_text": static_txt or "Chưa đủ 10 điểm lịch sử thực",
                         "expected_range": None, "detail": f"Cold-start: {len(all_points)}/10" + (f"; {static_txt}: {static_st}" if static_st else ""),
-                        "baseline": baseline, "cold_start": True,
+                        "baseline": baseline, "cold_start": True, "limit_text": static_txt if static_st in ("WARN", "FAIL") else "",
                         "detector_version": "dq_ew-engine-sp12-v1", "method": "RULE" if static_st else "MAD"}
             history = [float(p["value"]) for p in history_points]
             direction = "high" if dq_code == "DQ-03" else "both"
@@ -1325,8 +1357,9 @@ def evaluate_dq_via_real_engine(
             method = "RULE"
             history = []
             w_th, f_th = rule_defaults.get(dq_code, (0.01, 0.05))
-            if dq_code == "DQ-04" and "max_allowed" in cfg and "fail_threshold" not in spec:
-                f_th = float(cfg.get("max_allowed", 0.0))
+            # Bản trước tự ghi max_allowed=0 khi người dùng để trống ngưỡng, nên lượt đo thật chặt hơn lần chạy thử và chữ gợi ý trên form
+            if dq_code == "DQ-04" and cfg.get("max_allowed") and "fail_threshold" not in spec:
+                f_th = float(cfg["max_allowed"])
                 w_th = f_th
             mon_def = {
                 "monitor_id": monitor["monitor_id"], "met_id": f"MET-{dq_code}",
@@ -1386,6 +1419,7 @@ def evaluate_dq_via_real_engine(
         "denominator": n,
         "threshold_text": th_txt,
         "expected_range": exp_rng,
+        "limit_text": static_txt if method == "MAD" and static_st in ("WARN", "FAIL") else "",
         "detail": f"dq_ew.Engine ({dq_code}/{method}): {st_final} (obs={round(float(val), 6)}, n={n}, {collected.get('detail', '')})",
         "detector_version": "dq_ew-engine-sp12-v1",
         "method": method,

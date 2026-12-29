@@ -33,7 +33,7 @@
         <section class="kpi-grid ws-metrics" aria-label="Tổng quan công việc">
           ${[
             ["incident", "Khẩn cấp", k.urgent_p1, "Sự cố P1 đang mở"],
-            ["bell", "Cần chú ý SLA", k.near_or_overdue_sla, "Còn tối đa 30 phút hoặc đã quá hạn"],
+            ["bell", "Sắp hoặc đã quá hạn", k.near_or_overdue_sla, "Còn tối đa 30 phút hoặc đã trễ"],
             ["health", "Đang xử lý", k.in_progress, "Từ tiếp nhận đến chờ phục hồi"],
             ["gov", "Chờ tôi duyệt", k.pending_approvals, "Phương án cần quyết định"]
           ].map(([icon, label, count, hint]) => `
@@ -49,18 +49,18 @@
         <section class="card">
           <div class="card-header">
             <h2 class="card-title">Chờ phê duyệt phương án (${plans.length})</h2>
-            <button type="button" class="btn btn-sm" data-nav-target="ai_advisor">Mở hàng đợi Trợ lý AI</button>
+            <button type="button" class="btn btn-sm" data-nav-target="ai_advisor">Xem tất cả phương án</button>
           </div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th scope="col">Mã kế hoạch</th><th scope="col">Sự cố</th><th scope="col">Nội dung đề xuất</th><th scope="col">Người lập</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>
+              <thead><tr><th scope="col">Mã phương án</th><th scope="col">Sự cố</th><th scope="col">Nội dung đề xuất</th><th scope="col">Người lập</th><th scope="col">Trạng thái</th><th scope="col">Thao tác</th></tr></thead>
               <tbody>
                 ${plans.map(function (pl) {
                   return `<tr>
                     <td class="mono">${UI.esc(pl.plan_id)}</td>
                     <td class="mono">${UI.esc(pl.incident_id)}</td>
                     <td>${UI.esc(pl.title)}</td>
-                    <td>${UI.esc(pl.proposer_id)}</td>
+                    <td>${UI.esc(pl.proposer_name || pl.proposer_id)}</td>
                     <td>${UI.statusBadge(pl.state)}</td>
                     <td><button type="button" class="btn btn-sm btn-primary" data-open-incident="${UI.esc(pl.incident_id)}" data-open-tab="ai">Xem phương án</button></td>
                   </tr>`;
@@ -73,7 +73,7 @@
         <section class="card ws-queue" aria-labelledby="queueTitle">
           <div class="card-header">
             <h2 class="card-title" id="queueTitle">Sự cố cần xử lý <span class="ws-total tabular">${UI.esc(data.total)}</span></h2>
-            <span class="small muted">Ưu tiên P1, sau đó đến hạn SLA</span>
+            <span class="small muted">Việc gấp và sắp hết hạn ở trên cùng</span>
           </div>
           <div class="table-toolbar">
             <div class="toolbar-group">
@@ -94,7 +94,7 @@
             </form>
           </div>
 
-          ${items.length === 0 ? UI.emptyState("Không có sự cố tồn đọng khớp bộ lọc", "Thử nới bộ lọc hoặc chuyển sang tab Của nhóm.") : `
+          ${items.length === 0 ? UI.emptyState(f.search || f.priority || f.scope !== "all" ? "Không có sự cố khớp bộ lọc" : "Không có sự cố nào cần xử lý", f.search || f.priority || f.scope !== "all" ? "Bấm Xóa bộ lọc để xem tất cả." : "Khi giám sát phát hiện bất thường, sự cố sẽ hiện ở đây.") : `
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -102,25 +102,24 @@
                   <th scope="col">Mức độ</th>
                   <th scope="col">Sự cố</th>
                   <th scope="col">Bảng / Miền</th>
-                  <th scope="col">SLA còn lại</th>
+                  <th scope="col">Hạn xử lý</th>
                   <th scope="col">Trạng thái / Phụ trách</th>
                   <th scope="col">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
                 ${items.map(function (inc) {
-                  const slaText = inc.overdue ? `Quá hạn ${Math.abs(inc.sla_minutes_left)} phút` : `Còn ${inc.sla_minutes_left} phút`;
-                  const slaCls = inc.overdue ? "badge-fail" : (inc.sla_minutes_left <= 30 ? "badge-warn" : "badge-info");
+                  const [slaCls, slaText] = UI.slaOf(inc);
                   const canClaim = inc.incident_status === "NEW" && state.user.permissions.indexOf("claim_incident") >= 0;
                   return `<tr>
                     <td>${UI.priorityBadge(inc.priority)}</td>
                     <td>
                       <button type="button" class="ws-link" data-open-incident="${UI.esc(inc.incident_id)}">${UI.esc(inc.title)}</button>
-                      <div class="xs muted">${UI.esc(inc.incident_id)} · ${UI.esc(inc.dq_code)} · ${UI.esc(UI.originVi(inc.provenance))}</div>
+                      <div class="xs muted">${UI.esc(inc.incident_id)} · ${UI.esc(UI.originVi(inc.provenance))}</div>
                     </td>
                     <td><span class="mono">${UI.esc(inc.asset_name)}</span><div class="xs muted">${UI.esc(UI.unitVi(inc.domain))}</div></td>
                     <td class="tabular"><span class="badge ${slaCls}">${UI.esc(slaText)}</span></td>
-                    <td>${UI.statusBadge(inc.incident_status)}<div class="xs muted">${UI.esc(inc.assignee_id || (inc.assignment_status === "OWNERLESS_QUEUE" ? "Chưa có chủ sở hữu" : "Chưa giao"))}</div></td>
+                    <td>${UI.statusBadge(inc.incident_status)}<div class="xs muted">${UI.esc(inc.assignee_name || inc.assignee_id || (inc.assignment_status === "OWNERLESS_QUEUE" ? "Chưa có chủ sở hữu" : "Chưa giao"))}</div></td>
                     <td><div class="ws-actions">
                       ${canClaim ? `<button type="button" class="btn btn-sm btn-primary" data-quick-claim="${UI.esc(inc.incident_id)}" data-ver="${inc.version}">Tiếp nhận</button>` : `<button type="button" class="btn btn-sm" data-open-incident="${UI.esc(inc.incident_id)}">Xem chi tiết</button>`}
                     </div></td>
@@ -147,7 +146,7 @@
           <div class="card-header"><h2 class="card-title">Lịch sử hoạt động gần đây</h2></div>
           <div class="timeline">
             ${(data.recent_activity || []).slice(0, 5).map(function (a) {
-              return `<div class="timeline-item small"><strong>${UI.esc(a.action)}</strong> · <span class="mono">${UI.esc(a.target_id)}</span> — ${UI.esc(a.detail)} <span class="xs muted">(${UI.esc(a.actor_id)} · ${UI.esc(a.recorded_at)})</span></div>`;
+              return `<div class="timeline-item small"><strong title="${UI.esc(a.action)}">${UI.esc(UI.actionVi(a.action))}</strong> ${UI.esc(UI.plain(a.detail))} <span class="xs muted">${UI.esc(a.actor_id)}, ${UI.esc(UI.time(a.recorded_at))}</span></div>`;
             }).join("")}
           </div>
         </section>
@@ -182,8 +181,8 @@
             await API.post(`/api/v2/incidents/${btn.dataset.quickClaim}/assign`, {
               assignee_id: state.user.user_id, assignee_type: "user", expected_version: Number(btn.dataset.ver),
             });
-            UI.showToast(`Đã tiếp nhận sự cố ${btn.dataset.quickClaim}`, "success");
-            renderMyWorkspace(container, state, navigate);
+            navigate("incident_detail", { incidentId: btn.dataset.quickClaim, tab: "overview" }); // nhận xong là vào xử lý luôn
+            UI.showToast("Bạn đang phụ trách sự cố này.", "success");
           } catch (err) {
             UI.showToast(err.message, "error");
           }

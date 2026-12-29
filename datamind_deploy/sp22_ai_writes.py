@@ -123,7 +123,9 @@ class AIWriteRequests:
         plans = [self._plan_for_prompt(p) for p in self._plans_of(incident_id) if p["state"] in AI_EDITABLE_STATES]
         return txt + (
             "\nQUYỀN GHI (có người dùng cho phép): bạn được đề nghị ghi phương án. Hệ thống hỏi người dùng rồi mới ghi, nên không nói là đã ghi xong.\n"
-            "Khi người dùng muốn tạo, sửa hoặc gửi duyệt phương án, viết phần giải thích ngắn rồi kết thúc bằng ĐÚNG MỘT khối sau, nội dung là JSON hợp lệ:\n"
+            "Khi người dùng muốn tạo, sửa hoặc gửi duyệt phương án, bỏ quy tắc 5 phần: viết tối đa 5 câu nêu nguyên nhân có khả năng nhất và cách sửa, "
+            "rồi kết thúc bằng ĐÚNG MỘT khối sau, nội dung là JSON hợp lệ, mỗi trường tối đa 2 câu, "
+            "gọi job bằng name_vi, không ghi mã job hay mã bằng chứng trong câu chữ của khối:\n"
             "```ew-write\n"
             '{"action": "create_plan", "title": "...", "summary": "...", "hypothesis": "...", "steps": [{"label": "...", "tool_code": "...", "params": {}, "expected_output": "..."}], '
             '"success_criteria": "...", "stop_conditions": "...", "rollback_plan": "..."}\n'
@@ -133,7 +135,7 @@ class AIWriteRequests:
             f"Công cụ được dùng trong steps: {json.dumps(tools, ensure_ascii=False)}\n"
             "create_plan phải điền đủ stop_conditions và rollback_plan, nếu thiếu thì không gửi duyệt được.\n"
             + (f"Job sửa dữ liệu dùng được cho bảng này (tool_code rerun_isolated_registered_job, params chỉ có job_code): {json.dumps(jobs, ensure_ascii=False)}\n"
-               "Mỗi job tự sao lưu kỳ dữ liệu trước khi thay và hoàn tác được trên trang sự cố. Chỉ chọn job hợp với nguyên nhân.\n" if jobs else
+               "Mỗi job tự sao lưu kỳ dữ liệu trước khi thay và hoàn tác được trên trang sự cố. Chỉ chọn job hợp với nguyên nhân. Tối đa 5 bước. Không thêm bước làm tay để xin duyệt, xác nhận đã duyệt hoặc đóng sự cố vì hệ thống đã có quy trình đó. Đặt một bước đo lại ngay trước job: kỳ đã đạt thì hệ thống tự bỏ qua job, còn lỗi thì chạy job.\n" if jobs else
                "Bảng này chưa có job sửa dữ liệu nào: không dùng rerun_isolated_registered_job, bước sửa để người làm tay.\n") +
             f"Phương án đang có của sự cố: {json.dumps(plans, ensure_ascii=False)}\n"
         )

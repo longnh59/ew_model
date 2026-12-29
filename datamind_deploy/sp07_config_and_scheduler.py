@@ -2527,8 +2527,8 @@ class SP07MonitoringScheduler:
             ") VALUES(" + ",".join(["?"] * 54) + ")",
             (
                 inc_id,
-                f"[Tự động] {mon['name_vi']} trên {mon['asset_fqn'].split('.')[-1]}",
-                f"Scheduler thu thập thực tế kỳ {observed_for}: {evaluated['detail']}" + (f" · {routing['warning']}" if routing["warning"] else ""),
+                mon["name_vi"] if mon["asset_fqn"].split(".")[-1] in mon["name_vi"] else f"{mon['name_vi']} · {mon['asset_fqn'].split('.')[-1]}",
+                (sp12_col.plain_incident_text(mon["dq_code"], evaluated["observed_value"], evaluated.get("expected_range"), str(observed_for), evaluated.get("limit_text") or "") or f"Kỳ {observed_for}: {evaluated['detail']}") + (f" · {routing['warning']}" if routing["warning"] else ""),
                 mon["asset_fqn"], mon["asset_fqn"].split(".")[-1], mon["domain"],
                 mon["dq_code"], mon["dq_code"], mon["monitor_id"], (mon.get("config") or {}).get("metric", "null_rate"),
                 prio, sev, int(mon.get("tier") or 2),

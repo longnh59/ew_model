@@ -2,12 +2,13 @@
 (function (global) {
   "use strict";
 
-  function statusBadgeForVerify(val) {
-    if (val === "INFERENCE_VERIFIED") return '<span class="badge badge-pass">INFERENCE_VERIFIED</span>';
-    if (val === "CONNECTION_VERIFIED") return '<span class="badge badge-info">CONNECTION_VERIFIED</span>';
-    if (val === "CONFIG_VALID") return '<span class="badge badge-warn">CONFIG_VALID</span>';
-    if (val === "ERROR" || val === "INVALID") return '<span class="badge badge-fail">' + UI.esc(val) + "</span>";
-    return '<span class="badge badge-unknown">' + UI.esc(val || "UNVERIFIED") + "</span>";
+  // Một trạng thái duy nhất cho người dùng: dùng được chưa, còn thiếu gì
+  function connState(c) {
+    if (!c.enabled) return ["CANCELLED", "Đang tắt"];
+    if (c.inference_status === "INFERENCE_VERIFIED") return ["PASS", "Dùng được"];
+    if ([c.config_status, c.connection_status, c.inference_status].some(v => v === "ERROR" || v === "INVALID")) return ["FAIL", "Chưa dùng được"];
+    if (c.connection_status === "CONNECTION_VERIFIED") return ["WARN", c.model_id ? "Nên hỏi thử một câu" : "Cần chọn mô hình"];
+    return ["WARN", "Chưa kiểm tra"];
   }
 
   let previewCounter = 0;
@@ -25,16 +26,16 @@
     const initSpec = findSpec(initPid);
 
     const modal = UI.openModal(
-      isEdit ? "Chỉnh sửa kết nối AI: " + existingConn.name : "Thêm kết nối mô hình AI cá nhân",
+      isEdit ? "Sửa kết nối AI: " + existingConn.name : "Thêm kết nối AI",
       `
         <div class="stack-sm">
           <div class="grid-2">
             <div class="form-group">
-              <label for="aiConnName">Tên kết nối (do bạn đặt)</label>
+              <label for="aiConnName">Tên kết nối</label>
               <input class="input" id="aiConnName" value="${UI.esc(isEdit ? existingConn.name : "")}" placeholder="Ví dụ: Gemini cá nhân / Ollama nội bộ">
             </div>
             <div class="form-group">
-              <label for="aiConnProvider">Nhà cung cấp (Provider)</label>
+              <label for="aiConnProvider">Nhà cung cấp</label>
               <select class="select" id="aiConnProvider">
                 ${["Đám mây", "Tự triển khai", "Tương thích OpenAI", "Gateway nội bộ"].map(group =>
                   `<optgroup label="${group}">${supported.filter(p => providerGroup(p) === group).map(p =>
@@ -45,52 +46,58 @@
           </div>
           <div id="aiSelfHostedNotice" class="notice-box ${initSpec && initSpec.is_self_hosted ? "" : "is-hidden"}">${UI.esc(initSpec ? initSpec.self_hosted_note_vi : "")}</div>
           <div class="form-group">
-            <label for="aiConnEndpoint">Endpoint URL</label>
+            <label for="aiConnEndpoint">Địa chỉ API</label>
             <input class="input mono" id="aiConnEndpoint" value="${UI.esc(isEdit ? existingConn.endpoint_url : (initSpec ? initSpec.default_endpoint : ""))}" placeholder="https://api.openai.com/v1">
-            <span class="form-help">Dán URL gốc hoặc đường dẫn đầy đủ. EW chỉ kiểm tra chính sách khi nhập.</span>
+            <span class="form-help">Đã điền sẵn theo nhà cung cấp. Chỉ sửa khi bạn dùng máy chủ riêng.</span>
             <div id="aiRoutes" class="stack-sm xs mono"></div>
             <div id="aiPolicyResult" class="small" role="status"></div>
             <div class="row-wrap">
               <button type="button" class="btn btn-sm is-hidden" id="aiRequestHost">Gửi yêu cầu duyệt tên miền</button>
-              <button type="button" class="btn btn-sm" id="aiRefreshPolicy">Kiểm tra lại chính sách</button>
+              <button type="button" class="btn btn-sm" id="aiRefreshPolicy">Kiểm tra lại địa chỉ</button>
             </div>
           </div>
           <div class="grid-2">
             <div class="form-group">
-              <label for="aiConnModel">Model ID (ưu tiên tải từ API thật sau khi lưu)</label>
+              <label for="aiConnModel">Mô hình</label>
               <input class="input mono" id="aiConnModel" list="aiModelDatalist" value="${UI.esc(isEdit ? existingConn.model_id : "")}" placeholder="Ví dụ: gpt-4o-mini / gemini-2.5-flash / llama3.1">
               <datalist id="aiModelDatalist">
                 ${((isEdit && existingConn.discovered_models) || []).map(function (m) { return `<option value="${UI.esc(m)}"></option>`; }).join("")}
               </datalist>
+              <span class="form-help">Chưa biết tên thì để trống. Lưu xong hệ thống tải danh sách để bạn chọn.</span>
             </div>
             <div class="form-group">
-              <label for="aiConnKey">${isEdit ? "Xoay / Đổi API Key (để trống nếu giữ key hiện tại)" : "API Key (mã hóa AES-256-GCM tại backend)"}</label>
-              <input class="input mono" type="password" autocomplete="new-password" id="aiConnKey" placeholder="${isEdit ? "Đang lưu: " + UI.esc(existingConn.key_hint) : "Nhập API Key cá nhân..."}">
-              <span class="form-help">Không bao giờ lưu vào LocalStorage và không hiển thị lại sau khi lưu.</span>
+              <label for="aiConnKey">${isEdit ? "Đổi khóa API (để trống nếu giữ khóa cũ)" : "Khóa API"}</label>
+              <input class="input mono" type="password" autocomplete="new-password" id="aiConnKey" placeholder="${isEdit ? "Đang lưu: " + UI.esc(existingConn.key_hint) : "Lấy ở trang quản lý của nhà cung cấp"}">
+              <span class="form-help">Được mã hóa khi lưu, không hiện lại, không ai khác dùng được.</span>
             </div>
           </div>
+          <details><summary>Tùy chọn nâng cao</summary>
           <div class="grid-3">
             <div class="form-group">
-              <label for="aiConnTemp">Temperature (0–2)</label>
+              <label for="aiConnTemp">Độ biến thiên câu trả lời (0 đến 2)</label>
               <input class="input" type="number" step="0.1" min="0" max="2" id="aiConnTemp" value="${UI.esc(isEdit ? existingConn.temperature : 0.2)}">
+              <span class="form-help">Thấp: trả lời ổn định, hợp để phân tích sự cố. Cao: đa dạng hơn, dễ lạc đề.</span>
             </div>
             <div class="form-group">
-              <label for="aiConnMaxTok">Max tokens</label>
-              <input class="input" type="number" min="32" max="32768" id="aiConnMaxTok" value="${UI.esc(isEdit ? existingConn.max_tokens : 1200)}">
+              <label for="aiConnMaxTok">Độ dài tối đa câu trả lời (token)</label>
+              <input class="input" type="number" min="32" max="32768" id="aiConnMaxTok" value="${UI.esc(isEdit ? existingConn.max_tokens : 4000)}">
+              <span class="form-help">Thấp: rẻ và nhanh, phương án dài có thể bị cắt giữa chừng. Cao: đầy đủ hơn, tốn hơn.</span>
             </div>
             <div class="form-group">
-              <label for="aiConnTimeout">Timeout (giây)</label>
+              <label for="aiConnTimeout">Chờ tối đa (giây)</label>
               <input class="input" type="number" min="3" max="180" id="aiConnTimeout" value="${UI.esc(isEdit ? existingConn.timeout_s : (initSpec ? initSpec.default_timeout_s : 30))}">
+              <span class="form-help">Quá thời gian này thì dừng và báo lỗi. Mô hình lớn cần chờ lâu hơn.</span>
             </div>
           </div>
+          </details>
           <div class="row-wrap">
-            <label class="small"><input type="checkbox" id="aiConnStream" ${!isEdit || existingConn.streaming ? "checked" : ""}> Bật Streaming phản hồi</label>
-            <label class="small"><input type="checkbox" id="aiConnDefault" ${isEdit && existingConn.is_default ? "checked" : ""}> Đặt làm kết nối mặc định của tôi</label>
+            <label class="small"><input type="checkbox" id="aiConnStream" ${!isEdit || existingConn.streaming ? "checked" : ""}> Hiện câu trả lời dần khi đang viết</label>
+            <label class="small"><input type="checkbox" id="aiConnDefault" ${!isEdit || existingConn.is_default ? "checked" : ""}> Dùng kết nối này mặc định</label>
           </div>
           <div id="aiFormErr" class="inline-error is-hidden"></div>
         </div>
       `,
-      `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" id="btnSavePersonalAiConn">${isEdit ? "Lưu cập nhật" : "Lưu kết nối AI"}</button>`
+      `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" id="btnSavePersonalAiConn">${isEdit ? "Lưu" : "Lưu và kiểm tra"}</button>`
     );
 
     const provSel = modal.querySelector("#aiConnProvider");
@@ -116,7 +123,7 @@
       request.classList.add("is-hidden");
       routes.replaceChildren();
       modal.querySelector("#aiFormErr").classList.add("is-hidden");
-      policy.textContent = "Đang kiểm tra chính sách…";
+      policy.textContent = "Đang kiểm tra địa chỉ…";
       timer = setTimeout(async () => {
         if (!modal.isConnected) return;
         const payload = endpointData();
@@ -124,7 +131,7 @@
           const addr = new URL(payload.endpoint_url);
           if (addr.username || addr.password || addr.search || addr.hash) throw new Error();
         } catch (_) {
-          policy.textContent = "Nhập URL HTTP(S) hợp lệ, bỏ thông tin đăng nhập và tham số.";
+          policy.textContent = "Nhập địa chỉ bắt đầu bằng http hoặc https, không kèm tài khoản hay tham số.";
           return;
         }
         try {
@@ -137,7 +144,7 @@
               routes.appendChild(line);
             });
           }
-          policy.textContent = data.valid ? "Được phép lưu. Chưa gọi API. Sau khi lưu, tải model rồi kiểm thử suy luận." : data.error;
+          policy.textContent = data.valid ? "Địa chỉ này được phép dùng." : data.can_request ? `Quản trị viên chưa cho phép ${data.hostname}. Bấm Xin duyệt để gửi yêu cầu.` : UI.plain(data.error);
           save.disabled = !data.valid;
           if (data.can_request) {
             request.disabled = false;
@@ -156,7 +163,7 @@
         const data = endpointData();
         await API.post("/api/v2/me/ai-host-requests", {provider_id: data.provider_id, endpoint_url: data.endpoint_url},
                        {lockKey: "domain-" + ++previewCounter});
-        if (id === revision) policy.textContent = "Đang chờ quản trị viên duyệt. Sau khi được duyệt, bấm Kiểm tra lại chính sách.";
+        if (id === revision) policy.textContent = "Đang chờ quản trị viên duyệt. Sau khi được duyệt, bấm Kiểm tra lại địa chỉ.";
       } catch (err) {
         if (id === revision) { policy.textContent = err.message; request.disabled = false; }
       }
@@ -196,24 +203,24 @@
         endpoint_url: epInp.value.trim(),
         model_id: modal.querySelector("#aiConnModel").value.trim(),
         temperature: Number(modal.querySelector("#aiConnTemp").value || 0.2),
-        max_tokens: Number(modal.querySelector("#aiConnMaxTok").value || 1200),
+        max_tokens: Number(modal.querySelector("#aiConnMaxTok").value || 4000),
         timeout_s: Number(toInp.value || 30),
         streaming: modal.querySelector("#aiConnStream").checked,
         is_default: modal.querySelector("#aiConnDefault").checked,
       };
       const rawKey = modal.querySelector("#aiConnKey").value.trim();
       if (rawKey) payload.api_key = rawKey;
+      let savedId = "";
+      save.disabled = true;
       try {
         if (isEdit) {
           await API.patch(`/api/v2/me/ai-connections/${encodeURIComponent(existingConn.connection_id)}`, payload);
-          UI.showToast("Đã cập nhật kết nối AI cá nhân (áp dụng ngay, không cần khởi động lại server)", "success");
-        } else {
-          await API.post("/api/v2/me/ai-connections", payload);
-          UI.showToast("Đã lưu cấu hình. Bấm bước 2 để tải model từ API.", "success");
-        }
+          UI.showToast("Đã lưu kết nối AI.", "success");
+        } else savedId = ((await API.post("/api/v2/me/ai-connections", payload)).connection || {}).connection_id;
         UI.closeModal();
-        if (typeof onSaved === "function") onSaved();
+        if (typeof onSaved === "function") onSaved(savedId);
       } catch (err) {
+        save.disabled = false;
         errEl.textContent = err.message;
         errEl.classList.remove("is-hidden");
       }
@@ -237,27 +244,24 @@
 
       const tabs = [
         ["connections", "Kết nối AI của tôi (" + conns.length + ")"],
-        ["providers", "Danh mục nhà cung cấp (" + providers.length + ")"],
+        ["providers", "Nhà cung cấp hỗ trợ (" + providers.length + ")"],
       ];
-      if (canPolicy) tabs.push(["policy", "Chính sách Provider (Admin)"]);
+      if (canPolicy) tabs.push(["policy", "Nhà cung cấp được phép" + ((n => n ? ` (${n} chờ duyệt)` : "")((provData.host_requests || []).filter(r => r.status === "PENDING").length))]);
 
       let tabHtml = "";
       if (activeTab === "connections") {
         tabHtml = `
           <section class="card stack-md">
             <div class="table-toolbar">
-              <div class="stack-sm">
-                <div class="small">Tài khoản sở hữu: <strong>${UI.esc(state.user ? state.user.display_name : connData.owner_user_id)}</strong> (<span class="mono xs">${UI.esc(connData.owner_user_id)}</span>)</div>
-                <div class="xs muted">Kho mã hóa chuẩn: <span class="mono">${UI.esc(connData.crypto_backend)}</span> · API Key cá nhân KHÔNG lưu ở LocalStorage, KHÔNG trả bản rõ và không chia sẻ sang tài khoản khác.</div>
-              </div>
-              ${conns.length ? '<button type="button" class="btn btn-primary" id="btnAddPersonalAi">+ Thêm kết nối AI</button>' : ""}
+              <p class="small muted">Chỉ bạn dùng được các kết nối này. Khóa API được mã hóa và không hiện lại.</p>
+              ${conns.length ? '<button type="button" class="btn btn-primary" id="btnAddPersonalAi">Thêm kết nối AI</button>' : ""}
             </div>
 
             ${!conns.length ? `
               <div class="ai-unconfigured-box">
-                <strong>Chưa có kết nối mô hình AI nào cho tài khoản của bạn</strong>
-                <p class="small muted">Hệ thống KHÔNG tự sinh câu trả lời AI lập trình sẵn. Hãy thêm kết nối tới nhà cung cấp Cloud (OpenAI, Gemini, Claude, DeepSeek, OpenRouter) hoặc Self-Hosted (Ollama, LM Studio, vLLM, LiteLLM) của riêng bạn.</p>
-                <button type="button" class="btn btn-primary" id="btnAddPersonalAi">Thiết lập kết nối AI đầu tiên</button>
+                <strong>Chưa có kết nối AI</strong>
+                <p class="small muted">AI giúp giải thích sự cố và soạn phương án sửa. Bạn cần địa chỉ API và khóa của một nhà cung cấp như OpenAI, Gemini, Claude, DeepSeek, hoặc máy chủ nội bộ như Ollama, vLLM.</p>
+                <button type="button" class="btn btn-primary" id="btnAddPersonalAi">Thêm kết nối AI</button>
               </div>
             ` : `
               <div class="stack-md">
@@ -269,41 +273,23 @@
                           <strong>${UI.esc(c.name)}</strong>
                           <span class="badge badge-info">${UI.esc(c.provider_name)}</span>
                           ${c.is_default ? '<span class="badge badge-pass">Mặc định</span>' : ""}
-                          ${!c.enabled ? '<span class="badge badge-unknown">Đang tắt</span>' : ""}
                         </div>
-                        <div class="row-wrap">
-                          ${statusBadgeForVerify(c.config_status)}
-                          ${statusBadgeForVerify(c.connection_status)}
-                          ${statusBadgeForVerify(c.inference_status)}
-                        </div>
+                        ${UI.statusBadge(...connState(c))}
                       </div>
                       <div class="grid-2">
-                        <div class="kv-row"><span>Endpoint</span><span class="mono xs">${UI.esc(c.endpoint_url)}</span></div>
-                        <div class="kv-row"><span>Model đã chọn</span><strong class="mono xs">${UI.esc(c.model_id || "(Chưa chọn — bấm Kiểm tra kết nối & Tải Model)")}</strong></div>
-                        <div class="kv-row"><span>API Key (đã mã hóa)</span><span class="mono xs">${UI.esc(c.key_hint)}</span></div>
-                        <div class="kv-row"><span>Xác minh gần nhất</span><span class="xs">${UI.esc(c.last_verified_at || "Chưa kiểm chứng")}${c.last_latency_ms != null ? " · " + UI.esc(c.last_latency_ms) + " ms" : ""}</span></div>
-                        ${c.last_request_id ? `<div class="kv-row"><span>Request ID</span><span class="mono xs">${UI.esc(c.last_request_id)}</span></div>` : ""}
-                        ${c.last_usage ? `<div class="kv-row"><span>Token usage gần nhất</span><span class="mono xs">${UI.esc(JSON.stringify(c.last_usage))}</span></div>` : ""}
+                        <div class="kv-row"><span>Địa chỉ API</span><span class="mono xs">${UI.esc(c.endpoint_url)}</span></div>
+                        <div class="kv-row"><label for="aiModel-${UI.esc(c.connection_id)}">Mô hình</label>${(c.discovered_models || []).length ? `
+                          <select class="select" id="aiModel-${UI.esc(c.connection_id)}" data-quick-model-sel="${UI.esc(c.connection_id)}">
+                            ${c.discovered_models.includes(c.model_id) ? "" : `<option value="${UI.esc(c.model_id || "")}">${UI.esc(c.model_id || "Chọn mô hình")}</option>`}
+                            ${c.discovered_models.map(m => `<option value="${UI.esc(m)}" ${m === c.model_id ? "selected" : ""}>${UI.esc(m)}</option>`).join("")}
+                          </select>` : `<strong class="mono xs">${UI.esc(c.model_id || "Chưa chọn")}</strong>`}</div>
+                        <div class="kv-row"><span>Khóa API</span><span class="mono xs">${UI.esc(c.key_hint)}</span></div>
+                        <div class="kv-row"><span>Kiểm tra gần nhất</span><span>${UI.esc(UI.time(c.last_verified_at) || "Chưa có")}${c.last_latency_ms != null ? ", trả lời sau " + UI.esc((c.last_latency_ms / 1000).toFixed(1)) + " giây" : ""}</span></div>
                       </div>
-                      ${c.is_self_hosted ? `<div class="notice-box">${UI.esc(c.self_hosted_note_vi)}</div>` : ""}
-                      ${c.last_error_clean ? `<div class="inline-error">Lỗi gần nhất (đã lọc bí mật): ${UI.esc(c.last_error_clean)}</div>` : ""}
-                      ${(c.discovered_models || []).length ? `
-                        <div class="row-wrap">
-                          <span class="xs muted">Model phát hiện từ API (${c.discovered_models.length}):</span>
-                          <select class="select" data-quick-model-sel="${UI.esc(c.connection_id)}" aria-label="Chọn model đã tải">
-                            ${c.discovered_models.map(function (m) {
-                              return `<option value="${UI.esc(m)}" ${m === c.model_id ? "selected" : ""}>${UI.esc(m)}</option>`;
-                            }).join("")}
-                          </select>
-                          <button type="button" class="btn btn-sm" data-apply-model="${UI.esc(c.connection_id)}">Áp dụng model</button>
-                        </div>` : ""}
+                      ${c.last_error_clean ? `<div class="inline-error">Lần kiểm tra cuối bị lỗi: ${UI.esc(UI.plain(c.last_error_clean))}</div>` : ""}
                       <div class="row-wrap">
-                        <button type="button" class="btn btn-sm" data-test-level="config" data-conn-id="${UI.esc(c.connection_id)}">1. Kiểm tra cấu hình</button>
-                        <button type="button" class="btn btn-sm btn-primary" data-test-level="connection" data-conn-id="${UI.esc(c.connection_id)}">2. Kết nối &amp; Tải Model</button>
-                        <button type="button" class="btn btn-sm" data-test-level="inference" data-conn-id="${UI.esc(c.connection_id)}" data-self-hosted="${c.is_self_hosted ? "1" : "0"}">3. Kiểm thử suy luận thật</button>
-                        <button type="button" class="btn btn-sm" data-edit-conn="${UI.esc(c.connection_id)}">Sửa / Xoay Key</button>
-                        <button type="button" class="btn btn-sm" data-toggle-conn="${UI.esc(c.connection_id)}" data-next-en="${c.enabled ? "0" : "1"}">${c.enabled ? "Tắt" : "Bật"}</button>
-                        <button type="button" class="btn btn-sm btn-danger" data-del-conn="${UI.esc(c.connection_id)}">Xóa</button>
+                        ${(needModels => `${!needModels && !c.model_id ? '<span class="small">Chọn mô hình ở trên để dùng.</span>' : `<button type="button" class="btn btn-sm btn-primary" data-test-level="${needModels ? "connection" : "inference"}" data-conn-id="${UI.esc(c.connection_id)}">${needModels ? "Kiểm tra và tải mô hình" : "Hỏi thử một câu"}</button>`}
+                        ${UI.menu("Khác", `${needModels ? "" : `<button type="button" data-test-level="connection" data-conn-id="${UI.esc(c.connection_id)}">Tải lại danh sách mô hình</button>`}<button type="button" data-edit-conn="${UI.esc(c.connection_id)}">Sửa hoặc đổi khóa</button><button type="button" data-toggle-conn="${UI.esc(c.connection_id)}" data-next-en="${c.enabled ? "0" : "1"}">${c.enabled ? "Tắt" : "Bật"}</button><button type="button" data-del-conn="${UI.esc(c.connection_id)}">Xóa</button>`)}`)(c.connection_status !== "CONNECTION_VERIFIED")}
                       </div>
                       <div class="xs" data-test-output="${UI.esc(c.connection_id)}"></div>
                     </article>`;
@@ -315,10 +301,9 @@
         tabHtml = `
           <section class="card stack-md">
             <div class="card-header">
-              <h2 class="card-title">Danh mục 11 Nhà cung cấp LLM Chính &amp; 4 Khung Mở rộng</h2>
-              <span class="xs muted">Ưu tiên tải danh sách model trực tiếp từ API — không hardcode model lỗi thời</span>
+              <h2 class="card-title">Nhà cung cấp hỗ trợ</h2>
             </div>
-            <div class="notice-box">Với các dịch vụ Self-Hosted (Ollama, LM Studio, vLLM, LiteLLM), kết nối được thực hiện từ máy chủ Backend EW, KHÔNG gọi từ trình duyệt người dùng.</div>
+            <div class="notice-box">Máy chủ của hệ thống gọi tới AI, không phải trình duyệt của bạn. Dùng Ollama hay vLLM thì nhập địa chỉ mà máy chủ này truy cập được.</div>
             <div class="provider-card-grid">
               ${providers.map(function (p) {
                 const isExt = p.status !== "SUPPORTED";
@@ -326,16 +311,10 @@
                   <article class="provider-card">
                     <div class="row-wrap">
                       <strong>${UI.esc(p.display_name)}</strong>
-                      <span class="badge ${isExt ? "badge-unknown" : (p.policy && p.policy.allowed ? "badge-pass" : "badge-fail")}">${UI.esc(isExt ? "Extension Ready" : (p.policy && p.policy.allowed ? "Cho phép" : "Bị chặn bởi Admin"))}</span>
+                      <span class="badge ${isExt ? "badge-unknown" : (p.policy && p.policy.allowed ? "badge-pass" : "badge-fail")}">${UI.esc(isExt ? "Chưa hỗ trợ" : (p.policy && p.policy.allowed ? "Được phép" : "Quản trị viên đã chặn"))}</span>
                     </div>
-                    <div class="xs muted">Loại: ${UI.esc(p.category)} · Xác thực: <span class="mono">${UI.esc(p.auth_method)}</span></div>
-                    <div class="mono xs">${UI.esc(p.default_endpoint || "(Endpoint tùy chỉnh)")}</div>
-                    <div class="row-wrap">
-                      ${p.model_discovery_supported ? '<span class="badge badge-info">Model Discovery</span>' : ""}
-                      ${p.streaming_supported ? '<span class="badge badge-info">Streaming</span>' : ""}
-                      ${p.token_usage_supported ? '<span class="badge badge-info">Token Usage</span>' : ""}
-                    </div>
-                    ${!isExt ? `<button type="button" class="btn btn-sm btn-primary" data-add-for-provider="${UI.esc(p.provider_id)}">+ Thêm kết nối ${UI.esc(p.provider_id)}</button>` : `<span class="xs muted">${UI.esc(p.self_hosted_note_vi)}</span>`}
+                    <div class="mono xs">${UI.esc(p.default_endpoint || "Bạn tự nhập địa chỉ")}</div>
+                    ${!isExt ? `<button type="button" class="btn btn-sm btn-primary" data-add-for-provider="${UI.esc(p.provider_id)}">Thêm kết nối</button>` : `<span class="xs muted">${UI.esc(p.self_hosted_note_vi)}</span>`}
                   </article>`;
               }).join("")}
             </div>
@@ -344,10 +323,10 @@
         tabHtml = `
           <section class="card stack-md">
             <div class="card-header">
-              <h2 class="card-title">Chính sách Nhà cung cấp AI (Chỉ Admin — Không xem được API Key cá nhân)</h2>
+              <h2 class="card-title">Nhà cung cấp người dùng được phép kết nối</h2>
             </div>
             <div class="table-wrap"><table class="data-table">
-              <thead><tr><th scope="col">Provider</th><th scope="col">Cho phép</th><th scope="col">Custom Endpoint</th><th scope="col">Allowlist Hosts</th><th scope="col">Rate/phút</th><th scope="col">Lưu</th></tr></thead>
+              <thead><tr><th scope="col">Nhà cung cấp</th><th scope="col">Cho phép</th><th scope="col">Cho nhập địa chỉ riêng</th><th scope="col">Tên miền được phép</th><th scope="col">Số lần hỏi mỗi phút</th><th scope="col">Lưu</th></tr></thead>
               <tbody>
                 ${providers.filter(function (p) { return p.status === "SUPPORTED"; }).map(function (p) {
                   const pol = p.policy || {};
@@ -368,10 +347,10 @@
       container.innerHTML = `
         <div class="page-header">
           <div>
-            <h1>Cài đặt cá nhân &rarr; Kết nối AI</h1>
-            <p class="page-subtitle">Quản lý kết nối LLM theo tài khoản cá nhân (Cloud &amp; Self-Hosted), không cần khai báo API Key qua .env hay khởi động lại server.</p>
+            <h1>Kết nối AI của tôi</h1>
+            <p class="page-subtitle">Nối một mô hình AI để hỏi về sự cố và nhờ soạn phương án sửa.</p>
           </div>
-          <button type="button" class="btn" id="btnBackFromAiSettings">&larr; Quay lại không gian làm việc</button>
+          <button type="button" class="btn" id="btnBackFromAiSettings">&larr; Quay lại</button>
         </div>
         <div class="tabs" role="tablist">
           ${tabs.map(function (t) {
@@ -379,7 +358,7 @@
           }).join("")}
         </div>
         ${(provData.host_requests || []).filter(r => activeTab === "policy" ? canPolicy :
-           activeTab === "connections" && r.owner_user_id === connData.owner_user_id).map(r =>
+           activeTab === "connections" && r.status !== "APPROVED" && r.owner_user_id === connData.owner_user_id).map(r =>
           `<div class="row-wrap notice-box">
             <strong>${UI.esc(r.hostname)}</strong> ${UI.esc(r.provider_id)} · ${UI.esc(r.owner_user_id)} ·
             ${UI.esc(({PENDING:"Chờ duyệt", APPROVED:"Đã duyệt", REJECTED:"Từ chối"})[r.status])}
@@ -403,22 +382,23 @@
           const row = provData.host_requests.find(r => r.request_id === b.dataset.hostId);
           const approve = b.dataset.decision === "APPROVED";
           UI.confirmDialog(approve ? "Cho phép tên miền cho mọi tài khoản?" : "Từ chối yêu cầu?",
-            row.provider_id + " · " + row.hostname + (approve ? " · Toàn bộ cổng và đường dẫn trên máy chủ. Hãy xác minh quyền sở hữu trước khi duyệt." : ""),
+            row.provider_id + " · " + row.hostname + (approve ? ". Câu hỏi và số liệu tổng hợp của sự cố sẽ được gửi tới máy chủ này. Chỉ cho phép khi biết rõ ai quản lý nó." : ""),
             async () => {
               try {
                 await API.post("/api/v2/ai/host-requests/" + encodeURIComponent(row.request_id) + "/decision", {status:b.dataset.decision});
+                UI.showToast(approve ? `Đã cho phép ${row.hostname}. Người gửi yêu cầu dùng được ngay.` : `Đã từ chối ${row.hostname}.`, "success");
                 reload("policy");
               } catch (err) { UI.showToast(err.message, "error"); }
             }, approve ? "Cho phép" : "Từ chối");
         });
       });
       const addBtn = container.querySelector("#btnAddPersonalAi");
-      if (addBtn) addBtn.addEventListener("click", function () { openConnectionModal(providers, null, function () { reload("connections"); }); });
+      if (addBtn) addBtn.addEventListener("click", function () { openConnectionModal(providers, null, id => renderPersonalAiSettings(container, state, navigate, { tab: "connections", verify: id })); });
 
       container.querySelectorAll("[data-add-for-provider]").forEach(function (b) {
         b.addEventListener("click", function () {
           const sp = providers.find(function (x) { return x.provider_id === b.dataset.addForProvider; });
-          openConnectionModal(providers, null, function () { reload("connections"); });
+          openConnectionModal(providers, null, id => renderPersonalAiSettings(container, state, navigate, { tab: "connections", verify: id }));
           const ps = document.querySelector("#aiConnProvider");
           if (ps && sp) { ps.value = sp.provider_id; ps.dispatchEvent(new Event("change")); }
         });
@@ -431,24 +411,19 @@
         });
       });
 
-      container.querySelectorAll("[data-apply-model]").forEach(function (b) {
-        b.addEventListener("click", async function () {
-          const cid = b.dataset.applyModel;
-          const sel = container.querySelector(`[data-quick-model-sel="${cid}"]`);
-          if (!sel) return;
-          try {
-            await API.patch(`/api/v2/me/ai-connections/${encodeURIComponent(cid)}`, { model_id: sel.value });
-            UI.showToast("Đã chọn model " + sel.value, "success");
-            reload("connections");
-          } catch (err) { UI.showToast(err.message, "error"); }
-        });
-      });
+      container.querySelectorAll("[data-quick-model-sel]").forEach(sel => sel.addEventListener("change", async () => {
+        try {
+          await API.patch(`/api/v2/me/ai-connections/${encodeURIComponent(sel.dataset.quickModelSel)}`, { model_id: sel.value });
+          UI.showToast(`Đã chọn ${sel.value}. Bấm Hỏi thử một câu để chắc chắn mô hình trả lời được.`, "success");
+        } catch (err) { UI.showToast(err.message, "error"); }
+        reload("connections");
+      }));
 
       container.querySelectorAll("[data-toggle-conn]").forEach(function (b) {
         b.addEventListener("click", async function () {
           try {
             await API.patch(`/api/v2/me/ai-connections/${encodeURIComponent(b.dataset.toggleConn)}`, { enabled: b.dataset.nextEn === "1" });
-            UI.showToast("Đã cập nhật trạng thái kết nối AI", "success");
+            UI.showToast(b.dataset.nextEn === "1" ? "Đã bật kết nối AI." : "Đã tắt kết nối AI.", "success");
             reload("connections");
           } catch (err) { UI.showToast(err.message, "error"); }
         });
@@ -456,7 +431,7 @@
 
       container.querySelectorAll("[data-del-conn]").forEach(function (b) {
         b.addEventListener("click", function () {
-          UI.confirmDialog("Xóa kết nối AI cá nhân", "Xóa vĩnh viễn kết nối và thu hồi API Key đã mã hóa này?", async function () {
+          UI.confirmDialog("Xóa kết nối AI?", "Khóa API đã lưu cũng bị xóa. Muốn dùng lại phải nhập khóa mới.", async function () {
             try {
               await API.del(`/api/v2/me/ai-connections/${encodeURIComponent(b.dataset.delConn)}`);
               UI.showToast("Đã xóa kết nối AI", "success");
@@ -466,39 +441,21 @@
         });
       });
 
-      container.querySelectorAll("[data-test-level]").forEach(function (b) {
-        b.addEventListener("click", function () {
-          const cid = b.dataset.connId;
-          const level = b.dataset.testLevel;
-
-          const runTest = async function (confirmCost) {
-            const outEl = container.querySelector(`[data-test-output="${cid}"]`);
-            if (outEl) outEl.innerHTML = '<span class="muted">Đang thực hiện kiểm thử mức ' + UI.esc(level) + "...</span>";
-            try {
-              const res = await API.post(`/api/v2/me/ai-connections/${encodeURIComponent(cid)}/test`, {
-                level: level, confirm_cost: !!confirmCost,
-              });
-              UI.showToast(`Kiểm thử ${level}: ${res.verification_status}`, "success");
-              reload("connections");
-            } catch (err) {
-              const codeTag = err.payload && err.payload.error_code ? `[${err.payload.error_code}] ` : "";
-              if (outEl) outEl.innerHTML = `<div class="inline-error">${UI.esc(codeTag + err.message)}</div>`;
-              UI.showToast(codeTag + err.message, "error");
-              reload("connections");
-            }
-          };
-          if (level === "inference") {
-            UI.confirmDialog(
-              "Xác nhận chi phí kiểm thử suy luận thật",
-              "Hệ thống sẽ sinh một bài kiểm tra động (nonce + phép tính mới tại thời điểm chạy) và gửi 1 yêu cầu thật tới model đã chọn. Thao tác có thể tiêu tốn một lượng nhỏ token trên tài khoản nhà cung cấp của bạn.",
-              function () { runTest(true); },
-              "Xác nhận & Chạy thử thật"
-            );
-          } else {
-            runTest(true);
-          }
-        });
-      });
+      const runTest = async (cid, level) => {
+        const outEl = container.querySelector(`[data-test-output="${cid}"]`);
+        if (outEl) outEl.innerHTML = `<span role="status">${level === "inference" ? "Đang hỏi thử, chờ câu trả lời…" : "Đang kết nối và tải danh sách mô hình…"}</span>`;
+        try {
+          await API.post(`/api/v2/me/ai-connections/${encodeURIComponent(cid)}/test`, { level, confirm_cost: true });
+          UI.showToast(level === "inference" ? "Mô hình trả lời đúng. Kết nối AI dùng được." : "Kết nối được. Chọn mô hình rồi bấm Hỏi thử một câu.", "success");
+        } catch (err) { UI.showToast(err.message, "error"); }
+        if (container.isConnected) reload("connections");
+      };
+      container.querySelectorAll("[data-test-level]").forEach(b => b.addEventListener("click", () => {
+        const { connId, testLevel } = b.dataset;
+        if (testLevel !== "inference") { runTest(connId, testLevel); return; }
+        UI.confirmDialog("Hỏi thử một câu?", "Hệ thống gửi một phép tính ngắn tới mô hình đã chọn. Nhà cung cấp có thể tính một khoản phí rất nhỏ.", () => runTest(connId, testLevel), "Hỏi thử");
+      }));
+      if (opts && opts.verify) runTest(opts.verify, "connection"); // vừa lưu xong thì tải mô hình luôn
 
       container.querySelectorAll("[data-save-pol]").forEach(function (b) {
         b.addEventListener("click", async function () {
@@ -512,7 +469,7 @@
               allowed_hosts_csv: row.querySelector(".pol-hosts").value.trim(),
               rate_limit_per_min: Number(row.querySelector(".pol-rl").value || 30),
             });
-            UI.showToast("Đã cập nhật chính sách provider " + pid, "success");
+            UI.showToast("Đã lưu, áp dụng ngay cho mọi tài khoản.", "success");
           } catch (err) { UI.showToast(err.message, "error"); }
         });
       });

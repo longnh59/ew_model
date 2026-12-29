@@ -60,31 +60,99 @@
     ASSIGNED: { cls: "badge-info", glyph: "→", label: "Đã giao" },
     IN_PROGRESS: { cls: "badge-info", glyph: "▸", label: "Đang xử lý" },
     PENDING_RECOVERY: { cls: "badge-warn", glyph: "↻", label: "Chờ xác minh phục hồi" },
-    DELIVERED: { cls: "badge-pass", glyph: "✓", label: "Đã xác nhận gửi" },
+    DELIVERED: { cls: "badge-pass", glyph: "✓", label: "Đã gửi" },
     RETRY_PENDING: { cls: "badge-warn", glyph: "↻", label: "Đang thử lại" },
-    FAILED: { cls: "badge-fail", glyph: "✕", label: "Gửi thất bại" },
-    DEAD_LETTER: { cls: "badge-fail", glyph: "!", label: "Hàng đợi lỗi" },
+    FAILED: { cls: "badge-fail", glyph: "✕", label: "Thất bại" },
+    DEAD_LETTER: { cls: "badge-fail", glyph: "!", label: "Gửi hỏng" },
     DRAFT: { cls: "badge-unknown", glyph: "✎", label: "Nháp" },
     PROPOSED: { cls: "badge-info", glyph: "◆", label: "Đã đề xuất" },
     PENDING_APPROVAL: { cls: "badge-warn", glyph: "⧗", label: "Chờ phê duyệt" },
     APPROVED: { cls: "badge-pass", glyph: "✓", label: "Đã phê duyệt" },
     REJECTED: { cls: "badge-fail", glyph: "✕", label: "Đã từ chối" },
-    SIMULATED: { cls: "badge-info", glyph: "▷", label: "Đã mô phỏng" },
+    SIMULATED: { cls: "badge-info", glyph: "▷", label: "Đã xem trước" },
     VERIFIED: { cls: "badge-pass", glyph: "✓", label: "Đã xác minh" },
     CANCELLED: { cls: "badge-unknown", glyph: "–", label: "Đã hủy" },
     PENDING: { cls: "badge-not-eval", glyph: "○", label: "Chưa chạy" },
     QUEUED: { cls: "badge-info", glyph: "⧗", label: "Đang xếp hàng" },
-    RUNNING: { cls: "badge-info", glyph: "▸", label: "Đang thực thi" },
+    RUNNING: { cls: "badge-info", glyph: "▸", label: "Đang chạy" },
     WAITING_MANUAL: { cls: "badge-warn", glyph: "⧗", label: "Chờ xác nhận thủ công" },
     AWAITING_MANUAL_CONFIRMATION: { cls: "badge-warn", glyph: "⧗", label: "Đang chờ xác nhận" },
     MANUAL_CONFIRMED: { cls: "badge-pass", glyph: "✓", label: "Đã xác nhận thủ công" },
+    SKIPPED: { cls: "badge-unknown", glyph: "–", label: "Không cần chạy" },
     EXECUTED: { cls: "badge-pass", glyph: "✓", label: "Đã thực hiện" },
     PRECHECK_OK: { cls: "badge-pass", glyph: "✓", label: "Đủ điều kiện" },
     COMPLETED: { cls: "badge-pass", glyph: "✓", label: "Hoàn thành" },
     BLOCKED: { cls: "badge-fail", glyph: "✕", label: "Bị chặn" },
     UNVERIFIED: { cls: "badge-warn", glyph: "?", label: "Chưa xác minh" },
+    PENDING_OUTBOX: { cls: "badge-info", glyph: "⧗", label: "Chờ gửi" },
+    DRY_RUN: { cls: "badge-info", glyph: "◎", label: "Chưa gửi ra ngoài (đang tắt gửi thật)" },
+    NOT_STARTED: { cls: "badge-not-eval", glyph: "○", label: "Chưa đo lại" },
+    ASSET_TEAM: { cls: "badge-info", glyph: "•", label: "Đã giao đội" },
+    TEAM_QUEUE: { cls: "badge-info", glyph: "•", label: "Chờ đội tiếp nhận" },
+    STILL_FAILING: { cls: "badge-fail", glyph: "✕", label: "Vẫn còn lỗi" },
+    PARTIALLY_RECOVERED: { cls: "badge-warn", glyph: "!", label: "Đỡ hơn nhưng chưa đạt" },
+    PENDING_STABILITY: { cls: "badge-warn", glyph: "⧗", label: "Đạt, chờ thêm kỳ ổn định" },
+    RECOVERED: { cls: "badge-pass", glyph: "✓", label: "Đã phục hồi" },
+    DOWNSTREAM_UNRESOLVED: { cls: "badge-warn", glyph: "!", label: "Bảng phía sau chưa ổn" },
+    SOURCE_UNAVAILABLE: { cls: "badge-warn", glyph: "?", label: "Không đọc được nguồn" },
+    DONE: { cls: "badge-pass", glyph: "✓", label: "Đã sửa" },
+    ROLLED_BACK: { cls: "badge-info", glyph: "↺", label: "Đã hoàn tác" },
     NEEDS_RECONCILE: { cls: "badge-warn", glyph: "↻", label: "Cần đối soát" },
   };
+
+  // Mã lý do của máy chủ -> câu người dùng hiểu và biết phải làm gì tiếp
+  const REASON_VI = {
+    ALL_RECOVERY_GATES_PASSED: "Mọi điều kiện phục hồi đều đạt.", METRIC_STILL_VIOLATING: "Số đo vẫn vượt ngưỡng. Kiểm tra lại bước sửa.",
+    IMPROVED_BUT_OUTSIDE_SLA_OR_BAND: "Số đo đã giảm nhưng chưa về mức bình thường.", AWAITING_CONSECUTIVE_CLEAN_PERIODS: "Cần thêm kỳ đạt liên tiếp trước khi đóng.",
+    STALE_WATERMARK_NOT_NEWER: "Bảng chưa có dữ liệu mới kể từ lúc phát hiện lỗi. Hãy sửa hoặc nạp lại dữ liệu rồi đo lại.",
+    SAMPLE_BELOW_MINIMUM: "Kỳ này có quá ít dòng để kết luận.", DOWNSTREAM_IMPACTS_STILL_OPEN: "Bảng phía sau vẫn còn sự cố chưa đóng.",
+    SOURCE_DISCONNECTED_OR_TIMEOUT: "Không kết nối được nguồn. Kiểm tra kết nối rồi đo lại.", WRONG_PARTITION_EVIDENCE: "Kết quả đo không đúng kỳ của sự cố.", WRONG_DATA_SOURCE: "Kết quả đo không đúng bảng của sự cố.",
+    MISSING_WATERMARK: "Bảng không có thời điểm cập nhật nên chưa so được trước và sau.", INVALID_WATERMARK_TIMESTAMP: "Thời điểm cập nhật của bảng không đúng định dạng.",
+    MISSING_PARTITION_DATE: "Thiếu thông tin kỳ dữ liệu.", EVIDENCE_TTL_EXPIRED: "Kết quả đo lại đã cũ. Hãy đo lại.", INVALID_MEASURED_AT_FOR_TTL: "Không xác định được lúc đo. Hãy đo lại.",
+  };
+  const reasonVi = code => REASON_VI[code] || STATUS_META[code]?.label || plain(code || "");
+
+  // Bỏ mã nội bộ khỏi câu do máy chủ trả về trước khi hiện cho người dùng
+  function plain(text) {
+    return String(text ?? "").replace(/^BLOCKED(?: \([^)]*\))?:\s*/, "").replace(/\b(?:HTTP )?\((?:HTTP )?\d{3}\)/g, "")
+      .replace(/\b[A-Z][A-Z]+(?:_[A-Z]+)*\b/g, w => REASON_VI[w] || (STATUS_META[w] && w !== "NEW" ? "“" + STATUS_META[w].label + "”" : w));
+  }
+
+  const ACTION_VI = {
+    claim: "Tiếp nhận sự cố", assign: "Phân công", create_action_plan: "Lập phương án", sp18_plan_edit: "Sửa phương án", sp18_plan_draft_from_ai: "Tạo phương án từ câu trả lời AI", manual_close_incident: "Đóng sự cố",
+    remeasure_incident: "Đo lại", remeasure_failed_503: "Đo lại không đọc được nguồn", trigger_remeasure: "Yêu cầu đo lại", ai_diagnose: "Hỏi AI", ai_feedback: "Nhận xét câu trả lời AI", request_ai_advice: "Hỏi AI",
+    ai_write_requested: "AI đề nghị phương án", ai_write_approved: "Cho phép AI ghi", ai_write_rejected: "Bỏ qua đề nghị của AI", ai_write_failed: "Không ghi được đề nghị của AI",
+    plan_submit: "Gửi duyệt phương án", plan_approve: "Duyệt phương án", plan_reject: "Từ chối phương án", plan_simulate: "Xem trước phương án", plan_verify: "Xác minh phục hồi", plan_cancel: "Hủy phương án", sp18_run_enqueue_dry_run: "Xem trước phương án", sp18_run_enqueue_real_execution: "Chạy phương án",
+    sp18_run_cancelled: "Hủy lần chạy", sp18_manual_step_confirmed: "Xác nhận đã làm bước thủ công", sp18_step_reconciled_executed: "Đối soát: bước đã xong", repair_rolled_back: "Hoàn tác dữ liệu", repair_job_saved: "Lưu job sửa dữ liệu", repair_job_enable: "Bật job sửa dữ liệu", repair_job_disable: "Tắt job sửa dữ liệu", repair_job_delete: "Xóa job sửa dữ liệu",
+    scheduler_incident_created: "Hệ thống mở sự cố", scheduler_incident_updated: "Hệ thống ghi thêm kỳ lỗi", incident_priority_escalated: "Tăng mức ưu tiên", sla_escalation: "Quá hạn, chuyển cấp", owner_inactive_rerouted: "Chuyển người phụ trách",
+    create_monitor: "Tạo giám sát", update_monitor: "Sửa giám sát", clone_monitor: "Nhân bản giám sát", monitor_activate: "Bật giám sát chính thức", monitor_shadow: "Chuyển giám sát sang theo dõi thử", monitor_disable: "Tắt giám sát", monitor_pause: "Tạm dừng giám sát", rollback_monitor: "Quay lại bản giám sát trước", monitor_trial_run: "Chạy thử giám sát", shadow_monitor_run: "Đo theo dõi thử",
+    upsert_db_connection: "Lưu kết nối", probe_db_connection: "Kiểm tra kết nối", test_db_live_access: "Kiểm tra kết nối", update_config_section: "Sửa cấu hình", rollback_config: "Khôi phục cấu hình", scheduler_retry_reset: "Đặt lại lịch thử lại",
+    sync_openmetadata: "Đồng bộ OpenMetadata", sp17_om_import: "Liên kết bảng OpenMetadata", sync_engine_incident: "Đồng bộ sự cố", auth_login: "Đăng nhập", notification_test: "Gửi thử thông báo", manual_replay: "Gửi lại thông báo", replay_outbox_dlq: "Gửi lại thông báo", confirm_delivered: "Đã gửi thông báo", record_dry_run: "Ghi nhận thông báo (chưa gửi thật)", enqueue: "Tạo thông báo",
+    setup_wizard: "Kiểm tra thiết lập", change_user_teams: "Đổi đội của người dùng", revoke_principal: "Thu hồi quyền", asset_id_upgraded: "Cập nhật mã bảng", sp17_mapping_rollback: "Bỏ liên kết bảng", seed_demo_dataset: "Nạp dữ liệu mẫu", set_demo_source_state: "Đổi trạng thái nguồn giả lập",
+  };
+  const actionVi = a => ACTION_VI[a] || String(a || "").replace(/^sp\d+_(?:\d+_)?/, "").replaceAll("_", " ");
+
+  // Số đo kèm đơn vị theo nhóm: tỷ lệ hiện %, số dòng và phút hiện số nguyên
+  const RATE_DQ = ["DQ-03", "DQ-04", "DQ-05", "DQ-06", "DQ-07", "DQ-11", "DQ-13"];
+  function metricVi(dq, v) {
+    if (typeof v !== "number") return v == null ? "Không có dữ liệu" : String(v);
+    const n = (x, d) => x.toLocaleString("vi-VN", { maximumFractionDigits: d });
+    return RATE_DQ.includes(dq) ? n(v * 100, 2) + "%" : dq === "DQ-02" ? n(v, 0) + " dòng" : dq === "DQ-01" ? n(v, 0) + " phút" : n(v, 4);
+  }
+
+  // Khoảng bình thường bắt đầu từ 0 thì chỉ có mức trần là đáng nói
+  function rangeVi(dq, r) {
+    if (!Array.isArray(r)) return "";
+    if (r[0] === 0 && r[1] === 0) return metricVi(dq, 0);
+    return r[0] === 0 && dq !== "DQ-02" ? "không quá " + metricVi(dq, r[1]) : `${metricVi(dq, r[0])} đến ${metricVi(dq, r[1])}`;
+  }
+
+  // Hạn xử lý dễ đọc: quá 90 phút thì tính theo giờ, quá 2 ngày thì theo ngày
+  function slaOf(i) {
+    if (["RESOLVED", "CLOSED"].includes(i.incident_status)) return ["badge-pass", "Đã đóng"];
+    const m = Math.abs(i.sla_minutes_left), t = m < 90 ? m + " phút" : m < 2880 ? Math.round(m / 60) + " giờ" : Math.round(m / 1440) + " ngày";
+    return i.overdue ? ["badge-fail", "Quá hạn " + t] : [i.sla_minutes_left <= 30 ? "badge-warn" : "badge-info", "Còn " + t];
+  }
 
   function statusBadge(status, customLabel) {
     const key = String(status || "UNKNOWN").toUpperCase();
@@ -205,21 +273,34 @@
   }
 
   let _lastFocused = null;
+  // Thông báo góc màn hình. Việc xong tự ẩn; cảnh báo và lỗi ở lại đến khi người dùng đóng, chuyển trang hoặc làm lại thành công.
+  const TOAST = { success: ["✓", "Xong"], error: ["✕", "Chưa thực hiện được"], warn: ["!", "Cần chú ý"], info: ["i", "Thông tin"] };
   function showToast(msg, kind) {
+    const k = TOAST[kind] ? kind : "info";
     let box = document.getElementById("toastContainer");
     if (!box) {
       box = document.createElement("div");
       box.id = "toastContainer";
       box.className = "toast-container";
-      box.setAttribute("aria-live", "polite");
       document.body.appendChild(box);
+      box.addEventListener("click", function (ev) { const b = ev.target.closest("[data-toast-close]"); if (b) b.parentElement.remove(); });
     }
+    if (k === "success") clearToasts();
+    const text = plain(msg);
+    box.querySelectorAll(".toast").forEach(function (t) { if (t.dataset.text === text) t.remove(); });
     const el = document.createElement("div");
-    el.className = "toast toast-" + (kind || "info");
-    el.textContent = String(msg);
+    el.className = "toast toast-" + k;
+    el.dataset.text = text;
+    el.setAttribute("role", k === "error" ? "alert" : "status");
+    el.innerHTML = `<span class="toast-glyph" aria-hidden="true">${TOAST[k][0]}</span><div><strong>${TOAST[k][1]}</strong><div>${esc(text)}</div></div><button type="button" class="icon-btn" data-toast-close aria-label="Đóng thông báo">${icon("close")}</button>`;
     box.appendChild(el);
-    setTimeout(function () { el.remove(); }, 4200);
+    while (box.children.length > 3) box.firstElementChild.remove();
+    if (k === "success" || k === "info") setTimeout(function () { el.remove(); }, 6000);
   }
+  function clearToasts() { document.querySelectorAll("#toastContainer .toast").forEach(function (t) { t.remove(); }); }
+
+  // Dòng giải thích dưới ô nhập
+  const help = text => text ? `<span class="form-help">${text}</span>` : "";
 
   function openDrawer(title, bodyHtml) {
     closeDrawer();
@@ -306,7 +387,7 @@
   }
 
   function errorState(msg, retryAttr) {
-    return `<div class="state-box state-box-error" role="alert"><strong>Không thể tải dữ liệu</strong><p class="small">${esc(msg)}</p>${retryAttr ? `<button type="button" class="btn btn-sm" ${retryAttr}>Thử lại</button>` : ""}</div>`;
+    return `<div class="state-box state-box-error" role="alert"><strong>Chưa tải được trang này</strong><p class="small">${esc(plain(msg))}</p>${retryAttr ? `<button type="button" class="btn btn-sm" ${retryAttr}>Thử lại</button>` : ""}</div>`;
   }
 
   function skeletonBlock(lines) {
@@ -320,7 +401,8 @@
     root.querySelectorAll("[data-err]").forEach(function (el) { el.textContent = ""; });
     root.querySelectorAll("[aria-invalid]").forEach(function (el) { el.removeAttribute("aria-invalid"); });
     let first = null;
-    Object.entries(errs || {}).forEach(function ([name, msg]) {
+    Object.entries(errs || {}).forEach(function ([name, raw]) {
+      const msg = plain(raw);
       const key = CSS.escape(name);
       const input = root.querySelector(`[name="${key}"]`);
       const slot = root.querySelector(`[data-err="${key}"]`) || root.querySelector('[data-err="_"]');
@@ -364,11 +446,11 @@
   global.UI = {
     fieldErrors, menu, time,
     originVi: key => ({ENGINE_GENERATED:"Hệ thống phát hiện",MOCK_DELIVERY:"Mô phỏng gửi tin",WORKFLOW_FIXTURE:"Tình huống thử nghiệm",SYNTHETIC:"Dữ liệu mô phỏng",LIVE:"Nguồn thực"})[key] || key,
-    roleVi: value => String(value || "").replace("Data Engineer","Kỹ sư dữ liệu").replace("Data Owner","Chủ sở hữu dữ liệu").replace("Data Steward","Quản lý chất lượng dữ liệu").replace("Data Platform Ops","Vận hành nền tảng").replace("Administrator","Quản trị viên").replace("Manager","Quản lý").replace("NoAccess","Chưa cấp quyền"),
-    unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",central:"Toàn hệ thống",unassigned:"Chưa gán miền"})[key] || key,
+    roleVi: value => String(value || "").replace("Data Engineer","Kỹ sư dữ liệu").replace("Data Owner","Chủ sở hữu dữ liệu").replace("Data Steward","Quản lý chất lượng dữ liệu").replace("Data Platform Ops","Vận hành nền tảng").replace("Administrator","Quản trị viên").replace("Manager","Quản lý").replace("scheduler","Hệ thống").replace("System","Hệ thống").replace("NoAccess","Chưa cấp quyền"),
+    unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",hr:"Nhân sự",public:"Dữ liệu công",central:"Toàn hệ thống",unassigned:"Chưa gán miền"})[key] || key,
     esc, icon, statusBadge, priorityBadge, gridGlyph,
     renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg,
-    showToast, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
+    showToast, clearToasts, help, plain, reasonVi, actionVi, metricVi, rangeVi, slaOf, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
     emptyState, errorState, skeletonBlock,
   };
 })(window);

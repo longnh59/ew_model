@@ -1,4 +1,4 @@
-/* SP-M05 (Agent 7): Cấu hình giám sát giám sát (biểu mẫu một trang, chạy thử trước khi lưu) */
+/* SP-M05 (Agent 7): Cấu hình giám sát (biểu mẫu một trang, chạy thử trước khi lưu) */
 (function (global) {
   "use strict";
 
@@ -7,10 +7,10 @@
     "DQ-03": "Đầy đủ (Completeness)", "DQ-04": "Không trùng (Uniqueness)",
     "DQ-05": "Hợp lệ (Validity)", "DQ-06": "Nhất quán (Consistency)",
     "DQ-07": "Tham chiếu (Referential)", "DQ-08": "Phân phối (Drift)",
-    "DQ-09": "Cấu trúc (Schema)", "DQ-10": "Pipeline Health",
-    "DQ-11": "Đối soát (Reconciliation)", "DQ-12": "Ảnh hưởng Lineage",
-    "DQ-13": "Timeliness", "DQ-14": "Độ phủ (Coverage)",
-    "DQ-15": "Liên chỉ số (Cross-metric)", "DQ-16": "Data Contract",
+    "DQ-09": "Cấu trúc (Schema)", "DQ-10": "Luồng nạp dữ liệu (Pipeline)",
+    "DQ-11": "Đối soát (Reconciliation)", "DQ-12": "Ảnh hưởng dây chuyền (Lineage)",
+    "DQ-13": "Dòng về trễ (Timeliness)", "DQ-14": "Độ phủ (Coverage)",
+    "DQ-15": "Liên chỉ số (Cross-metric)", "DQ-16": "Cam kết dữ liệu (Contract)",
   };
 
   // Trường quy tắc theo từng nhóm. Khóa trùng đúng tên bộ thu đọc (sp12_dq_collectors.py). [khóa, nhãn, kiểu, gợi ý hoặc danh sách lựa chọn, điều kiện hiện]
@@ -46,6 +46,26 @@
     "DQ-15": [["amount_col", "Cột doanh thu", "col", ""], ["null_check_col", "Cột kiểm tra để trống", "col", ""], ["status_col", "Cột trạng thái giao dịch", "col", ""], ["fail_status_value", "Giá trị coi là thất bại", "text", "FAILED"], ["min_history_days", "Số ngày lịch sử tối thiểu", "num", "5"]],
     "DQ-16": [["required_columns", "Các cột bắt buộc có", "list", "order_id, amount"], ["unique_key_col", "Cột không được trùng", "col", ""], ["sla_max_lag_minutes", "Trễ tối đa theo cam kết (phút)", "num", ""], ["contract_version", "Phiên bản cam kết dữ liệu", "text", "1.0.0"]],
   };
+  // Mỗi tham số làm gì và đổi thì kết quả khác ra sao. Mức mặc định nêu ở đây phải khớp sp12_dq_collectors.py (rule_defaults).
+  const RATE_HELP = {
+    warn_threshold: "Hạ xuống thì báo sớm hơn nhưng nhiều cảnh báo hơn. Để trống thì dùng mức ghi mờ trong ô.",
+    fail_threshold: "Từ mức này sẽ mở sự cố và gửi thông báo. Phải lớn hơn hoặc bằng mức cảnh báo.",
+  };
+  const RULE_HELP = {
+    "DQ-01": { warn_lag_min: "Tính từ lần cập nhật gần nhất của bảng. Đặt dài hơn khoảng cách bình thường giữa hai lần nạp.", fail_lag_min: "Trễ quá mức này sẽ mở sự cố." },
+    "DQ-02": { min_rows: "Ít hơn số này là sự cố, không cần chờ có lịch sử. Để 1: kỳ rỗng báo ngay. Để trống: chỉ so với các kỳ trước, kỳ rỗng tính là chưa đủ dữ liệu và không báo." },
+    "DQ-03": { warn_threshold: "Mức cố định, có tác dụng ngay. Để trống thì chờ đủ 10 kỳ rồi so với lịch sử.", fail_threshold: "Từ mức này sẽ mở sự cố, kể cả khi lịch sử cho thấy là bình thường." },
+    "DQ-05": { op: "Dòng nào không thỏa phép so sánh này bị tính là lỗi.", pattern: "Dòng nào không khớp mẫu bị tính là lỗi.", allowed_values: "Giá trị ngoài danh sách bị tính là lỗi. Phân biệt chữ hoa, chữ thường." },
+    "DQ-06": { tolerance: "Chênh nhau trong mức này vẫn coi là khớp. Tăng lên thì bỏ qua sai lệch do làm tròn." },
+    "DQ-07": { fk_col: "Mã nào không tìm thấy trong bảng danh mục bị tính là lỗi." },
+    "DQ-08": { warn_psi: "PSI đo cơ cấu giá trị thay đổi bao nhiêu so với trước: 0 là không đổi. Hạ xuống thì nhạy hơn.", fail_psi: "Từ mức này sẽ mở sự cố. Phải lớn hơn mức cảnh báo." },
+    "DQ-13": { sla_delay_minutes: "Dòng nạp muộn hơn lúc phát sinh quá số phút này bị đếm là trễ. Hai ngưỡng dưới tính trên tỷ lệ dòng trễ." },
+    "DQ-14": { expected_segments: "Thiếu bất kỳ phân đoạn nào trong danh sách là báo.", min_rows_per_segment: "Phân đoạn có ít dòng hơn số này bị coi là thiếu." },
+    "DQ-15": { min_history_days: "Chưa đủ số ngày này thì chưa kết luận. Tăng lên thì chắc chắn hơn nhưng phải chờ lâu hơn." },
+    "DQ-16": { required_columns: "Thiếu một cột trong danh sách là vi phạm cam kết.", sla_max_lag_minutes: "Để trống thì không kiểm tra độ trễ." },
+  };
+  const ruleHelp = (dq, key) => (RULE_HELP[dq] || {})[key] || RATE_HELP[key] || "";
+
   // Nhóm đo trực tiếp trên một cột do người dùng chọn
   const NEEDS_COLUMN = ["DQ-03", "DQ-04", "DQ-05", "DQ-08"];
 
@@ -58,7 +78,7 @@
       const input = kind === "pick"
         ? `<select class="select" id="${id}" name="${key}">${hint.map(([k, t]) => `<option value="${UI.esc(k)}" ${String(v) === k ? "selected" : ""}>${UI.esc(t)}</option>`).join("")}</select>`
         : `<input class="input ${kind === "col" || kind === "id" ? "mono" : ""}" id="${id}" name="${key}" value="${UI.esc(v ?? "")}" placeholder="${UI.esc(hint)}" ${kind === "col" ? 'list="wizCols"' : ""} ${kind === "num" || kind === "pct" ? 'type="number" step="any"' : ""}>`;
-      return `<div class="form-group" data-rule="${key}" ${when ? `data-when="${when}"` : ""}><label for="${id}">${label}</label>${input}<span class="inline-error" data-err="${key}"></span></div>`;
+      return `<div class="form-group" data-rule="${key}" ${when ? `data-when="${when}"` : ""}><label for="${id}">${label}</label>${input}<span class="inline-error" data-err="${key}"></span>${UI.help(ruleHelp(dq, key))}</div>`;
     }).join("");
   }
 
@@ -80,7 +100,7 @@
   const TRIAL_STATUS = { PASS: "Bình thường", WARN: "Vượt ngưỡng cảnh báo", FAIL: "Vượt ngưỡng lỗi", INSUFFICIENT_DATA: "Chưa đủ dữ liệu" };
   const TRIAL_OUTCOME = { UNCONFIRMED: "Chưa đủ số kỳ liên tiếp, chưa báo", OPEN: "Sẽ mở sự cố", MERGED: "Ghi thêm vào sự cố đang mở" };
 
-  function trialHtml(t) {
+  function trialHtml(t, dq) {
     const rows = t.periods || [];
     const num = v => typeof v === "number" ? v.toLocaleString("vi-VN", { maximumFractionDigits: 4 }) : "—";
     return `<div class="stack-md" data-trial-result="${t.ok ? "ok" : "fail"}">
@@ -90,9 +110,9 @@
         ${t.consecutive_n > 1 ? `<div class="kv-row"><span>Trong đó chưa đủ ${t.consecutive_n} kỳ liên tiếp</span><strong class="tabular">${t.unconfirmed}</strong></div>` : ""}
         <div class="kv-row"><span>Số kỳ sẽ báo</span><strong class="tabular">${t.would_alert}</strong></div>
         <div class="kv-row"><span>Số sự cố sẽ mở</span><strong class="tabular">${t.would_open_incidents}</strong></div>
-        <p class="xs muted">Tính cho chế độ chính thức, giả sử sự cố chưa được đóng trong các kỳ này. Theo dõi thử không mở sự cố.</p>` : `<div class="notice-box"><strong>${UI.esc(t.cause)}</strong></div>`}
-      ${rows.length ? `<div class="table-wrap probe-tables"><table class="data-table"><thead><tr><th scope="col">Kỳ</th><th scope="col">Số dòng</th><th scope="col">Giá trị đo</th><th scope="col">Kết quả</th><th scope="col">Xử lý</th></tr></thead>
-        <tbody>${rows.slice().reverse().map(p => `<tr><td class="tabular">${UI.esc(p.period)}</td><td class="tabular">${num(p.rows)}</td><td class="tabular">${num(p.value)}</td><td title="${UI.esc(p.detail || "")}">${UI.statusBadge(p.rows ? p.status : "NOT_EVALUATED", p.rows ? (TRIAL_STATUS[p.status] || p.status) : "Không có dữ liệu")}</td><td class="small">${TRIAL_OUTCOME[p.outcome] || "—"}</td></tr>`).join("")}</tbody></table></div>` : ""}
+        <p class="small">${t.would_alert === 0 ? "Với ngưỡng này, các kỳ vừa đo không có kỳ nào bị báo." : t.would_alert > rows.length / 3 ? "Hơn một phần ba số kỳ bị báo. Nếu dữ liệu vẫn đúng thì ngưỡng đang quá chặt, hãy nới ra." : "Mở bảng bên dưới để xem kỳ nào bị báo có đúng là lỗi không."}</p>` : `<div class="notice-box"><strong>${UI.esc(t.cause)}</strong></div>`}
+      ${rows.length ? `<div class="table-wrap probe-tables"><table class="data-table"><thead><tr><th scope="col">Kỳ</th><th scope="col">Số dòng</th><th scope="col">Đo được</th><th scope="col">Kết quả</th><th scope="col">Xử lý</th></tr></thead>
+        <tbody>${rows.slice().reverse().map(p => `<tr><td class="tabular">${UI.esc(p.period)}</td><td class="tabular">${num(p.rows)}</td><td class="tabular">${p.value == null ? "—" : UI.esc(UI.metricVi(dq, p.value))}</td><td title="${UI.esc(p.detail || "")}">${UI.statusBadge(p.rows ? p.status : "NOT_EVALUATED", p.rows ? (TRIAL_STATUS[p.status] || p.status) : "Không có dữ liệu")}</td><td class="small">${TRIAL_OUTCOME[p.outcome] || "—"}</td></tr>`).join("")}</tbody></table></div>` : ""}
       ${t.technical_detail ? `<details><summary class="small">Chi tiết kỹ thuật</summary><pre class="mono xs probe-detail">${UI.esc(t.technical_detail)}</pre></details>` : ""}
     </div>`;
   }
@@ -113,7 +133,16 @@
     };
     const syncTable = () => {
       const t = splitTable();
-      get("wizCols").innerHTML = ((t.info || {}).columns || []).map(c => `<option value="${UI.esc(c.name)}">${UI.esc(c.type || "")}</option>`).join("");
+      const cols = (t.info || {}).columns || [];
+      get("wizCols").innerHTML = cols.map(c => `<option value="${UI.esc(c.name)}">${UI.esc(c.type || "")}</option>`).join("");
+      // Tên cột mặc định không có trong bảng thì đổi sang cột ngày duy nhất; không chắc thì để trống cho người dùng chọn
+      const guess = (id, kind) => {
+        if (!cols.length || cols.some(c => c.name === val(id)) || wiz.monitor_id) return;
+        const hit = cols.filter(c => kind.test(c.type || ""));
+        get(id).value = hit.length === 1 ? hit[0].name : "";
+      };
+      guess("wizPartCol", /^date$/i);
+      guess("wizWmCol", /timestamp|datetime/i);
       if (!t.table || wiz.monitor_id) return;
       // chỉ tự ghép khi có đúng một bảng OpenMetadata cùng tên; nhiều bảng trùng tên thì để người dùng chọn
       const linked = d.assets.filter(a => a.conn_id === val("wizConn") && a.table_name === t.table);
@@ -147,6 +176,7 @@
     const syncTemplate = spec => {
       const t = tplNow();
       get("wizTplNote").textContent = t ? t.description_vi : "";
+      if (t && !wiz.monitor_id && t.dq_dimension === "DQ-02" && !(spec || {}).min_rows) spec = { ...spec, min_rows: 1 }; // Q-74: giám sát mới báo ngay khi kỳ rỗng
       get("wizRules").classList.toggle("is-hidden", !t || !(RULE_FIELDS[t.dq_dimension] || []).length);
       get("wizRuleFields").innerHTML = t ? ruleFieldsHtml(t.dq_dimension, spec || {}) : "";
       syncRuleVisibility();
@@ -156,6 +186,7 @@
       const t = tplNow(), tb = splitTable();
       if (!val("wizConn")) errs.conn_id = "Chọn kết nối.";
       if (!tb.table) errs.table_name = "Chọn bảng cần giám sát.";
+      if (!val("wizPartCol")) errs.partition_col = "Chọn cột cho biết mỗi dòng thuộc kỳ nào.";
       if (!val("wizAsset")) errs.asset_fqn = "Chọn bảng tương ứng trong OpenMetadata. Chưa có thì liên kết ở trang Kết nối dữ liệu.";
       if (!t) errs.alert_code = "Chọn dấu hiệu cần phát hiện.";
       else if (!get("wizColBox").classList.contains("is-hidden") && !val("wizCol")) errs.column_name = "Chọn cột cần đo.";
@@ -183,7 +214,7 @@
         const r = await API.post("/api/v2/monitors", { ...payload, mode });
         UI.closeModal();
         state.wizard = state.newWizard();
-        UI.showToast(mode === "DRAFT" ? "Đã lưu nháp" : `Đã lưu. ${r.mode === "ACTIVE" ? "Giám sát đang chạy chính thức." : "Giám sát đang theo dõi thử, chưa gửi thông báo."}`, "success");
+        UI.showToast(mode === "DRAFT" ? "Đã lưu nháp. Giám sát chưa đo cho tới khi bạn chạy thử và lưu." : r.mode === "ACTIVE" ? "Đã lưu. Giám sát đang chạy chính thức: có bất thường sẽ mở sự cố." : "Đã lưu. Giám sát đang theo dõi thử: vẫn đo nhưng chưa mở sự cố.", "success");
         renderMonitorConfig(container, state, navigate, { tab: "list" });
       } catch (err) { UI.closeModal(); showErrors(err); }
     };
@@ -202,8 +233,9 @@
         const t = r.trial || { ok: false, periods: [], cause: "Máy chủ chưa đo thử được với kết nối này." };
         // đang chạy chính thức mà sửa thì giữ chế độ cũ nếu người sửa có quyền bật chính thức
         const mode = wiz.saved_mode === "ACTIVE" && d.data.can_activate ? "ACTIVE" : "SHADOW";
-        const modal = UI.openModal("Kết quả chạy thử", trialHtml(t), `<button type="button" class="btn" data-close-modal>${t.ok ? "Sửa thêm" : "Đóng"}</button>${t.ok ? '<button type="button" class="btn btn-primary" id="btnFinishWizard">Lưu giám sát</button>' : ""}`);
+        const modal = UI.openModal("Kết quả chạy thử", trialHtml(t, tplNow().dq_dimension) + (t.ok && mode === "SHADOW" ? `<p class="small muted">Theo dõi thử: đo theo lịch nhưng không mở sự cố.${d.data.can_activate ? " Chính thức: có bất thường là mở sự cố và báo người phụ trách." : " Chủ sở hữu dữ liệu sẽ bật chính thức sau."}</p>` : ""), `<button type="button" class="btn" data-close-modal>${t.ok ? "Sửa thêm" : "Đóng"}</button>${t.ok && mode === "SHADOW" && d.data.can_activate ? '<button type="button" class="btn" id="btnFinishActive">Lưu và bật chính thức</button>' : ""}${t.ok ? `<button type="button" class="btn btn-primary" id="btnFinishWizard">${mode === "ACTIVE" ? "Lưu thay đổi" : "Lưu, theo dõi thử"}</button>` : ""}`);
         modal.querySelector("#btnFinishWizard")?.addEventListener("click", ev2 => { ev2.target.disabled = true; save(payload, mode); });
+        modal.querySelector("#btnFinishActive")?.addEventListener("click", ev2 => { ev2.target.disabled = true; save(payload, "ACTIVE"); });
         modal.querySelector("#btnFinishWizard")?.focus();
       } catch (err) { if (form.isConnected) showErrors(err); }
       finally { btn.disabled = false; btn.textContent = "Chạy thử trên dữ liệu thật"; }
@@ -245,7 +277,7 @@
         body = `
           <section class="card stack-sm">
             <div class="table-toolbar">
-              ${focusId ? '<button type="button" class="btn btn-sm" id="btnAllMonitors">Xem tất cả giám sát</button>' : '<span class="small muted">Giám sát đang theo dõi thử vẫn đo và ghi kết quả nhưng không gửi thông báo.</span>'}
+              ${focusId ? '<button type="button" class="btn btn-sm" id="btnAllMonitors">Xem tất cả giám sát</button>' : '<span class="small muted">Theo dõi thử: vẫn đo nhưng không mở sự cố.</span>' + (allMons.length > 8 ? '<input type="search" class="input toolbar-search" id="monSearch" placeholder="Lọc theo tên, bảng hoặc nhóm" aria-label="Lọc danh sách giám sát">' : "")}
               ${data.can_configure ? '<button type="button" class="btn btn-primary" id="btnNewMonitor">Tạo giám sát</button>' : ""}
             </div>
             ${mons.length ? `<div class="table-wrap"><table class="data-table">
@@ -254,9 +286,9 @@
                 ${mons.map(function (m) {
                   const id = UI.esc(m.monitor_id), off = ["PAUSED", "DISABLED", "DRAFT"].includes(m.mode);
                   const act = (a, text, cls) => `<button type="button" ${cls ? `class="${cls}"` : ""} data-mon-act="${a}" data-mon-id="${id}">${text}</button>`;
-                  return `<tr>
+                  return `<tr data-find="${UI.esc([m.name_vi, m.asset_fqn, m.monitor_id, DQ_GOALS_VI[m.dq_code], (modeVi[m.mode] || [])[1]].join(" ").toLowerCase())}">
                     <td><strong>${UI.esc(m.name_vi)}</strong><div class="mono xs muted">${id}</div></td>
-                    <td class="mono xs">${UI.esc(m.asset_fqn)}</td>
+                    <td class="small" title="${UI.esc(m.asset_fqn)}">${UI.esc(m.asset_fqn.split(".").slice(-2).join("."))}</td>
                     <td class="small">${UI.esc(DQ_GOALS_VI[m.dq_code] || m.dq_code)}</td>
                     <td>${UI.statusBadge(...(modeVi[m.mode] || [m.mode]))}</td>
                     ${data.can_configure ? `<td><div class="row-wrap"><button type="button" class="btn btn-sm" data-mon-run="${id}">Đo ngay</button>
@@ -301,10 +333,10 @@
               <div class="grid-2">
                 <div class="form-group"><label for="wizConn">Kết nối</label>
                   <select class="select" id="wizConn" name="conn_id"><option value="">Chọn kết nối</option>${conns.filter(c => c.enabled || c.conn_id === wiz.conn_id).map(c => `<option value="${UI.esc(c.conn_id)}" ${c.conn_id === wiz.conn_id ? "selected" : ""}>${UI.esc(c.name)}</option>`).join("")}</select>
-                  <span class="inline-error" data-err="conn_id"></span><button type="button" class="btn btn-sm btn-ghost" id="openSources">Quản lý kết nối</button></div>
+                  <span class="inline-error" data-err="conn_id"></span><span class="form-help">Chưa có kết nối cần dùng? <button type="button" class="link-btn" id="openSources">Mở trang Kết nối</button></span></div>
                 ${f("wizTableName", "table_name", "Bảng", (wiz.schema_name ? wiz.schema_name + "." : "") + wiz.table_name, 'list="wizTables" autocomplete="off" placeholder="Chọn hoặc gõ tên bảng"', '<span id="wizTableNote"></span>')}
                 ${f("wizAsset", "asset_fqn", "Bảng tương ứng trong OpenMetadata", wiz.asset_fqn, `list="wizAssets" autocomplete="off" ${lock} placeholder="Tự ghép theo tên bảng"`, "Dùng để biết người phụ trách, mức quan trọng và báo cáo phía sau.")}
-                ${f("wizPartCol", "partition_col", "Cột kỳ dữ liệu", wiz.partition_col, 'list="wizCols"', "Mỗi giá trị là một kỳ, dạng 2026-01-31.")}
+                ${f("wizPartCol", "partition_col", "Cột kỳ dữ liệu", wiz.partition_col, 'list="wizCols"', "Cột ngày cho biết dòng thuộc kỳ nào, ví dụ 2026-01-31. Mỗi kỳ được đo và so sánh riêng.")}
               </div>
               <datalist id="wizTables"></datalist><datalist id="wizCols"></datalist>
               <datalist id="wizAssets">${assets.map(a => `<option value="${UI.esc(a.fqn)}"></option>`).join("")}</datalist>
@@ -314,7 +346,7 @@
                 <div class="form-group"><label for="wizTpl">Dấu hiệu bất thường</label>
                   <select class="select" id="wizTpl" name="alert_code" ${lock}><option value="">Chọn dấu hiệu</option>${Object.keys(DQ_GOALS_VI).map(dq => `<optgroup label="${UI.esc(DQ_GOALS_VI[dq])}">${tpls.filter(t => t.dq_dimension === dq).map(t => `<option value="${UI.esc(t.alert_code)}" ${t.alert_code === wiz.alert_code ? "selected" : ""}>${UI.esc(t.name_vi)}</option>`).join("")}</optgroup>`).join("")}</select>
                   <span class="inline-error" data-err="alert_code"></span><span class="form-help" id="wizTplNote"></span></div>
-                <div id="wizColBox">${f("wizCol", "column_name", "Cột cần đo", wiz.column_name, 'list="wizCols"')}</div>
+                <div id="wizColBox">${f("wizCol", "column_name", "Cột cần đo", wiz.column_name, 'list="wizCols"', "Tỷ lệ lỗi được tính trên các dòng của cột này trong từng kỳ.")}</div>
               </div>
             </fieldset>
             <fieldset class="plain-fieldset stack-sm" id="wizRules"><legend class="card-title">3. Ngưỡng</legend>
@@ -323,13 +355,13 @@
             </fieldset>
             <details ${wiz.consecutive_n > 1 ? "open" : ""}><summary>Tùy chọn nâng cao</summary><div class="grid-3">
               ${f("wizName", "name_vi", "Tên giám sát", wiz.name_vi, `maxlength="200" placeholder="Tự đặt theo dấu hiệu và bảng" ${lock}`)}
-              ${f("wizConsec", "consecutive_n", "Báo sau số kỳ lỗi liên tiếp", wiz.consecutive_n, 'type="number" min="1" max="10"')}
-              ${f("wizWmCol", "watermark_col", "Cột thời điểm cập nhật", wiz.watermark_col, 'list="wizCols"')}
+              ${f("wizConsec", "consecutive_n", "Báo sau số kỳ lỗi liên tiếp", wiz.monitor_id ? wiz.consecutive_n : (wiz.consecutive_n > 1 ? wiz.consecutive_n : data.default_consecutive_n || 1), 'type="number" min="1" max="10"', "1: lỗi một kỳ là báo ngay. Tăng lên thì ít báo nhầm hơn nhưng biết muộn hơn đúng bằng số kỳ đó.")}
+              ${f("wizWmCol", "watermark_col", "Cột thời điểm cập nhật", wiz.watermark_col, 'list="wizCols"', "Dùng để biết dữ liệu trễ bao lâu và đã đổi kể từ lúc lỗi hay chưa. Thiếu cột này thì không xác minh phục hồi tự động được.")}
             </div></details>
             <div class="inline-error" data-err="_" role="alert"></div>
             <div class="row-wrap"><button type="submit" class="btn btn-primary" id="btnTrial">Chạy thử trên dữ liệu thật</button>
               <button type="button" class="btn" id="btnDraft">Lưu nháp</button><button type="button" class="btn btn-ghost" data-mon-tab="list">Hủy</button></div>
-            <p class="small muted">Chạy thử không ghi gì và không gửi thông báo. Đạt thì lưu ở chế độ theo dõi thử; bật chính thức sau ở danh sách.</p>
+            <p class="small muted">Chạy thử đo lại các kỳ gần đây để bạn thấy ngưỡng này sẽ báo bao nhiêu lần. Không ghi gì vào bảng, không gửi thông báo.</p>
           </form>`;
       }
 
@@ -355,6 +387,10 @@
           renderMonitorConfig(container, state, navigate, { tab: "wizard" });
         });
       });
+      container.querySelector("#monSearch")?.addEventListener("input", ev => {
+        const q = ev.target.value.trim().toLowerCase();
+        container.querySelectorAll("tr[data-find]").forEach(tr => tr.classList.toggle("is-hidden", !tr.dataset.find.includes(q)));
+      });
       container.querySelector("#btnAllMonitors")?.addEventListener("click", () => navigate("monitor_config", { tab: "list" }));
       container.querySelector("#btnNewMonitor")?.addEventListener("click", () => {
         state.wizard = state.newWizard();
@@ -377,7 +413,8 @@
           if (!modal.isConnected) return;
           const st = String(r.eval_status || r.status || "UNKNOWN").replace("SHADOW_", "");
           modal.querySelector(".modal-body").innerHTML = `<div class="stack-sm" data-run-result="${UI.esc(r.status)}"><div>${UI.statusBadge(TRIAL_STATUS[st] ? st : "UNKNOWN", { PASS: "Bình thường", WARN: "Cảnh báo", FAIL: "Lỗi", INSUFFICIENT_DATA: "Chưa đủ dữ liệu" }[st] || "Không đo được")}</div>
-            <p>${UI.esc((r.evaluated || {}).detail || (r.collected || {}).detail || r.detail || r.reason || "")}</p>
+            <p>${typeof (r.evaluated || {}).observed_value === "number" ? `Kỳ ${UI.esc(r.observed_for || "")} đo được <strong>${UI.esc(UI.metricVi(m.dq_code, r.evaluated.observed_value))}</strong>.${Array.isArray(r.evaluated.expected_range) ? ` Bình thường: ${UI.esc(UI.rangeVi(m.dq_code, r.evaluated.expected_range))}.` : ""}${r.evaluated.limit_text ? ` ${UI.esc(r.evaluated.limit_text)}.` : ""}` : UI.esc(UI.plain((r.collected || {}).detail || r.detail || r.reason || ""))}</p>
+            ${(r.evaluated || {}).detail ? `<details><summary class="small">Chi tiết kỹ thuật</summary><p class="mono xs">${UI.esc(r.evaluated.detail)}</p></details>` : ""}
             ${r.incident_id ? `<button type="button" class="btn btn-primary" id="runOpenInc">Mở sự cố ${UI.esc(r.incident_id)}</button>` : ""}</div>`;
           modal.querySelector("#runOpenInc")?.addEventListener("click", () => { UI.closeModal(); navigate("incident_detail", { incidentId: r.incident_id }); });
         } catch (err) { if (modal.isConnected) modal.querySelector(".modal-body").innerHTML = `<div class="inline-error" role="alert">${UI.esc(err.message)}</div>`; }
@@ -387,7 +424,7 @@
         const run = async () => {
           try {
             await API.post(`/api/v2/monitors/${encodeURIComponent(m.monitor_id)}/action`, { action: act });
-            UI.showToast({ activate: "Đã bật chính thức", shadow: "Đã chuyển sang theo dõi thử", disable: "Đã tắt giám sát", clone: "Đã nhân bản, bản mới đang theo dõi thử", rollback: "Đã quay lại bản trước" }[act], "success");
+            UI.showToast({ activate: "Đã bật chính thức. Từ kỳ sau có bất thường là mở sự cố.", shadow: "Đã chuyển sang theo dõi thử, không mở sự cố nữa.", disable: "Đã tắt giám sát. Bảng này không còn được đo.", clone: "Đã nhân bản. Bản mới đang theo dõi thử.", rollback: "Đã quay lại bản trước." }[act], "success");
             renderMonitorConfig(container, state, navigate, { tab: "list" });
           } catch (err) { UI.showToast(err.message, "error"); }
         };

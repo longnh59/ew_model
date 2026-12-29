@@ -1068,7 +1068,17 @@ table.data-table tbody tr:hover { background: var(--surface-hover); }
   padding: 10px 14px;
   box-shadow: var(--shadow-md);
   font-size: var(--text-sm);
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  overflow-wrap: anywhere;
 }
+.toast > div { flex: 1; }
+.toast .icon-btn { pointer-events: auto; }
+.toast-glyph { font-weight: 700; min-width: 1em; text-align: center; }
+.toast-success .toast-glyph { color: var(--success); }
+.toast-error .toast-glyph { color: var(--critical); }
+.toast-warn .toast-glyph { color: var(--warning); }
 
 .toast-success { border-left-color: var(--success); }
 .toast-error { border-left-color: var(--critical); }
@@ -1378,3 +1388,19 @@ table.data-table tr:focus-within { background: var(--primary-subtle); }
 .search-hit { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-primary); text-align: left; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .search-hit:hover, .search-hit:focus-visible { border-color: var(--primary); }
 .sidebar .nav-item { min-height: 36px; }
+
+/* Phương án: bước, biểu mẫu soạn bước và kết quả lần chạy */
+.plan-steps { margin: 0; padding-left: 1.4em; display: grid; gap: var(--sp-2); }
+.step-list { margin: 0; padding-left: 1.4em; display: grid; gap: var(--sp-3); }
+.step-row-main { display: grid; gap: var(--sp-1); }
+.step-row { position: relative; padding-right: 76px; }
+.step-row-act { position: absolute; top: 0; right: 0; display: flex; }
+.run-box { background: var(--surface-subtle); border-radius: var(--radius-md); padding: var(--sp-3); }
+.run-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.run-steps li { display: flex; gap: var(--sp-2); align-items: flex-start; }
+.run-steps .badge { flex: none; }
+.live-example { background: var(--surface-subtle); border-radius: var(--radius-md); padding: var(--sp-3); font-size: var(--text-sm); }
+.link-btn { background: none; border: 0; padding: 0; color: var(--primary); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.toolbar-search { max-width: 320px; }
+.plain-fieldset > legend { font-weight: 600; padding: 0; margin-bottom: var(--sp-2); }

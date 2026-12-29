@@ -44,8 +44,9 @@ class _Flow(base._Base):
         self.assertEqual(r["status_code"], 201, r)
         return r["job"]["job_code"]
 
-    def approved_plan(self, inc, code):
+    def approved_plan(self, inc, code, before=()):
         p = self.svc.create_action_plan(DE, inc, {"title": "Nạp lại kỳ lỗi", "submit_for_approval": True, "rollback_plan": "Hoàn tác từ bản sao lưu", "steps": [
+            *({"label": t, "tool_code": t, "params": {}} for t in before),
             {"label": "Sửa", "tool_code": "rerun_isolated_registered_job", "params": {"job_code": code}}, {"label": "Đo lại", "tool_code": "remeasure_monitor_period", "params": {}}]})
         self.assertEqual(p["status_code"], 201, p)
         a = self.svc.transition_action_plan(OWNER, p["plan_id"], "approve")
@@ -91,12 +92,38 @@ class TestRepairFlow(_Flow):
         # DEC-74: bảng nguồn giữ nguyên updated_at cũ nhưng lần sửa đã đăng ký là bằng chứng dữ liệu đã đổi
         self.assertEqual((d["incident"]["recovery_status"], d["repair_runs"][0]["state"]), ("REMEASURED_PASS", "DONE"), d["incident"]["remeasure_evidence"])
 
+        self.assertEqual(self.svc.close_incident(OWNER, inc, close_reason="đã sửa", verification_note="đủ dòng", verified_downstreams=[x["fqn"] for x in d["incident"]["downstreams"]])["status_code"], 200)
         rid = d["repair_runs"][0]["repair_id"]
         self.assertEqual(self.svc.repair_jobs.rollback(DE, rid)["status_code"], 403)
         self.assertEqual(self.svc.repair_jobs.rollback(OPS, rid)["repair"]["state"], "ROLLED_BACK")
         self.assertEqual(self.rows(), before)
+        d = self.svc.get_incident_detail(OPS, inc)["incident"]  # kết quả đạt là của dữ liệu đã bị trả về, không được dùng để đóng nữa
+        self.assertEqual((d["incident_status"], d["recovery_status"], d["remeasure_evidence"], d["closed_at"]), ("IN_PROGRESS", "UNVERIFIED", None, None))
         self.assertEqual(self.svc.repair_jobs.rollback(OPS, rid)["status_code"], 409)
         self.assertEqual(self.svc.remeasure_incident(STEWARD, inc)["incident"]["recovery_status"], "FAILED")  # DEC-73
+
+    def test_checks_before_the_repair_decide_whether_it_runs(self):
+        """Đo trước khi sửa mà vẫn lỗi là xác nhận cần sửa, không phải phương án thất bại; đã đạt thì không đụng dữ liệu."""
+        inc, code = self.incident(), self.job()
+        checks = ("check_registered_source", "remeasure_monitor_period")
+        run = self.execute(self.approved_plan(inc, code, checks))["run"]
+        self.assertEqual([s["status"] for s in run["steps_result"]], ["EXECUTED"] * 4, run)
+        self.assertEqual(run["status"], "COMPLETED")
+        self.assertEqual(run["steps_result"][1]["detail"], f"Đo lại kỳ {DAY}: 40 dòng, vẫn còn lỗi. Chuyển sang bước sửa.")
+
+        run = self.execute(self.approved_plan(inc, code, checks))["run"]
+        self.assertEqual([s["status"] for s in run["steps_result"]], ["EXECUTED", "EXECUTED", "SKIPPED", "EXECUTED"], run)
+        self.assertEqual(run["status"], "COMPLETED")
+        self.assertFalse(run["evidence"]["source_mutated"])
+        d = self.svc.get_incident_detail(OPS, inc)
+        self.assertEqual(len(d["repair_runs"]), 1)
+        self.assertIn("SKIPPED", [s["status"] for p in d["plans"] for s in (p["last_run"] or {"steps": []})["steps"]])
+
+        pid = self.approved_plan(inc, code, checks)
+        with patch.object(self.svc.config_store, "test_saved_connection", return_value={"ok": False, "error": "Mất kết nối."}):
+            run = self.execute(pid)["run"]
+        self.assertEqual([s["status"] for s in run["steps_result"]], ["FAILED", "PENDING", "PENDING", "PENDING"], run)
+        self.assertEqual(run["status"], "FAILED")
 
     def test_duplicates_are_removed_but_blank_keys_stay(self):
         with closing(sqlite3.connect(self.src)) as c, c:

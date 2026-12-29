@@ -98,21 +98,38 @@
     });
   }
 
+  // Dữ liệu của sự cố đang mở, do trang sự cố đặt trước khi vẽ: tên bước, job sửa dữ liệu dùng được, tên người
+  let ctx = { tools: [], repairs: [], name: id => id };
+  function setContext(data) {
+    const users = data.assignable_users || [];
+    ctx = { tools: data.plan_tools || [], repairs: data.repair_options || [], name: id => (users.find(u => u.user_id === id) || {}).display_name || id };
+  }
+  const REPAIR = "rerun_isolated_registered_job";
+  const toolVi = st => {
+    if (st.tool_code === REPAIR) return "Sửa dữ liệu" + (ctx.repairs.find(j => j.job_code === (st.params || {}).job_code) ? ": " + ctx.repairs.find(j => j.job_code === st.params.job_code).name_vi : "");
+    if (!st.tool_code || st.tool_code === "manual_review") return "Làm tay";
+    return (ctx.tools.find(t => t.code === st.tool_code) || {}).label || st.tool_code;
+  };
+  // Một bước: việc gì, làm bằng cách nào, và với bước sửa dữ liệu thì nói rõ dữ liệu sẽ đổi ra sao
+  function stepHtml(st) {
+    if (typeof st === "string") return `<li>${UI.esc(st.replace(/^\d+\.\s*/, ""))}</li>`;
+    const job = st.tool_code === REPAIR && ctx.repairs.find(j => j.job_code === (st.params || {}).job_code);
+    return `<li><strong>${UI.esc(st.label || toolVi(st))}</strong>${toolVi(st) === st.label ? "" : ` <span class="badge ${st.tool_code === REPAIR ? "badge-warn" : "badge-info"}">${UI.esc(toolVi(st))}</span>`}
+      ${job ? `<div class="small">${UI.esc(job.description)} Dữ liệu cũ được sao lưu trước khi sửa.</div>` : ""}
+      ${st.expected_output ? `<div class="xs muted">Cần đạt: ${UI.esc(st.expected_output)}</div>` : ""}</li>`;
+  }
+
   // DEC-65: AI chỉ đề nghị; nội dung ghi hiện đủ ở đây và chỉ ghi khi người dùng bấm cho phép.
-  const PLAN_FIELDS_VI = { title: "Tiêu đề", summary: "Tóm tắt", hypothesis: "Giả thuyết nguyên nhân", steps: "Các bước", success_criteria: "Tiêu chí hoàn thành", stop_conditions: "Điều kiện dừng", rollback_plan: "Cách quay lui" };
+  const PLAN_FIELDS_VI = { title: "Tiêu đề", summary: "Tóm tắt", hypothesis: "Nguyên nhân có thể (chưa xác minh)", steps: "Các bước", success_criteria: "Thế nào là xong", stop_conditions: "Khi nào phải dừng", rollback_plan: "Cách quay lại như cũ" };
   const WRITE_STATE_VI = { APPROVED: ["PASS", "Đã ghi"], REJECTED: ["INACTIVE", "Đã từ chối"], FAILED: ["FAIL", "Không ghi được"], APPLYING: ["WARN", "Đang ghi"] };
 
   function planValueHtml(key, v) {
     if (v == null || v === "" || (Array.isArray(v) && !v.length)) return '<span class="muted">(trống)</span>';
-    if (key !== "steps") return UI.esc(v);
-    const step = x => {
-      const params = Object.entries(x.params || {}).map(([k, p]) => `${k} = ${typeof p === "object" ? JSON.stringify(p) : p === "" ? "(trống)" : p}`).join("; ");
-      return `<li>${UI.esc(x.label || x)}${x.tool_code && x.tool_code !== "manual_review" ? ` <span class="mono xs muted">${UI.esc(x.tool_code)}${params ? " · " + UI.esc(params) : ""}</span>` : ""}${x.expected_output ? `<div class="xs muted">Cần đạt: ${UI.esc(x.expected_output)}</div>` : ""}</li>`;
-    };
-    return `<ol>${v.map(step).join("")}</ol>`;
+    return key !== "steps" ? UI.esc(v) : `<ol class="plan-steps">${v.map(stepHtml).join("")}</ol>`;
   }
 
-  const WRITE_BUTTON_VI = { create_plan: "Tạo bản nháp phương án", update_plan: "Cập nhật phương án", submit_plan: "Gửi phương án đi duyệt" };
+  // Hai lựa chọn cho phép: ghi rồi gửi duyệt luôn (một lần bấm), hoặc chỉ ghi nháp để sửa thêm
+  const WRITE_BUTTON_VI = { create_plan: ["Đồng ý và gửi duyệt", "Lưu nháp để sửa thêm"], update_plan: ["Đồng ý và gửi duyệt", "Chỉ cập nhật bản nháp"], submit_plan: ["Gửi duyệt", ""] };
 
   function writeRequestHtml(r, canWrite) {
     if (r.state !== "PENDING") {
@@ -121,13 +138,14 @@
     }
     const content = r.submit_content || r.payload; // gửi duyệt: hiện nguyên nội dung của bản sẽ gửi
     return `<div class="write-card stack-sm" data-write-state="PENDING">
-      <strong>${UI.esc(r.action_label)}${r.plan_id ? " " + UI.esc(r.plan_id) : ""}: chờ bạn cho phép</strong>
+      <strong>AI đề nghị: ${UI.esc(r.action_label.toLowerCase())}${r.plan_id ? " " + UI.esc(r.plan_id) : ""}. Bạn đồng ý không?</strong>
       ${Object.keys(PLAN_FIELDS_VI).filter(k => k in content).map(k => `<div><div class="xs muted">${PLAN_FIELDS_VI[k]}</div>
         ${r.before && k in r.before ? `<div class="write-before"><span class="sr-only">Trước: </span>${planValueHtml(k, r.before[k])}</div>` : ""}
         <div class="${r.before ? "write-after" : ""}">${r.before ? '<span class="sr-only">Sau: </span>' : ""}${planValueHtml(k, content[k])}</div></div>`).join("")}
       ${r.expired ? '<div class="notice-box small">Sự cố đã đóng nên đề nghị này hết hiệu lực.</div>' : r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy bỏ qua và hỏi lại.</div>' : ""}
-      ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale || r.expired ? "disabled" : ""}>${UI.esc(WRITE_BUTTON_VI[r.action] || r.action_label)}</button>
-        <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Bỏ qua đề xuất</button></div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
+      ${canWrite ? `<div class="row-wrap">${(WRITE_BUTTON_VI[r.action] || [r.action_label, ""]).map((t, i) => t && `<button type="button" class="btn btn-sm ${i ? "" : "btn-primary"}" data-write-decide="approve" ${i ? "" : "data-write-submit"} data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale || r.expired ? "disabled" : ""}>${UI.esc(t)}</button>`).join("")}
+        <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Bỏ qua</button></div>
+        <div class="xs muted">Dữ liệu chưa thay đổi ở bước này. Phương án chỉ chạy sau khi một người khác duyệt.</div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
       <div class="inline-error" role="alert"></div>
     </div>`;
   }
@@ -190,6 +208,7 @@
     if (!writes.can_write || !writes.agents.some(a => a.agent_id === state.selectedAgentId)) {
       state.selectedAgentId = "";
     }
+    const canAskPlan = canProposePlan && writes.can_write && !usingOrg && writes.agents.some(a => a.allowed_writes.includes("create_plan"));
     const writesOf = mid => writes.requests.filter(r => r.message_id === mid).map(r => writeRequestHtml(r, writes.can_write)).join("");
 
     const renderMessagesHtml = function (msgs) {
@@ -208,8 +227,9 @@
       if (!msgs || !msgs.length) {
         return `
           <div class="state-box">
-            <strong>Sẵn sàng điều tra ${UI.esc(inc.incident_id)}</strong>
-            <p class="xs muted">Ngữ cảnh gửi lên LLM chỉ gồm bằng chứng tổng hợp thực tế đã lọc PII/bí mật. Hãy nhập câu hỏi hoặc chọn gợi ý bên dưới.</p>
+            <strong>Hỏi AI về sự cố này</strong>
+            <p class="small muted">AI chỉ nhận số liệu tổng hợp, không nhận dòng dữ liệu thô hay thông tin cá nhân.</p>
+            ${canAskPlan ? '<button type="button" class="btn btn-primary" data-ask-plan>Nhờ AI đề xuất cách sửa</button>' : ""}
           </div>`;
       }
       return msgs.map(function (m) {
@@ -220,9 +240,9 @@
         return `
           <article class="${cls}">
             <div class="ai-msg-meta">
-              <span>${isUser ? "Bạn" : UI.esc((m.provider_id || "LLM") + " · " + (m.model_id || ""))}</span>
+              <span>${isUser ? "Bạn" : UI.esc(m.model_id || "Trợ lý AI")}</span>
               <span class="row-wrap">
-                ${m.latency_ms != null ? `<span class="mono">${UI.esc(m.latency_ms)}ms</span>` : ""}
+                ${m.latency_ms != null ? `<span>${UI.esc((m.latency_ms / 1000).toFixed(1))} giây</span>` : ""}
                 ${!isUser ? `<button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content)}">Sao chép</button>` : ""}
               </span>
             </div>
@@ -239,19 +259,18 @@
       <div class="ai-drawer-header">
         <div class="ai-drawer-header-top">
           <div class="row-wrap">
-            <h2 class="card-title">Trợ lý AI điều tra</h2>
+            <h2 class="card-title">Trợ lý AI</h2>
             <span class="badge badge-info" id="aiWriteMode"></span>
           </div>
           <div class="row-wrap">
-            <button type="button" class="btn btn-sm" id="btnAiNewConv" ${hasConfiguredAi && !usingOrg ? "" : "disabled"} title="Tạo hội thoại mới">+ Mới</button>
-            <button type="button" class="btn btn-sm" id="btnAiClearConv" title="Xóa hội thoại hiện tại" ${activeConv ? "" : "disabled"}>Xóa</button>
-            <button type="button" class="btn btn-sm" id="btnAiFullscreen" title="Mở rộng / Thu nhỏ toàn màn hình">Toàn màn hình</button>
+            <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
+            ${UI.menu("Khác", `<button type="button" id="btnAiFullscreen">Toàn màn hình</button><button type="button" id="btnAiNewConv" ${hasConfiguredAi && !usingOrg ? "" : "disabled"}>Hội thoại mới</button><button type="button" id="btnAiClearConv" ${activeConv ? "" : "disabled"}>Xóa hội thoại này</button>`)}
           </div>
         </div>
         <div class="ai-drawer-controls">
           <select class="select" id="aiDrawerConnSelect" aria-label="Chọn kết nối AI" ${hasConfiguredAi || hasOrg ? "" : "disabled"}>
             ${conns.length ? conns.map(function (c) {
-              return `<option value="${UI.esc(c.connection_id)}" ${c.connection_id === selectedConnId ? "selected" : ""}>${UI.esc(c.name)} (${UI.esc(c.provider_id)} · ${UI.esc(c.model_id || "chưa chọn model")})</option>`;
+              return `<option value="${UI.esc(c.connection_id)}" ${c.connection_id === selectedConnId ? "selected" : ""}>${UI.esc(c.name)} (${UI.esc(c.model_id || "chưa chọn mô hình")})</option>`;
             }).join("") : '<option value="">Chưa kết nối mô hình AI</option>'}
             ${hasOrg ? `<option value="organization_gateway" ${usingOrg ? "selected" : ""}>Cổng AI tổ chức</option>` : ""}
           </select>
@@ -259,10 +278,9 @@
             <option value="">Chỉ hỏi đáp</option>
             ${writes.agents.map(a => `<option value="${UI.esc(a.agent_id)}" ${a.agent_id === state.selectedAgentId ? "selected" : ""}>${UI.esc(a.name)}</option>`).join("")}
           </select>
-          <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
         </div>
         <div class="row-wrap">
-          <span class="xs muted">${sysEv.offline_only ? "Môi trường demo" : "Nguồn sự cố"} · ${UI.esc(UI.originVi(inc.provenance) || "Chưa xác định")}</span>
+          ${sysEv.offline_only ? `<span class="xs muted">Môi trường demo · ${UI.esc(UI.originVi(inc.provenance) || "Chưa xác định")}</span>` : ""}
           <span class="xs muted" id="aiVerifyStatus"></span>
           <span class="xs muted" id="aiBaselineStatus"></span>
           <button type="button" class="btn btn-sm is-hidden" id="btnAiLatest">Tin nhắn mới nhất</button>
@@ -277,6 +295,7 @@
       <div class="ai-drawer-composer">
         ${hasConfiguredAi ? `
         <div class="ai-quick-chips" aria-label="Gợi ý câu hỏi prompt">
+          ${canAskPlan ? '<button type="button" class="btn btn-sm btn-primary" data-ask-plan>Đề xuất cách sửa</button>' : ""}
           ${QUICK_PROMPTS.map(function (q) {
             return `<button type="button" class="btn btn-sm" data-prompt-chip="${UI.esc(q)}">${UI.esc(q)}</button>`;
           }).join("")}
@@ -316,8 +335,10 @@
       const card = btn.closest(".write-card");
       card.querySelectorAll("button").forEach(b => { b.disabled = true; });
       try {
-        const r = await API.post(`/api/v2/ai/write-requests/${encodeURIComponent(btn.dataset.writeId)}/decision`, { decision: btn.dataset.writeDecide, payload_hash: btn.dataset.writeHash });
-        UI.showToast(btn.dataset.writeDecide === "approve" ? `Đã ghi phương án ${r.plan_id}` : "Đã từ chối. Không có gì được ghi.", "success");
+        const r = await API.post(`/api/v2/ai/write-requests/${encodeURIComponent(btn.dataset.writeId)}/decision`, { decision: btn.dataset.writeDecide, payload_hash: btn.dataset.writeHash, submit: "writeSubmit" in btn.dataset });
+        if (btn.dataset.writeDecide !== "approve") UI.showToast("Đã bỏ qua đề nghị. Không có gì được ghi.", "success");
+        else if (r.submit_error) UI.showToast(`Đã lưu nháp ${r.plan_id} nhưng chưa gửi duyệt được: ${r.submit_error} Bấm Chỉnh sửa để bổ sung.`, "warn");
+        else UI.showToast(r.submitted || (r.request || {}).action === "submit_plan" ? `Đã gửi duyệt ${r.plan_id}. Chờ một người khác duyệt.` : `Đã lưu nháp ${r.plan_id}. Kiểm tra rồi gửi duyệt.`, "success");
         if (btn.dataset.writeDecide === "approve" && typeof refreshFn === "function") refreshFn("ai");
         else card.outerHTML = writeRequestHtml(r.request, writes.can_write);
       } catch (err) {
@@ -328,10 +349,10 @@
     const showVerification = function () {
       const c = conns.find(function (item) { return item.connection_id === selectedConnId; });
       panelEl.querySelector("#aiVerifyStatus").textContent = usingOrg ? "Cổng tổ chức · Theo từng câu hỏi" : c
-        ? "Xác minh: " + (c.inference_status || "UNVERIFIED") : "Chưa cấu hình";
+        ? (c.inference_status === "INFERENCE_VERIFIED" ? "Mô hình đã kiểm tra" : "Mô hình chưa kiểm tra") : "Chưa cấu hình";
     };
     panelEl.querySelector("#aiBaselineStatus").textContent = sysEv && sysEv.baseline
-      ? "Lịch sử: " + sysEv.baseline.count + " kỳ (scheduler)" : "Lịch sử thống kê chưa xác minh";
+      ? "Có số đo của " + sysEv.baseline.count + " kỳ trước" : "Chưa có số đo của các kỳ trước";
     showVerification();
     historyEl.addEventListener("scroll", function () {
       const distFromBottom = historyEl.scrollHeight - historyEl.scrollTop - historyEl.clientHeight;
@@ -354,7 +375,7 @@
             if (sk === "organization_gateway") payload.session_key = mid;
             else payload.message_id = mid;
             const res = await API.post(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/plans/from-ai`, payload);
-            UI.showToast(`Đã tạo bản nháp ${res.plan_id} (phiên bản ${res.version || 1})`, "success");
+            UI.showToast(`Đã tạo bản nháp ${res.plan_id}. Kiểm tra các bước rồi gửi duyệt.`, "success");
             openPlanEditorModal(res.plan, function () { if (typeof refreshFn === "function") refreshFn("ai"); });
           } catch (err) {
             UI.showToast(err.message, "error");
@@ -463,8 +484,8 @@
 
       const assistantArt = appendMsgNode(
         "ai-msg ai-msg-assistant",
-        `${chosenConn.provider_id} · ${chosenConn.model_id || ""}`,
-        '<span class="xs muted">Đang gửi ngữ cảnh thực tế tới nhà cung cấp LLM...</span>'
+        chosenConn.model_id || "Trợ lý AI",
+        '<span class="small muted">AI đang đọc số liệu của sự cố…</span>'
       );
       const bodyTarget = assistantArt.querySelector(".ai-msg-content");
       const metaRight = assistantArt.querySelector(".ai-msg-meta-right");
@@ -538,15 +559,15 @@
               scrollIfNotPinned();
             } else if (evType === "error") {
               assistantArt.className = "ai-msg ai-msg-error";
-              bodyTarget.innerHTML = `<strong>[${UI.esc(evObj.error_code || "LLM_ERROR")}]</strong> ${UI.esc(evObj.error || "Lỗi gọi nhà cung cấp LLM")}
-                <div class="row-wrap"><button type="button" class="btn btn-sm" data-err-open-cfg>Kiểm tra Cài đặt AI</button></div>`;
+              bodyTarget.innerHTML = `<strong title="${UI.esc(evObj.error_code || "LLM_ERROR")}">AI chưa trả lời được.</strong> ${UI.esc(evObj.error || "Kiểm tra kết nối AI rồi thử lại.")}
+                <div class="row-wrap"><button type="button" class="btn btn-sm" data-err-open-cfg>Mở cài đặt AI</button></div>`;
               const errCfgBtn = bodyTarget.querySelector("[data-err-open-cfg]");
               if (errCfgBtn) errCfgBtn.addEventListener("click", function () { navigate("personal_ai_settings"); });
             } else if (evType === "done" && evObj.message) {
               const m = evObj.message;
               state.activeConversationId = evObj.conversation_id || state.activeConversationId;
               bodyTarget.innerHTML = renderSafeMarkdown(m.content || streamedText, evLookup);
-              metaRight.innerHTML = `${m.latency_ms != null ? `<span class="mono">${UI.esc(m.latency_ms)}ms</span>` : ""} <button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content || streamedText)}">Sao chép</button>`;
+              metaRight.innerHTML = `${m.latency_ms != null ? `<span>${UI.esc((m.latency_ms / 1000).toFixed(1))} giây</span>` : ""} <button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content || streamedText)}">Sao chép</button>`;
               if (m.write_request || m.write_error) {
                 bodyTarget.insertAdjacentHTML("beforeend", m.write_request ? writeRequestHtml(m.write_request, writes.can_write) : `<div class="inline-error">${UI.esc(m.write_error)}</div>`);
               } else if (canProposePlan && m.message_id) {
@@ -591,220 +612,161 @@
         sendPrompt(chip.dataset.promptChip);
       });
     });
-  }
-
-  function parseAllowlistSteps(rawText) {
-    const allowed = ["check_registered_source", "remeasure_monitor_period", "verify_downstream_impact", "rerun_isolated_registered_job", "manual_review"];
-    return String(rawText || "").split("\n").map(function (ln) {
-      const t = ln.trim();
-      if (!t) return null;
-      if (t.indexOf("|") >= 0) {
-        const parts = t.split("|");
-        const code = parts[0].trim();
-        const lbl = parts.slice(1).join("|").trim();
-        return { tool_code: allowed.indexOf(code) >= 0 && code !== "manual_review" ? code : "manual_review", label: lbl || t };
-      }
-      return { tool_code: "manual_review", label: t };
-    }).filter(Boolean);
-  }
-
-  function openPlanEditorModal(plan, onDone) {
-    const stepsText = (plan.steps || []).map(function (st) {
-      if (typeof st === "string") return st;
-      return `${st.tool_code || "manual_review"} | ${st.label || ""}`;
-    }).join("\n");
-    const modal = UI.openModal(`Chỉnh sửa phương án ${plan.plan_id} (v${plan.version} · ${plan.state})`, `
-      <div class="stack-sm">
-        <div class="xs muted">Nguồn: <strong>${UI.esc(plan.source_kind || "MANUAL")}</strong> ${plan.source_message_id ? `(${UI.esc(plan.source_message_id)})` : ""} · Hash: <span class="mono">${UI.esc(String(plan.canonical_hash || "").slice(0, 12))}</span></div>
-        <div class="form-group">
-          <label for="edPlanTitle">Tiêu đề phương án</label>
-          <input class="input" id="edPlanTitle" value="${UI.esc(plan.title || "")}">
-        </div>
-        <div class="form-group">
-          <label for="edPlanHyp">Giả thuyết nguyên nhân (chưa xác minh)</label>
-          <textarea class="textarea" id="edPlanHyp">${UI.esc(plan.hypothesis || "")}</textarea>
-        </div>
-        <div class="form-group">
-          <label for="edPlanRisk">Mức độ rủi ro</label>
-          <select class="select" id="edPlanRisk">
-            <option value="LOW" ${plan.risk_level === "LOW" ? "selected" : ""}>Thấp</option>
-            <option value="MEDIUM" ${plan.risk_level === "MEDIUM" ? "selected" : ""}>Trung bình</option>
-            <option value="HIGH" ${plan.risk_level === "HIGH" ? "selected" : ""}>Cao</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label for="edPlanSteps">Các bước (định dạng: <code>tool_code | mô tả</code> — chỉ dùng công cụ allowlist)</label>
-          <textarea class="textarea" id="edPlanSteps">${UI.esc(stepsText)}</textarea>
-        </div>
-        <div class="form-group">
-          <label for="edPlanStop">Điều kiện dừng (bắt buộc trước khi gửi duyệt)</label>
-          <input class="input" id="edPlanStop" value="${UI.esc(plan.stop_conditions || "")}" placeholder="Ví dụ: Dừng ngay nếu nguồn mất kết nối hoặc sai lệch tăng">
-        </div>
-        <div class="form-group">
-          <label for="edPlanRollback">Cách khôi phục (bắt buộc trước khi gửi duyệt)</label>
-          <input class="input" id="edPlanRollback" value="${UI.esc(plan.rollback_plan || "")}" placeholder="Mô tả điều kiện và cách khôi phục">
-        </div>
-      </div>
-    `, `<button type="button" class="btn" data-close-modal>Đóng</button>
-        <button type="button" class="btn" id="btnEdSaveDraft">Lưu nháp</button>
-        <button type="button" class="btn btn-primary" id="btnEdSubmitApprove">Lưu và gửi duyệt</button>`);
-
-    const parseSteps = function () {
-      return parseAllowlistSteps(modal.querySelector("#edPlanSteps").value);
+    // Một lần bấm: chọn tác tử được đề nghị ghi rồi gửi yêu cầu. Phương án vẫn chỉ được ghi khi người dùng đồng ý.
+    const askPlan = () => {
+      agentSel.value = (writes.agents.find(a => a.agent_id === "lap-phuong-an") || writes.agents.find(a => a.allowed_writes.includes("create_plan"))).agent_id;
+      state.selectedAgentId = agentSel.value;
+      showWriteMode();
+      sendPrompt("Đọc bằng chứng của sự cố này, nêu nguyên nhân có thể và lập phương án sửa đầy đủ các bước, rồi đề nghị ghi phương án.");
     };
+    panelEl.querySelectorAll("[data-ask-plan]").forEach(b => b.addEventListener("click", askPlan));
+    if (state.aiAskPlan) { state.aiAskPlan = false; if (canAskPlan) askPlan(); }
+  }
 
-    const doSave = async function (submitAfter) {
-      const b1 = modal.querySelector("#btnEdSaveDraft");
-      const b2 = modal.querySelector("#btnEdSubmitApprove");
-      b1.disabled = true; b2.disabled = true;
+  // Soạn và sửa phương án dùng chung một biểu mẫu. Bước được chọn từ danh sách, không gõ mã công cụ.
+  function openPlanForm(inc, plan, onDone) {
+    const idemKey = "manual-" + (inc || plan).incident_id + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    const oneJob = ctx.repairs.length === 1 && ctx.repairs[0];
+    const jobStep = j => ({ tool_code: REPAIR, label: j.name_vi, params: { job_code: j.job_code } });
+    const measure = { tool_code: "remeasure_monitor_period", label: "Đo lại để biết đã phục hồi chưa", params: {} };
+    let steps = plan ? (plan.steps || []).map(s => typeof s === "string" ? { tool_code: "manual_review", label: s, params: {} } : { ...s, tool_code: s.tool_code || "manual_review" })
+      : [oneJob ? jobStep(oneJob) : { tool_code: "manual_review", label: "", params: {} }, measure];
+    const p = plan || { title: `Khắc phục ${inc.asset_name}`, risk_level: "MEDIUM", stop_conditions: "Dừng khi một bước không thành công hoặc số đo xấu hơn trước.", rollback_plan: oneJob ? "Bấm Hoàn tác ở trang sự cố để trả lại dữ liệu đã sao lưu." : "" };
+    const kinds = [...ctx.tools.filter(t => t.code !== REPAIR && t.code !== "manual_review").map(t => [t.code, t.label]), ["manual_review", "Việc làm tay (người thực hiện xác nhận)"]];
+    const f = (id, name, label, v, helpText, area) => `<div class="form-group"><label for="${id}">${label}</label>${area ? `<textarea class="textarea" id="${id}" name="${name}" rows="2">${UI.esc(v || "")}</textarea>` : `<input class="input" id="${id}" name="${name}" value="${UI.esc(v || "")}">`}<span class="inline-error" data-err="${name}"></span>${UI.help(helpText)}</div>`;
+    const modal = UI.openModal(plan ? `Sửa phương án ${plan.plan_id}` : "Lập phương án xử lý", `<form id="planForm" class="stack-md" novalidate>
+      ${f("planTitle", "title", "Tên phương án", p.title)}
+      <fieldset class="plain-fieldset stack-sm"><legend>Các bước, chạy lần lượt từ trên xuống</legend>
+        <ol class="step-list" id="planSteps"></ol>
+        <span class="inline-error" data-err="steps"></span>
+        <button type="button" class="btn btn-sm" id="planAddStep">Thêm bước</button>
+        ${ctx.repairs.length ? "" : UI.help("Bảng này chưa có job sửa dữ liệu, nên phần sửa phải làm tay. Quản trị viên thêm được ở Quản trị → Job sửa dữ liệu.")}
+      </fieldset>
+      ${f("planRollback", "rollback_plan", "Nếu kết quả không như ý thì quay lại bằng cách nào", p.rollback_plan, "Người duyệt đọc mục này trước khi đồng ý.", true)}
+      <details ${plan ? "open" : ""}><summary>Thông tin thêm</summary><div class="stack-sm">
+        ${f("planHyp", "hypothesis", "Nguyên nhân có thể", p.hypothesis, "", true)}
+        ${f("planStop", "stop_conditions", "Khi nào phải dừng", p.stop_conditions)}
+        <div class="form-group"><label for="planRisk">Mức rủi ro</label><select class="select" id="planRisk">${[["LOW", "Thấp: chỉ đọc và đo lại"], ["MEDIUM", "Trung bình: sửa một kỳ, hoàn tác được"], ["HIGH", "Cao: ảnh hưởng nhiều bảng hoặc khó hoàn tác"]].map(([k, t]) => `<option value="${k}" ${p.risk_level === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      </div></details>
+      <div class="inline-error" data-err="_" role="alert"></div></form>`,
+    `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn" id="btnSavePlan">Lưu nháp</button><button type="submit" form="planForm" class="btn btn-primary" id="btnSubmitPlan">Gửi duyệt</button>`);
+    const form = modal.querySelector("#planForm"), list = modal.querySelector("#planSteps");
+    const kindOf = s => s.tool_code === REPAIR ? "job:" + (s.params || {}).job_code : s.tool_code;
+    const draw = focusAt => {
+      list.innerHTML = steps.map((s, i) => {
+        const known = kindOf(s), opts = [...ctx.repairs.map(j => ["job:" + j.job_code, "Sửa dữ liệu: " + j.name_vi]), ...kinds];
+        const job = ctx.repairs.find(j => "job:" + j.job_code === known);
+        if (!opts.some(o => o[0] === known)) opts.unshift([known, toolVi(s) + " (không còn dùng được)"]);
+        return `<li class="step-row" data-step="${i}"><div class="step-row-main">
+          <select class="select" data-step-kind aria-label="Loại việc của bước ${i + 1}">${opts.map(([k, t]) => `<option value="${UI.esc(k)}" ${k === known ? "selected" : ""}>${UI.esc(t)}</option>`).join("")}</select>
+          <input class="input" data-step-label value="${UI.esc(s.label || "")}" placeholder="Mô tả việc cần làm" aria-label="Mô tả bước ${i + 1}">
+          ${job ? UI.help(UI.esc(job.description) + " Tự sao lưu trước khi sửa.") : ""}</div>
+          <div class="step-row-act"><button type="button" class="icon-btn" data-step-up aria-label="Đưa bước ${i + 1} lên trên" ${i ? "" : "disabled"}>↑</button><button type="button" class="icon-btn" data-step-del aria-label="Bỏ bước ${i + 1}" ${steps.length > 1 ? "" : "disabled"}>✕</button></div></li>`;
+      }).join("");
+      if (focusAt != null) list.querySelector(`[data-step="${focusAt}"] [data-step-label]`)?.focus();
+    };
+    const at = ev => Number(ev.target.closest("[data-step]").dataset.step);
+    list.addEventListener("input", ev => { if (ev.target.matches("[data-step-label]")) steps[at(ev)].label = ev.target.value; });
+    list.addEventListener("change", ev => {
+      if (!ev.target.matches("[data-step-kind]")) return;
+      const i = at(ev), k = ev.target.value, job = ctx.repairs.find(j => "job:" + j.job_code === k);
+      steps[i] = job ? jobStep(job) : { tool_code: k, label: k === "manual_review" ? "" : kinds.find(x => x[0] === k)[1], params: {} };
+      if (job && !form.planRollback.value.trim()) form.planRollback.value = "Bấm Hoàn tác ở trang sự cố để trả lại dữ liệu đã sao lưu.";
+      draw(i);
+    });
+    list.addEventListener("click", ev => {
+      if (ev.target.closest("[data-step-up]")) { const i = at(ev); [steps[i - 1], steps[i]] = [steps[i], steps[i - 1]]; draw(i - 1); }
+      if (ev.target.closest("[data-step-del]")) { steps.splice(at(ev), 1); draw(); }
+    });
+    modal.querySelector("#planAddStep").addEventListener("click", () => { steps.push({ tool_code: "manual_review", label: "", params: {} }); draw(steps.length - 1); });
+    draw();
+
+    const save = async submit => {
+      const v = id => form.querySelector("#" + id).value.trim(), errs = {};
+      if (!v("planTitle")) errs.title = "Đặt tên cho phương án.";
+      if (steps.some(s => !String(s.label || "").trim())) errs.steps = "Ghi việc cần làm cho từng bước, hoặc bỏ bước trống.";
+      if (submit && !v("planRollback")) errs.rollback_plan = "Cần ghi cách quay lại trước khi gửi duyệt.";
+      if (submit && !v("planStop")) errs.stop_conditions = "Cần ghi khi nào phải dừng trước khi gửi duyệt.";
+      UI.fieldErrors(form, errs);
+      if (Object.keys(errs).length) return;
+      const buttons = modal.querySelectorAll(".modal-footer button");
+      buttons.forEach(b => { b.disabled = true; });
+      const body = { title: v("planTitle"), hypothesis: v("planHyp"), risk_level: v("planRisk"), steps, stop_conditions: v("planStop"), rollback_plan: v("planRollback") };
       try {
-        const upd = await API.patch(`/api/v2/plans/${encodeURIComponent(plan.plan_id)}`, {
-          expected_version: plan.version,
-          title: modal.querySelector("#edPlanTitle").value,
-          hypothesis: modal.querySelector("#edPlanHyp").value,
-          risk_level: modal.querySelector("#edPlanRisk").value,
-          steps: parseSteps(),
-          stop_conditions: modal.querySelector("#edPlanStop").value,
-          rollback_plan: modal.querySelector("#edPlanRollback").value,
-        });
-        if (submitAfter) {
-          await API.post(`/api/v2/plans/${encodeURIComponent(plan.plan_id)}/transition`, {
-            action: "submit",
-            expected_version: upd.plan.version,
-            expected_hash: upd.plan.canonical_hash,
-          });
-          UI.showToast(`Đã lưu v${upd.plan.version} và gửi phê duyệt`, "success");
+        let pid = plan && plan.plan_id;
+        if (plan) {
+          const upd = await API.patch(`/api/v2/plans/${encodeURIComponent(pid)}`, { ...body, expected_version: plan.version });
+          plan = upd.plan; // gửi duyệt lỗi thì lần bấm sau vẫn đúng phiên bản
+          if (submit) await API.post(`/api/v2/plans/${encodeURIComponent(pid)}/transition`, { action: "submit", expected_version: plan.version, expected_hash: plan.canonical_hash });
         } else {
-          UI.showToast(`Đã lưu nháp ${plan.plan_id} v${upd.plan.version}`, "success");
+          pid = (await API.post(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/plans`, { ...body, submit_for_approval: submit, propose_now: submit, idempotency_key: idemKey })).plan_id;
         }
         UI.closeModal();
+        UI.showToast(submit ? `Đã gửi duyệt ${pid}. Chờ một người khác duyệt.` : `Đã lưu nháp ${pid}. Chưa ai duyệt được cho đến khi bạn gửi.`, "success");
         if (typeof onDone === "function") onDone();
       } catch (err) {
-        UI.showToast(err.message, "error");
-        b1.disabled = false; b2.disabled = false;
+        buttons.forEach(b => { b.disabled = false; });
+        UI.fieldErrors(form, { _: err.message });
       }
     };
-    modal.querySelector("#btnEdSaveDraft").addEventListener("click", function () { doSave(false); });
-    modal.querySelector("#btnEdSubmitApprove").addEventListener("click", function () { doSave(true); });
+    modal.querySelector("#btnSavePlan").addEventListener("click", () => save(false));
+    form.addEventListener("submit", ev => { ev.preventDefault(); save(true); });
   }
+  const openPlanEditorModal = (plan, onDone) => openPlanForm(null, plan, onDone);
+  const openCreatePlanModal = (inc, onDone) => openPlanForm(inc, null, onDone);
 
-  function openCreatePlanModal(inc, onDone) {
-    const idemKey = "manual-" + inc.incident_id + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-    const modal = UI.openModal("Đề xuất phương án xử lý", `
-      <div class="form-group">
-        <label for="planTitle">Tiêu đề phương án</label>
-        <input class="input" id="planTitle" value="Khắc phục ${UI.esc(inc.asset_name)} và đo lại độc lập">
-      </div>
-      <div class="form-group">
-        <label for="planRisk">Mức độ rủi ro</label>
-        <select class="select" id="planRisk">
-          <option value="LOW">Thấp</option>
-          <option value="MEDIUM" selected>Trung bình</option>
-          <option value="HIGH">Cao</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label for="planSteps">Các bước thực hiện (mỗi dòng 1 bước — chỉ đọc, không tự chạy SQL ghi)</label>
-        <textarea class="textarea" id="planSteps" placeholder="Nhập các bước dựa trên bằng chứng của sự cố"></textarea>
-      </div>
-      <div class="form-group">
-        <label for="planRollback">Cách khôi phục (bắt buộc khi gửi duyệt)</label>
-        <input class="input" id="planRollback" placeholder="Mô tả điều kiện và cách khôi phục">
-      </div>
-      <label class="small"><input type="checkbox" id="planSubmitNow"> Gửi duyệt ngay — bỏ chọn để lưu nháp</label>
-    `, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-primary" id="btnSavePlan">Lưu kế hoạch</button>`);
+  const renderStepStatusBadge = st => UI.statusBadge(st);
+  const RISK_VI = { LOW: "Thấp", MEDIUM: "Trung bình", HIGH: "Cao" };
+  const DONE_STEP = ["EXECUTED", "MANUAL_CONFIRMED", "PRECHECK_OK"];
 
-    const saveBtn = modal.querySelector("#btnSavePlan");
-    saveBtn.addEventListener("click", async function () {
-      const steps = parseAllowlistSteps(modal.querySelector("#planSteps").value);
-      const submitNow = modal.querySelector("#planSubmitNow").checked;
-      saveBtn.disabled = true;
-      try {
-        await API.post(`/api/v2/incidents/${inc.incident_id}/plans`, {
-          title: modal.querySelector("#planTitle").value,
-          risk_level: modal.querySelector("#planRisk").value,
-          steps: steps,
-          rollback_plan: modal.querySelector("#planRollback").value,
-          submit_for_approval: submitNow,
-          propose_now: submitNow,
-          idempotency_key: idemKey,
-        });
-        UI.closeModal();
-        UI.showToast(submitNow ? "Đã gửi phương án xử lý" : "Đã lưu bản nháp", "success");
-        if (typeof onDone === "function") onDone();
-      } catch (err) {
-        UI.showToast(err.message, "error");
-        saveBtn.disabled = false;
-      }
-    });
-  }
-
-  function renderStepStatusBadge(st) {
-    const s = String(st || "UNKNOWN").toUpperCase();
-    if (s === "FAILED") {
-      return `<span class="badge badge-danger" data-status="FAILED">✕ Thất bại</span>`;
-    }
-    return UI.statusBadge(s);
-  }
-
-  function renderPlanStepItem(st) {
-    if (typeof st === "string") return `<li>${UI.esc(st.replace(/^\d+\.\s*/, ""))}</li>`;
-    const code = st.tool_code || "manual_review";
-    const lbl = st.label || code;
-    return `<li><span class="badge badge-info mono">${UI.esc(code)}</span> ${UI.esc(lbl)}</li>`;
+  // Kết quả lần chạy gần nhất ngay trên thẻ phương án: từng bước ra sao, dừng ở đâu, cần làm gì tiếp
+  function lastRunHtml(run) {
+    if (!run) return "";
+    const dry = run.mode === "DRY_RUN", done = run.steps.filter(s => DONE_STEP.includes(s.status)).length;
+    const why = run.blocked_reason || run.error_clean;
+    return `<section class="run-box stack-sm" data-last-run="${UI.esc(run.status)}"><div class="row-wrap"><strong>${dry ? "Xem trước (chưa thay đổi gì)" : "Lần chạy gần nhất"}</strong>${UI.statusBadge(run.status)}<span class="small muted">${done}/${run.steps.length} bước · ${UI.esc(UI.time(run.finished_at || run.started_at))}</span></div>
+      <ul class="run-steps small">${run.steps.map(s => `<li>${renderStepStatusBadge(s.status)} <span><strong>${UI.esc(s.label || toolVi(s))}</strong>${s.detail ? `<br>${UI.esc(UI.plain(s.detail))}` : ""}</span></li>`).join("")}</ul>
+      ${why && !run.steps.some(s => s.detail === why) ? `<div class="inline-error">${UI.esc(UI.plain(why))}</div>` : ""}</section>`;
   }
 
   function renderPlansTabHtml(inc, plans, act, user) {
     const perms = (user && user.permissions) || [];
-    const canExec = perms.indexOf("execute_plan") >= 0;
+    const isOpen = !["RESOLVED", "CLOSED"].includes(inc.incident_status);
     return `
-      <section class="card stack-md">
+      <section class="stack-md">
         <div class="card-header">
-          <h2 class="card-title">Phương án xử lý &amp; Phê duyệt Human-in-the-Loop (${plans.length})</h2>
-          ${act.propose_plan ? `<button type="button" class="btn btn-sm btn-primary" id="btnTabNewPlan">+ Tạo phương án mới</button>` : ""}
+          <h2 class="card-title">Phương án xử lý (${plans.length})</h2>
+          ${act.propose_plan ? `<button type="button" class="btn btn-sm" id="btnTabNewPlan">Tự lập phương án</button>` : ""}
         </div>
-        ${!plans.length ? UI.emptyState("Chưa có phương án xử lý nào", "Sử dụng Trợ lý AI kết nối thật để điều tra rồi bấm 'Tạo phương án từ câu trả lời này', hoặc tạo thủ công.") : plans.map(function (pl) {
-          const isProposer = pl.proposer_id === user.user_id;
-          const canApprove = act.approve_plan && pl.state === "PENDING_APPROVAL" && !isProposer;
-          const canSubmit = act.propose_plan && (pl.state === "DRAFT" || pl.state === "PROPOSED");
-          const canEdit = act.propose_plan && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED";
-          const canSim = (perms.indexOf("simulate_plan") >= 0) && pl.state === "APPROVED";
-          const canVerify = (perms.indexOf("remeasure_incident") >= 0 || perms.indexOf("approve_plan") >= 0) && (pl.state === "SIMULATED" || pl.state === "APPROVED") && inc.incident_status !== "RESOLVED";
-          const canRunReal = canExec && (pl.state === "APPROVED" || pl.state === "SIMULATED") && inc.incident_status !== "RESOLVED";
-          const shortHash = pl.canonical_hash ? String(pl.canonical_hash).slice(0, 12) : "—";
-          const shortAppHash = pl.approved_hash ? String(pl.approved_hash).slice(0, 12) : "Chưa duyệt";
-          const srcInfo = [pl.source_kind || "MANUAL", pl.source_model || "", pl.source_message_id || pl.source_request_id || ""].filter(Boolean).join(" · ");
-          return `<article class="card stack-sm" data-plan-card="${UI.esc(pl.plan_id)}" data-plan-id="${UI.esc(pl.plan_id)}" data-plan-state="${UI.esc(pl.state)}" data-plan-version="${UI.esc(pl.version || 1)}">
-            <div class="card-header">
-              <strong>${UI.esc(pl.plan_id)} (v${UI.esc(pl.version || 1)}) · ${UI.esc(pl.title)}</strong>
-              ${UI.statusBadge(pl.state)}
-            </div>
-            <div class="xs muted">
-              Nguồn AI: <strong class="mono">${UI.esc(srcInfo)}</strong> ·
-              Hash hiện tại: <span class="mono">${UI.esc(shortHash)}</span> ·
-              Hash đã duyệt: <span class="mono">${UI.esc(shortAppHash)}</span>
-            </div>
-            <div class="xs muted">
-              Người đề xuất: <strong>${UI.esc(pl.proposer_id)}</strong> ·
-              Người duyệt: <strong>${UI.esc(pl.approver_id || "Chưa duyệt")}</strong>
-              ${pl.approved_at ? ` (${UI.esc(pl.approved_at)})` : ""} ·
-              Rủi ro: ${UI.esc(pl.risk_level)}
-            </div>
-            <ol class="small">${(pl.steps || []).map(renderPlanStepItem).join("")}</ol>
-            ${pl.stop_conditions ? `<div class="small"><strong>Điều kiện dừng:</strong> ${UI.esc(pl.stop_conditions)}</div>` : ""}
-            <div class="small"><strong>Cách khôi phục:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung (cần điền trước khi gửi duyệt)")}</div>
-            ${pl.decision_reason ? `<div class="small"><strong>Lý do phê duyệt / từ chối:</strong> ${UI.esc(pl.decision_reason)}</div>` : ""}
-            ${pl.simulation_result ? `<div class="badge badge-pass">${UI.esc(pl.simulation_result.summary || "Đã chạy Dry-Run")}</div>` : ""}
+        ${!plans.length ? UI.emptyState("Chưa có phương án nào", act.propose_plan ? "Nhờ AI đề xuất ở khung bên phải, hoặc bấm Tự lập phương án." : "Kỹ sư dữ liệu hoặc người quản lý chất lượng sẽ lập phương án.") : plans.map(pl => {
+          const id = UI.esc(pl.plan_id), mine = pl.proposer_id === user.user_id, st = pl.state, ready = ["APPROVED", "SIMULATED"].includes(st) && isOpen;
+          const can = {
+            approve: act.approve_plan && st === "PENDING_APPROVAL" && !mine, submit: act.propose_plan && ["DRAFT", "PROPOSED"].includes(st), edit: act.propose_plan && isOpen,
+            simulate: perms.includes("simulate_plan") && st === "APPROVED" && isOpen, run: perms.includes("execute_plan") && ready,
+            verify: (perms.includes("remeasure_incident") || perms.includes("approve_plan")) && st === "SIMULATED" && isOpen,
+          };
+          const wait = st === "PENDING_APPROVAL" && mine ? "Bạn là người lập nên cần một người khác duyệt." : st === "PENDING_APPROVAL" && !can.approve ? "Đang chờ chủ sở hữu dữ liệu duyệt." : ready && !can.run ? "Đã duyệt. Đội vận hành nền tảng sẽ chạy phương án." : "";
+          const btn = (a, text, cls) => `<button type="button" class="btn btn-sm ${cls || ""}" data-plan-act="${a}" data-plan-id="${id}">${text}</button>`;
+          const ran = (pl.last_run || {}).status === "COMPLETED" && pl.last_run.mode !== "DRY_RUN" && pl.last_run.plan_version === pl.version;
+          const repairs = (pl.steps || []).some(s => s.tool_code === REPAIR);
+          return `<article class="card stack-sm" data-plan-card="${id}" data-plan-id="${id}" data-plan-state="${UI.esc(st)}" data-plan-version="${UI.esc(pl.version || 1)}">
+            <div class="card-header"><div><strong>${UI.esc(pl.title)}</strong><div class="xs muted">${id} · ${String(pl.source_kind || "").includes("AI") ? "AI đề xuất, " : ""}${UI.esc(ctx.name(pl.proposer_id))} lập${pl.approver_id ? ` · ${UI.esc(ctx.name(pl.approver_id))} ${st === "REJECTED" ? "từ chối" : "duyệt"} ${UI.esc(pl.approved_at ? UI.time(pl.approved_at) : "")}` : ""}</div></div>${UI.statusBadge(st)}</div>
+            <ol class="plan-steps">${(pl.steps || []).map(stepHtml).join("")}</ol>
+            ${st === "REJECTED" && pl.decision_reason ? `<div class="notice-box small"><strong>Lý do từ chối:</strong> ${UI.esc(pl.decision_reason)}</div>` : ""}
+            <div class="small"><span class="muted">Quay lại bằng cách:</span> ${UI.esc(pl.rollback_plan || "Chưa ghi. Cần có trước khi gửi duyệt.")}</div>
+            ${pl.stop_conditions ? `<div class="small"><span class="muted">Dừng khi:</span> ${UI.esc(pl.stop_conditions)}</div>` : ""}
+            <div class="small"><span class="muted">Rủi ro:</span> ${UI.esc(RISK_VI[pl.risk_level] || pl.risk_level)}</div>
+            ${lastRunHtml(pl.last_run)}
+            ${wait ? `<div class="small muted">${wait}</div>` : ""}
             <div class="row-wrap">
-              <button type="button" class="btn btn-sm" data-plan-detail="${UI.esc(pl.plan_id)}">Chi tiết và tiến độ</button>
-              ${canEdit ? `<button type="button" class="btn btn-sm" data-plan-edit="${UI.esc(pl.plan_id)}">Chỉnh sửa</button>` : ""}
-              ${canSubmit ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="submit" data-plan-id="${UI.esc(pl.plan_id)}">Gửi phê duyệt</button>` : ""}
-              ${canApprove ? `<button type="button" class="btn btn-sm btn-primary" data-plan-act="approve" data-plan-id="${UI.esc(pl.plan_id)}">Phê duyệt</button>` : ""}
-              ${canApprove ? `<button type="button" class="btn btn-sm btn-danger" data-plan-act="reject" data-plan-id="${UI.esc(pl.plan_id)}">Từ chối</button>` : ""}
-              ${canSim ? `<button type="button" class="btn btn-sm" data-plan-act="simulate" data-plan-id="${UI.esc(pl.plan_id)}">Mô phỏng</button>` : ""}
-              ${canRunReal ? `<button type="button" class="btn btn-sm btn-primary" data-plan-execute="${UI.esc(pl.plan_id)}">Chạy tác vụ đã duyệt</button>` : ""}
-              ${canVerify && pl.state === "SIMULATED" ? `<button type="button" class="btn btn-sm" data-plan-act="verify" data-plan-id="${UI.esc(pl.plan_id)}">Xác minh phục hồi</button>` : ""}
-              ${(pl.state === "PENDING_APPROVAL" && isProposer) ? `<span class="xs muted">Chính sách tách người lập &amp; người duyệt: chuyển sang Data Owner để duyệt.</span>` : ""}
+              ${can.submit ? btn("submit", "Gửi duyệt", "btn-primary") : ""}
+              ${can.approve && perms.includes("execute_plan") ? `<button type="button" class="btn btn-sm btn-primary" data-plan-approve-run="${id}" ${repairs ? "data-repairs" : ""}>Duyệt và chạy</button>` : ""}
+              ${can.approve ? btn("approve", "Duyệt", perms.includes("execute_plan") ? "" : "btn-primary") + btn("reject", "Từ chối") : ""}
+              ${can.run ? `<button type="button" class="btn btn-sm ${ran ? "" : "btn-primary"}" data-plan-execute="${id}" ${repairs ? "data-repairs" : ""}>${ran ? "Chạy lại" : "Chạy phương án"}</button>` : ""}
+              ${can.simulate ? btn("simulate", "Xem trước kết quả") : ""}
+              ${can.verify ? btn("verify", "Xác minh phục hồi") : ""}
+              ${can.edit ? `<button type="button" class="btn btn-sm" data-plan-edit="${id}">Chỉnh sửa</button>` : ""}
+              <button type="button" class="btn btn-sm btn-ghost" data-plan-detail="${id}">Chi tiết và lịch sử chạy</button>
             </div>
           </article>`;
         }).join("")}
@@ -818,25 +780,15 @@
     const diffs = det.diff_from_previous || [];
     const runs = det.runs || [];
     const srcInfo = [pl.source_kind || "MANUAL", pl.source_model || "", pl.source_message_id || pl.source_request_id || ""].filter(Boolean).join(" · ");
+    const FIELD_VI = { ...PLAN_FIELDS_VI, risk_level: "Mức rủi ro" };
+    const showVal = v => Array.isArray(v) ? v.map(x => x && x.label || String(x)).join("; ") : v == null || v === "" ? "(trống)" : String(v);
     const drawerHtml = `<div class="stack-sm">
-      <div class="xs muted">
-        Nguồn: <strong class="mono">${UI.esc(srcInfo)}</strong> ·
-        Phiên bản: <strong>v${UI.esc(pl.version)}</strong> ·
-        Hash: <span class="mono">${UI.esc(String(pl.canonical_hash || "").slice(0, 16))}</span> ·
-        Approved Hash: <span class="mono">${UI.esc(pl.approved_hash ? String(pl.approved_hash).slice(0, 16) : "Chưa duyệt")}</span>
-      </div>
-      <div class="xs muted">
-        Người lập: <strong>${UI.esc(pl.proposer_id)}</strong> ·
-        Người duyệt: <strong>${UI.esc(pl.approver_id || "—")}</strong>
-        ${pl.approved_at ? ` · Duyệt lúc: <span class="mono">${UI.esc(pl.approved_at)}</span>` : ""} ·
-        Chat riêng KHÔNG chia sẻ cho người duyệt.
-      </div>
-      <div><strong>Giả thuyết AI (chưa xác minh):</strong><p class="small">${UI.esc(pl.hypothesis || "Không có")}</p></div>
-      <div class="small"><strong>Cách khôi phục:</strong> ${UI.esc(pl.rollback_plan || "Chưa bổ sung")}</div>
-      <div><strong>Thay đổi so với bản trước (${diffs.length}):</strong>
-        <ul class="xs">${diffs.map(function (d) { return `<li><strong>${UI.esc(d.field)}</strong>: ${UI.esc(JSON.stringify(d.before))} &rarr; ${UI.esc(JSON.stringify(d.after))}</li>`; }).join("") || "<li>Bản đầu tiên</li>"}</ul>
-      </div>
-      <div><strong>Lịch sử &amp; tiến trình Agent (${runs.length}):</strong>
+      ${pl.hypothesis ? `<div><strong>Nguyên nhân có thể (chưa xác minh)</strong><p class="small">${UI.esc(pl.hypothesis)}</p></div>` : ""}
+      ${diffs.length ? `<div><strong>Đã đổi so với bản trước</strong><ul class="small">${diffs.map(d => `<li><strong>${UI.esc(FIELD_VI[d.field] || d.field)}</strong>: ${UI.esc(showVal(d.before))} &rarr; ${UI.esc(showVal(d.after))}</li>`).join("")}</ul></div>` : ""}
+      <details class="small"><summary>Thông tin kỹ thuật</summary>
+        <div class="xs muted">Nguồn: <span class="mono">${UI.esc(srcInfo)}</span><br>Phiên bản: v${UI.esc(pl.version)} · Mã nội dung: <span class="mono">${UI.esc(String(pl.canonical_hash || "").slice(0, 16))}</span> · Mã đã duyệt: <span class="mono">${UI.esc(pl.approved_hash ? String(pl.approved_hash).slice(0, 16) : "chưa duyệt")}</span><br>Nội dung chat riêng với AI không chia sẻ cho người duyệt.</div>
+      </details>
+      <div class="stack-sm"><strong>Các lần chạy (${runs.length})</strong>
         ${runs.length ? runs.map(function (r) {
           const ev = r.evidence || {};
           const bSnap = ev.before_snapshot || null;
@@ -855,31 +807,21 @@
           const progText = ev.progress_text || `${doneN}/${totalN}`;
           return `<div class="card stack-sm" data-run-card="${UI.esc(r.run_id)}" data-run-id="${UI.esc(r.run_id)}" data-run-status="${UI.esc(r.status)}">
             <div class="row-wrap">
-              <strong class="mono xs">${UI.esc(r.run_id)}</strong>
-              ${renderStepStatusBadge(r.status)}
-              <span class="badge badge-info mono" data-run-progress="${UI.esc(progText)}">Tiến độ: ${UI.esc(progText)}</span>
-              <span class="badge badge-info mono">${UI.esc(r.mode)} · v${UI.esc(r.plan_version)} · #${UI.esc(r.attempt_count || 1)}</span>
+                            ${renderStepStatusBadge(r.status)}
+              <span class="badge badge-info " data-run-progress="${UI.esc(progText)}">${UI.esc(progText)} bước</span>
+              <span class="small muted">${r.mode === "DRY_RUN" ? "Xem trước" : "Chạy thật"} · ${UI.esc(ctx.name(r.actor_id))}</span>
             </div>
-            <div class="xs muted">
-              Trace: <span class="mono">${UI.esc(r.trace_id)}</span> · Actor: ${UI.esc(r.actor_id)}
-              ${r.external_job_id ? ` · Job: <span class="mono">${UI.esc(r.external_job_id)}</span>` : ""}
-            </div>
-            <div class="xs muted mono">
-              ${UI.esc(r.started_at || "Chờ claim")} &rarr; ${UI.esc(r.finished_at || "Đang chạy / Chờ")}
-            </div>
-            ${ev.blocked_reason || r.error_clean ? `<div class="badge badge-fail">${UI.esc(ev.blocked_reason || r.error_clean)}</div>` : ""}
-            ${(bSnap || aSnap) ? `<div class="grid-2 xs">
-              <div><strong>Trước chạy:</strong> ${bSnap ? UI.esc(`${bSnap.incident_status} / ${bSnap.recovery_status} · val=${bSnap.observed_value ?? "N/A"} (${bSnap.status || "—"})`) : "—"}</div>
-              <div><strong>Sau chạy:</strong> ${aSnap ? UI.esc(`${aSnap.incident_status} / ${aSnap.recovery_status} · val=${aSnap.observed_value ?? "N/A"} (${aSnap.status || "—"})`) : "—"}</div>
-            </div>` : ""}
-            ${evIds.length ? `<div class="xs"><strong>Evidence IDs:</strong> <span class="mono">${UI.esc(evIds.join(", "))}</span></div>` : ""}
-            ${unvDns.length ? `<div class="xs muted"><strong>Downstream chưa xác minh (${unvDns.length}):</strong> ${UI.esc(unvDns.join(", "))}</div>` : ""}
+            <div class="xs muted">${UI.esc(r.started_at ? UI.time(r.started_at) : "Chờ đến lượt")} &rarr; ${UI.esc(r.finished_at ? UI.time(r.finished_at) : "chưa xong")}</div>
+            ${ev.blocked_reason || r.error_clean ? `<div class="inline-error">${UI.esc(UI.plain(ev.blocked_reason || r.error_clean))}</div>` : ""}
+            ${(bSnap && aSnap) ? `<div class="small">Số đo: ${UI.esc(bSnap.observed_value ?? "chưa có")} &rarr; <strong>${UI.esc(aSnap.observed_value ?? "chưa có")}</strong> ${UI.statusBadge(aSnap.recovery_status)}</div>` : ""}
+            <details class="xs"><summary>Mã theo dõi</summary><span class="mono">${UI.esc([r.run_id, r.trace_id, r.external_job_id, ...evIds].filter(Boolean).join(" · "))}</span></details>
+            ${unvDns.length ? `<div class="xs muted"><strong>Bảng phía sau chưa kiểm tra (${unvDns.length}):</strong> ${UI.esc(unvDns.join(", "))}</div>` : ""}
             <ul class="xs">${stepsList.map(function (sr) {
-              return `<li data-step-id="${UI.esc(sr.step_id || "")}" data-step-status="${UI.esc(sr.status || "")}"><strong>${UI.esc(sr.step_id || "")} ${UI.esc(sr.tool_code)}</strong> ${renderStepStatusBadge(sr.status)} <span class="mono muted">${UI.esc(sr.started_at || "Chờ")} &rarr; ${UI.esc(sr.finished_at || "Chưa xong")}</span><br>${UI.esc(sr.detail || "")}</li>`;
+              return `<li data-step-id="${UI.esc(sr.step_id || "")}" data-step-status="${UI.esc(sr.status || "")}">${renderStepStatusBadge(sr.status)} <strong>${UI.esc(sr.label || toolVi(sr))}</strong><br>${UI.esc(UI.plain(sr.detail || ""))}</li>`;
             }).join("")}</ul>
             <div class="row-wrap">
-              ${canManual ? `<button type="button" class="btn btn-sm btn-primary" data-run-confirm="${UI.esc(r.run_id)}" data-step-id="${UI.esc(awaitingStep.step_id || "")}">Xác nhận bước thủ công</button>` : ""}
-              ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-run-cancel="${UI.esc(r.run_id)}">Hủy tác vụ</button>` : ""}
+              ${canManual ? `<button type="button" class="btn btn-sm btn-primary" data-run-confirm="${UI.esc(r.run_id)}" data-step-id="${UI.esc(awaitingStep.step_id || "")}">Đã làm xong bước này</button>` : ""}
+              ${canCancel ? `<button type="button" class="btn btn-sm btn-danger" data-run-cancel="${UI.esc(r.run_id)}">Hủy lần chạy</button>` : ""}
               ${canReconcile ? `<button type="button" class="btn btn-sm btn-primary" data-run-reconcile="${UI.esc(r.run_id)}" data-step-id="${UI.esc(reconcileStep.step_id || "")}">Đối soát</button>` : ""}
               ${canRetry ? `<button type="button" class="btn btn-sm" data-run-retry="${UI.esc(r.run_id)}">Thử lại</button>` : ""}
             </div>
@@ -887,16 +829,16 @@
         }).join("") : '<p class="xs muted">Chưa có lần chạy nào.</p>'}
       </div>
     </div>`;
-    UI.openDrawer(`Phương án ${pl.plan_id} (v${pl.version}) · Tiến trình Agent`, drawerHtml);
+    UI.openDrawer(`${pl.title} · ${pl.plan_id}`, drawerHtml);
     const drawerEl = document.querySelector(".drawer-body") || document.body;
     drawerEl.querySelectorAll("[data-run-confirm]").forEach(function (b) {
       b.addEventListener("click", function () {
         const rid = b.dataset.runConfirm;
         const sid = b.dataset.stepId;
-        UI.confirmDialog("Xác nhận bước thủ công", `Xác nhận đã hoàn tất bước '${sid}' của lần chạy '${rid}'?`, async function () {
+        UI.confirmDialog("Bước này đã làm xong?", "Phương án sẽ chạy tiếp bước sau ngay khi bạn xác nhận.", async function () {
           try {
             await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/confirm-manual`, { step_id: sid, note: "Đã xác nhận trên giao diện vận hành" });
-            UI.showToast(`Đã xác nhận bước ${sid}`, "success");
+            UI.showToast("Đã xác nhận. Phương án chạy tiếp các bước sau.", "success");
             await openPlanRunsDrawer(pid, refreshFn);
             if (typeof refreshFn === "function") refreshFn();
           } catch (err) { UI.showToast(err.message, "error"); }
@@ -906,24 +848,24 @@
     drawerEl.querySelectorAll("[data-run-cancel]").forEach(function (b) {
       b.addEventListener("click", function () {
         const rid = b.dataset.runCancel;
-        UI.confirmDialog("Hủy tác vụ Agent", `Yêu cầu hủy lần chạy '${rid}'?`, async function () {
+        UI.confirmDialog("Hủy lần chạy?", "Các bước chưa chạy sẽ không chạy nữa. Bước đã xong giữ nguyên kết quả.", async function () {
           try {
             await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/cancel`, {});
-            UI.showToast(`Đã gửi yêu cầu hủy ${rid}`, "warn");
+            UI.showToast("Đã hủy lần chạy.", "success");
             await openPlanRunsDrawer(pid, refreshFn);
             if (typeof refreshFn === "function") refreshFn();
           } catch (err) { UI.showToast(err.message, "error"); }
-        }, "Hủy tác vụ");
+        }, "Hủy lần chạy");
       });
     });
     drawerEl.querySelectorAll("[data-run-reconcile]").forEach(function (b) {
       b.addEventListener("click", function () {
         const rid = b.dataset.runReconcile;
         const sid = b.dataset.stepId || "";
-        UI.confirmDialog("Đối soát trạng thái job ngoài", `Đối soát trạng thái thực tế bước '${sid || "cần đối soát"}' của lần chạy '${rid}' mà không chạy lặp?`, async function () {
+        UI.confirmDialog("Kiểm tra lại kết quả?", "Hệ thống đọc lại dữ liệu để biết bước này đã xong hay chưa. Không chạy lặp.", async function () {
           try {
             await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/reconcile`, { step_id: sid });
-            UI.showToast(`Đã đối soát ${rid}`, "success");
+            UI.showToast("Đã kiểm tra lại. Xem kết quả từng bước bên dưới.", "success");
             await openPlanRunsDrawer(pid, refreshFn);
             if (typeof refreshFn === "function") refreshFn();
           } catch (err) { UI.showToast(err.message, "error"); }
@@ -933,10 +875,10 @@
     drawerEl.querySelectorAll("[data-run-retry]").forEach(function (b) {
       b.addEventListener("click", function () {
         const rid = b.dataset.runRetry;
-        UI.confirmDialog("Thử lại lần chạy Agent", `Tạo lần chạy thử lại cho '${rid}' trên đúng phiên bản đã duyệt?`, async function () {
+        UI.confirmDialog("Chạy lại?", "Chạy lại phương án từ đầu, đúng nội dung đã duyệt.", async function () {
           try {
             await API.post(`/api/v2/plan-runs/${encodeURIComponent(rid)}/retry`, {});
-            UI.showToast(`Đã xếp hàng thử lại từ ${rid}`, "success");
+            UI.showToast("Đã chạy lại. Xem kết quả bên dưới.", "success");
             await openPlanRunsDrawer(pid, refreshFn);
             if (typeof refreshFn === "function") refreshFn();
           } catch (err) { UI.showToast(err.message, "error"); }
@@ -963,48 +905,49 @@
         } catch (err) { UI.showToast(err.message, "error"); }
       });
     });
-    container.querySelectorAll("[data-plan-execute]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        const pid = btn.dataset.planExecute;
-        UI.confirmDialog("Xác nhận chạy tác vụ đã duyệt", `Thực thi kế hoạch '${pid}' đúng phiên bản đã duyệt? (Không tự đóng sự cố sau khi chạy.)`, async function () {
-          try {
-            const det = await API.get(`/api/v2/plans/${encodeURIComponent(pid)}`);
-            const r = await API.post(`/api/v2/plans/${encodeURIComponent(pid)}/execute`, {
-              expected_version: det.plan.version,
-              expected_hash: det.plan.canonical_hash,
-              confirm_execution: true,
-              idempotency_key: "exec-" + pid + "-v" + det.plan.version + "-" + Date.now(),
-            });
-            UI.showToast(`Lần chạy ${(r.run && r.run.run_id) || pid}: ${(r.run && r.run.status) || "OK"}`, (r.run && r.run.status === "COMPLETED") ? "success" : "warn");
-            refreshFn();
-          } catch (err) { UI.showToast(err.message, "error"); }
-        }, "Chạy tác vụ");
+    const runPlan = async pid => {
+      const det = await API.get(`/api/v2/plans/${encodeURIComponent(pid)}`);
+      const r = await API.post(`/api/v2/plans/${encodeURIComponent(pid)}/execute`, {
+        expected_version: det.plan.version, expected_hash: det.plan.canonical_hash, confirm_execution: true, idempotency_key: "exec-" + pid + "-v" + det.plan.version + "-" + Date.now(),
       });
-    });
+      const st = (r.run || {}).status;
+      const [msg, kind] = { COMPLETED: ["Phương án đã chạy xong mọi bước. Xem kết quả ở thẻ phương án.", "success"], WAITING_MANUAL: ["Đang chờ người làm bước thủ công. Làm xong thì mở Chi tiết và xác nhận.", "warn"], QUEUED: ["Đã xếp hàng, phương án sẽ chạy ngay khi tới lượt.", "info"], RUNNING: ["Phương án đang chạy.", "info"], NEEDS_RECONCILE: ["Chưa biết chắc bước cuối đã xong chưa. Mở Chi tiết và bấm Đối soát.", "warn"] }[st]
+        || ["Phương án dừng giữa chừng. " + UI.plain((r.run || {}).error_clean || "Xem bước bị lỗi ở thẻ phương án."), "error"];
+      UI.showToast(msg, kind);
+      refreshFn("ai");
+    };
+    const confirmRun = (pid, repairs, before) => UI.confirmDialog(before ? "Duyệt và chạy phương án?" : "Chạy phương án?", repairs ? "Dữ liệu của kỳ lỗi sẽ được thay thật, sau khi đã sao lưu. Có thể hoàn tác ở trang sự cố." : "Các bước chạy lần lượt theo đúng nội dung đã duyệt. Dữ liệu nguồn không bị thay đổi.", async () => {
+      try { if (before) await before(); await runPlan(pid); } catch (err) { UI.showToast(err.message, "error"); refreshFn("ai"); }
+    }, before ? "Duyệt và chạy" : "Chạy");
+    container.querySelectorAll("[data-plan-execute]").forEach(btn => btn.addEventListener("click", () => confirmRun(btn.dataset.planExecute, "repairs" in btn.dataset)));
+    container.querySelectorAll("[data-plan-approve-run]").forEach(btn => btn.addEventListener("click", () => {
+      const pid = btn.dataset.planApproveRun;
+      confirmRun(pid, "repairs" in btn.dataset, () => API.post(`/api/v2/plans/${pid}/transition`, { action: "approve", reason: "Đã đọc các bước và cách quay lại" }));
+    }));
     container.querySelectorAll("[data-plan-act]").forEach(function (btn) {
       btn.addEventListener("click", async function () {
         const pid = btn.dataset.planId;
         const act = btn.dataset.planAct;
         if (act === "reject") {
-          const m = UI.openModal("Từ chối kế hoạch " + pid, `
+          const m = UI.openModal("Từ chối phương án " + pid, `
             <div class="form-group">
-              <label for="rejReason">Lý do từ chối (bắt buộc)</label>
-              <textarea class="textarea" id="rejReason" placeholder="Ghi rõ lý do kỹ thuật hoặc nghiệp vụ..."></textarea>
+              <label for="rejReason">Cần sửa gì ở phương án này?</label>
+              <textarea class="textarea" id="rejReason" placeholder="Ví dụ: ghi rõ cách quay lại nếu số dòng không khớp"></textarea><span class="inline-error" data-err="_" role="alert"></span>
             </div>
-          `, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-danger" id="btnConfirmRej">Xác nhận từ chối</button>`);
+          `, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="button" class="btn btn-danger" id="btnConfirmRej">Từ chối</button>`);
           m.querySelector("#btnConfirmRej").addEventListener("click", async function () {
             try {
               await API.post(`/api/v2/plans/${pid}/transition`, { action: "reject", reason: m.querySelector("#rejReason").value });
               UI.closeModal();
-              UI.showToast("Đã từ chối kế hoạch " + pid, "warn");
+              UI.showToast(`Đã từ chối ${pid}. Người lập sẽ thấy lý do và sửa lại.`, "success");
               refreshFn();
-            } catch (err) { UI.showToast(err.message, "error"); }
+            } catch (err) { UI.fieldErrors(m, { _: err.message }); }
           });
           return;
         }
         try {
-          await API.post(`/api/v2/plans/${pid}/transition`, { action: act, reason: act === "approve" ? "Đã xác nhận đủ bằng chứng và phương án rollback" : "" });
-          UI.showToast("Đã cập nhật kế hoạch " + pid, "success");
+          await API.post(`/api/v2/plans/${pid}/transition`, { action: act, reason: act === "approve" ? "Đã đọc các bước và cách quay lại" : "" });
+          UI.showToast({ submit: "Đã gửi duyệt. Chờ một người khác duyệt.", approve: "Đã duyệt. Người vận hành có thể chạy phương án.", simulate: "Đã xem trước. Kết quả từng bước ở thẻ phương án, dữ liệu chưa thay đổi.", verify: "Đã xác minh phục hồi. Có thể đóng sự cố." }[act] || "Đã cập nhật phương án.", "success");
           refreshFn();
         } catch (err) { UI.showToast(err.message, "error"); }
       });
@@ -1023,8 +966,8 @@
       container.innerHTML = `
         <div class="page-header">
           <div>
-            <h1>Trợ lý AI &amp; Phương án chờ duyệt</h1>
-            <p class="page-subtitle">Tích hợp LLM cá nhân thật (chế độ chỉ đọc, lọc PII/bí mật, không tự sinh câu trả lời giả).</p>
+            <h1>Phương án và trợ lý AI</h1>
+            <p class="page-subtitle">Phương án của mọi sự cố bạn xem được. Mở sự cố để duyệt, chạy hoặc hỏi AI.</p>
           </div>
           <button type="button" class="btn btn-primary" id="btnHubOpenPersonalAi">Kết nối AI (${conns.length})</button>
         </div>
@@ -1048,7 +991,7 @@
                 <td>${UI.esc(pl.title)}</td>
                 <td class="small">${UI.esc(pl.proposer_id)} / ${UI.esc(pl.approver_id || "—")}</td>
                 <td>${UI.statusBadge(pl.state)}</td>
-                <td><button type="button" class="btn btn-sm btn-primary" data-open-inc="${UI.esc(pl.incident_id)}">Chi tiết &amp; Duyệt</button></td>
+                <td><button type="button" class="btn btn-sm btn-primary" data-open-inc="${UI.esc(pl.incident_id)}">Mở</button></td>
               </tr>`;
             }).join("")}</tbody>
           </table></div>`}
@@ -1064,6 +1007,7 @@
   }
 
   global.AiAdvisorView = {
+    setContext,
     renderSidePanel,
     renderPlansTabHtml,
     bindPlansTab,

@@ -154,8 +154,15 @@
 
   // Trang con của Quản trị: đi thẳng từ menu trái thay vì qua hai tầng tab.
   const ADMIN_PAGES = [["ops", "Tình trạng hệ thống", "health"], ["om", "OpenMetadata", "database"], ["iam", "Người dùng và quyền", "gov"], ["assets", "Bảng và chủ sở hữu", "database"], ["detector", "Tham số phát hiện", "config"],
-    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "Cổng AI", "ai"], ["agents", "Tác tử xử lý sự cố", "ai"], ["audit", "Nhật ký", "search"]];
+    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "Cổng AI", "ai"], ["agents", "Tác tử xử lý sự cố", "ai"], ["repairs", "Job sửa dữ liệu", "config"], ["audit", "Nhật ký", "search"]];
   const IAM_PAGES = ["units", "groups", "roles", "org_tree", "om_users", "om_roles", "om_policies", "why_access"];
+
+  // Người chỉ xem (ví dụ Quản lý) không thấy các trang chỉ có nút cấu hình; Job sửa dữ liệu chỉ dành cho quản trị viên
+  const adminPages = () => {
+    const may = p => (state.user?.permissions || []).includes(p);
+    const viewOnly = !["manage_governance", "manage_sync", "execute_plan", "configure_monitor"].some(may);
+    return ADMIN_PAGES.filter(([id]) => (!viewOnly || ["assets", "detector", "audit"].includes(id)) && (id !== "repairs" || may("manage_governance")));
+  };
 
   function renderNav() {
     const navEl = document.getElementById("sidebarNav");
@@ -168,7 +175,7 @@
     const plain = ids => ids.flatMap(items).map(n => button(n.label, n.icon, isOn(n.id), `data-nav-id="${UI.esc(n.id)}"`)).join("");
     navEl.innerHTML = group("Vận hành", plain(["my_workspace", "incident_center", "data_health"]))
       + group("Thiết lập giám sát", plain(["sources", "monitor_config"]))
-      + (items("governance").length ? `<details class="nav-group" ${state.currentView === "governance" || state.adminNavOpen ? "open" : ""}><summary class="nav-item" title="Quản trị">${UI.icon("gov")}<span class="nav-label">Quản trị</span></summary>` + ADMIN_PAGES.map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("") + "</details>" : "");
+      + (items("governance").length ? `<details class="nav-group" ${state.currentView === "governance" || state.adminNavOpen ? "open" : ""}><summary class="nav-item" title="Quản trị">${UI.icon("gov")}<span class="nav-label">Quản trị</span></summary>` + adminPages().map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("") + "</details>" : "");
     navEl.scrollTop = top;
     const adminNav = navEl.querySelector(".nav-group > summary");
     if (adminNav) adminNav.addEventListener("click", () => { state.adminNavOpen = !adminNav.parentElement.open; });
@@ -215,11 +222,18 @@
       params = {};
       UI.showToast("Trang này nằm ngoài quyền truy cập của bạn.", "error");
     }
+    const old_view = state.currentView;
     state.currentView = view;
     if (view === "my_workspace" || view === "incident_center") state.lastListView = view;
     if (params.incidentId) state.currentIncidentId = params.incidentId;
     if (params.fqn) state.currentAssetFqn = params.fqn;
-    if (view === "governance") state.govTab = params.tab || state.govTab;
+    if (view === "governance") {
+      const pages = adminPages().map(p => p[0]);
+      state.govTab = params.tab || state.govTab;
+      if (ADMIN_PAGES.some(p => p[0] === state.govTab) && !pages.includes(state.govTab)) state.govTab = pages[0];
+      params = { ...params, tab: state.govTab };
+    }
+    if (old_view !== view) UI.clearToasts();
     updateHash(view, params);
     renderNav();
     // Thay hẳn khung nội dung: màn hình cũ còn chờ máy chủ sẽ ghi vào khung đã gỡ, không đè lên trang mới.
@@ -299,7 +313,7 @@
     const notice = document.getElementById("accessNotice");
     notice.classList.toggle("is-hidden", !boot.access_notice);
     notice.innerHTML = boot.access_notice ? `<strong>${UI.esc(boot.access_notice.message)}</strong> ${UI.esc(boot.access_notice.next_step)}` : "";
-    if (boot.demo?.allow_demo_switch) sessionStorage.setItem("spm05_session", sessionId);
+    sessionStorage.setItem("spm05_session", sessionId); // DEC-75: giữ phiên khi F5, mất khi đóng tab hoặc đăng xuất
     document.getElementById("loginPage").classList.add("is-hidden");
     document.getElementById("accessForm").replaceChildren();
     document.getElementById("appShell").classList.remove("is-hidden");
@@ -314,9 +328,10 @@
       avBtn.textContent = (parts.length >= 2 ? (parts[0][0] + parts[parts.length - 1][0]) : parts[0].slice(0, 2)).toUpperCase();
     }
     if (avName && boot.user) avName.textContent = boot.user.display_name || boot.user.user_id;
-    if (avRole && boot.user) avRole.textContent = `${UI.roleVi(boot.user.role)} · ${(boot.user.domains || []).join(", ") || "Không"}`;
+    if (avRole && boot.user) avRole.textContent = `${UI.roleVi(boot.user.role)} · ${(boot.user.domains || []).map(d => d === "*" ? "Tất cả miền" : UI.unitVi(d)).join(", ") || "Chưa có miền"}`;
 
-    document.getElementById("demoBannerText").textContent = boot.demo?.allow_demo_switch ? "Bản thử nghiệm · Tài khoản mô phỏng" : "Đã đăng nhập qua hệ thống định danh";
+    document.getElementById("demoBannerText").textContent = boot.demo?.allow_demo_switch ? "Bản thử nghiệm · Tài khoản mô phỏng" : "";
+    document.getElementById("demoBanner").classList.toggle("is-hidden", !boot.demo?.allow_demo_switch);
     document.getElementById("userContextMeta").textContent = `${UI.roleVi(boot.user.role)} · ${boot.user.organization ? UI.unitVi(boot.user.organization.unit)+" / "+boot.user.organization.group : (boot.user.teams || []).join(", ")}`;
     const sysInfoEl = document.getElementById("systemBuildInfo");
     if (sysInfoEl && boot.system_info) {

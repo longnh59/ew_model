@@ -105,6 +105,7 @@
     ["notify", "Thông báo", "Kênh gửi cảnh báo và các tin đã gửi."],
     ["ai_gateway", "Cổng AI", "Mô hình AI dùng chung của tổ chức."],
     ["agents", "Tác tử xử lý sự cố", "Vai trò AI giúp điều tra và lập phương án. AI chỉ ghi khi người dùng cho phép."],
+    ["repairs", "Job sửa dữ liệu", "Những việc sửa dữ liệu được phép làm. AI và kỹ sư chỉ chọn trong danh sách này."],
     ["audit", "Nhật ký", "Ai đã thay đổi gì, lúc nào."],
     ["wizard", "Thiết lập ban đầu", "Các việc cần xong trước khi chạy chính thức."],
   ];
@@ -117,6 +118,14 @@
     const s = String(status), trial = s.startsWith("SHADOW") ? " (theo dõi thử)" : "";
     const hit = [["BREACH_UNCONFIRMED", "Vi phạm, chưa đủ số kỳ"], ["PASS", "Bình thường"], ["WARN", "Cảnh báo"], ["FAIL", "Lỗi"], ["INSUFFICIENT_DATA", "Chưa đủ dữ liệu"], ["SKIP", "Bỏ qua"]].find(x => s.includes(x[0]));
     return hit ? [hit[0] === "BREACH_UNCONFIRMED" ? "WARN" : hit[0], hit[1] + trial] : ["WARN", s];
+  }
+
+  // Tính đúng công thức của engine: mức sự cố = trung vị ± k × độ lệch thường ngày; mức cảnh báo dùng k − 1
+  function detectorExample(k, minN, n) {
+    if (!(k >= 1.5 && k <= 10)) return "Nhập độ lệch từ 1,5 đến 10 để xem ví dụ.";
+    const v = x => Math.max(0, Math.round(x)).toLocaleString("vi-VN");
+    return `<strong>Ví dụ với các số đang nhập.</strong> Bảng thường có 1.000 dòng mỗi ngày, ngày thường lệch khoảng 50 dòng:
+      <ul><li>Cảnh báo khi dưới ${v(1000 - (k - 1) * 50)} hoặc trên ${v(1000 + (k - 1) * 50)} dòng.</li><li>Sự cố khi dưới ${v(1000 - k * 50)} hoặc trên ${v(1000 + k * 50)} dòng${n > 1 ? `, và lặp lại ${v(n)} kỳ liền` : ""}.</li><li>Kỳ có dưới ${v(minN)} dòng thì không kết luận về tỷ lệ lỗi.</li></ul>`;
   }
 
   function agentForm(a, options, isNew) {
@@ -158,8 +167,12 @@
         omOrgData = await API.get("/api/v2/governance/org");
       }
 
-      let body = "";
-      if (isOmGov && omOrgData) {
+      let body = "", bindExtra = null;
+      if (subTab === "repairs") {
+        const v = await global.RepairJobsView.load(() => renderConfigCenter(container, state, navigate, { tab: "repairs" }));
+        body = v.html;
+        bindExtra = v.bind;
+      } else if (isOmGov && omOrgData) {
         const omNav = `<div class="tabs" role="tablist" data-sp21-gov-tabs>
           ${[
             ["org_tree","Cây tổ chức"],
@@ -397,7 +410,7 @@
                 <div class="table-wrap"><table class="data-table">
                   <thead><tr><th>Tiến trình</th><th>Vai trò</th><th>Trạng thái</th><th>Đã xử lý</th><th>Báo về lúc</th></tr></thead>
                   <tbody>${hbs.map(function (w) {
-                    return `<tr><td class="mono xs">${UI.esc(w.worker_id)}</td><td>${UI.esc(w.role)}</td><td>${UI.statusBadge(w.status === "ALIVE" || w.status === "IDLE" ? "PASS" : "WARN", w.status)}</td><td class="tabular">${UI.esc(w.processed_count)}</td><td class="xs muted">${UI.esc(UI.time(w.last_heartbeat_at))}</td></tr>`;
+                    return `<tr><td class="mono xs">${UI.esc(w.worker_id)}</td><td>${UI.esc(/scheduler/i.test(w.role + w.worker_id) ? "Đo theo lịch" : /outbox|notif/i.test(w.role) ? "Gửi thông báo" : w.role)}</td><td>${UI.statusBadge(w.status === "ALIVE" || w.status === "IDLE" ? "PASS" : "WARN", { ALIVE: "Đang chạy", IDLE: "Đang chờ lượt" }[w.status] || w.status)}</td><td class="tabular">${UI.esc(w.processed_count)}</td><td class="xs muted">${UI.esc(UI.time(w.last_heartbeat_at))}</td></tr>`;
                   }).join("")}</tbody>
                 </table></div>`}
               </section>
@@ -408,10 +421,10 @@
                   <thead><tr><th>Giám sát</th><th>Kỳ</th><th>Trạng thái</th><th>Lần thử / Kế tiếp</th></tr></thead>
                   <tbody>
                     ${retries.map(function (r) {
-                      return `<tr><td class="mono xs">${UI.esc(r.monitor_id)}</td><td class="mono xs">${UI.esc(r.observed_for)}</td><td>${UI.statusBadge("WARN", r.last_status)}</td><td class="xs">${r.attempt_count}/${r.max_retries} · ${UI.esc(UI.time(r.next_retry_at))}</td></tr>`;
+                      return `<tr><td class="mono xs">${UI.esc(r.monitor_id)}</td><td class="mono xs">${UI.esc(r.observed_for)}</td><td>${UI.statusBadge(...runBadge(r.last_status))}</td><td class="xs">${r.attempt_count}/${r.max_retries} · ${UI.esc(UI.time(r.next_retry_at))}</td></tr>`;
                     }).join("")}
                     ${errs.slice(0, 6).map(function (e) {
-                      return `<tr><td class="mono xs">${UI.esc(e.monitor_id)}</td><td class="mono xs">${UI.esc(e.observed_for)}</td><td>${UI.statusBadge("FAIL", "Lỗi")}</td><td class="xs muted">${UI.esc(e.detail)}</td></tr>`;
+                      return `<tr><td class="mono xs">${UI.esc(e.monitor_id)}</td><td class="mono xs">${UI.esc(e.observed_for)}</td><td>${UI.statusBadge("FAIL", "Lỗi")}</td><td class="xs muted"><details><summary>Xem lỗi</summary>${UI.esc(e.detail)}</details></td></tr>`;
                     }).join("")}
                   </tbody>
                 </table></div>`}
@@ -423,7 +436,7 @@
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th>Giám sát</th><th>Kỳ</th><th>Trạng thái</th><th>Lý do</th></tr></thead>
                 <tbody>${skipped.slice(0, 8).map(function (s) {
-                  return `<tr><td class="mono xs">${UI.esc(s.monitor_id)}</td><td class="mono xs">${UI.esc(s.observed_for)}</td><td>${UI.statusBadge("UNKNOWN", s.status)}</td><td class="small">${UI.esc(s.reason)}</td></tr>`;
+                  return `<tr><td class="mono xs">${UI.esc(s.monitor_id)}</td><td class="mono xs">${UI.esc(s.observed_for)}</td><td>${UI.statusBadge("SKIP", "Bỏ qua")}</td><td class="small">${UI.esc(s.reason)}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>`}
             </section>
@@ -436,7 +449,7 @@
             <section class="card stack-sm">
               <div class="card-header">
                 <h2 class="card-title">Kết nối OpenMetadata</h2>
-                ${UI.statusBadge(rt.connected ? "PASS" : "WARN", rt.connected ? "Đã đồng bộ REST" : (rt.rest_enabled ? "Chưa đồng bộ" : "Demo ngoại tuyến"))}
+                ${UI.statusBadge(rt.connected ? "PASS" : "WARN", rt.connected ? "Đã đồng bộ" : (rt.rest_enabled ? "Chưa đồng bộ" : "Demo ngoại tuyến"))}
               </div>
               <div class="grid-3">
                 <div class="kv-row"><span>Phiên bản đã đọc</span><strong>${UI.esc(rt.observed_version || "Chưa xác minh")}</strong></div>
@@ -451,7 +464,7 @@
                   <button type="button" class="btn btn-primary" id="btnOmPreview" data-om-check="preview">Đọc thử danh mục</button>
                 </div>
                 <div id="omTestOutput" role="status" aria-live="polite"></div>` : ""}
-              ${rt.can_sync && rt.rest_enabled ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSyncOm">Đồng bộ lại toàn bộ</button><span class="xs muted">Dùng catalog đang chạy, không giới hạn theo schema thử.</span></div>' : ""}
+              ${rt.can_sync && rt.rest_enabled ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSyncOm">Đồng bộ lại toàn bộ</button><span class="xs muted">Chỉ đọc từ OpenMetadata. Hệ thống cũng tự làm mới khoảng 100 giây một lần.</span></div>' : ""}
             </section>
             ${syncStatusHtml(await API.get("/api/v2/openmetadata/sync-status"))}
             <section class="card stack-sm">
@@ -489,17 +502,18 @@
           <section class="card stack-sm">
             <div class="card-header">
               <h2 class="card-title">${UI.esc(list.length < (cc.assets_ownership_total || 0) ? `${list.length} trong ${cc.assets_ownership_total}` : list.length)} bảng</h2>
+              ${list.length > 8 ? '<input type="search" class="input toolbar-search" id="assetFilter" placeholder="Lọc theo tên, miền hoặc chủ sở hữu" aria-label="Lọc bảng">' : ""}
             </div>
             <div class="table-wrap"><table class="data-table">
               <thead><tr><th scope="col">Bảng</th><th scope="col">Miền</th><th scope="col">Mức quan trọng</th><th scope="col">Chủ sở hữu</th><th scope="col">Đội phụ trách</th><th scope="col">Tình trạng</th></tr></thead>
               <tbody>${list.map(function (a) {
                 const st = a.owner_status === "MISSING_OWNER" ? "FAIL" : (a.owner_status === "INACTIVE_OWNER_ONLY" ? "WARN" : "PASS");
-                return `<tr>
-                  <td class="mono xs">${UI.esc(a.fqn)}</td>
+                return `<tr data-find="${UI.esc([a.fqn, UI.unitVi(a.domain), ...(a.owners || []), "tier " + a.tier].join(" ").toLowerCase())}">
+                  <td><strong>${UI.esc(a.name || a.fqn.split(".").pop())}</strong><div class="mono xs muted">${UI.esc(a.fqn)}</div></td>
                   <td>${UI.esc(UI.unitVi(a.domain))}</td>
                   <td class="tabular">Tier ${UI.esc(a.tier)}</td>
                   <td class="mono xs">${UI.esc((a.owners || []).join(", ") || "Chưa gán")}</td>
-                  <td class="mono xs">${UI.esc(a.team_id || "—")}</td>
+                  <td class="small" title="${UI.esc(a.team_id || "")}">${UI.esc(((gov.teams || []).find(x => x.team_id === a.team_id) || {}).name || a.team_id || "Chưa có đội")}</td>
                   <td>${UI.statusBadge(st, { MISSING_OWNER: "Thiếu chủ sở hữu", INACTIVE_OWNER_ONLY: "Chủ sở hữu đã nghỉ" }[a.owner_status] || "Đủ")}</td>
                 </tr>`;
               }).join("")}</tbody>
@@ -515,24 +529,26 @@
                 <h2 class="card-title">Độ nhạy chung</h2>
                 <button type="button" class="btn btn-sm" id="btnGoTemplates">Xem mẫu giám sát &rarr;</button>
               </div>
-              <div class="grid-4">
-                ${field("detMadZ", "mad_z_thresh", "Lệch bao nhiêu thì coi là bất thường", det.mad_z_thresh, 'type="number" step="0.1" min="1.5" max="10"', "Số lần độ lệch thường ngày (1,5 đến 10). Càng nhỏ càng nhạy.")}
-                ${field("detMinN", "min_sample_size", "Số dòng tối thiểu để kết luận", det.min_sample_size, 'type="number" min="5" max="10000"')}
-                ${field("detPsiW", "psi_warn", "Lệch phân phối: cảnh báo từ", det.psi_warn, 'type="number" step="0.01" min="0.05" max="0.5"', "Chỉ số PSI.")}
-                ${field("detPsiF", "psi_fail", "Lệch phân phối: sự cố từ", det.psi_fail, 'type="number" step="0.01"', "Phải lớn hơn mức cảnh báo.")}
-                ${field("detConsec", "consecutive_n_default", "Số kỳ lỗi liên tiếp mới báo", det.consecutive_n_default, 'type="number" min="1" max="10"', "Mặc định cho giám sát mới.")}
+              <div class="grid-2">
+                ${field("detMadZ", "mad_z_thresh", "Lệch bao nhiêu lần thì là sự cố", det.mad_z_thresh, 'type="number" step="0.1" min="1.5" max="10"', "Áp dụng khi so số dòng và tỷ lệ để trống với các kỳ trước (cần ít nhất 10 kỳ). Giảm: báo sớm hơn, dễ báo nhầm hơn. Tăng: ít báo hơn, dễ bỏ sót lệch nhỏ. Để 3,5: bảng Tier 1 dùng 3,5, các mức còn lại dùng 4. Số khác áp dụng như nhau cho mọi bảng.")}
+                ${field("detMinN", "min_sample_size", "Số dòng tối thiểu để kết luận", det.min_sample_size, 'type="number" min="5" max="10000"', "Kỳ có ít dòng hơn thì tỷ lệ lỗi được ghi là chưa đủ dữ liệu, không báo. Giảm: kết luận được với bảng nhỏ nhưng một dòng lỗi đã đẩy tỷ lệ lên cao. Không áp dụng cho kiểm tra số dòng.")}
+                ${field("detPsiW", "psi_warn", "Lệch phân phối: cảnh báo từ", det.psi_warn, 'type="number" step="0.01" min="0.05" max="0.5"', "Chỉ số PSI đo cơ cấu giá trị thay đổi so với trước, 0 là không đổi. Giảm: nhạy hơn với thay đổi nhỏ.")}
+                ${field("detPsiF", "psi_fail", "Lệch phân phối: sự cố từ", det.psi_fail, 'type="number" step="0.01"', "Từ mức này sẽ mở sự cố. Phải lớn hơn mức cảnh báo.")}
+                ${field("detConsec", "consecutive_n_default", "Số kỳ lỗi liên tiếp mới báo", det.consecutive_n_default, 'type="number" min="1" max="10"', "Điền sẵn cho giám sát tạo mới, giám sát đang chạy không đổi. 1: báo ngay kỳ đầu. Tăng: bớt báo nhầm, biết muộn hơn.")}
               </div>
+              <div class="live-example" id="detExample" role="status"></div>
+              <p class="small muted">Thay đổi có hiệu lực từ lần đo kế tiếp, sự cố đã mở giữ nguyên. Khôi phục số cũ ở trang Nhật ký.</p>
               <div class="inline-error" id="detError" role="alert"></div>
               ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-primary" id="btnSaveDet">Lưu</button></div>' : ""}
             </section>
             <section class="card stack-sm">
               <div class="card-header"><h2 class="card-title">Thời hạn theo mức quan trọng</h2></div>
-              <p class="xs muted">${UI.esc(sla.policy_note || "")}</p>
+              <p class="small muted">Mức quan trọng (Tier) lấy từ OpenMetadata, Tier 1 là quan trọng nhất. Quá hạn thì sự cố được báo lên đội chuyển cấp. ${UI.esc(sla.policy_note || "")}</p>
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">Mức</th><th scope="col">Hạn phát hiện (phút)</th><th scope="col">Hạn tiếp nhận (phút)</th><th scope="col">Hạn xử lý xong (phút)</th><th scope="col">Đội chuyển cấp</th></tr></thead>
                 <tbody>${["tier_1", "tier_2", "tier_3", "tier_4"].map(function (tk) {
                   const t = sla[tk] || {};
-                  return `<tr><td><strong>${UI.esc(tk.replace("tier_", "Tier "))}</strong></td><td class="tabular">${UI.esc(t.sla_minutes)}</td><td class="tabular">${UI.esc(t.ack_minutes)}</td><td class="tabular">${UI.esc(t.resolve_minutes)}</td><td class="mono xs">${UI.esc(t.escalation_team)}</td></tr>`;
+                  return `<tr><td><strong>${UI.esc(tk.replace("tier_", "Tier "))}</strong></td><td class="tabular">${UI.esc(t.sla_minutes)}</td><td class="tabular">${UI.esc(t.ack_minutes)}</td><td class="tabular">${UI.esc(t.resolve_minutes)}</td><td title="${UI.esc(t.escalation_team)}">${UI.esc(((gov.teams || []).find(x => x.team_id === t.escalation_team) || {}).name || t.escalation_team || "Chưa đặt")}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>
             </section>
@@ -550,12 +566,12 @@
                 ${canRunSched ? '<button type="button" class="btn btn-sm btn-primary" id="btnRunSchedNow">Đo tất cả ngay</button>' : ""}
               </div>
               <div class="grid-3">
-                <div class="form-group"><label for="schInterval">Đo lại sau mỗi (giây, 10 đến 86400)</label><input class="input" type="number" id="schInterval" value="${UI.esc(scCfg.interval_seconds || 300)}"></div>
-                <div class="form-group"><label for="schConc">Số giám sát đo cùng lúc (1 đến 16)</label><input class="input" type="number" id="schConc" value="${UI.esc(scCfg.max_concurrent_monitors || 2)}"></div>
+                <div class="form-group"><label for="schInterval">Đo lại sau mỗi (giây, 10 đến 86400)</label><input class="input" type="number" id="schInterval" value="${UI.esc(scCfg.interval_seconds || 300)}">${UI.help("300 là 5 phút. Ngắn hơn thì phát hiện sớm hơn nhưng truy vấn vào nguồn nhiều hơn.")}</div>
+                <div class="form-group"><label for="schConc">Số giám sát đo cùng lúc (1 đến 16)</label><input class="input" type="number" id="schConc" value="${UI.esc(scCfg.max_concurrent_monitors || 2)}">${UI.help("Tăng thì xong lượt đo nhanh hơn nhưng nguồn chịu nhiều truy vấn cùng lúc hơn.")}</div>
                 <div class="form-group"><label for="schCadence">Kỳ dữ liệu mặc định</label>
                   <select class="select" id="schCadence">
                     ${["D-1", "D0", "hourly", "daily", "weekly", "monthly"].map(function (c) { return `<option value="${c}" ${(scCfg.default_cadence || "D-1") === c ? "selected" : ""}>${{ "D-1": "Hôm trước (D-1)", D0: "Trong ngày (D0)", hourly: "Theo giờ", daily: "Theo ngày", weekly: "Theo tuần", monthly: "Theo tháng" }[c]}</option>`; }).join("")}
-                  </select>
+                  </select>${UI.help("Mỗi lượt đo kiểm tra kỳ nào. Hôm trước (D-1) hợp với dữ liệu nạp qua đêm.")}
                 </div>
               </div>
               ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-primary" id="btnSaveSched">Lưu</button></div>' : ""}
@@ -576,7 +592,7 @@
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">Mã lượt</th><th scope="col">Giám sát</th><th scope="col">Kích hoạt</th><th scope="col">Kỳ dữ liệu</th><th scope="col">Kết quả</th><th scope="col">Sự cố sinh ra</th><th scope="col">Thời điểm</th></tr></thead>
                 <tbody>${runs.map(function (r) {
-                  return `<tr><td class="mono xs">${UI.esc(r.run_id)}</td><td class="mono">${UI.esc(r.monitor_id)}</td><td>${UI.esc({ manual: "Bấm tay", schedule: "Theo lịch", scheduled: "Theo lịch" }[r.trigger_type] || r.trigger_type)}</td><td class="mono xs">${UI.esc(r.observed_for)}</td><td>${UI.statusBadge(...runBadge(r.status))}</td><td class="mono xs">${UI.esc(r.incident_id || "—")}</td><td class="xs muted">${UI.esc(r.started_at)}</td></tr>`;
+                  return `<tr><td class="mono xs">${UI.esc(r.run_id)}</td><td class="mono">${UI.esc(r.monitor_id)}</td><td>${UI.esc({ manual: "Bấm tay", schedule: "Theo lịch", scheduled: "Theo lịch" }[r.trigger_type] || r.trigger_type)}</td><td class="mono xs">${UI.esc(r.observed_for)}</td><td>${UI.statusBadge(...runBadge(r.status))}</td><td class="mono xs">${UI.esc(r.incident_id || "—")}</td><td class="xs muted">${UI.esc(UI.time(r.started_at))}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>`}
             </section>
@@ -594,9 +610,9 @@
                 <div class="grid-3">
                   <div class="form-group"><label for="ntPrimary">Kênh chính</label><select class="select" id="ntPrimary">${chOpts(nf.primary_channel)}</select></div>
                   <div class="form-group"><label for="ntFallback">Kênh dự phòng</label><select class="select" id="ntFallback"><option value="">Không dùng</option>${chOpts(nf.fallback_channel)}</select></div>
-                  ${field("ntEsc", "escalation_minutes", "Chuyển cấp nếu quá hạn thêm (phút)", nf.escalation_minutes, 'type="number" min="5" max="1440"')}
-                  ${field("ntMax", "max_attempts", "Số lần thử gửi", nf.max_attempts, 'type="number" min="1" max="10"')}
-                  ${field("ntBackoff", "backoff_seconds", "Chờ giữa hai lần thử (giây)", nf.backoff_seconds, 'type="number" min="5" max="3600"')}
+                  ${field("ntEsc", "escalation_minutes", "Chuyển cấp nếu quá hạn thêm (phút)", nf.escalation_minutes, 'type="number" min="5" max="1440"', "Quá hạn xử lý thêm chừng này phút mà chưa xong thì báo lên đội chuyển cấp.")}
+                  ${field("ntMax", "max_attempts", "Số lần thử gửi", nf.max_attempts, 'type="number" min="1" max="10"', "Gửi lỗi hết số lần này thì tin chuyển sang Gửi hỏng và phải bấm gửi lại.")}
+                  ${field("ntBackoff", "backoff_seconds", "Chờ giữa hai lần thử (giây)", nf.backoff_seconds, 'type="number" min="5" max="3600"', "Đặt dài hơn nếu kênh nhận hay giới hạn tần suất.")}
                 </div>
                 <label class="small"><input type="checkbox" id="ntLive" ${nf.dry_run ? "" : "checked"}> Gửi thật ra ngoài hệ thống</label>
                 <p class="small muted">Địa chỉ webhook, máy chủ email và người nhận email khai báo trên máy chủ (DQ_WEBHOOK_URL, DQ_SMTP_HOST, DQ_SMTP_TO). Người phụ trách được ghi tên trong nội dung tin.</p>
@@ -649,6 +665,7 @@
           </section>`;
       } else {
         const hist = cc.history || [];
+        const who = id => ((gov.users || []).find(u => u.user_id === id) || {}).display_name || id;
         body = `
           <div class="stack-md">
             <section class="card stack-sm">
@@ -657,16 +674,16 @@
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">#</th><th scope="col">Phần cấu hình</th><th scope="col">Phiên bản</th><th scope="col">Người sửa</th><th scope="col">Lý do</th><th scope="col">Thời điểm</th><th scope="col">Khôi phục</th></tr></thead>
                 <tbody>${hist.map(function (h) {
-                  return `<tr><td class="tabular">${h.history_id}</td><td>${UI.esc(SECTION_VI[h.section] || h.section)}</td><td class="tabular">v${h.version}</td><td>${UI.esc(h.actor_id)}</td><td class="small">${UI.esc(h.reason)}</td><td class="xs muted">${UI.esc(UI.time(h.recorded_at))}</td><td>${canManage ? `<button type="button" class="btn btn-sm" data-cfg-rb="${h.history_id}" data-cfg-sec="${UI.esc(h.section)}">Khôi phục</button>` : "—"}</td></tr>`;
+                  return `<tr><td class="tabular">${h.history_id}</td><td>${UI.esc(SECTION_VI[h.section] || h.section)}</td><td class="tabular">v${h.version}</td><td>${UI.esc(who(h.actor_id))}</td><td class="small">${UI.esc(h.reason)}</td><td class="xs muted">${UI.esc(UI.time(h.recorded_at))}</td><td>${canManage ? `<button type="button" class="btn btn-sm" data-cfg-rb="${h.history_id}" data-cfg-sec="${UI.esc(h.section)}">Khôi phục</button>` : "—"}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>`}
             </section>
             <section class="card stack-sm">
               <div class="card-header"><h2 class="card-title">Mọi thao tác (${(gov.audit_log || []).length} gần nhất)</h2></div>
               <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Thời điểm</th><th scope="col">Người thực hiện</th><th scope="col">Hành động</th><th scope="col">Đối tượng</th><th scope="col">Trước &rarr; Sau</th><th scope="col">Chi tiết</th></tr></thead>
+                <thead><tr><th scope="col">Thời điểm</th><th scope="col">Người thực hiện</th><th scope="col">Hành động</th><th scope="col">Đối tượng</th><th scope="col">Chi tiết</th></tr></thead>
                 <tbody>${(gov.audit_log || []).map(function (a) {
-                  return `<tr><td class="xs muted">${UI.esc(UI.time(a.recorded_at))}</td><td>${UI.esc(a.actor_id)}<div class="xs muted">${UI.esc(a.actor_role)}</div></td><td class="mono xs">${UI.esc(a.action)}</td><td class="mono xs">${UI.esc(a.target_id)}</td><td class="xs">${UI.esc(a.before_state || "—")} &rarr; ${UI.esc(a.after_state || "—")}</td><td class="small">${UI.esc(a.detail)}</td></tr>`;
+                  return `<tr><td class="xs muted">${UI.esc(UI.time(a.recorded_at))}</td><td>${UI.esc(who(a.actor_id))}<div class="xs muted">${UI.esc(UI.roleVi(a.actor_role))}</div></td><td title="${UI.esc(a.action)}">${UI.esc(UI.actionVi(a.action))}</td><td class="mono xs">${UI.esc(a.target_id)}</td><td class="small">${String(a.detail || "").length > 160 ? `${UI.esc(a.detail.slice(0, 120))}… <details><summary class="xs">Xem hết</summary>${UI.esc(a.detail)}</details>` : UI.esc(a.detail)}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>
             </section>
@@ -826,6 +843,18 @@
         } catch (err) { container.querySelector("#omCfgError").textContent = err.message; }
       });
 
+      if (bindExtra) bindExtra(container);
+      container.querySelector("#assetFilter")?.addEventListener("input", ev => {
+        const q = ev.target.value.trim().toLowerCase();
+        container.querySelectorAll("tr[data-find]").forEach(tr => tr.classList.toggle("is-hidden", !tr.dataset.find.includes(q)));
+      });
+      const live = container.querySelector("#detExample");
+      if (live) {
+        const draw = () => { live.innerHTML = detectorExample(Number(container.querySelector("#detMadZ").value), Number(container.querySelector("#detMinN").value), Number(container.querySelector("#detConsec").value)); };
+        ["#detMadZ", "#detMinN", "#detConsec"].forEach(id => container.querySelector(id).addEventListener("input", draw));
+        draw();
+      }
+
       // Tab 5: Detector params
       const goTplBtn = container.querySelector("#btnGoTemplates");
       if (goTplBtn) goTplBtn.addEventListener("click", function () { navigate("monitor_config", { tab: "catalog" }); });
@@ -843,7 +872,7 @@
               consecutive_n_default: Number(container.querySelector("#detConsec").value),
             },
           });
-          UI.showToast("Đã lưu tham số phát hiện", "success");
+          UI.showToast("Đã lưu độ nhạy. Áp dụng từ lần đo kế tiếp.", "success");
           renderConfigCenter(container, state, navigate, { tab: "detector" });
         } catch (err) { container.querySelector("#detError").textContent = err.message; }
       });
@@ -853,7 +882,7 @@
       if (runSchBtn) runSchBtn.addEventListener("click", async function () {
         try {
           const r = await API.post("/api/v2/scheduler/run", { force_rerun: true });
-          UI.showToast(`Đã đo ${r.executed_count} giám sát`, "success");
+          UI.showToast(r.executed_count ? `Đã đo ${r.executed_count} giám sát. Kết quả ở bảng Các lượt đo gần nhất.` : "Không có giám sát nào đang bật để đo.", r.executed_count ? "success" : "warn");
           renderConfigCenter(container, state, navigate, { tab: "scheduler" });
         } catch (err) { UI.showToast(err.message, "error"); }
       });
@@ -870,7 +899,7 @@
               default_cadence: container.querySelector("#schCadence").value || "D-1",
             },
           });
-          UI.showToast("Đã lưu lịch chạy", "success");
+          UI.showToast("Đã lưu lịch chạy. Áp dụng từ lượt kế tiếp.", "success");
           renderConfigCenter(container, state, navigate, { tab: "scheduler" });
         } catch (err) { container.querySelector("#schError").textContent = err.message; }
       });
@@ -882,7 +911,7 @@
           UI.confirmDialog("Gửi lại thông báo?", `Thông báo ${did} sẽ được gửi lại ở lượt kế tiếp.`, async function () {
             try {
               await API.post(`/api/v2/outbox/${encodeURIComponent(did)}/replay`, { extra_attempts: 2 });
-              UI.showToast(`Đã xếp ${did} để gửi lại`, "success");
+              UI.showToast("Đã xếp hàng gửi lại. Tin được gửi ở lượt kế tiếp.", "success");
               renderConfigCenter(container, state, navigate, { tab: "notify" });
             } catch (err) { UI.showToast(err.message, "error"); }
           }, "Gửi lại");
@@ -995,13 +1024,13 @@
               if (!payload.conn_id) throw new Error("Chọn kết nối nguồn trước khi kiểm tra.");
             }
             const res = await API.post(`/api/v2/setup-wizard/step/${stepNo}`, payload);
-            UI.showToast(`Bước ${stepNo}: Đã xác nhận thành công`, "success");
+            UI.showToast(`Bước ${stepNo} đã đạt.`, "success");
             if (banner) {
               banner.innerHTML = `<div class="badge badge-pass">Bước ${UI.esc(stepNo)} hoàn tất (${UI.esc(res.wizard && res.wizard.completed_count)}/${UI.esc(res.wizard && res.wizard.total_steps)})</div>`;
             }
             renderConfigCenter(container, state, navigate, { tab: "wizard" });
           } catch (err) {
-            UI.showToast(`Bước ${stepNo} lỗi: ${err.message}`, "error");
+            UI.showToast(`Bước ${stepNo} chưa đạt: ${err.message}`, "error");
             if (banner) {
               banner.innerHTML = `<div class="badge badge-fail">Lỗi bước ${UI.esc(stepNo)}: ${UI.esc(err.message)} — Nhấn "Thử lại" sau khi khắc phục.</div>`;
             }
@@ -1018,7 +1047,7 @@
           UI.confirmDialog("Khôi phục cấu hình?", `${SECTION_VI[sec] || sec} trở về như trước thay đổi #${hid}.`, async function () {
             try {
               await API.post(`/api/v2/config/history/${hid}/rollback`, { reason: `Rollback từ giao diện Quản trị hệ thống (#${hid})` });
-              UI.showToast("Đã khôi phục cấu hình", "success");
+              UI.showToast("Đã khôi phục cấu hình cũ. Áp dụng ngay.", "success");
               renderConfigCenter(container, state, navigate, { tab: "audit" });
             } catch (err) { UI.showToast(err.message, "error"); }
           }, "Khôi phục ngay");

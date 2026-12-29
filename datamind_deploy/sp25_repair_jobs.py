@@ -573,6 +573,9 @@ class RepairJobs:
             return {"status_code": 409, "error": f"Chưa hoàn tác được: {why}"}
         self._finish(repair_id, "ROLLED_BACK", {}, f"Đã trả kỳ {period} về {r['rows_before']} dòng như trước khi sửa.")
         with self._lock:
+            # Kết quả đo lại đã đạt là của dữ liệu vừa bị trả về: bỏ đi để không ai đóng nhầm; sự cố đã đóng thì mở lại
+            self.con.execute("UPDATE spm05_incident SET incident_status='IN_PROGRESS', recovery_status='UNVERIFIED', remeasure_evidence_json=NULL, close_reason=NULL, close_note=NULL, closed_at=NULL, "
+                             "version=version+1 WHERE incident_id=?", (r["incident_id"],))
             self.svc._audit(user["user_id"], user["role"], "repair_rolled_back", "incident", r["incident_id"], inc["domain"], "DONE", "ROLLED_BACK", f"Hoàn tác lần sửa {repair_id}, kỳ {period}")
             self.con.commit()
         return {"status_code": 200, "repair": next(x for x in self.runs_for_incident(r["incident_id"]) if x["repair_id"] == repair_id)}
