@@ -111,8 +111,10 @@ services:
     volumes:
       - minio_lake_data:/data
     networks:
-      - openmetadata_app_net
-      - ew-dev_default
+      openmetadata_app_net:
+        aliases: ["demo-datalake-minio"]
+      ew-dev_default:
+        aliases: ["demo-datalake-minio"]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health || wget -qO- http://127.0.0.1:9000/health >/dev/null"]
       interval: 5s
@@ -146,7 +148,7 @@ services:
       DEMO_CH_ADMIN_PASS: ${DEMO_CH_ADMIN_PASS}
       DEMO_CH_RO_USER: ch_ro
       DEMO_CH_RO_PASS: ${DEMO_CH_RO_PASS:?missing DEMO_CH_RO_PASS}
-      DEMO_MINIO_ENDPOINT: http://demo_datalake_minio:9000
+      DEMO_MINIO_ENDPOINT: http://demo-datalake-minio:9000
       DEMO_MINIO_USER: ${DEMO_MINIO_USER}
       DEMO_MINIO_PASS: ${DEMO_MINIO_PASS}
       DEMO_SQLITE_DIR: /demo_sqlite

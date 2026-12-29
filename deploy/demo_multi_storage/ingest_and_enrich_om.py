@@ -353,7 +353,7 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
                 "config": {
                     "type": "S3",
                     "awsConfig": {
-                        "endPointURL": os.environ.get("DEMO_MINIO_ENDPOINT", "http://demo_datalake_minio:9000"),
+                        "endPointURL": os.environ.get("DEMO_MINIO_ENDPOINT", "http://demo-datalake-minio:9000"),
                         "awsRegion": "us-east-1",
                         "enabled": False,
                     },
