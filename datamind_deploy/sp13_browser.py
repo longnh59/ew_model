@@ -658,10 +658,13 @@ def check_sp21_playwright(browser, base, svc):
             inc_tab_txt = p_f104.locator('[data-asset-tab="incidents"]').inner_text()
             assert "(0)" in inc_tab_txt, f"Reused FQN table B leaked incidents: {inc_tab_txt}"
             p_f104.locator('[data-asset-tab="quality"]').click()
+            p_f104.locator('[data-asset-tab="quality"].active').wait_for()
             q_txt = p_f104.locator("#mainView").inner_text()
             assert "0" in q_txt and "Số monitor đang gắn trên tài sản" in q_txt, q_txt
             p_f104.locator('[data-asset-tab="incidents"]').click()
-            assert "Chưa có sự cố nào" in p_f104.locator("#mainView").inner_text()
+            p_f104.locator('[data-asset-tab="incidents"].active').wait_for()
+            inc_body = p_f104.locator("#mainView").inner_text()
+            assert "Chưa có sự cố nào" in inc_body, inc_body
             print("SP21.1 Playwright PASS: non-admin 403 explain + reused-FQN table B isolated (0 incidents, 0 monitors)")
         finally:
             p_f104.close()
