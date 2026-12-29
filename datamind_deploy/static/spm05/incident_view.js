@@ -188,7 +188,7 @@
               <h2 class="card-title">Ảnh hưởng và người phụ trách</h2>
               <div class="kv-row"><span>Bảng và báo cáo phía sau</span><button type="button" class="btn btn-sm btn-ghost" data-go-tab="lineage">${inc.downstreams.length} tài sản</button></div>
               <div class="kv-row"><span>Chủ sở hữu</span><span>${UI.esc(userName(inc.owner_id) || "Thiếu chủ sở hữu")}</span></div>
-              <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc(inc.team_id || "Hàng đợi quản trị thiếu chủ sở hữu")}</span></div>
+              <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc((inc.team_id !== "unassigned_owner_escalation" && inc.team_id) || "Hàng đợi quản trị thiếu chủ sở hữu")}</span></div>
               <div class="kv-row"><span>Người đang xử lý</span><strong>${UI.esc(userName(inc.assignee_id) || "Chưa tiếp nhận")}</strong></div>
               <div class="kv-row"><span>Nguyên nhân đã xác minh</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Chưa xác định")}</span></div>
               ${omLinks.table_url ? `

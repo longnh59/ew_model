@@ -59,6 +59,7 @@ docker compose --env-file "${EW_DOCKER_DIR}/.env" --env-file "${DEMO_ENV}" \
 docker volume rm -f ew-dev_data || true
 
 echo "=== [3/5] Rebuild EW images with Email+Password OpenMetadata login ==="
+export EW_GIT_SHA="$(git -C "${EW_DOCKER_DIR}" rev-parse HEAD 2>/dev/null || true)" EW_GIT_BRANCH="$(git -C "${EW_DOCKER_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 docker compose --env-file "${EW_DOCKER_DIR}/.env" -f compose.dev.yml -f compose.override.yml build web
 docker build -t ew-model-dev-multidb:local -f "${SCRIPT_DIR}/Dockerfile.ew-multidb" "${SCRIPT_DIR}"
 

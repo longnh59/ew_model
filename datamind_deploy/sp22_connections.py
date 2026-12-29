@@ -214,6 +214,13 @@ def refuse_reserved_host(host: str, port: int) -> None:
         raise FieldError("host", "Địa chỉ này thuộc dải dành riêng của hạ tầng, không phải máy chủ CSDL.")
 
 
+def refuse_reserved_dsn(params: dict[str, Any]) -> None:
+    """DSN tự mang địa chỉ máy chủ (có thể nhiều địa chỉ, có thể là hostaddr) nên phải kiểm tra riêng."""
+    for host in f"{params.get('host') or ''},{params.get('hostaddr') or ''}".split(","):
+        if host and not host.startswith("/"):
+            refuse_reserved_host(host, 0)
+
+
 def default_schema(cfg: dict[str, Any], schema: str = "") -> str:
     """Schema thực dùng để tra metadata khi người dùng không chỉ định."""
     d = str(cfg.get("db_type") or "").lower()

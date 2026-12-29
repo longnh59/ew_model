@@ -1188,6 +1188,12 @@ table.data-table tbody tr:hover { background: var(--surface-hover); }
   margin: 21px 12px 5px;
 }
 .nav-item { min-height: 43px; color: var(--rail-text); }
+.nav-group { margin-top: 14px; }
+.nav-group > summary { list-style: none; cursor: pointer; }
+.nav-group > summary::-webkit-details-marker { display: none; }
+.nav-group > summary::after { content: "▸"; margin-left: auto; }
+.nav-group[open] > summary::after { content: "▾"; }
+.sidebar-collapsed .nav-group > summary::after { margin-left: 0; }
 .nav-item svg, .metric-icon svg { width: 19px; height: 19px; flex-shrink: 0; }
 .sidebar .nav-item.active { color: white; background: var(--rail-active); }
 .sidebar-footer-text { color: var(--rail-text); overflow-wrap: anywhere; }

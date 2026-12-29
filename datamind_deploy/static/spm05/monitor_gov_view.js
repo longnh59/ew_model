@@ -77,16 +77,22 @@
     return spec;
   }
 
-  const TRIAL_STATUS = { PASS: "Bình thường", WARN: "Sẽ cảnh báo", FAIL: "Sẽ mở sự cố", INSUFFICIENT_DATA: "Chưa đủ dữ liệu" };
+  const TRIAL_STATUS = { PASS: "Bình thường", WARN: "Vượt ngưỡng cảnh báo", FAIL: "Vượt ngưỡng lỗi", INSUFFICIENT_DATA: "Chưa đủ dữ liệu" };
+  const TRIAL_OUTCOME = { UNCONFIRMED: "Chưa đủ số kỳ liên tiếp, chưa báo", OPEN: "Sẽ mở sự cố", MERGED: "Ghi thêm vào sự cố đang mở" };
 
   function trialHtml(t) {
     const rows = t.periods || [];
     const num = v => typeof v === "number" ? v.toLocaleString("vi-VN", { maximumFractionDigits: 4 }) : "—";
     return `<div class="stack-md" data-trial-result="${t.ok ? "ok" : "fail"}">
       <div>${UI.statusBadge(t.ok ? "PASS" : "FAIL", t.ok ? "Đọc được dữ liệu thật" : "Chưa đọc được dữ liệu")}</div>
-      ${t.ok ? `<p>Đã đo thử ${rows.length} kỳ, ${t.periods_with_data} kỳ có dữ liệu. Với cấu hình này sẽ có <strong>${t.would_alert}</strong> kỳ bị báo.${t.stopped_early ? " Dừng sớm vì truy vấn chậm." : ""}</p>` : `<div class="notice-box"><strong>${UI.esc(t.cause)}</strong></div>`}
-      ${rows.length ? `<div class="table-wrap probe-tables"><table class="data-table"><thead><tr><th scope="col">Kỳ</th><th scope="col">Số dòng</th><th scope="col">Giá trị đo</th><th scope="col">Kết quả</th></tr></thead>
-        <tbody>${rows.slice().reverse().map(p => `<tr><td class="tabular">${UI.esc(p.period)}</td><td class="tabular">${num(p.rows)}</td><td class="tabular">${num(p.value)}</td><td title="${UI.esc(p.detail || "")}">${UI.statusBadge(p.rows ? p.status : "NOT_EVALUATED", p.rows ? (TRIAL_STATUS[p.status] || p.status) : "Không có dữ liệu")}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      ${t.ok ? `<p>Đã đo thử ${rows.length} kỳ, ${t.periods_with_data} kỳ có dữ liệu. ${t.stopped_early ? " Dừng sớm vì truy vấn chậm." : ""}</p>
+        <div class="kv-row"><span>Số kỳ vượt ngưỡng</span><strong class="tabular">${t.over_threshold}</strong></div>
+        ${t.consecutive_n > 1 ? `<div class="kv-row"><span>Trong đó chưa đủ ${t.consecutive_n} kỳ liên tiếp</span><strong class="tabular">${t.unconfirmed}</strong></div>` : ""}
+        <div class="kv-row"><span>Số kỳ sẽ báo</span><strong class="tabular">${t.would_alert}</strong></div>
+        <div class="kv-row"><span>Số sự cố sẽ mở</span><strong class="tabular">${t.would_open_incidents}</strong></div>
+        <p class="xs muted">Tính cho chế độ chính thức, giả sử sự cố chưa được đóng trong các kỳ này. Theo dõi thử không mở sự cố.</p>` : `<div class="notice-box"><strong>${UI.esc(t.cause)}</strong></div>`}
+      ${rows.length ? `<div class="table-wrap probe-tables"><table class="data-table"><thead><tr><th scope="col">Kỳ</th><th scope="col">Số dòng</th><th scope="col">Giá trị đo</th><th scope="col">Kết quả</th><th scope="col">Xử lý</th></tr></thead>
+        <tbody>${rows.slice().reverse().map(p => `<tr><td class="tabular">${UI.esc(p.period)}</td><td class="tabular">${num(p.rows)}</td><td class="tabular">${num(p.value)}</td><td title="${UI.esc(p.detail || "")}">${UI.statusBadge(p.rows ? p.status : "NOT_EVALUATED", p.rows ? (TRIAL_STATUS[p.status] || p.status) : "Không có dữ liệu")}</td><td class="small">${TRIAL_OUTCOME[p.outcome] || "—"}</td></tr>`).join("")}</tbody></table></div>` : ""}
       ${t.technical_detail ? `<details><summary class="small">Chi tiết kỹ thuật</summary><pre class="mono xs probe-detail">${UI.esc(t.technical_detail)}</pre></details>` : ""}
     </div>`;
   }
@@ -220,13 +226,15 @@
 
     try {
       const data = await API.get("/api/v2/monitors");
-      const mons = data.monitors || [];
+      const focusId = (opts && opts.monitorId) || "";
+      const allMons = data.monitors || [];
+      const mons = focusId ? allMons.filter(m => m.monitor_id === focusId) : allMons;
       const tpls = data.templates || [];
       const assets = data.assets || [];
       const conns = data.connections || [];
       const wiz = state.wizard;
       const tabs = [
-        ["list", "Danh sách (" + mons.length + ")"],
+        ["list", "Danh sách (" + allMons.length + ")"],
         ["wizard", wiz.monitor_id ? "Sửa giám sát" : "Tạo giám sát"],
         ["catalog", "Mẫu cảnh báo (" + tpls.length + ")"],
       ];
@@ -237,7 +245,7 @@
         body = `
           <section class="card stack-sm">
             <div class="table-toolbar">
-              <span class="small muted">Giám sát đang theo dõi thử vẫn đo và ghi kết quả nhưng không gửi thông báo.</span>
+              ${focusId ? '<button type="button" class="btn btn-sm" id="btnAllMonitors">Xem tất cả giám sát</button>' : '<span class="small muted">Giám sát đang theo dõi thử vẫn đo và ghi kết quả nhưng không gửi thông báo.</span>'}
               ${data.can_configure ? '<button type="button" class="btn btn-primary" id="btnNewMonitor">Tạo giám sát</button>' : ""}
             </div>
             ${mons.length ? `<div class="table-wrap"><table class="data-table">
@@ -347,6 +355,7 @@
           renderMonitorConfig(container, state, navigate, { tab: "wizard" });
         });
       });
+      container.querySelector("#btnAllMonitors")?.addEventListener("click", () => navigate("monitor_config", { tab: "list" }));
       container.querySelector("#btnNewMonitor")?.addEventListener("click", () => {
         state.wizard = state.newWizard();
         renderMonitorConfig(container, state, navigate, { tab: "wizard" });

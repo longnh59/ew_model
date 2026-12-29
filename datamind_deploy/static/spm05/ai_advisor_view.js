@@ -112,6 +112,8 @@
     return `<ol>${v.map(step).join("")}</ol>`;
   }
 
+  const WRITE_BUTTON_VI = { create_plan: "Tạo bản nháp phương án", update_plan: "Cập nhật phương án", submit_plan: "Gửi phương án đi duyệt" };
+
   function writeRequestHtml(r, canWrite) {
     if (r.state !== "PENDING") {
       const [st, txt] = WRITE_STATE_VI[r.state] || ["UNKNOWN", r.state];
@@ -123,9 +125,9 @@
       ${Object.keys(PLAN_FIELDS_VI).filter(k => k in content).map(k => `<div><div class="xs muted">${PLAN_FIELDS_VI[k]}</div>
         ${r.before && k in r.before ? `<div class="write-before"><span class="sr-only">Trước: </span>${planValueHtml(k, r.before[k])}</div>` : ""}
         <div class="${r.before ? "write-after" : ""}">${r.before ? '<span class="sr-only">Sau: </span>' : ""}${planValueHtml(k, content[k])}</div></div>`).join("")}
-      ${r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy từ chối và hỏi lại.</div>' : ""}
-      ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale ? "disabled" : ""}>Cho phép ghi</button>
-        <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Từ chối</button></div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
+      ${r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy bỏ qua và hỏi lại.</div>' : ""}
+      ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale ? "disabled" : ""}>${UI.esc(WRITE_BUTTON_VI[r.action] || r.action_label)}</button>
+        <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Bỏ qua đề xuất</button></div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
       <div class="inline-error" role="alert"></div>
     </div>`;
   }
@@ -184,9 +186,9 @@
 
     const canProposePlan = !!(state.user && (state.user.permissions || []).indexOf("propose_plan") >= 0 && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED");
 
-    // Mặc định chọn tác tử lập phương án; "" là chỉ hỏi đáp
-    if (state.selectedAgentId == null || (state.selectedAgentId && !writes.agents.some(a => a.agent_id === state.selectedAgentId))) {
-      state.selectedAgentId = writes.can_write ? ((writes.agents.find(a => a.allowed_writes.includes("create_plan") && a.allowed_writes.includes("update_plan")) || writes.agents[0] || {}).agent_id || "") : "";
+    // Mặc định chỉ hỏi đáp (""); tác tử có quyền đề nghị ghi phải do người dùng chọn
+    if (!writes.can_write || !writes.agents.some(a => a.agent_id === state.selectedAgentId)) {
+      state.selectedAgentId = "";
     }
     const writesOf = mid => writes.requests.filter(r => r.message_id === mid).map(r => writeRequestHtml(r, writes.can_write)).join("");
 

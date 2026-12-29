@@ -518,6 +518,7 @@ unset OM_TOKEN_INPUT
 chmod 600 .env
 
 # Build và khởi chạy stack EW Model + om-tls
+export EW_GIT_SHA="$(git rev-parse HEAD)" EW_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 docker compose -f compose.dev.yml -f compose.override.yml up -d --build
 ```
 
@@ -790,6 +791,7 @@ git fetch origin feat/dev-multi-storage-demo
 git pull --ff-only origin feat/dev-multi-storage-demo
 
 cd /opt/ew_model/deploy/docker
+export EW_GIT_SHA="$(git rev-parse HEAD)" EW_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 docker compose --env-file .env -f compose.dev.yml -f compose.override.yml build web
 docker build -t ew-model-dev-multidb:local \
   -f /opt/ew_model/deploy/demo_multi_storage/Dockerfile.ew-multidb \

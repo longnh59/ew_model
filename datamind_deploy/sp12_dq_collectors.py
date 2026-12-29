@@ -1349,11 +1349,14 @@ def evaluate_dq_via_real_engine(
         st_final = "INSUFFICIENT_DATA" if res["status"] == "SKIP" else res["status"]
         # 0.145 là sàn sai lệch tương đối dq_ew dùng cho lịch sử gộp mọi thứ (engine._eval, used_cold_pooled)
         # Chỉ áp dụng cho số dòng: nhịp cuối tuần nằm ở khối lượng, còn tỷ lệ trống phải giữ độ nhạy
-        if dq_code == "DQ-02" and st_final in ("WARN", "FAIL") and same_day_vals and (
-            min(same_day_vals) * (1 - 0.145) <= float(val) <= max(same_day_vals) * (1 + 0.145)
-        ):
-            st_final = "PASS"
-            th_txt += "; nằm trong mức của các ngày cùng loại"
+        # ISSUE-34: ngày làm việc phải lặp lại mức đó ít nhất hai lần; một ngày hỏng lẻ không được che lần sụt sau.
+        # Cuối tuần chỉ cần một: mỗi thứ mới có một điểm, mà kỳ bị báo không vào lịch sử nên đòi hai sẽ báo giả mãi
+        if dq_code == "DQ-02" and st_final in ("WARN", "FAIL"):
+            similar = sum(1 for v in same_day_vals if v * (1 - 0.145) <= float(val) <= v * (1 + 0.145))
+            weekend = datetime.strptime(ds[:10], "%Y-%m-%d").weekday() >= 5 if similar else False
+            if similar >= (1 if weekend else 2):
+                th_txt += f"; hạ từ {st_final} vì đã có {similar} ngày cùng loại ở mức tương tự"
+                st_final = "PASS"
         if method == "MAD" and static_st:
             # Ngưỡng người dùng nhập luôn được áp dụng cùng dải lịch sử; lấy kết luận nặng hơn
             th_txt = f"{th_txt}; {static_txt}"

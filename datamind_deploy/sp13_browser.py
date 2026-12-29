@@ -125,7 +125,8 @@ def check_sources(browser, base, tmp):
     assert page.locator("#newDatabase").count() == 0
     assert page.locator("[data-db-monitor]").count() > 0
     page.locator("#identitySelect").select_option("sess-admin-sys")
-    page.locator('[data-nav-id="governance"]').wait_for()
+    page.locator('.nav-group > summary').wait_for()
+    assert not page.locator('[data-nav-id="governance"]').is_visible()  # nhóm Quản trị thu gọn mặc định
     page.locator('[data-nav-id="sources"]').click()
     page.locator("#newDatabase").click()
     page.locator("#dbType").select_option("postgresql")
@@ -196,6 +197,7 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
     try:
         sys_txt = p_adm.locator("#systemBuildInfo").inner_text()
         assert "SP-18.3" in sys_txt and "DEMO" in sys_txt, sys_txt
+        p_adm.locator('.nav-group > summary').click()
         p_adm.locator('[data-nav-id="governance"]').click()
         p_adm.locator('[data-gov-tab="om"]').click()
         p_adm.locator("#btnOmPreflight").click()
@@ -453,6 +455,7 @@ def check_account_access(browser, base):
     page.screenshot(path="sp13-login.png")
     page.locator("#loginUser").select_option("sess-admin-sys")
     page.locator("#loginDemo").click()
+    page.locator('.nav-group > summary').click()
     page.locator('[data-nav-id="governance"]').click()
     page.locator('[data-gov-tab="iam"]').click()
     for tab in ["units","groups","roles","iam"]:

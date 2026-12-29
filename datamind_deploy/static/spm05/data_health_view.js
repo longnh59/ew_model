@@ -8,6 +8,13 @@
     ["NOT_EVALUATED", "Chưa đánh giá"], ["UNKNOWN", "Không xác định"],
   ];
 
+  // ISSUE-35: trạng thái của cả miền; "Ổn định" chỉ khi mọi bảng đã đo và đều đạt
+  const DOMAIN_STATE = {
+    NOT_SYNCED: ["UNKNOWN", "Chưa đồng bộ"], NO_ASSETS: ["NOT_EVALUATED", "Chưa có bảng"], NOT_MONITORED: ["NOT_EVALUATED", "Chưa giám sát"],
+    NOT_EVALUATED: ["NOT_EVALUATED", "Chưa đánh giá"], CANNOT_CHECK: ["UNKNOWN", "Không thể kiểm tra"], LEARNING: ["INSUFFICIENT_DATA", "Đang học dữ liệu"], TRIAL: ["SHADOW", "Đang theo dõi thử"],
+    PARTIAL: ["INSUFFICIENT_DATA", "Độ phủ chưa đầy đủ"], STABLE: ["PASS", "Ổn định"], ATTENTION: ["WARN", "Cần chú ý"], FAILING: ["FAIL", "Có lỗi"], URGENT: ["FAIL", "Khẩn cấp"],
+  };
+
   async function renderDataHealth(container, state, navigate, opts) {
     container.innerHTML = UI.skeletonBlock(5);
     const mode = (opts && opts.mode) || state.healthMode || "overview";
@@ -145,12 +152,12 @@
               return `<article class="card stack-sm">
                 <div class="card-header">
                   <strong>${UI.esc(d.name_vi || d.name || UI.unitVi(d.id))}</strong>
-                  ${d.p1_incidents > 0 ? UI.priorityBadge("P1") : !d.evaluated_count ? UI.statusBadge("NOT_EVALUATED", "Chưa đo") : d.fail_count || d.warn_count ? UI.statusBadge(d.fail_count ? "FAIL" : "WARN", d.fail_count ? "Có lỗi" : "Có cảnh báo") : UI.statusBadge("PASS", "Ổn định")}
+                  ${UI.statusBadge(...DOMAIN_STATE[d.health_state])}
                 </div>
                 <div class="xs muted">Sản phẩm dữ liệu: ${UI.esc(d.data_product)}</div>
                 <div class="kv-row"><span>Tỷ lệ tài sản đạt</span><strong class="tabular">${UI.esc(pct)} (${d.pass_count}/${d.evaluated_count})</strong></div>
                 <div class="kv-row"><span>Lỗi / Cảnh báo / Thiếu DL</span><span class="tabular">${d.fail_count} / ${d.warn_count} / ${d.insufficient_count}</span></div>
-                <div class="kv-row"><span>Chưa đánh giá </span><span class="tabular">${d.not_evaluated_count}</span></div>
+                <div class="kv-row"><span>Đang giám sát / Tổng số bảng</span><span class="tabular">${d.monitored_count} / ${d.asset_count}</span></div>
                 <div class="kv-row"><span>Sự cố mở</span><strong class="tabular">${d.open_incidents}</strong></div>
                 <div class="row-wrap">
                   <button type="button" class="btn btn-sm btn-primary" data-drill-domain="${UI.esc(d.id)}">Xem các bảng</button>

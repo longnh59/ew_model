@@ -20,6 +20,23 @@
     reset_demo:"Đặt lại dữ liệu thử nghiệm",view_kpi_reports:"Xem báo cáo"
   };
 
+  // ISSUE-36: từng lớp đồng bộ và số bảng rơi ở mỗi bước
+  function syncStatusHtml(s) {
+    const LAYER = { identity: "Người dùng và quyền", catalog: "Danh mục bảng", org_snapshot: "Cây tổ chức và chính sách" };
+    const STATE = { OK: ["PASS", "Đã đồng bộ"], DEMO: ["SHADOW", "Dữ liệu mẫu"], MISSING: ["WARN", "Chưa đồng bộ"], EXPIRED: ["WARN", "Đã hết hạn"], FAILED: ["FAIL", "Lần gần nhất bị lỗi"] };
+    const COUNT = { users: "người dùng", teams: "nhóm", roles: "vai trò", domains: "miền", tables: "bảng", pipelines: "luồng xử lý", dashboards: "báo cáo", deleted_in_om: "đã xóa trên OpenMetadata" };
+    const STEP = { received: "Có trong danh mục", visible: "Bạn được xem", mapped: "Đã gắn kết nối", monitored: "Đang giám sát", measured: "Đã đo trong 14 ngày" };
+    return `<section class="card stack-sm" id="syncStatus" data-sync-consistent="${s.consistent}">
+      <div class="card-header"><h2 class="card-title">Tình trạng đồng bộ</h2>${s.layers[0].state === "DEMO" ? UI.statusBadge(...STATE.DEMO) : UI.statusBadge(s.consistent ? "PASS" : "WARN", s.consistent ? "Các lớp khớp nhau" : "Các lớp chưa khớp")}</div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Lớp dữ liệu</th><th scope="col">Trạng thái</th><th scope="col">Lần gần nhất</th><th scope="col">Số lượng</th></tr></thead>
+        <tbody>${s.layers.map(l => `<tr><td>${LAYER[l.code]}</td><td>${UI.statusBadge(...STATE[l.state])}${l.error ? `<div class="xs muted">${UI.esc(l.error)}</div>` : ""}</td><td>${UI.esc(UI.time(l.synced_at))}</td>
+          <td class="small">${UI.esc(Object.entries(l.counts).map(([k, v]) => `${v} ${COUNT[k] || k}`).join(" · ") || "—")}</td></tr>`).join("")}</tbody></table></div>
+      ${s.issues.includes("count_mismatch") ? '<div class="notice-box small">Số người dùng, nhóm hoặc bảng giữa các lớp khác nhau. Hãy đồng bộ lại.</div>' : ""}
+      <div class="grid-3">${Object.keys(STEP).map(k => `<div class="kv-row"><span>${STEP[k]}</span><strong class="tabular">${s.tables[k]}</strong></div>`).join("")}</div>
+      ${s.hidden_reasons.length ? `<div class="small"><strong>Bảng bạn không thấy:</strong> ${s.hidden_reasons.map(h => `${h.count} bảng: ${UI.esc(h.reason)}`).join(" · ")}</div>` : ""}
+    </section>`;
+  }
+
   function accessView(gov, secs, page, selected) {
     const access = gov.demo_access;
     const users = gov.users || [], matrix = gov.permission_matrix || {};
@@ -159,7 +176,7 @@
         const omBanner = `<div class="row-wrap">
           <span class="badge badge-info">Chỉ đọc từ OpenMetadata</span>
           <span class="badge badge-warn">Q-26 chưa chốt</span>
-          <span class="xs muted">Chính sách: <span class="mono">${UI.esc(omOrgData.policy_version || "sp21-v1")}</span> · Nguồn: ${UI.esc(omOrgData.source_mode || "DEMO_CONTRACT_READY")}</span>
+          <span class="xs muted">Chính sách: <span class="mono">${UI.esc(omOrgData.policy_version || "sp21-v1")}</span> · Nguồn: ${UI.esc({ OM_SYNCED_SNAPSHOT: "OpenMetadata", DEMO_CONTRACT_READY: "Dữ liệu mẫu", UNSYNCED_PRODUCTION: "Chưa đồng bộ cây tổ chức" }[omOrgData.source_mode] || omOrgData.source_mode)}</span>
           ${snap ? `<span class="xs muted">Snapshot: ${UI.esc(snap.om_version)} (${UI.esc(snap.status)})</span>` : ""}
           ${omOrgData.source_mode === "DEMO_CONTRACT_READY" && canManage ? `<button type="button" class="btn btn-sm" id="btnLoadSp21DemoFixture" data-load-sp21-demo>Nạp dữ liệu hợp đồng mẫu</button>` : ""}
         </div>
@@ -434,8 +451,9 @@
                   <button type="button" class="btn btn-primary" id="btnOmPreview" data-om-check="preview">Đọc thử danh mục</button>
                 </div>
                 <div id="omTestOutput" role="status" aria-live="polite"></div>` : ""}
-              ${rt.can_sync && rt.rest_enabled ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSyncOm">Đồng bộ tăng dần vào hệ thống</button><span class="xs muted">Dùng catalog đang chạy, không giới hạn theo schema thử.</span></div>' : ""}
+              ${rt.can_sync && rt.rest_enabled ? '<div class="row-wrap"><button type="button" class="btn btn-sm" id="btnSyncOm">Đồng bộ lại toàn bộ</button><span class="xs muted">Dùng catalog đang chạy, không giới hạn theo schema thử.</span></div>' : ""}
             </section>
+            ${syncStatusHtml(await API.get("/api/v2/openmetadata/sync-status"))}
             <section class="card stack-sm">
               <div class="card-header">
                 <h2 class="card-title">Cấu hình kết nối</h2>
@@ -776,8 +794,8 @@
       const syncOmBtn = container.querySelector("#btnSyncOm");
       if (syncOmBtn) syncOmBtn.addEventListener("click", () => UI.confirmDialog("Đồng bộ danh mục đang chạy", "Cập nhật metadata của hệ thống theo phạm vi máy chủ?", async function () {
         try {
-          const r = await API.post("/api/v2/openmetadata/sync", { force: true, incremental: true });
-          UI.showToast("Đã đồng bộ OpenMetadata thành công", "success");
+          const r = await API.post("/api/v2/openmetadata/sync", { force: true, incremental: false });
+          UI.showToast(r.warning || "Đã đồng bộ OpenMetadata thành công", r.warning ? "warn" : "success");
           renderConfigCenter(container, state, navigate, { tab: "om" });
         } catch (err) { UI.showToast(err.message, "warn"); }
       }, "Đồng bộ"));

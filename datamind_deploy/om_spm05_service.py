@@ -77,8 +77,8 @@ def _resolve_system_info(production_mode: bool) -> dict:
                 capture_output=True, text=True, timeout=3, check=False,
             )
             return proc.stdout.strip() if proc.returncode == 0 else ""
-        except Exception:
-            return ""
+        except (OSError, subprocess.SubprocessError):
+            return ""  # ảnh container không có git: dùng EW_GIT_SHA ghi lúc build
 
     branch = (os.environ.get("EW_GIT_BRANCH") or "").strip() or _git_out(["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
     sha = (os.environ.get("EW_GIT_SHA") or "").strip() or _git_out(["rev-parse", "HEAD"]) or "unknown"
@@ -513,6 +513,20 @@ class SPM05OperatorService:
             if rmap:
                 self.iam.role_map.update(rmap)
 
+    def _revoked(self):
+        return getattr(self.iam, "revoked_user_ids", ())
+
+    def _team_for_asset(self, owners, domain):
+        """ISSUE-31: nhóm phụ trách phải có thật: nhóm là owner, rồi nhóm duy nhất được giao miền đó."""
+        teams = self.iam.teams_by_id
+        _people, groups, _gone = el.split_owners(owners, self.iam.users_by_id, teams)
+        if groups:
+            return groups[0]
+        if f"team_{domain}" in teams:
+            return f"team_{domain}"
+        of_domain = [tid for tid, t in teams.items() if domain and domain in (t.get("domains") or [])]
+        return of_domain[0] if len(of_domain) == 1 else None
+
     def _refresh_fixture_from_rest_catalog(self):
         """Agent 1: Làm mới danh mục tài sản, pipeline, dashboard và lineage từ OpenMetadata REST Catalog."""
         if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
@@ -529,7 +543,7 @@ class SPM05OperatorService:
                 "tier": t.get("tier", 3),
                 "owners": owner_names,
                 "owner_status": t.get("owner_status", "ACTIVE_OWNER"),
-                "team_id": f"team_{t['domain']}" if t.get("domain") else None,
+                "team_id": self._team_for_asset(owner_names, t.get("domain")),
                 "columns": t.get("columns", []),
                 "source": "OPENMETADATA_REST",
             }
@@ -691,15 +705,14 @@ class SPM05OperatorService:
     def get_provenance_summary(self, user=None):
         """F-74: Sinh thống kê nguồn sự cố hoàn toàn động từ bảng spm05_incident (đồng bộ API, UI và báo cáo)."""
         with self._lock:
-            rows = self.con.execute("SELECT provenance, domain, incident_status FROM spm05_incident").fetchall()
+            # ISSUE-33: cùng bộ lọc quyền theo bảng với danh sách sự cố, nếu không tổng sẽ lộ số sự cố bị chặn
+            rows = self._scoped_incidents(user) if user is not None else self.con.execute("SELECT provenance, incident_status FROM spm05_incident").fetchall()
             counts = {}
             open_counts = {}
             resolved_counts = {}
             total = 0
             open_total = 0
             for r in rows:
-                if user is not None and not self.iam.domain_in_scope(user, r["domain"]):
-                    continue
                 p = str(r["provenance"])
                 counts[p] = counts.get(p, 0) + 1
                 total += 1
@@ -1499,6 +1512,8 @@ class SPM05OperatorService:
             days = [(today - timedelta(days=i)).isoformat() for i in reversed(range(1, 15))]
             assets = []
             history = self._observed_asset_history(days[0])
+            monitored = {str(r["asset_id"] or r["asset_fqn"]) for r in self.con.execute(
+                "SELECT asset_id, asset_fqn FROM spm05_monitor WHERE mode IN ('ACTIVE','SHADOW')").fetchall()}
             for fqn, a in sorted(self.fixture["assets"].items()):
                 a_doms = sp21_mod.extract_domain_set(domains=a.get("domains"), domain=a.get("domain"))
                 if domain_filter and domain_filter not in a_doms:
@@ -1510,7 +1525,7 @@ class SPM05OperatorService:
                 cells = [self._health_cell(a_key, d, history, asset_fqn=fqn) for d in days]
                 # Daily status is a measured run result, independent of incident closure.
                 st = cells[-1]["status"]
-                assets.append({**a, "status": st,
+                assets.append({**a, "status": st, "monitored": bool({a_key, fqn} & monitored),
                     "open_incident_count": len(a_incs),
                     "p1_count": sum(1 for x in a_incs if x["priority"] == "P1"),
                     "data_product": self.iam.domains_by_id.get(a["domain"], {}).get("data_product", ""),
@@ -1529,7 +1544,9 @@ class SPM05OperatorService:
                 passing = [a for a in evaluated if a["status"] == "PASS"]
                 domains_summary.append({
                     **d_obj,
+                    "health_state": self._domain_health_state(d_assets, d_open),
                     "asset_count": len(d_assets),
+                    "monitored_count": sum(1 for a in d_assets if a["monitored"]),
                     "evaluated_count": len(evaluated),
                     "pass_count": len(passing),
                     "fail_count": sum(1 for a in d_assets if a["status"] == "FAIL"),
@@ -1568,6 +1585,81 @@ class SPM05OperatorService:
                 ],
                 "grid": {"dates": grid_dates, "rows": grid_rows},
             }
+
+    def _domain_health_state(self, assets, open_incidents):
+        """ISSUE-35: "Ổn định" chỉ khi mọi bảng đã đo và đều đạt; thiếu dữ liệu thì nói rõ thiếu ở bước nào."""
+        has = {a["status"] for a in assets}
+        if any(i["priority"] == "P1" for i in open_incidents):
+            return "URGENT"
+        if "FAIL" in has:
+            return "FAILING"
+        if "WARN" in has or open_incidents:
+            return "ATTENTION"
+        if not assets:
+            return "NOT_SYNCED" if getattr(self.iam, "last_synced_at", True) is None else "NO_ASSETS"
+        if not any(a["monitored"] for a in assets):
+            return "NOT_MONITORED"
+        if "PASS" not in has:
+            return ("LEARNING" if "INSUFFICIENT_DATA" in has else "CANNOT_CHECK" if "UNKNOWN" in has
+                    else "TRIAL" if "SHADOW" in has else "NOT_EVALUATED")
+        return "STABLE" if has == {"PASS"} else "PARTIAL"
+
+    def get_sync_status(self, session_id):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            return {"status_code": 200, **self._sync_status(auth["user"])}
+
+    def _sync_status(self, user):
+        """ISSUE-36: ba lớp cùng đọc OpenMetadata nhưng lưu riêng; nêu lớp nào thiếu và bảng rơi ở bước nào."""
+        iso = lambda ts: datetime.fromtimestamp(ts, TZ_VN).isoformat(timespec="seconds") if ts else None
+        live = isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog)
+        synced = getattr(self.iam, "last_synced_at", None)
+        run_state = "OK" if synced else "MISSING" if live else "DEMO"
+        assets = list(self.fixture["assets"].values())
+        snap = self.sp21.catalog.active_snapshot()
+        last = self.con.execute("SELECT status, error_detail, started_at FROM sp21_om_sync_snapshot ORDER BY started_at DESC LIMIT 1").fetchone()
+        failed = bool(last and last["status"] == "FAILED")
+        expired = bool(snap and snap["expires_at_ms"] and snap["expires_at_ms"] < self.clock.now_ms())
+        org = dict((snap or {}).get("counts") or {})
+        if snap:  # đồng bộ tăng dần chỉ đếm phần thay đổi, nên đếm lại bảng đang có
+            org["tables"] = int(self.con.execute(
+                "SELECT COUNT(*) FROM sp21_om_asset_catalog WHERE om_instance=? AND om_entity_type='table' AND catalog_status='ACTIVE'",
+                (snap["om_instance"],)).fetchone()[0])
+        layers = [
+            {"code": "identity", "state": run_state, "synced_at": iso(synced), "counts": {
+                "users": len(self.iam.users_by_id), "teams": len(self.iam.teams_by_id), "domains": len(self.iam.domains_by_id),
+                "roles": len({r for u in self.iam.users_by_id.values() for r in (u.get("om_roles") or [u.get("role")]) if r})}},
+            {"code": "catalog", "state": run_state, "synced_at": iso(synced), "counts": {
+                "tables": len(assets), "pipelines": len(self.fixture.get("pipelines") or []), "dashboards": len(self.fixture.get("dashboards") or [])}},
+            {"code": "org_snapshot", "state": "FAILED" if failed else "EXPIRED" if expired else "OK" if snap else "MISSING" if live else "DEMO",
+             "synced_at": (snap or {}).get("published_at"), "counts": org,
+             "error": last["error_detail"] if failed else ""},
+        ]
+        issues = [x["code"] for x in layers if x["state"] not in ("OK", "DEMO")]
+        if live and snap and any(org.get(k) != v for x in layers[:2] for k, v in x["counts"].items() if k in ("users", "teams", "tables")):
+            issues.append("count_mismatch")
+
+        mapped = {m["fqn"] for m in self.sp17_sources.list_mappings_for_user(user) if m["status"] != "ROLLED_BACK" and m.get("conn_id")}
+        mons = {str(r["asset_id"] or r["asset_fqn"]): None for r in self.con.execute("SELECT asset_id, asset_fqn FROM spm05_monitor WHERE mode IN ('ACTIVE','SHADOW')").fetchall()}
+        since = (self.clock.now().date() - timedelta(days=14)).isoformat()
+        measured = {k[0] for k, v in self._observed_asset_history(since).items() if v["measured"]}
+        hidden, seen = {}, []
+        for a in assets:
+            doms = sp21_mod.extract_domain_set(domains=a.get("domains"), domain=a.get("domain"))
+            d = self._pdp_allow(user, asset_id=a.get("asset_id"), domains=doms, action="view_data_health")
+            if d["allowed"]:
+                seen.append({str(a.get("asset_id")), a["fqn"]})
+            else:
+                why = d["reason_vi"] if doms else "Bảng chưa được gán miền trong OpenMetadata."
+                hidden[why] = hidden.get(why, 0) + 1
+        return {
+            "consistent": not issues, "issues": issues, "layers": layers,
+            "tables": {"received": len(assets), "visible": len(seen), "mapped": sum(1 for k in seen if k & mapped),
+                       "monitored": sum(1 for k in seen if k & mons.keys()), "measured": sum(1 for k in seen if k & measured)},
+            "hidden_reasons": [{"reason": k, "count": v} for k, v in sorted(hidden.items(), key=lambda x: -x[1])],
+        }
 
     @staticmethod
     def _aggregate_health_status(states):
@@ -1611,6 +1703,7 @@ class SPM05OperatorService:
                 status = "UNKNOWN"
             history[(asset_key, row["observed_for"], row["monitor_id"])] = {
                 "status":status, "observed_value": col.get("observed_value") if cfg.get("conn_id") and col.get("ok") else None,
+                "measured": bool(cfg.get("conn_id") and col.get("ok") and col.get("observed_value") is not None),
                 "metric":cfg.get("metric"), "dq_code":col.get("dq_code") or cfg.get("dq_code"),
                 "asset_fqn": row["asset_fqn"],
             }
@@ -1670,7 +1763,7 @@ class SPM05OperatorService:
             history_90d = [{"date": d, "value": cell["observed_value"], "status": cell["status"]}
                           for d in days for cell in [self._health_cell(hist_key, d, history, asset_fqn=eff_fqn)]
                           if cell["observed_value"] is not None] if len({mid for ak,_,mid in history if ak == hist_key}) == 1 else []
-            owner_info = self.lineage.resolve_owner(eff_fqn)
+            owner_info = self.lineage.resolve_owner(eff_fqn, self._revoked())
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=eff_fqn,
                 om_base_url=self.om_base_url,
@@ -2900,11 +2993,13 @@ class SPM05OperatorService:
         provided_metrics = set(body.get("available_metrics") or [])
         required_metrics = list(tpl["required_metrics"])
         missing_metrics = [m for m in required_metrics if m not in provided_metrics]
-        owner_info = self.lineage.resolve_owner(asset_fqn)
+        owner_info = self.lineage.resolve_owner(asset_fqn, self._revoked())
 
         warnings = []
-        if owner_info["owner_status"] != "ACTIVE_OWNER" and owner_info["owner_status"] != "MULTI_OWNER_ACTIVE":
-            warnings.append(f"Cảnh báo ownership: {owner_info['owner_status']} — thông báo sẽ chuyển về {owner_info['responsible_team']}")
+        if not owner_info["responsible_owners"] and not owner_info.get("responsible_teams"):
+            why = "Bảng chưa có người phụ trách" if owner_info["owner_status"] == "MISSING_OWNER" else "Người phụ trách bảng không còn hoạt động"
+            to = owner_info["responsible_team"] if owner_info["responsible_team"] in self.iam.teams_by_id else "hàng chờ quản trị viên giao"
+            warnings.append(f"{why}. Sự cố sẽ chuyển về {to}.")
         if "Chưa xác định" in str(tpl.get("threshold_source") or ""):
             warnings.append("Ngưỡng mặc định thuộc nhóm câu hỏi Q đang chờ phê duyệt chính thức — khuyến nghị lưu chế độ SHADOW trước")
 
@@ -3046,7 +3141,8 @@ class SPM05OperatorService:
         # 14 kỳ: bằng cửa sổ của trang Sức khỏe dữ liệu, đủ vượt mốc 10 điểm lịch sử của engine
         n_periods = 1 if dq == "DQ-09" else 14
         deadline = time.monotonic() + 20
-        periods, history, cut = [], [], False
+        n_confirm = int(float(body.get("consecutive_n") or 1))
+        periods, history, breaches, cut = [], [], [], False
         for back in reversed(range(n_periods)):
             if time.monotonic() > deadline:
                 cut = True
@@ -3063,12 +3159,23 @@ class SPM05OperatorService:
             got["verified_history"] = list(history)
             ev = sp12_col.evaluate_dq_via_real_engine(monitor=mon, collected=got, det_params=det)
             val, rows = got.get("observed_value"), got.get("denominator")
-            periods.append({"period": day, "value": val, "rows": rows, "status": ev["status"], "threshold": ev.get("threshold_text"), "detail": ev.get("detail")})
-            if ev["status"] in ("PASS", "INSUFFICIENT_DATA") and isinstance(val, (int, float)) and (rows or 0) > 0:
+            # ISSUE-32: quyết định báo động và chọn điểm lịch sử bằng đúng hàm của bộ lập lịch
+            breach = sp07_mod.is_breach(ev)
+            outcome = ""
+            if breach:
+                outcome = "UNCONFIRMED" if not sp07_mod.breach_confirmed(breaches[::-1], n_confirm) else "OPEN"
+                if outcome == "OPEN" and any(p["outcome"] == "OPEN" for p in periods):
+                    outcome = "MERGED"  # sự cố của giám sát này đang mở thì kỳ sau ghi thêm vào đó
+            if breach is not None:
+                breaches.append(breach)
+            periods.append({"period": day, "value": val, "rows": rows, "status": ev["status"], "outcome": outcome, "threshold": ev.get("threshold_text"), "detail": ev.get("detail")})
+            if sp07_mod.usable_as_history(dq, ev, val, rows, det):
                 history.append({"observed_for": day, "value": val, "denominator": rows, "measured_at": got.get("measured_at")})
         read = [p for p in periods if (p["rows"] or 0) > 0]
         return {"ok": bool(read), "periods": periods, "periods_with_data": len(read), "latest_period": periods[-1] if periods else None,
-                "would_alert": sum(1 for p in periods if p["status"] in ("WARN", "FAIL")), "stopped_early": cut,
+                "over_threshold": sum(1 for p in periods if p["outcome"]), "unconfirmed": sum(1 for p in periods if p["outcome"] == "UNCONFIRMED"),
+                "would_alert": sum(1 for p in periods if p["outcome"] in ("OPEN", "MERGED")),
+                "would_open_incidents": sum(1 for p in periods if p["outcome"] == "OPEN"), "consecutive_n": n_confirm, "stopped_early": cut,
                 "cause": "" if read else "Đọc được bảng nhưng không có dòng nào trong các kỳ vừa thử. Kiểm tra lại cột kỳ dữ liệu."}
 
     def save_monitor(self, session_id, body):
@@ -3101,7 +3208,7 @@ class SPM05OperatorService:
         mid = str(body.get("monitor_id") or f"MON-{uuid.uuid4().hex[:6].upper()}")
         cfg = {
             "threshold": body.get("threshold") or tpl["threshold_source"],
-            "consecutive_n": int(body.get("consecutive_n") or 1),
+            "consecutive_n": int(float(body.get("consecutive_n") or 1)),
             "schedule": body.get("schedule") or tpl["evaluation_frequency"],
             "grace_period_min": body.get("grace_period_min") or 0,
             "available_metrics": body.get("available_metrics") or tpl["required_metrics"],
@@ -3227,7 +3334,7 @@ class SPM05OperatorService:
             ownerless = [a for a in self.fixture["assets"].values() if not a["owners"] and self.iam.domain_in_scope(user, a["domain"])]
             inactive_owned = [
                 a for a in self.fixture["assets"].values()
-                if a["owners"] and all(not self.iam.users_by_id.get(o, {}).get("active") for o in a["owners"])
+                if a["owners"] and not any(el.split_owners(a["owners"], self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2])
                 and self.iam.domain_in_scope(user, a["domain"])
             ]
             gov_items = [dict(r) for r in self.con.execute("SELECT * FROM spm05_governance_item ORDER BY item_id").fetchall()]
@@ -3628,7 +3735,7 @@ class SPM05OperatorService:
                 if not self.iam.domain_in_scope(user, a.get("domain")):
                     continue
                 owners = a.get("owners") or []
-                active_owners = [o for o in owners if self.iam.users_by_id.get(o, {}).get("active")]
+                active_owners = sum(el.split_owners(owners, self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2], [])
                 ost = "MISSING_OWNER" if not owners else ("INACTIVE_OWNER_ONLY" if not active_owners else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
                 assets_owner.append({
                     "fqn": a.get("fqn"), "name": a.get("name"), "domain": a.get("domain"),
@@ -3736,6 +3843,8 @@ class SPM05OperatorService:
             out = {"status_code": 200, "sync": res}
             if sp21_sync is not None:
                 out["sp21_sync"] = sp21_sync
+                if sp21_sync["status"] != "PUBLISHED":
+                    out["warning"] = f"Đã cập nhật người dùng và bảng, nhưng cây tổ chức chưa đồng bộ được: {sp21_sync.get('error', '')}"
             return out
 
     def _public_connection(self, conn_id, *, can_manage=True):
@@ -4183,14 +4292,16 @@ class SPM05OperatorService:
                     u = self.iam.users_by_id.get(aid)
                     revoked = aid in getattr(self.iam, "revoked_user_ids", set())
                     if (u is None) or (not u.get("active")) or revoked:
-                        team_q = r["team_id"] or f"team_{r['domain']}"
+                        # DEC-67: chỉ chuyển cho nhóm có thật, nếu không thì để trống cho quản trị viên giao
+                        team_q = next((t for t in (r["team_id"], f"team_{r['domain']}") if t in self.iam.teams_by_id), None)
                         self.con.execute(
-                            "UPDATE spm05_incident SET assignee_id=?, assignee_type='team', assignment_status='TEAM_QUEUE', version=version+1 WHERE incident_id=?",
-                            (team_q, r["incident_id"]),
+                            "UPDATE spm05_incident SET assignee_id=?, assignee_type=?, assignment_status=?, version=version+1 WHERE incident_id=?",
+                            (team_q, "team" if team_q else None, "TEAM_QUEUE" if team_q else "UNASSIGNED", r["incident_id"]),
                         )
                         self._audit(
                             actor_id, "IAMReconciler", "owner_inactive_rerouted", "incident", r["incident_id"], r["domain"],
-                            f"user:{aid}", f"team:{team_q}", f"Người xử lý {aid} đã ngừng hoạt động/thu hồi quyền — tự động chuyển về hàng đợi đội {team_q}",
+                            f"user:{aid}", f"team:{team_q}" if team_q else "UNASSIGNED",
+                            f"Người xử lý {aid} đã ngừng hoạt động/thu hồi quyền — " + (f"tự động chuyển về hàng đợi đội {team_q}" if team_q else "chưa có nhóm nhận, cần quản trị viên giao"),
                         )
                         reassigned.append({"incident_id": r["incident_id"], "old_assignee": aid, "new_team": team_q})
             self.con.commit()
@@ -4228,7 +4339,7 @@ class SPM05OperatorService:
                     "monitor_id": m["monitor_id"],
                     "asset_fqn": m["asset_fqn"],
                     "owner_status": rt["owner_status"],
-                    "assignee": f"{rt['assignee_type']}:{rt['assignee_id']}",
+                    "assignee": f"{rt['assignee_type']}:{rt['assignee_id']}" if rt["assignee_id"] else "UNASSIGNED",
                 })
             missing_owners = [o for o in owner_audit if o["owner_status"] != "ACTIVE_OWNER" and o["owner_status"] != "MULTI_OWNER_ACTIVE"]
             rdy = self.check_readiness()

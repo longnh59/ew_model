@@ -250,14 +250,14 @@
                 <div class="small">Tài khoản sở hữu: <strong>${UI.esc(state.user ? state.user.display_name : connData.owner_user_id)}</strong> (<span class="mono xs">${UI.esc(connData.owner_user_id)}</span>)</div>
                 <div class="xs muted">Kho mã hóa chuẩn: <span class="mono">${UI.esc(connData.crypto_backend)}</span> · API Key cá nhân KHÔNG lưu ở LocalStorage, KHÔNG trả bản rõ và không chia sẻ sang tài khoản khác.</div>
               </div>
-              <button type="button" class="btn btn-primary" id="btnAddPersonalAi">+ Thêm kết nối AI</button>
+              ${conns.length ? '<button type="button" class="btn btn-primary" id="btnAddPersonalAi">+ Thêm kết nối AI</button>' : ""}
             </div>
 
             ${!conns.length ? `
               <div class="ai-unconfigured-box">
                 <strong>Chưa có kết nối mô hình AI nào cho tài khoản của bạn</strong>
                 <p class="small muted">Hệ thống KHÔNG tự sinh câu trả lời AI lập trình sẵn. Hãy thêm kết nối tới nhà cung cấp Cloud (OpenAI, Gemini, Claude, DeepSeek, OpenRouter) hoặc Self-Hosted (Ollama, LM Studio, vLLM, LiteLLM) của riêng bạn.</p>
-                <button type="button" class="btn btn-primary" id="btnAddPersonalAiEmpty">Thiết lập kết nối AI đầu tiên</button>
+                <button type="button" class="btn btn-primary" id="btnAddPersonalAi">Thiết lập kết nối AI đầu tiên</button>
               </div>
             ` : `
               <div class="stack-md">
@@ -414,8 +414,6 @@
       });
       const addBtn = container.querySelector("#btnAddPersonalAi");
       if (addBtn) addBtn.addEventListener("click", function () { openConnectionModal(providers, null, function () { reload("connections"); }); });
-      const addEmptyBtn = container.querySelector("#btnAddPersonalAiEmpty");
-      if (addEmptyBtn) addEmptyBtn.addEventListener("click", function () { openConnectionModal(providers, null, function () { reload("connections"); }); });
 
       container.querySelectorAll("[data-add-for-provider]").forEach(function (b) {
         b.addEventListener("click", function () {

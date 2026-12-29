@@ -148,7 +148,7 @@
       UI.closeDrawer();
       if (b.dataset.hit === "asset") navigate("asset_detail", { fqn: b.dataset.hitId });
       else if (b.dataset.hit === "incident") navigate("incident_detail", { incidentId: b.dataset.hitId });
-      else navigate("monitor_config", { tab: "list" });
+      else navigate("monitor_config", { tab: "list", monitorId: b.dataset.hitId });
     }));
   }
 
@@ -168,8 +168,10 @@
     const plain = ids => ids.flatMap(items).map(n => button(n.label, n.icon, isOn(n.id), `data-nav-id="${UI.esc(n.id)}"`)).join("");
     navEl.innerHTML = group("Vận hành", plain(["my_workspace", "incident_center", "data_health"]))
       + group("Thiết lập giám sát", plain(["sources", "monitor_config"]))
-      + (items("governance").length ? group("Quản trị", ADMIN_PAGES.map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("")) : "");
+      + (items("governance").length ? `<details class="nav-group" ${state.currentView === "governance" || state.adminNavOpen ? "open" : ""}><summary class="nav-item" title="Quản trị">${UI.icon("gov")}<span class="nav-label">Quản trị</span></summary>` + ADMIN_PAGES.map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("") + "</details>" : "");
     navEl.scrollTop = top;
+    const adminNav = navEl.querySelector(".nav-group > summary");
+    if (adminNav) adminNav.addEventListener("click", () => { state.adminNavOpen = !adminNav.parentElement.open; });
     navEl.querySelectorAll("[data-nav-id], [data-gov-tab]").forEach(btn => btn.addEventListener("click", () =>
       navigate(btn.dataset.navId || "governance", btn.dataset.navId === "governance" ? { tab: "ops" } : { tab: btn.dataset.govTab })));
   }
@@ -320,7 +322,7 @@
     if (sysInfoEl && boot.system_info) {
       const si = boot.system_info;
       state.systemInfo = si;
-      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${si.git_branch || "unknown"}@${si.git_short_sha || "unknown"}`;
+      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${(si.git_sha || "unknown") === "unknown" ? "chưa ghi nhận mã phiên bản" : (si.git_branch === "unknown" ? "" : si.git_branch + "@") + si.git_short_sha}`;
       sysInfoEl.title = `Branch: ${si.git_branch || "unknown"} | Commit: ${si.git_sha || "unknown"} | Mode: ${si.runtime_mode || "DEMO"}`;
     }
 

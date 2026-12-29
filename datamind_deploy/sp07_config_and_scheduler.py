@@ -37,6 +37,7 @@ for _p in (str(ROOT / "dq_ew"), str(ROOT / "datamind_deploy"), str(ROOT)):
 import db_adapters
 import delivery_reliability as dr
 from engine import Engine
+import enterprise_lineage as el
 import om_spm05_iam as spm05_iam
 import sp19_om_pilot as pilot
 import sp06_data_collector as col_mod
@@ -113,6 +114,25 @@ CREATE TABLE IF NOT EXISTS sp07_scheduler_run (
 CREATE INDEX IF NOT EXISTS ix_sp07_run_idem ON sp07_scheduler_run(idempotency_key, status);
 CREATE INDEX IF NOT EXISTS ix_sp07_run_mon ON sp07_scheduler_run(monitor_id, started_at DESC);
 """
+
+
+def is_breach(ev: dict[str, Any]) -> bool | None:
+    """Kỳ có vượt ngưỡng không; None khi kỳ không cho kết luận (thiếu dữ liệu, lỗi nguồn)."""
+    st = ev.get("raw_status") or ev.get("status")
+    return st != "PASS" if st in ("PASS", "WARN", "FAIL") else None
+
+
+def breach_confirmed(previous: list[bool], consecutive_n: int) -> bool:
+    """Kỳ hiện tại vượt ngưỡng đã đủ N kỳ liên tiếp chưa; previous xếp mới nhất trước, chỉ gồm kỳ có kết luận."""
+    need = max(0, consecutive_n - 1)
+    return len(previous) >= need and all(previous[:need])
+
+
+def usable_as_history(dq: str, ev: dict[str, Any], value: Any, denom: Any, det_params: dict[str, Any]) -> bool:
+    """Điểm được dùng làm mức tham chiếu. Lập lịch và chạy thử dùng chung để cho cùng kết quả (ISSUE-32)."""
+    return (not is_breach(ev) and (ev.get("status") == "PASS" or bool(ev.get("cold_start")))
+            and isinstance(value, (int, float)) and math.isfinite(value)
+            and (dq == "DQ-02" or (denom or 0) >= int(det_params.get("min_sample_size", 30))))
 
 
 def _now_dt() -> datetime:
@@ -1051,9 +1071,15 @@ class MultiDBConnector:
             target = {} if dsn else {"host": host, "port": port or 5432, "dbname": database, "user": username, "password": password}
             try:
                 import psycopg  # type: ignore[import-not-found]
+                if dsn:
+                    from psycopg.conninfo import conninfo_to_dict
+                    sp22_conn.refuse_reserved_dsn(conninfo_to_dict(dsn))
                 con = psycopg.connect(dsn, connect_timeout=timeout_int, autocommit=True, **target)
             except ImportError:
                 import psycopg2  # type: ignore[import-not-found]
+                if dsn:
+                    from psycopg2.extensions import parse_dsn
+                    sp22_conn.refuse_reserved_dsn(parse_dsn(dsn))
                 con = psycopg2.connect(dsn or None, connect_timeout=timeout_int, **target)
                 con.autocommit = True
             with closing(con.cursor()) as cur:
@@ -1768,45 +1794,27 @@ class SP07MonitoringScheduler:
             asset = self.service.sp21.catalog.get_asset_by_id(asset_id)
         if not asset:
             asset = self.service.fixture["assets"].get(asset_fqn) or {}
-        raw_owners = asset.get("owners") or ([fallback_owner] if fallback_owner else [])
-        active_users = []
-        inactive_users = []
-        for o in raw_owners:
-            uid = o.get("name") if isinstance(o, dict) else str(o)
-            if not uid:
-                continue
-            u = self.service.iam.users_by_id.get(uid)
-            if u and u.get("active") and uid not in getattr(self.service.iam, "revoked_user_ids", set()):
-                active_users.append(uid)
-            else:
-                inactive_users.append(uid)
-        team_id = asset.get("team_id") or fallback_team or (f"team_{domain}" if domain else "team_ops")
-        if active_users:
+        iam = self.service.iam
+        people, groups, gone = el.split_owners(
+            asset.get("owners") or ([fallback_owner] if fallback_owner else []),
+            iam.users_by_id, iam.teams_by_id, getattr(iam, "revoked_user_ids", set()))
+        # Chỉ chuyển cho nhóm có thật; không tự đặt tên nhóm theo miền dữ liệu
+        candidates = [*groups, asset.get("team_id"), fallback_team, f"team_{domain}"]
+        team_id = next((t for t in candidates if t and t in iam.teams_by_id), None)
+        queue = {"assignee_id": team_id, "assignee_type": "team" if team_id else None, "team_id": team_id or el.UNASSIGNED_QUEUE}
+        to_queue = f"chuyển hàng đợi đội {team_id}" if team_id else "chưa có nhóm nhận, cần quản trị viên giao"
+        if people or groups:
             return {
-                "owner_id": active_users[0],
-                "assignee_id": active_users[0],
-                "assignee_type": "user",
-                "team_id": team_id,
-                "owner_status": "MULTI_OWNER_ACTIVE" if len(active_users) > 1 else "ACTIVE_OWNER",
+                **queue, **({"assignee_id": people[0], "assignee_type": "user"} if people else {}),
+                "owner_id": (people or groups)[0],
+                "owner_status": "MULTI_OWNER_ACTIVE" if len(people) + len(groups) > 1 else "ACTIVE_OWNER",
                 "warning": None,
             }
-        if inactive_users:
-            return {
-                "owner_id": inactive_users[0],
-                "assignee_id": team_id,
-                "assignee_type": "team",
-                "team_id": team_id,
-                "owner_status": "INACTIVE_OWNER_ONLY",
-                "warning": f"Chủ sở hữu {inactive_users[0]} đã ngừng hoạt động — chuyển hàng đợi đội {team_id}",
-            }
-        return {
-            "owner_id": None,
-            "assignee_id": team_id,
-            "assignee_type": "team",
-            "team_id": team_id,
-            "owner_status": "MISSING_OWNER",
-            "warning": f"Tài sản {asset_fqn} chưa có owner trên OpenMetadata — chuyển hàng đợi đội {team_id}",
-        }
+        if gone:
+            return {**queue, "owner_id": gone[0], "owner_status": "INACTIVE_OWNER_ONLY",
+                    "warning": f"Chủ sở hữu {gone[0]} đã ngừng hoạt động — {to_queue}"}
+        return {**queue, "owner_id": None, "owner_status": "MISSING_OWNER",
+                "warning": f"Tài sản {asset_fqn} chưa có owner trên OpenMetadata — {to_queue}"}
 
     def _evaluate_collected_metric(self, monitor: dict[str, Any], collected: dict[str, Any], det_params: dict[str, Any], *, observed_for: str | None = None, eligible: bool = True, baseline_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         cfg = monitor.get("config") or {}
@@ -1846,12 +1854,12 @@ class SP07MonitoringScheduler:
                 ev = details.get("evaluated") or {}
                 if old.get("baseline_fingerprint") != fingerprint:
                     continue
-                if row["incident_id"] or ev.get("status") in ("WARN", "FAIL"):
+                if row["incident_id"] or is_breach(ev):
                     rejected.add(period)
                 if period in history or not old.get("baseline_eligible") or not old.get("ok"):
                     continue
                 value, denom = old.get("observed_value"), old.get("denominator")
-                if (ev.get("status") == "PASS" or ev.get("cold_start")) and isinstance(value, (int, float)) and math.isfinite(value) and (dq == "DQ-02" or (denom or 0) >= int(det_params.get("min_sample_size", 30))):
+                if usable_as_history(dq, ev, value, denom, det_params):
                     history[period] = {"observed_for": period, "value": value,
                                        "denominator": denom, "measured_at": old["measured_at"]}
             collected["verified_history"] = [history[k] for k in sorted(history) if k not in rejected]
@@ -2284,15 +2292,14 @@ class SP07MonitoringScheduler:
             ).fetchall()
         seen: dict[str, bool] = {}
         for r in rows:
+            if len(seen) >= consecutive_n - 1:
+                break
             if r["observed_for"] in seen:
                 continue
             ev = json.loads(r["details_json"] or "{}").get("evaluated") or {}
-            st_ev = ev.get("raw_status") or ev.get("status")
-            if st_ev in ("PASS", "WARN", "FAIL"):
-                seen[r["observed_for"]] = st_ev != "PASS"
-            if len(seen) == consecutive_n - 1:
-                break
-        return len(seen) == consecutive_n - 1 and all(seen.values())
+            if is_breach(ev) is not None:
+                seen[r["observed_for"]] = is_breach(ev)
+        return breach_confirmed(list(seen.values()), consecutive_n)
 
     def _audit_in_tx(
         self,
@@ -2535,7 +2542,7 @@ class SP07MonitoringScheduler:
         )
         self._audit_in_tx(
             con, actor_id, "Scheduler", "scheduler_incident_created", "incident", inc_id, mon["domain"],
-            None, "NEW", f"Sinh sự cố tự động {prio} từ monitor {mon['monitor_id']}, giao cho {routing['assignee_type']}:{routing['assignee_id']}",
+            None, "NEW", f"Sinh sự cố tự động {prio} từ monitor {mon['monitor_id']}, " + (f"giao cho {routing['assignee_type']}:{routing['assignee_id']}" if routing["assignee_id"] else "chưa có người nhận"),
             ts_iso=now,
         )
 

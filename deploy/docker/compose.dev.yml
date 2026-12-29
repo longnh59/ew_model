@@ -4,6 +4,9 @@ x-runtime: &runtime
   build:
     context: ../..
     dockerfile: deploy/docker/Dockerfile
+    args:
+      EW_GIT_SHA: ${EW_GIT_SHA:-}
+      EW_GIT_BRANCH: ${EW_GIT_BRANCH:-}
   environment:
     EW_PRODUCTION_MODE: "true"
     EW_STORAGE_BACKEND: postgresql

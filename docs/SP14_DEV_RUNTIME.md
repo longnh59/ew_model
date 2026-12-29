@@ -12,6 +12,7 @@ Cần Docker Compose v2, endpoint OpenMetadata được cấp quyền đọc và
 
 ```bash
 docker compose --env-file /etc/ew/dev.env -f deploy/docker/compose.dev.yml config --quiet
+export EW_GIT_SHA="$(git rev-parse HEAD)" EW_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 docker compose --env-file /etc/ew/dev.env -f deploy/docker/compose.dev.yml up -d --build
 docker compose --env-file /etc/ew/dev.env -f deploy/docker/compose.dev.yml ps
 curl -fsS http://127.0.0.1:8766/readyz

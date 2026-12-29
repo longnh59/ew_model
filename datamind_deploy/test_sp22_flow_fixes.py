@@ -55,6 +55,23 @@ class TestDetection(unittest.TestCase):
         alerts = [d for d in list(self.days)[10:] if _volume_status(self.days, d) in ("WARN", "FAIL")]
         self.assertEqual(alerts, ["2026-12-28"])
 
+    def test_one_bad_day_does_not_hide_the_next_drop(self):
+        # ISSUE-34: thứ Hai 07/12 chỉ có 400 dòng; thứ Hai 14/12 rơi xuống 480 vẫn phải báo
+        days = {f"2026-12-{d:02d}": 1000 + d for d in range(1, 14)} | {"2026-12-07": 400, "2026-12-14": 480}
+        self.assertIn(_volume_status(days, "2026-12-14"), ("WARN", "FAIL"))
+
+    def test_saturday_and_sunday_may_differ(self):
+        # Kỳ bị báo không vào lịch sử, đúng như bộ lập lịch: báo giả ở tuần đầu sẽ lặp lại mãi
+        for start in (date(2026, 11, 2), date(2026, 11, 5)):
+            seen, alerts = {}, []
+            for i in range(56):
+                d = start + timedelta(days=i)
+                seen[d.isoformat()] = {5: 600, 6: 300}.get(d.weekday(), 1000) + (i * 7) % 23
+                if _volume_status(seen, d.isoformat()) in ("WARN", "FAIL"):
+                    alerts.append(d.isoformat())
+                    del seen[d.isoformat()]
+            self.assertEqual(alerts, [])
+
     def test_user_threshold_applies_before_history_is_long_enough(self):
         self.assertEqual(_volume_status({"2026-12-01": 5}, "2026-12-01", {"min_rows": 100}), "FAIL")
         self.assertEqual(_volume_status({"2026-12-01": 500}, "2026-12-01", {"min_rows": 100}), "PASS")
@@ -116,10 +133,107 @@ class TestScheduler(_Base):
         second = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-21")
         self.assertEqual((first["status"], second["status"]), ("BREACH_UNCONFIRMED", "ALERT_FAIL"))
 
+    def test_trial_run_and_scheduler_reach_the_same_verdict(self):
+        # ISSUE-32: cùng dữ liệu, cùng cấu hình thì chạy thử và lập lịch phải kết luận giống nhau ở từng kỳ
+        for pattern in ("FP" * 7, "FFPFFFPPPFFPPF", "PPPPPPPPPPPFPF"):
+            with self.subTest(pattern):
+                days = [(date(2026, 12, 8) + timedelta(days=i)).isoformat() for i in range(14)]
+                with closing(sqlite3.connect(self.src)) as c, c:
+                    c.execute("DELETE FROM don_hang")
+                    for d, p in zip(days, pattern):
+                        c.executemany("INSERT INTO don_hang VALUES(?,?,?)", [(d, None if j < (30 if p == "F" else 2) else f"M{j}", d + "T20:00:00+07:00") for j in range(100)])
+                body = self.monitor(monitor_id="MON-" + pattern, consecutive_n=2, mode="ACTIVE", rule_spec={"fail_threshold": 0.1})
+                trial = self.svc.preview_monitor_wizard(ADMIN, {**body, "trial_run": True})["trial"]
+                self.assertIn(self.svc.save_monitor(ADMIN, body)["status_code"], (200, 201))
+                real = [self.svc.scheduler.run_single_monitor(body["monitor_id"], observed_for=d) for d in days]
+                want = ["ALERT_" + p["status"] if p["outcome"] in ("OPEN", "MERGED") else "BREACH_UNCONFIRMED" if p["outcome"] else p["status"] for p in trial["periods"]]
+                self.assertEqual([r["status"] for r in real], want)
+                self.assertEqual(trial["would_open_incidents"], len({r["incident_id"] for r in real if r["incident_id"]}))
+                self.assertEqual(trial["over_threshold"], pattern.count("F"))
+                if pattern == "FP" * 7:
+                    self.assertEqual((trial["would_alert"], trial["unconfirmed"]), (0, 7))
+
     def test_disabled_connection_skips_its_monitors(self):
         self.svc.save_monitor(ADMIN, self.monitor())
         self.assertEqual(self.svc.set_db_connection_state(ADMIN, "CONN-T", "disable")["status_code"], 200)
         self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")["status"], "SKIPPED_DISABLED")
+
+
+class TestOwnerAndScope(_Base):
+    def _own(self, *owners):
+        self.svc.iam.teams_by_id["team_banking_ops"] = {"team_id": "team_banking_ops", "domain": "banking", "domains": ["banking"]}
+        self.svc.lineage.teams["team_banking_ops"] = {}
+        self.svc.fixture["assets"][FQN]["owners"] = list(owners)
+
+    def test_team_owner_gets_the_incident(self):
+        # ISSUE-31: nhóm là chủ sở hữu hợp lệ, không phải "người dùng ngừng hoạt động"
+        self._own("team_banking_ops")
+        body = self.monitor(mode="ACTIVE", rule_spec={"fail_threshold": 0.01})
+        preview = self.svc.preview_monitor_wizard(ADMIN, body)
+        self.assertEqual(preview["expected_recipients"], ["team_banking_ops"])
+        self.assertFalse([w for w in preview["warnings"] if "phụ trách" in w])
+        self.svc.save_monitor(ADMIN, body)
+        run = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")
+        inc = self.svc.get_incident_detail(ADMIN, run["incident_id"])["incident"]
+        self.assertEqual((inc["owner_id"], inc["assignee_id"], inc["assignee_type"], inc["team_id"]),
+                         ("team_banking_ops", "team_banking_ops", "team", "team_banking_ops"))
+
+    def test_owner_mix_and_fallback(self):
+        route = lambda: self.svc.scheduler._resolve_owner_routing(FQN, "banking")
+        self._own("usr_de_bank", "team_banking_ops")
+        r = route()
+        self.assertEqual((r["assignee_id"], r["team_id"], r["owner_status"]), ("usr_de_bank", "team_banking_ops", "MULTI_OWNER_ACTIVE"))
+        self._own("nguoi_da_nghi")
+        self.assertEqual((route()["owner_status"], route()["assignee_type"]), ("INACTIVE_OWNER_ONLY", "team"))
+        self._own({"name": "nhom_da_xoa", "type": "team"})
+        self.assertEqual(route()["owner_status"], "INACTIVE_OWNER_ONLY")
+        self.svc.iam.users_by_id["team_banking_ops"] = {"user_id": "team_banking_ops", "active": True}
+        self._own({"name": "team_banking_ops", "type": "team"})  # trùng tên người dùng: theo loại ghi trên OpenMetadata
+        self.assertEqual((route()["assignee_id"], route()["assignee_type"]), ("team_banking_ops", "team"))
+        # không nhóm nào có thật thì để trống cho quản trị viên giao, không bịa tên nhóm theo miền
+        self._own()
+        self.svc.fixture["assets"][FQN]["team_id"] = None
+        self.svc.iam.teams_by_id.clear()
+        self.assertEqual((route()["owner_status"], route()["assignee_id"]), ("MISSING_OWNER", None))
+        self.svc.con.execute("UPDATE spm05_incident SET assignee_id='nguoi_da_nghi', assignee_type='user' WHERE incident_id='INC-001'")
+        self.svc.reconcile_inactive_owners()
+        inc = self.svc.get_incident_detail(ADMIN, "INC-001")["incident"]
+        self.assertEqual((inc["assignee_id"], inc["assignment_status"]), (None, "UNASSIGNED"))
+
+    def test_revoked_owner_is_skipped_in_preview_and_schedule(self):
+        self._own("usr_de_bank")
+        self.svc.iam.revoked_user_ids = {"usr_de_bank"}
+        p = self.svc.preview_monitor_wizard(ADMIN, self.monitor())
+        self.assertEqual(p["expected_recipients"], [self.svc.scheduler._resolve_owner_routing(FQN, "banking")["assignee_id"]])
+
+    def test_shadow_measurement_counts_as_measured(self):
+        self.svc.save_monitor(ADMIN, self.monitor(consecutive_n="2.0"))
+        self.assertEqual(self.svc.get_sync_status(ADMIN)["tables"]["measured"], 0)
+        self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")
+        self.assertEqual(self.svc.get_sync_status(ADMIN)["tables"]["measured"], 1)
+        self.assertEqual(self.svc.get_sync_status(DE)["status_code"], 403)
+
+    def test_incident_total_hides_what_the_list_hides(self):
+        # ISSUE-33: chặn một bảng thì tổng sự cố cũng phải giảm
+        allow = self.svc.sp21.pdp.evaluate
+        blocked = self.svc.get_my_workspace(ADMIN, scope="all")["items"][0]["asset_id"]
+        deny = lambda subject, **kw: {**allow(subject, **kw), "allowed": False} if kw.get("asset_id") == blocked else allow(subject, **kw)
+        before = self.svc.get_my_workspace(ADMIN, scope="all")
+        with patch.object(self.svc.sp21.pdp, "evaluate", deny):
+            ws = self.svc.get_my_workspace(ADMIN, scope="all")
+        self.assertLess(ws["total"], before["total"])
+        self.assertEqual(ws["provenance_summary"]["open_total"], ws["total"])
+
+    def test_stable_needs_every_table_measured(self):
+        # ISSUE-35
+        state = lambda *a, inc=(): self.svc._domain_health_state([{"status": s, "monitored": m} for s, m in a], list(inc))
+        for got, want in (
+            (state(), "NO_ASSETS"), (state(("NOT_EVALUATED", False)), "NOT_MONITORED"), (state(("NOT_EVALUATED", True)), "NOT_EVALUATED"),
+            (state(("INSUFFICIENT_DATA", True)), "LEARNING"), (state(("UNKNOWN", True)), "CANNOT_CHECK"), (state(("SHADOW", True)), "TRIAL"), (state(("PASS", True), ("NOT_EVALUATED", False)), "PARTIAL"),
+            (state(("PASS", True)), "STABLE"), (state(("PASS", True), inc=[{"priority": "P2"}]), "ATTENTION"), (state(("FAIL", True)), "FAILING"),
+            (state(inc=[{"priority": "P1"}]), "URGENT"),
+        ):
+            self.assertEqual(got, want)
 
 
 class TestMonitorInput(_Base):
@@ -145,6 +259,14 @@ class TestMonitorInput(_Base):
         self.svc.upsert_db_connection(ADMIN, {"conn_id": "CONN-X", "name": "x", "db_type": "postgresql", "host": "127.0.0.1", "port": 1, "database": "d", "username": "u"})
         r = self.svc.save_monitor(ADMIN, self.monitor(conn_id="CONN-X", mode="ACTIVE"))
         self.assertEqual((r["status_code"], r["error_code"]), (409, "CONNECTION_NOT_VERIFIED"))
+
+
+class TestReservedDsn(unittest.TestCase):
+    def test_every_host_in_the_dsn_is_checked(self):
+        for params in ({"host": "127.0.0.1,169.254.169.254"}, {"host": "db", "hostaddr": "169.254.169.254"}):
+            with self.assertRaises(ValueError), patch.object(sp22_conn.socket, "getaddrinfo", lambda h, *a, **k: [(0, 0, 0, "", (h if h[0].isdigit() else "10.0.0.1", 0))]):
+                sp22_conn.refuse_reserved_dsn(params)
+        sp22_conn.refuse_reserved_dsn({"host": "/var/run/postgresql"})
 
 
 class TestConnectionSecret(_Base):

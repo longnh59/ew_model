@@ -380,6 +380,11 @@ def _v2_provenance_summary(svc, _m, _body, headers, query):
 
 
 # ---------------- SP-07 Configuration Center, Multi-DB, OM Sync & Scheduler handlers ----------------
+def _v2_sync_status(svc, _m, _body, headers, query):
+    res = svc.get_sync_status(_extract_session_id(headers, query))
+    return res["status_code"], res
+
+
 def _v2_config_center_get(svc, _m, _body, headers, query):
     r = svc.get_config_center(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -766,6 +771,7 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/outbox/(?P<id>[A-Za-z0-9_-]+)/replay$"), _v2_outbox_replay),
     ("GET", re.compile(r"^/api/v2/provenance-summary$"), _v2_provenance_summary),
     ("GET", re.compile(r"^/api/v2/config/center$"), _v2_config_center_get),
+    ("GET", re.compile(r"^/api/v2/openmetadata/sync-status$"), _v2_sync_status),
     ("POST", re.compile(r"^/api/v2/config/sections/(?P<section>[a-z_]+)$"), _v2_config_section_update),
     ("POST", re.compile(r"^/api/v2/config/history/(?P<id>[0-9]+)/rollback$"), _v2_config_history_rollback),
     ("POST", re.compile(r"^/api/v2/config/openmetadata/preflight$"), _om_check("preflight")),

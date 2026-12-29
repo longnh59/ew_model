@@ -6,19 +6,20 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-22 và các quyết đị
 
 | Mã | Nội dung | Nguồn | Trạng thái |
 |---|---|---|---|
-| DEC-61 | Kỳ ngày được so với ngày cùng loại: đủ 5 điểm cùng thứ thì so theo thứ; đủ 10 điểm cùng loại (ngày làm việc hoặc cuối tuần) thì so trong loại đó; chưa đủ thì so với toàn bộ lịch sử. Khi đó, số dòng (DQ-02) nằm trong khoảng nhỏ nhất đến lớn nhất của các ngày cùng loại, nới 14,5% mỗi phía, được coi là bình thường | Báo cáo rà soát, REQ về báo động giả cuối tuần; 5 điểm và 14,5% lấy từ `dq_ew` (`min_points`, sàn sai lệch trong `engine.py`) | Đã cài đặt; mốc 10 điểm chờ xác nhận (Q-62) |
+| DEC-61 | Kỳ ngày được so với ngày cùng loại: đủ 5 điểm cùng thứ thì so theo thứ; đủ 10 điểm cùng loại (ngày làm việc hoặc cuối tuần) thì so trong loại đó; chưa đủ thì so với toàn bộ lịch sử. Khi đó, số dòng (DQ-02) lệch không quá 14,5% so với ít nhất hai ngày làm việc (ngày làm việc) hoặc ít nhất một ngày cuối tuần (cuối tuần) được coi là bình thường. Một ngày làm việc thấp đơn lẻ không đủ để hạ báo động; một ngày cuối tuần thấp đơn lẻ vẫn có thể che lần sụt cuối tuần kế tiếp. Ngưỡng do người dùng nhập luôn được áp dụng | Báo cáo rà soát, REQ về báo động giả cuối tuần; 5 điểm và 14,5% lấy từ `dq_ew` (`min_points`, sàn sai lệch trong `engine.py`) | Đã cài đặt; mốc 10 điểm chờ xác nhận (Q-62) |
 | DEC-62 | `mad_z_thresh` do quản trị viên đổi được áp dụng cho mọi giám sát; để mặc định thì dùng độ nhạy theo Tier của `dq_ew` | Báo cáo rà soát, mục tham số không có tác dụng | Đã cài đặt |
 | DEC-63 | Người dùng nhập mật khẩu CSDL trên giao diện. Hệ thống mã hóa AES-256-GCM, gắn với mã kết nối, không trả lại qua API. Thay cho phần "chỉ lưu tên biến môi trường" của R-24 | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt; nơi giữ khóa chủ chờ xác nhận (Q-63) |
 | DEC-64 | Quyền xem bảng được hỏi OpenMetadata khi đăng nhập, bằng token của chính người dùng, và nằm trong phiên do máy chủ ký | Báo cáo rà soát, danh sách trống khi đăng nhập thật | Đã cài đặt |
-| DEC-65 | AI được ghi phương án sau khi chính người đang hỏi bấm "Cho phép ghi" cho từng lần ghi | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt |
+| DEC-65 | AI được ghi phương án sau khi chính người đang hỏi bấm nút cho phép của từng lần ghi. Trợ lý AI mặc định chỉ hỏi đáp; người dùng tự chọn tác tử có quyền đề nghị ghi | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt |
 | DEC-66 | Quản trị viên cấu hình các tác tử xử lý sự cố: hướng dẫn, công cụ, loại nội dung được đề nghị ghi | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt; nội dung ba tác tử mặc định chờ xác nhận (Q-64) |
+| DEC-67 | Người phụ trách bảng được chia theo loại. Có người dùng đang hoạt động thì giao cho người đầu tiên và ghi nhóm phụ trách. Chỉ có nhóm hợp lệ thì giao vào hàng đợi của nhóm. Không còn ai hợp lệ thì giao nhóm của tài sản nếu nhóm có thật; nếu không thì để trống cho quản trị viên giao. Hệ thống không tự đặt tên nhóm theo miền | Báo cáo thẩm định PR 11, mục F-109 của báo cáo | Đã cài đặt; cách chọn khi có nhiều người chờ xác nhận (Q-67) |
 
 ## 2. AI ghi phương án
 
 1. Người dùng chọn tác tử trong khung Trợ lý AI của sự cố rồi đặt yêu cầu.
 2. Tác tử trả lời kèm một đề nghị ghi có cấu trúc. Hệ thống kiểm tra loại ghi, công cụ, trường bắt buộc và phiên bản phương án. Đề nghị không hợp lệ bị từ chối kèm lý do.
 3. Giao diện hiện toàn bộ nội dung sẽ ghi. Khi sửa phương án, giao diện hiện cả nội dung trước và sau.
-4. Người dùng bấm "Cho phép ghi" hoặc "Từ chối". Hệ thống ghi bằng quyền của người đó và lưu nhật ký.
+4. Người dùng bấm nút nêu đúng việc sẽ làm ("Tạo bản nháp phương án", "Cập nhật phương án", "Gửi phương án đi duyệt") hoặc "Bỏ qua đề xuất". Hệ thống ghi bằng quyền của người đó và lưu nhật ký.
 
 | Loại ghi | Điều kiện |
 |---|---|
@@ -50,7 +51,15 @@ Mô hình có suy luận cần giới hạn token cao hơn mức mặc định 1
 | RULE-03 | Xóa, tắt, bật chính thức, khôi phục, phê duyệt và bật gửi thông báo thật phải hỏi lại |
 | RULE-04 | Lỗi nhập liệu hiện ngay dưới trường sai |
 
-Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. Mỗi trang quản trị có một mục riêng trong menu.
+Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. Nhóm Quản trị thu gọn mặc định. Mỗi trang quản trị có một mục riêng trong menu.
+
+### Số liệu trên giao diện
+
+- Chạy thử dùng chung hàm quyết định với bộ lập lịch và nêu riêng: số kỳ vượt ngưỡng, số kỳ chưa đủ số kỳ liên tiếp, số kỳ sẽ báo, số sự cố sẽ mở. Kết quả tính trên lịch sử của các kỳ vừa thử, giả sử sự cố chưa được đóng.
+- Tổng số sự cố theo nguồn dùng cùng bộ lọc quyền theo bảng với danh sách sự cố.
+- Miền dữ liệu chỉ được ghi "Ổn định" khi mọi bảng đã đo và đều đạt. Các trường hợp khác nêu rõ: Chưa đồng bộ, Chưa có bảng, Chưa giám sát, Chưa đánh giá, Không thể kiểm tra, Đang học dữ liệu, Đang theo dõi thử, Độ phủ chưa đầy đủ, Cần chú ý, Có lỗi, Khẩn cấp.
+- Trang Quản trị > OpenMetadata có mục Tình trạng đồng bộ: trạng thái của từng lớp (người dùng và quyền, danh mục bảng, cây tổ chức) và số bảng nhận được, được xem, đã gắn kết nối, đang giám sát, đã đo.
+- Mã phiên bản được ghi vào ảnh container lúc build qua `EW_GIT_SHA`. Thiếu biến này thì giao diện ghi "chưa ghi nhận mã phiên bản".
 
 ## 5. Thông báo
 
@@ -64,12 +73,29 @@ Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. 
 - Khi bảng chưa được gắn với kết nối, hệ thống so khớp theo tên bảng. Người dùng vẫn chọn được một kết nối khác có bảng trùng tên (Q-66).
 - Bảng chưa được gán miền trong OpenMetadata mang miền `unassigned`. Chỉ người có phạm vi toàn hệ thống nhìn thấy các bảng này.
 
+- Khi khởi động, hệ thống chỉ đồng bộ người dùng và danh mục bảng. Cây tổ chức cần quản trị viên bấm đồng bộ và có hạn 300 giây (Q-68).
+
 ## 7. Nội dung cần xác nhận
 
 | Mã | Nội dung | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| Q-62 | Số điểm lịch sử tối thiểu để so riêng ngày làm việc và cuối tuần (đang dùng 10). Mức nới 14,5% và việc chỉ cần một ngày cùng loại để lọc: một ngày thấp bất thường trong lịch sử có thể che lần sụt sau | DEC-61 | Chờ xác nhận |
+| Q-62 | Số điểm lịch sử tối thiểu để so riêng ngày làm việc và cuối tuần (đang dùng 10). Mức nới 14,5%, số ngày cùng loại cần có để hạ báo động (đang dùng 2 với ngày làm việc, 1 với cuối tuần) và việc có tắt cơ chế hạ báo động cho bảng quan trọng hay không | DEC-61 | Chờ xác nhận |
 | Q-63 | Đơn vị giữ khóa chủ, nơi sao lưu và chu kỳ đổi khóa | DEC-63 | Chưa xác định |
 | Q-64 | Danh sách tác tử, hướng dẫn và quyền đề nghị ghi của từng tác tử khi chạy chính thức | DEC-66 | Chờ xác nhận |
 | Q-65 | Thời hạn hiệu lực của một đề nghị ghi chưa được trả lời (hiện không hết hạn) | DEC-65 | Chưa xác định |
 | Q-66 | Có bắt buộc gắn mọi bảng với kết nối trước khi kỹ sư tạo giám sát hay không | Tạo giám sát | Chưa xác định |
+| Q-67 | Cách chọn người nhận khi bảng có nhiều người phụ trách (đang giao cho người đầu tiên) và nhóm nhận mặc định khi không còn ai hợp lệ | DEC-67 | Chưa xác định |
+| Q-68 | Thời hạn của bản đồng bộ cây tổ chức và cơ chế làm mới tự động | Tình trạng đồng bộ, quyền theo bảng | Chưa xác định |
+
+## 8. Đối chiếu với báo cáo thẩm định PR 11
+
+Mã F-109 đến F-112 đã được dùng trong SP-21 với nghĩa khác, nên mã nguồn dùng mã ISSUE sau.
+
+| Mã trong báo cáo thẩm định | Mã trong mã nguồn | Nội dung |
+|---|---|---|
+| F-109 | ISSUE-31 | Nhóm phụ trách bị coi là người dùng ngừng hoạt động |
+| F-111 | ISSUE-32 | Chạy thử và lập lịch kết luận khác nhau |
+| F-110 | ISSUE-33 | Tổng số sự cố không theo quyền từng bảng |
+| F-114 | ISSUE-34 | Một ngày thấp che lần sụt sau |
+| F-113 | ISSUE-35 | Miền chưa đo đủ bị ghi là ổn định |
+| F-112, F-117 | ISSUE-36 | Các lớp đồng bộ lệch nhau mà không được nêu |

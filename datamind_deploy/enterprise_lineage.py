@@ -148,6 +148,29 @@ def build_enterprise_fixture(num_tables=50):
     }
 
 
+UNASSIGNED_QUEUE = "unassigned_owner_escalation"
+
+
+def split_owners(owners, users, teams, revoked=()):
+    """ISSUE-31: chia người phụ trách theo loại: (người đang hoạt động, nhóm có thật, không còn hiệu lực).
+
+    Owner là dict của OpenMetadata thì theo trường type; là chuỗi thì tra người dùng trước, rồi tới nhóm.
+    """
+    people, groups, gone = [], [], []
+    for o in owners or []:
+        name = str(o.get("name") or "") if isinstance(o, dict) else str(o or "")
+        kind = str(o.get("type") or "").lower() if isinstance(o, dict) else ""
+        if not name:
+            continue
+        if kind != "team" and (users.get(name) or {}).get("active") and name not in revoked:
+            people.append(name)
+        elif kind != "user" and name in teams and (kind == "team" or name not in users):
+            groups.append(name)
+        else:
+            gone.append(name)
+    return people, groups, gone
+
+
 class EnterpriseLineageAnalyzer:
     """Phân tích RCA, phạm vi ảnh hưởng downstream, định tuyến chủ sở hữu và xác minh phục hồi."""
 
@@ -213,21 +236,20 @@ class EnterpriseLineageAnalyzer:
                     queue.append(prv)
         return upstream, cycle_edges
 
-    def resolve_owner(self, fqn):
+    def resolve_owner(self, fqn, revoked=()):
         """Định tuyến chủ sở hữu: hỗ trợ nhiều owner, owner ngừng hoạt động và asset không có owner."""
         asset = self.assets.get(fqn)
         if not asset:
             return {"responsible_owners": [], "responsible_team": "unassigned_queue", "owner_status": "UNKNOWN_ASSET"}
-        raw_owners = list(asset.get("owners") or [])
-        active_owners = [uid for uid in raw_owners if self.users.get(uid, {}).get("active")]
-        inactive_owners = [uid for uid in raw_owners if uid not in active_owners]
-        team_id = asset.get("team_id")
+        active_owners, owner_teams, inactive_owners = split_owners(asset.get("owners"), self.users, self.teams, revoked)
+        team_id = owner_teams[0] if owner_teams else asset.get("team_id")
 
-        if active_owners:
-            status = "MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"
+        if active_owners or owner_teams:
+            status = "MULTI_OWNER_ACTIVE" if len(active_owners) + len(owner_teams) > 1 else "ACTIVE_OWNER"
             if inactive_owners:
                 status = "PARTIAL_INACTIVE_FILTERED"
-            return {"responsible_owners": active_owners, "responsible_team": team_id or "team_queue", "owner_status": status}
+            return {"responsible_owners": active_owners, "responsible_team": team_id or "team_queue",
+                    "responsible_teams": owner_teams, "owner_status": status}
         if inactive_owners:
             return {
                 "responsible_owners": [],
