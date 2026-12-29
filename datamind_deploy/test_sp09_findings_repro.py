@@ -110,6 +110,8 @@ class _StrictMockPGConnection:
 
     def __init__(self) -> None:
         self._backing = sqlite3.connect(":memory:", check_same_thread=False)
+        for fn in ("pg_advisory_lock", "pg_advisory_unlock"):  # hàm có sẵn của PostgreSQL mà SQLite không có
+            self._backing.create_function(fn, 1, lambda _key: 1)
         self.executed_sql: list[str] = []
         self.commits = 0
         self.rollbacks = 0

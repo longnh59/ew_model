@@ -55,6 +55,31 @@ class BackendPG(unittest.TestCase):
                 finally:
                     svc.close()
 
+    def test_concurrent_startup_does_not_deadlock(self):
+        """scheduler và outbox khởi động cùng lúc trên CSDL đã có schema (thứ tự trong compose.dev.yml)."""
+        h = iam.TestSP06IamAndOpenMetadataRestCatalog()
+        h.setUp()
+        self.addCleanup(h.tearDown)
+        h.catalog.sync_all(page_size=2)
+        errors = []
+
+        def start(rounds):
+            try:
+                for _ in range(rounds):
+                    SPM05OperatorService(db_path="", production_mode=True, pg_dsn=os.environ["EW_PG16_TEST_DSN"], rest_iam_catalog=h.catalog).close()
+            except Exception as exc:
+                errors.append(repr(exc))
+
+        with patch.dict(os.environ, EW_AI_VAULT_MASTER_KEY=secrets.token_hex(32)):
+            start(1)
+            threads = [threading.Thread(target=start, args=(8,)) for _ in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=60)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(errors, [])
+
     def _build_pg16_om_catalog(self):
         """Dedicated loopback OM REST + OIDC fixture exposing all 4 roles for PG16 E2E (no SQLite shim)."""
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

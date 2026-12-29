@@ -48,6 +48,7 @@ import sp08_runtime_core as sp08_core
 import sp11_om_preflight as om_preflight
 import sp19_om_pilot as pilot
 import sp12_dq_collectors as sp12_col
+from sp12_migration_runner import PG_MIGRATION_ADVISORY_LOCK_KEY
 import sp12a_personal_ai_service as sp12a_ai
 import sp17_om_source_import as sp17_mod
 import sp22_ai_writes as sp22_ai
@@ -425,6 +426,10 @@ class SPM05OperatorService:
         }
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         self.con = self.store.connect()
+        if self.store.backend_type == "postgresql":
+            # scheduler và outbox khởi động cùng lúc sẽ khóa chéo nhau khi nâng cấp schema, nên khởi tạo lần lượt.
+            # Khóa theo phiên kết nối: khởi tạo lỗi thì tiến trình thoát và PostgreSQL tự nhả.
+            self.con.execute(f"SELECT pg_advisory_lock({PG_MIGRATION_ADVISORY_LOCK_KEY})")
         self.store.execute_ddl(SCHEMA_SQL)
         # SP-11 (F-89/F-90): Migration idempotent thêm cột last_delivery_id, escalation_history_json, occurrences_json cho DB cũ
         if self.store.backend_type != "postgresql":
@@ -482,6 +487,9 @@ class SPM05OperatorService:
         self.sp17_sources = sp17_mod.SP17OpenMetadataSourceManager(self)
         self.sp18_plans = sp18_mod.SP18PlanAndExecutorService(self)
         self.ai_writes = sp22_ai.AIWriteRequests(self)
+        if self.store.backend_type == "postgresql":
+            self.con.execute(f"SELECT pg_advisory_unlock({PG_MIGRATION_ADVISORY_LOCK_KEY})")
+            self.con.commit()
         self._login_failures: dict[str, list[float]] = {}
 
     def _apply_live_config_to_runtime(self):
