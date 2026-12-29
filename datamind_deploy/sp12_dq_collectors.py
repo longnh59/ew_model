@@ -455,6 +455,12 @@ def build_pushdown_sql_preview(
     qp = qid_checked(partition_col, adapter, "partition_col")
     wm_col = qid_checked(str(spec.get("watermark_col") or "updated_at"), adapter, "watermark_col")
 
+    def second_table(key: str, default: str) -> str:
+        # cùng schema với bảng chính, đúng schema đã kiểm quyền (DEC-69); không để search_path chọn hộ
+        name = str(spec.get(key) or default)
+        quoted = qid_checked(name, adapter, key)
+        return adapter.qualified_table(schema, name) if (schema and d != "sqlite") else quoted
+
     if dq_code == "DQ-01":
         return f"SELECT COUNT(*) AS n, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
     if dq_code == "DQ-02":
@@ -524,7 +530,7 @@ def build_pushdown_sql_preview(
             ec = qid_checked(str(spec.get("end_date_col") or "end_date"), adapter, "end_date_col")
             return f"SELECT COUNT(*) AS n, SUM(CASE WHEN {sc} IS NOT NULL AND {ec} IS NOT NULL AND {sc} > {ec} THEN 1 ELSE 0 END) AS bad, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
         if ctype == "cross_table_compare":
-            tt = qid_checked(str(spec.get("target_table") or "tbl_target"), adapter, "target_table")
+            tt = second_table("target_table", "tbl_target")
             jk = qid_checked(str(spec.get("join_key") or "tx_id"), adapter, "join_key")
             lc = qid_checked(str(spec.get("left_col") or "amount"), adapter, "left_col")
             rc = qid_checked(str(spec.get("right_col") or "amount"), adapter, "right_col")
@@ -538,7 +544,7 @@ def build_pushdown_sql_preview(
             )
         if ctype == "detail_vs_summary_sum":
             dc = qid_checked(str(spec.get("detail_amount_col") or "amount"), adapter, "detail_amount_col")
-            stbl = qid_checked(str(spec.get("summary_table") or "tbl_summary"), adapter, "summary_table")
+            stbl = second_table("summary_table", "tbl_summary")
             scol = qid_checked(str(spec.get("summary_amount_col") or "total_amount"), adapter, "summary_amount_col")
             return (
                 f"SELECT (SELECT COUNT(*) FROM {qt} WHERE {qp} = {p}) AS n, "
@@ -555,7 +561,7 @@ def build_pushdown_sql_preview(
 
     if dq_code == "DQ-07":
         fk = qid_checked(str(spec.get("fk_col") or column or "customer_id"), adapter, "fk_col")
-        dtbl = qid_checked(str(spec.get("dim_table") or "dim_customer"), adapter, "dim_table")
+        dtbl = second_table("dim_table", "dim_customer")
         dpk = qid_checked(str(spec.get("dim_pk_col") or "customer_id"), adapter, "dim_pk_col")
         return (
             f"SELECT COUNT(*) AS n, "
@@ -587,7 +593,7 @@ def build_pushdown_sql_preview(
         return f"SELECT collected_at, loaded_rows, rate_per_second, expected_total, batch_started_at, completed, job_status, watermark_ts FROM {qt} WHERE {qp} = {p} ORDER BY collected_at DESC", (observed_for,)
 
     if dq_code == "DQ-11":
-        tt = qid_checked(str(spec.get("target_table") or "tbl_recon_target"), adapter, "target_table")
+        tt = second_table("target_table", "tbl_recon_target")
         sc = qid_checked(str(spec.get("source_amount_col") or column or "amount"), adapter, "source_amount_col")
         tc = qid_checked(str(spec.get("target_amount_col") or column or "amount"), adapter, "target_amount_col")
         return (

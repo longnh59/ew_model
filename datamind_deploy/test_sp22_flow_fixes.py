@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -18,12 +19,16 @@ for _p in (str(HERE.parent / "dq_ew"), str(HERE)):
         sys.path.insert(0, _p)
 
 import om_ai_advisor as ai_adv
+import om_rest_iam_catalog as rest_iam
 import om_spm05_service as svc_mod
+import openmetadata_adapter as om_adapter
 import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
 import sp12_dq_collectors as col
 import sp12a_llm_vault_and_providers as llm_mod
+import sp21_om_governance as sp21_mod
 import sp22_connections as sp22_conn
+import sp22_rotate_vault_key as rotate_mod
 
 VN = timezone(timedelta(hours=7))
 ADMIN, DE = "sess-admin-sys", "sess-de-bank"
@@ -104,6 +109,11 @@ class _Base(unittest.TestCase):
             db_path=str(Path(self._tmp.name) / "ws.db"), clock=sp08_core.InjectableClock(datetime(2026, 12, 22, 7, 0, tzinfo=VN)))
         self.addCleanup(self.svc.close)
         self.svc.upsert_db_connection(ADMIN, {"conn_id": "CONN-T", "name": "Nguồn thử", "db_type": "sqlite", "path": str(self.src)})
+
+    def map_table(self, fqn=FQN, table="don_hang", domain="banking"):
+        r = self.svc.commit_om_import(ADMIN, {"conn_id": "CONN-T", "confirmed": True, "entities": [
+            {"om_entity_id": f"ent-{table}", "fqn": fqn, "domain": domain, "owners": ["usr_de_bank"], "physical_schema": "main", "physical_table": table}]})
+        self.assertIn(r["status_code"], (200, 201), r)
 
     def tpl(self, dq):
         return next(t for t in self.svc.catalog_doc["templates"] if t["dq_dimension"] == dq)
@@ -338,6 +348,133 @@ class TestConnectionSecret(_Base):
         self.assertEqual(con["access_status"], "VERIFIED_LOCAL")
 
 
+    def test_master_key_rotation_is_all_or_nothing(self):
+        for cid, pw in (("CONN-A", "mật khẩu A"), ("CONN-B", "mk-b")):
+            self.svc.upsert_db_connection(ADMIN, {"conn_id": cid, "name": cid, "db_type": "postgresql", "host": "pg.internal", "database": "d", "username": "u", "password": pw})
+        self.svc.create_my_ai_connection(DE, {"name": "LLM", "provider_id": "openai", "api_key": "sk-thu-123456", "model_id": "m"})
+        store, old, new = self.svc.config_store, self.svc.config_store.vault, llm_mod.CredentialVault(master_key_override=b"n" * 32)
+        read = lambda cid: store.runtime_config(store.get_connection(cid))[sp22_conn.RUNTIME_SECRET_KEY].reveal()
+        count = {"sp22_db_connection_secret": 2, "ai_credential_reference": 1}
+        self.assertEqual(rotate_mod.process_secrets(self.svc.con, old), count)
+        tag = self.svc.con.execute("SELECT tag_b64 FROM sp22_db_connection_secret WHERE conn_id='CONN-B'").fetchone()[0]
+        self.svc.con.execute("UPDATE sp22_db_connection_secret SET tag_b64='AAAAAAAAAAAAAAAAAAAAAA==' WHERE conn_id='CONN-B'")
+        self.svc.con.commit()
+        with self.assertRaises(llm_mod.VaultCryptoError):
+            rotate_mod.process_secrets(self.svc.con, old, new)
+        self.assertEqual(read("CONN-A"), "mật khẩu A")  # một mục hỏng thì mọi mục giữ nguyên khóa cũ
+        self.svc.con.execute("UPDATE sp22_db_connection_secret SET tag_b64=? WHERE conn_id='CONN-B'", (tag,))
+        self.svc.con.commit()
+        self.assertEqual(rotate_mod.process_secrets(self.svc.con, old, new), count)
+        with self.assertRaises(ValueError):
+            read("CONN-A")
+        store.vault = new
+        self.assertEqual((read("CONN-A"), read("CONN-B")), ("mật khẩu A", "mk-b"))
+
+
+class _FakeOM(om_adapter.OpenMetadataAdapter):
+    """OpenMetadata giả: đổi `data` để mô phỏng thay đổi giữa hai lần làm mới."""
+    def __init__(self):
+        super().__init__(base_url="http://om.invalid", jwt_token="t")
+        self.down, self.lineage_calls = False, 0
+        table = lambda i: {"id": f"t{i}", "name": f"b{i}", "fullyQualifiedName": f"s.d.main.b{i}", "domains": [{"id": "d1", "name": "banking", "type": "domain"}], "owners": [], "tags": [], "columns": []}
+        self.data = {
+            "domains": [{"id": "d1", "name": "banking"}], "roles": [{"id": "r1", "name": "Admin"}],
+            "teams": [{"id": "g1", "name": "doi_a", "teamType": "Group"}],
+            "users": [{"id": n, "name": n, "email": f"{n}@x.test", "isActive": True, "teams": [{"id": "g1", "name": "doi_a"}], "roles": []} for n in ("an", "binh")],
+            "tables": [table(1), table(2)], "pipelines": [], "dashboards": []}
+
+    def _req(self, method, path, *a, **kw):
+        if self.down:
+            raise RuntimeError("OpenMetadata không phản hồi")
+        name = path.split("?")[0].strip("/")
+        if name == "system/version":
+            return {"version": "2.1.2"}
+        if name.startswith("lineage"):
+            self.lineage_calls += 1
+            return {"entity": {"id": "t1", "fullyQualifiedName": "s.d.main.b1"}, "nodes": [], "upstreamEdges": [], "downstreamEdges": []}
+        return {"data": json.loads(json.dumps(self.data[name])), "paging": {}}
+
+
+class TestOmRefresh(unittest.TestCase):
+    def setUp(self):
+        self.om = _FakeOM()
+        self.clock = sp08_core.InjectableClock(datetime(2026, 12, 22, 7, 0, tzinfo=VN))
+        self.svc = svc_mod.SPM05OperatorService(db_path=":memory:", clock=self.clock, rest_iam_catalog=rest_iam.OpenMetadataRestIamCatalog(self.om))
+        self.addCleanup(self.svc.close)
+
+    def decision(self):
+        return self.svc.sp21.pdp.evaluate({**self.svc.iam.users_by_id["an"], "active": True, "authenticated": True}, asset_id="default:table:t1", action="view_asset", context={"now_ms": self.clock.now_ms()})["reason_code"]
+
+    def test_refresh_extends_expiry_and_rewrites_only_on_change(self):
+        first = self.svc.refresh_openmetadata()
+        calls = self.om.lineage_calls
+        self.clock.advance(seconds=200)
+        second = self.svc.refresh_openmetadata()
+        self.assertEqual((second.get("unchanged"), second["snapshot_id"]), (True, first["snapshot_id"]))
+        self.clock.advance(seconds=200)  # 400 giây sau lần đầu, 200 giây sau lần làm mới
+        self.assertNotEqual(self.decision(), "POLICY_SNAPSHOT_EXPIRED")
+        self.assertEqual((self.om.lineage_calls, len(self.svc.iam.lineage_by_fqn)), (calls, 2))  # không đọc lại và không làm mất lineage
+        self.om.data["users"].pop()  # binh bị xóa trên OpenMetadata
+        self.om.data["tables"].pop()
+        self.assertFalse(self.svc.refresh_openmetadata().get("unchanged"))
+        self.assertNotIn("binh", self.svc.iam.users_by_id)
+        self.assertTrue(self.svc.sp21.org.get_user_lifecycle("binh", om_instance="default")["deleted"])
+        self.assertEqual(self.svc.sp21.catalog.get_asset_by_id("default:table:t2")["catalog_status"], "DELETED_IN_OM")
+
+    def test_incremental_sync_is_not_taken_as_a_full_copy(self):
+        self.svc.refresh_openmetadata()
+        self.om.data["users"].pop()
+        self.svc.sp21.catalog.sync_from_adapter(self.om, om_instance="default", mode="incremental", now_ms=self.clock.now_ms())
+        self.assertFalse(self.svc.refresh_openmetadata().get("unchanged"))
+        self.assertTrue(self.svc.sp21.org.get_user_lifecycle("binh", om_instance="default")["deleted"])
+
+    def test_slow_refresh_cannot_overwrite_a_newer_sync(self):
+        self.svc.refresh_openmetadata()
+        reading, go, real = threading.Event(), threading.Event(), self.om._req
+        def slow(method, path, *a, **kw):
+            res = real(method, path, *a, **kw)
+            if threading.current_thread() is bg and path.startswith("/dashboards") and not reading.is_set():
+                reading.set()
+                go.wait(5)
+            return res
+        def manual():  # quản trị viên khóa tài khoản rồi bấm đồng bộ
+            with self.svc._om_sync_lock:
+                self.svc.refresh_openmetadata()
+        self.om._req = slow
+        bg = threading.Thread(target=self.svc.refresh_openmetadata)
+        bg.start()
+        self.assertTrue(reading.wait(5))
+        self.om.data["users"][1]["isActive"] = False
+        man = threading.Thread(target=manual)
+        man.start()
+        go.set()
+        bg.join(5)
+        man.join(5)
+        self.assertFalse(self.svc.iam.users_by_id["binh"]["active"])
+        self.assertFalse(self.svc.sp21.org.get_user_lifecycle("binh", om_instance="default")["active"])
+
+    def test_refresh_loop_survives_a_config_read_error(self):
+        with patch.object(self.svc.config_store, "get_section", side_effect=RuntimeError("x")), self.assertLogs("om_spm05_service", "ERROR"):
+            self.svc.start_om_refresh()
+            self.svc._om_refresh_thread.join(1.5)
+        self.assertTrue(self.svc._om_refresh_thread.is_alive())
+
+    def test_outage_denies_after_ttl_even_across_restart(self):
+        self.svc.refresh_openmetadata()
+        self.om.down = True
+        with self.assertRaises(RuntimeError):
+            self.svc.refresh_openmetadata()
+        self.assertNotEqual(self.decision(), "POLICY_SNAPSHOT_EXPIRED")
+        self.clock.advance(seconds=sp21_mod.SNAPSHOT_TTL_S + 1)
+        self.assertEqual(self.decision(), "POLICY_SNAPSHOT_EXPIRED")
+        self.svc.sp21.pdp._snapshot_expiry_by_instance.clear()  # tiến trình mới chưa nhớ gì
+        with self.assertLogs("om_spm05_service", "ERROR"):
+            self.svc.start_om_refresh()
+            self.svc._om_refresh_stop.set()
+            self.svc._om_refresh_thread.join(10)
+        self.assertEqual(self.decision(), "POLICY_SNAPSHOT_EXPIRED")
+
+
 class TestAIWrites(_Base):
     PLAN = {"action": "create_plan", "title": "Nạp lại dữ liệu ngày 20/12", "steps": [{"label": "Báo đội nguồn", "tool_code": "manual_review"}, {"label": "Đo lại", "tool_code": "remeasure_monitor_period", "params": {"observed_for": "1999-01-01"}}],
             "stop_conditions": "Số dòng lệch", "rollback_plan": "Khôi phục phân vùng cũ"}
@@ -431,6 +568,13 @@ class TestAIWrites(_Base):
         self.assertEqual({k: plan[k] for k in req["payload"] if k != "steps"}, {k: v for k, v in req["payload"].items() if k != "steps"})
         self.assertLessEqual({"summary", "hypothesis", "success_criteria"}, set(req["payload"]))
 
+    def test_request_expires_when_the_incident_closes(self):
+        req, n = self.ask(self.PLAN)["write_request"], self.plans()
+        self.svc.con.execute("UPDATE spm05_incident SET incident_status='RESOLVED' WHERE incident_id=?", (self.inc,))
+        self.assertTrue(self.svc.ai_writes.list_for_incident(DE, self.inc)["requests"][0]["expired"])
+        self.assertEqual((self.decide(req)["error_code"], self.plans()), ("WRITE_REQUEST_EXPIRED", n))
+        self.assertEqual(self.decide(req, "reject")["request"]["state"], "REJECTED")
+
     def test_nobody_who_wrote_a_version_can_approve(self):
         pid = self.decide(self.ask(self.PLAN)["write_request"])["plan_id"]
         self.svc.sp18_plans.update_plan_draft(ADMIN, pid, {"stop_conditions": "Dừng khi nguồn lỗi", "rollback_plan": "Giữ nguyên dữ liệu"})
@@ -447,15 +591,30 @@ class TestMonitorBypass(_Base):
         self.assertIn(self.svc.save_monitor(ADMIN, self.monitor())["status_code"], (200, 201))
         for act in ("activate", "disable"):
             self.assertEqual(self.svc.mutate_monitor_state(ADMIN, "MON-T", act)["status_code"], 200)
+        for act in ("clone", "rollback"):
+            self.assertEqual(self.svc.mutate_monitor_state(DE, "MON-T", act)["error_code"], "TABLE_NOT_MAPPED")
+        self.map_table()
         self.assertEqual(self.svc.mutate_monitor_state(DE, "MON-T", "rollback")["mode"], "SHADOW")
 
+    def test_second_table_is_required_and_read_from_the_checked_schema(self):
+        for dq, spec, field in (("DQ-07", {}, "dim_table"), ("DQ-11", {}, "target_table"), ("DQ-06", {"consistency_type": "cross_table_compare"}, "target_table"), ("DQ-06", {"consistency_type": "detail_vs_summary_sum"}, "summary_table")):
+            self.assertIn(field, self.svc.preview_monitor_wizard(ADMIN, self.monitor(dq, rule_spec=spec))["field_errors"])
+            sql, _ = col.build_pushdown_sql_preview(db_type="postgresql", dq_code=dq, table="don", schema="sales", rule_spec={**spec, field: "luong"})
+            self.assertIn('"sales"."luong"', sql)
+
     def test_engineer_cannot_read_another_table_or_a_disabled_connection(self):
-        r = self.svc.preview_monitor_wizard(DE, self.monitor(trial_run=True))
-        self.assertEqual(r["error_code"], "TABLE_NOT_MATCHED")
-        self.assertEqual(self.svc.preview_monitor_wizard(DE, self.monitor(table_name=FQN.split(".")[-1], schema_name="finance"))["error_code"], "TABLE_NOT_MATCHED")
-        second = self.monitor("DQ-11", table_name=FQN.split(".")[-1], rule_spec={"target_table": "luong_nhan_vien"})
+        # DEC-69: chưa gắn thì kỹ sư không đo được, kể cả khi tên bảng trùng; quản trị viên vẫn đo được
+        for name in ("don_hang", FQN.split(".")[-1]):
+            self.assertEqual(self.svc.preview_monitor_wizard(DE, self.monitor(table_name=name, trial_run=True))["error_code"], "TABLE_NOT_MAPPED")
+        self.assertEqual(self.svc.preview_monitor_wizard(ADMIN, self.monitor())["status_code"], 200)
+        self.map_table()
+        self.assertTrue(self.svc.preview_monitor_wizard(DE, self.monitor(trial_run=True))["trial"]["ok"])
+        self.assertEqual(self.svc.preview_monitor_wizard(DE, self.monitor(table_name="luong"))["status_code"], 400)
+        self.assertEqual(self.svc.preview_monitor_wizard(DE, self.monitor(table_name=""))["error_code"], "TABLE_NOT_MATCHED")
+        self.assertEqual(self.svc.preview_monitor_wizard(DE, self.monitor(schema_name="finance"))["status_code"], 400)
+        second = self.monitor("DQ-11", rule_spec={"target_table": "stg_banking_t05"})
         self.assertEqual(self.svc.preview_monitor_wizard(DE, second)["field"], "target_table")
-        second["rule_spec"]["target_table"] = "stg_banking_t05"
+        self.map_table("dwh.banking.stg_banking_t05", "stg_banking_t05")
         self.assertEqual(self.svc.preview_monitor_wizard(DE, second)["status_code"], 200)
         self.svc.con.execute("UPDATE sp07_db_connection SET status='DISABLED'")
         self.assertEqual(self.svc.discover_db_connection(DE, "CONN-T", live_access=True)["status_code"], 400)

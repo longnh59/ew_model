@@ -125,8 +125,8 @@
       ${Object.keys(PLAN_FIELDS_VI).filter(k => k in content).map(k => `<div><div class="xs muted">${PLAN_FIELDS_VI[k]}</div>
         ${r.before && k in r.before ? `<div class="write-before"><span class="sr-only">Trước: </span>${planValueHtml(k, r.before[k])}</div>` : ""}
         <div class="${r.before ? "write-after" : ""}">${r.before ? '<span class="sr-only">Sau: </span>' : ""}${planValueHtml(k, content[k])}</div></div>`).join("")}
-      ${r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy bỏ qua và hỏi lại.</div>' : ""}
-      ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale ? "disabled" : ""}>${UI.esc(WRITE_BUTTON_VI[r.action] || r.action_label)}</button>
+      ${r.expired ? '<div class="notice-box small">Sự cố đã đóng nên đề nghị này hết hiệu lực.</div>' : r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy bỏ qua và hỏi lại.</div>' : ""}
+      ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale || r.expired ? "disabled" : ""}>${UI.esc(WRITE_BUTTON_VI[r.action] || r.action_label)}</button>
         <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Bỏ qua đề xuất</button></div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
       <div class="inline-error" role="alert"></div>
     </div>`;

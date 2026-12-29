@@ -455,6 +455,8 @@ class OpenMetadataRestIamCatalog:
                     new_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
                 except Exception:
                     new_lineage[fqn] = {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
+            elif fqn in self.lineage_by_fqn:  # bỏ qua lineage là không đọc lại, không phải xóa
+                new_lineage[fqn] = self.lineage_by_fqn[fqn]
 
         # SP-07: Đồng bộ pipelines và dashboards từ OpenMetadata (chịu lỗi 404 nếu OM cũ/mock tối giản chưa bật endpoint)
         new_pipelines: dict[str, dict[str, Any]] = {}

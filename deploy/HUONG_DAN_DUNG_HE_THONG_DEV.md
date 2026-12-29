@@ -522,6 +522,23 @@ export EW_GIT_SHA="$(git rev-parse HEAD)" EW_GIT_BRANCH="$(git rev-parse --abbre
 docker compose -f compose.dev.yml -f compose.override.yml up -d --build
 ```
 
+#### Kiểm tra và đổi khóa chủ
+
+`EW_AI_VAULT_MASTER_KEY` mã hóa mật khẩu CSDL và khóa AI. Mất khóa này thì phải nhập lại toàn bộ, nên cần sao lưu khóa tách khỏi bản sao lưu CSDL.
+
+Kiểm tra khóa đang dùng có đọc được mọi mục đã lưu không:
+
+```bash
+docker compose -f compose.dev.yml -f compose.override.yml run --rm --no-deps web python datamind_deploy/sp22_rotate_vault_key.py
+```
+
+Đổi khóa theo thứ tự sau. Một mục không giải mã được thì lệnh dừng và không ghi gì.
+
+1. Dừng ba tiến trình web, scheduler và outbox. Giữ PostgreSQL chạy.
+2. Đặt khóa mới vào biến `EW_AI_VAULT_NEW_MASTER_KEY` và lưu một bản sao.
+3. Chạy lệnh trên với `-e EW_AI_VAULT_NEW_MASTER_KEY` đặt ngay trước chữ `web` và `--rotate` đặt ở cuối.
+4. Khi lệnh báo thành công, thay giá trị `EW_AI_VAULT_MASTER_KEY` trong `.env` bằng khóa mới rồi khởi động lại ba tiến trình.
+
 ### 4.4 Kiểm tra trạng thái EW Model
 
 ```bash

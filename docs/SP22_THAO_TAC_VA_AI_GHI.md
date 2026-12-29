@@ -11,8 +11,11 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-22 và các quyết đị
 | DEC-63 | Người dùng nhập mật khẩu CSDL trên giao diện. Hệ thống mã hóa AES-256-GCM, gắn với mã kết nối, không trả lại qua API. Thay cho phần "chỉ lưu tên biến môi trường" của R-24 | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt; nơi giữ khóa chủ chờ xác nhận (Q-63) |
 | DEC-64 | Quyền xem bảng được hỏi OpenMetadata khi đăng nhập, bằng token của chính người dùng, và nằm trong phiên do máy chủ ký | Báo cáo rà soát, danh sách trống khi đăng nhập thật | Đã cài đặt |
 | DEC-65 | AI được ghi phương án sau khi chính người đang hỏi bấm nút cho phép của từng lần ghi. Trợ lý AI mặc định chỉ hỏi đáp; người dùng tự chọn tác tử có quyền đề nghị ghi | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt |
-| DEC-66 | Quản trị viên cấu hình các tác tử xử lý sự cố: hướng dẫn, công cụ, loại nội dung được đề nghị ghi | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt; nội dung ba tác tử mặc định chờ xác nhận (Q-64) |
-| DEC-67 | Người phụ trách bảng được chia theo loại. Có người dùng đang hoạt động thì giao cho người đầu tiên và ghi nhóm phụ trách. Chỉ có nhóm hợp lệ thì giao vào hàng đợi của nhóm. Không còn ai hợp lệ thì giao nhóm của tài sản nếu nhóm có thật; nếu không thì để trống cho quản trị viên giao. Hệ thống không tự đặt tên nhóm theo miền | Báo cáo thẩm định PR 11, mục F-109 của báo cáo | Đã cài đặt; cách chọn khi có nhiều người chờ xác nhận (Q-67) |
+| DEC-66 | Quản trị viên cấu hình các tác tử xử lý sự cố: hướng dẫn, công cụ, loại nội dung được đề nghị ghi | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt |
+| DEC-67 | Người phụ trách bảng được chia theo loại. Có người dùng đang hoạt động thì giao cho người đầu tiên và ghi nhóm phụ trách. Chỉ có nhóm hợp lệ thì giao vào hàng đợi của nhóm. Không còn ai hợp lệ thì giao nhóm của tài sản nếu nhóm có thật; nếu không thì để trống cho quản trị viên giao. Hệ thống không tự đặt tên nhóm theo miền | Báo cáo thẩm định PR 11, mục F-109 của báo cáo | Đã cài đặt |
+| DEC-68 | Bản đồng bộ cây tổ chức có hạn 300 giây. Tiến trình web làm mới người dùng, bảng và cây tổ chức sau mỗi 100 giây, hoặc nhanh hơn nếu chu kỳ đồng bộ được cấu hình ngắn hơn. OpenMetadata không đổi thì chỉ gia hạn. Scheduler và outbox tự làm mới người dùng và bảng trong bộ nhớ của mình | Xác nhận của người phụ trách sản phẩm (hạn 300 giây, có làm mới); 100 giây là một phần ba thời hạn, để lỗi hai lần liên tiếp chưa làm mất quyền | Đã cài đặt |
+| DEC-69 | Kỹ sư chỉ tạo hoặc sửa giám sát trên bảng đã được quản trị viên gắn với kết nối, đúng bảng và schema đã gắn. Quy định này áp dụng cả khi nhân bản và khôi phục phiên bản. Bảng thứ hai trong quy tắc đối chiếu cũng phải được gắn với cùng kết nối và được đọc trong cùng schema với bảng chính. Quản trị viên không bị giới hạn này | Xác nhận của người phụ trách sản phẩm (Q-66) | Đã cài đặt |
+| DEC-70 | Đề nghị ghi của AI hết hiệu lực khi sự cố đóng hoặc phương án đã có bản mới hơn | Xác nhận của người phụ trách sản phẩm (Q-65); không đặt số giờ vì chưa có căn cứ | Đã cài đặt |
 
 ## 2. AI ghi phương án
 
@@ -70,22 +73,23 @@ Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. 
 ## 6. Giới hạn hiện tại
 
 - `cusum_k`, `cusum_h` và `eta_slack_warn_min` được lưu nhưng engine chưa đọc. Trang Tham số phát hiện không hiển thị ba tham số này.
-- Khi bảng chưa được gắn với kết nối, hệ thống so khớp theo tên bảng. Người dùng vẫn chọn được một kết nối khác có bảng trùng tên (Q-66).
+- Giám sát do kỹ sư tạo trước đây trên bảng chưa gắn kết nối vẫn chạy. Muốn sửa giám sát đó, bảng phải được gắn trước (DEC-69).
 - Bảng chưa được gán miền trong OpenMetadata mang miền `unassigned`. Chỉ người có phạm vi toàn hệ thống nhìn thấy các bảng này.
 
-- Khi khởi động, hệ thống chỉ đồng bộ người dùng và danh mục bảng. Cây tổ chức cần quản trị viên bấm đồng bộ và có hạn 300 giây (Q-68).
+- Nếu OpenMetadata không phản hồi quá 300 giây, quyền xem bảng theo cây tổ chức bị từ chối cho đến khi làm mới được (DEC-68).
+- Lần làm mới tự động không đọc lại quan hệ nguồn - đích của bảng. Bấm đồng bộ để cập nhật quan hệ mới.
 
 ## 7. Nội dung cần xác nhận
 
 | Mã | Nội dung | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| Q-62 | Số điểm lịch sử tối thiểu để so riêng ngày làm việc và cuối tuần (đang dùng 10). Mức nới 14,5%, số ngày cùng loại cần có để hạ báo động (đang dùng 2 với ngày làm việc, 1 với cuối tuần) và việc có tắt cơ chế hạ báo động cho bảng quan trọng hay không | DEC-61 | Chờ xác nhận |
-| Q-63 | Đơn vị giữ khóa chủ, nơi sao lưu và chu kỳ đổi khóa | DEC-63 | Chưa xác định |
-| Q-64 | Danh sách tác tử, hướng dẫn và quyền đề nghị ghi của từng tác tử khi chạy chính thức | DEC-66 | Chờ xác nhận |
-| Q-65 | Thời hạn hiệu lực của một đề nghị ghi chưa được trả lời (hiện không hết hạn) | DEC-65 | Chưa xác định |
-| Q-66 | Có bắt buộc gắn mọi bảng với kết nối trước khi kỹ sư tạo giám sát hay không | Tạo giám sát | Chưa xác định |
-| Q-67 | Cách chọn người nhận khi bảng có nhiều người phụ trách (đang giao cho người đầu tiên) và nhóm nhận mặc định khi không còn ai hợp lệ | DEC-67 | Chưa xác định |
-| Q-68 | Thời hạn của bản đồng bộ cây tổ chức và cơ chế làm mới tự động | Tình trạng đồng bộ, quyền theo bảng | Chưa xác định |
+| Q-62 | Số điểm lịch sử tối thiểu để so riêng ngày làm việc và cuối tuần (đang dùng 10). Mức nới 14,5%, số ngày cùng loại cần có để hạ báo động (đang dùng 2 với ngày làm việc, 1 với cuối tuần) và việc có tắt cơ chế hạ báo động cho bảng quan trọng hay không | DEC-61 | Đã xác nhận: giữ cơ chế hạ báo động cho mọi bảng, giữ các giá trị đang dùng |
+| Q-63 | Đơn vị giữ khóa chủ, nơi sao lưu và chu kỳ đổi khóa | DEC-63 | Đã có công cụ kiểm tra và đổi khóa. Đơn vị giữ khóa, nơi sao lưu và chu kỳ: Chưa xác định |
+| Q-64 | Danh sách tác tử, hướng dẫn và quyền đề nghị ghi của từng tác tử khi chạy chính thức | DEC-66 | Đã xác nhận: dùng ba tác tử mặc định |
+| Q-65 | Thời hạn hiệu lực của một đề nghị ghi chưa được trả lời | DEC-65 | Đã xác nhận: không đặt thời hạn; hết hiệu lực khi sự cố đóng hoặc phương án có bản mới hơn (DEC-70) |
+| Q-66 | Có bắt buộc gắn mọi bảng với kết nối trước khi kỹ sư tạo giám sát hay không | Tạo giám sát | Đã xác nhận: bắt buộc với kỹ sư (DEC-69) |
+| Q-67 | Cách chọn người nhận khi bảng có nhiều người phụ trách (đang giao cho người đầu tiên) và nhóm nhận mặc định khi không còn ai hợp lệ | DEC-67 | Đã xác nhận: giao người đầu tiên; không còn ai hợp lệ thì để quản trị viên giao |
+| Q-68 | Thời hạn của bản đồng bộ cây tổ chức và cơ chế làm mới tự động | Tình trạng đồng bộ, quyền theo bảng | Đã xác nhận: hạn 300 giây, tự làm mới (DEC-68) |
 
 ## 8. Đối chiếu với báo cáo thẩm định PR 11
 

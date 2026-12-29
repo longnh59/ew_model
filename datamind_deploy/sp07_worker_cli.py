@@ -197,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if rest_cat is not None and rest_cat.last_synced_at is not None:
         svc._refresh_fixture_from_rest_catalog()
+    if not args.once:
+        svc.start_om_refresh(publish_org=False)
 
     stop_flag = {"stop": False}
 

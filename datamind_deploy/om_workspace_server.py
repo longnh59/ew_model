@@ -1092,6 +1092,7 @@ def main(argv=None):
         )
         if rest_cat is not None and rest_cat.last_synced_at is not None:
             v2_svc._refresh_fixture_from_rest_catalog()
+        v2_svc.start_om_refresh()
         if args.enable_scheduler:
             v2_svc.scheduler.start_background()
     else:

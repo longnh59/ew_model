@@ -230,6 +230,11 @@ class AIWriteRequests:
         r = self.con.execute("SELECT * FROM sp22_ai_write_request WHERE request_id=?", (request_id,)).fetchone()
         return dict(r) if r else None
 
+    def _incident_closed(self, incident_id: str) -> bool:
+        """DEC-70: đề nghị ghi hết hiệu lực khi sự cố đã đóng, không theo thời gian."""
+        r = self.con.execute("SELECT incident_status FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+        return not r or r["incident_status"] in ("RESOLVED", "CLOSED")
+
     def _public(self, row: dict[str, Any]) -> dict[str, Any]:
         payload = json.loads(row["payload_json"])
         cur = self.svc.sp18_plans.get_latest_revision(row["plan_id"]) if row["plan_id"] else None
@@ -238,6 +243,7 @@ class AIWriteRequests:
             "action_label": WRITE_ACTIONS[row["action"]], "payload": payload, "result": json.loads(row["result_json"] or "{}"),
             "before": {k: cur.get(k) for k in payload} if cur and row["state"] == "PENDING" else None,
             "submit_content": {k: cur.get(k) for k in (*PLAN_TEXT_FIELDS, "steps")} if cur and row["state"] == "PENDING" and row["action"] == "submit_plan" else None,
+            "expired": row["state"] == "PENDING" and self._incident_closed(row["incident_id"]),
             "stale": bool(row["state"] == "PENDING" and row["plan_id"] and (not cur or int(cur["version"]) != int(row["base_version"]))),
         }
 
@@ -274,6 +280,8 @@ class AIWriteRequests:
             agent = self.agent(row["agent_id"])
             if decision == "approve" and (not agent or row["action"] not in agent["allowed_writes"]):
                 return {"status_code": 409, "error_code": "AGENT_WRITE_REVOKED", "error": "Tác tử này đã bị tắt hoặc không còn được đề nghị thao tác này."}
+            if decision == "approve" and self._incident_closed(row["incident_id"]):
+                return {"status_code": 409, "error_code": "WRITE_REQUEST_EXPIRED", "error": "Sự cố đã đóng nên đề nghị ghi này hết hiệu lực."}
             now = sp18_mod._now_iso()
             claimed = self.con.execute(
                 "UPDATE sp22_ai_write_request SET state=?, decided_at=? WHERE request_id=? AND state='PENDING'",

@@ -17,6 +17,7 @@ Bảo đảm:
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 import pathlib
 import random
@@ -56,6 +57,8 @@ import sp22_connections as sp22_conn
 import sp18_ai_plans_and_executor as sp18_mod
 import sp21_om_governance as sp21_mod
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
+
+logger = logging.getLogger("om_spm05_service")
 
 _SQLITE_BACKED_ASSETS = frozenset({
     "dwh.banking.raw_banking_t01",
@@ -377,6 +380,9 @@ class SPM05OperatorService:
         self.clock = clock or sp08_core.InjectableClock()
         self.worker_id = str(worker_id or "sp08-web-worker")
         self._lock = threading.RLock()
+        self._om_sync_lock = threading.RLock()  # một lần đọc OpenMetadata tại một thời điểm; luôn lấy TRƯỚC _lock
+        self._om_refresh_stop = threading.Event()
+        self._om_refresh_thread = None
         self._source_tmpdir = None
 
         # F-78: Tầng lưu trữ OperationalStore — cấm âm thầm fallback SQLite khi production_mode=True
@@ -597,6 +603,9 @@ class SPM05OperatorService:
                 a["team_id"] = f"team_{a['domain']}"
 
     def close(self):
+        self._om_refresh_stop.set()
+        if self._om_refresh_thread is not None:
+            self._om_refresh_thread.join(timeout=2.0)  # ngoài khóa: luồng này cần khóa để kết thúc lần ghi
         with self._lock:
             if hasattr(self, "scheduler") and self.scheduler is not None:
                 try:
@@ -1120,11 +1129,20 @@ class SPM05OperatorService:
         rows = self.con.execute("SELECT DISTINCT proposer_id FROM sp18_plan_revision WHERE plan_id=?", (plan_row["plan_id"],)).fetchall()
         return {plan_row["proposer_id"], *(r["proposer_id"] for r in rows)}
 
-    def _tables_in_scope(self, user, conn_id) -> set[str]:
-        """Tên bảng (chữ thường) của các tài sản người dùng được cấu hình, dùng khi quy tắc đọc thêm bảng thứ hai."""
-        names = {a["fqn"].split(".")[-1] for a in self.fixture["assets"].values() if a.get("fqn") and self.iam.domain_in_scope(user, a["domain"])}
-        names |= {m["physical_table"] for m in self.sp17_sources.list_mappings_for_user(user) if m["status"] != "ROLLED_BACK" and m["conn_id"] == conn_id}
-        return {str(n).lower() for n in names if n}
+    def _tables_in_scope(self, user, conn_id, schema) -> set[str]:
+        """Tên bảng đã gắn với kết nối và người dùng được cấu hình, dùng khi quy tắc đọc thêm bảng thứ hai."""
+        now = self.fixture["assets"]  # miền hiện tại trên OpenMetadata, có thể đã khác lúc gắn
+        return {m["physical_table"] for m in self.sp17_sources.list_mappings_for_user(user)
+                if m["status"] != "ROLLED_BACK" and m["conn_id"] == conn_id and m["physical_table"]
+                and str(m["physical_schema"] or schema).lower() == schema
+                and self.iam.domain_in_scope(user, now[m["fqn"]]["domain"] if m["fqn"] in now else m["domain"])}
+
+    def _mapping_missing(self, user, asset_fqn, conn_id) -> bool:
+        """DEC-69: kỹ sư chỉ được động vào giám sát của bảng đang gắn với đúng kết nối."""
+        if not conn_id or "manage_governance" in user["permissions"]:
+            return False
+        m = self.sp17_sources.get_mapping_by_fqn(asset_fqn)
+        return not m or m["conn_id"] != conn_id
 
     def _resolve_asset_strict(self, asset_key, *, om_instance=None):
         """SP-21.2 (F-112): Phân giải tài sản ưu tiên canonical asset_id; trả (None, 409_error) nếu bare FQN mơ hồ giữa >=2 OM instance."""
@@ -1316,7 +1334,7 @@ class SPM05OperatorService:
         matched_uid = self.iam.users_by_lookup.get(email_l)
         if not matched_uid:
             try:
-                with self._lock:
+                with self._om_sync_lock, self._lock:
                     self.iam.sync_if_stale(force=True, include_lineage=False)
                     self._refresh_fixture_from_rest_catalog()
             except Exception:
@@ -2972,16 +2990,20 @@ class SPM05OperatorService:
         if req_table and not sp17_mod.IDENT_RE.match(req_table):
             return {"status_code": 400, "error": f"Tên bảng vật lý không hợp lệ: '{req_table}'"}
         if "manage_governance" not in auth["user"]["permissions"]:
-            # Quyền xét theo miền của bảng đã chọn, nên không cho trỏ sang schema hoặc bảng vật lý khác
-            fqn_parts = [""] + asset_fqn.lower().split(".")
-            default_schema = str(((self.config_store.get_connection(req_conn_id) if req_conn_id else None) or {"config": {}})["config"].get("schema") or "")
-            if not mapped_rec and ((req_table and req_table.lower() != fqn_parts[-1]) or (req_schema and req_schema.lower() not in (fqn_parts[-2], default_schema.lower()))):
-                return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": "table_name", "error": f"Bảng '{(req_schema + '.') if req_schema else ''}{req_table}' khác bảng đã chọn '{asset_fqn}'. Nhờ quản trị viên gắn bảng này với kết nối trước."}
+            # DEC-69: quyền xét theo miền của bảng đã chọn, nên kỹ sư chỉ đo được bảng quản trị viên đã gắn với kết nối
+            schema = ""
+            if req_conn_id:
+                if not mapped_rec or not mapped_rec.get("conn_id"):
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MAPPED", "field": "asset_fqn", "error": f"Bảng '{asset_fqn}' chưa được gắn với kết nối nào. Nhờ quản trị viên gắn bảng này trước."}
+                conn = self.config_store.get_connection(req_conn_id)
+                schema = sp22_conn.default_schema({**conn["config"], "db_type": conn["db_type"]}, req_schema).lower()
+                if req_table != (mapped_rec["physical_table"] or mapped_rec["table_name"]) or schema != str(mapped_rec["physical_schema"] or schema).lower():
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": "table_name", "error": f"Bảng '{(req_schema + '.') if req_schema else ''}{req_table}' khác bảng đã gắn với '{asset_fqn}'."}
             second = {k: str((body.get("rule_spec") or {}).get(k) or "").strip() for k in ("target_table", "summary_table", "dim_table")}
-            allowed = self._tables_in_scope(auth["user"], req_conn_id) if any(second.values()) else set()
+            allowed = self._tables_in_scope(auth["user"], req_conn_id, schema) if any(second.values()) else set()
             for k, name in second.items():
-                if name and name.lower() not in allowed:
-                    return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": k, "error": f"Bảng '{name}' không nằm trong các miền bạn được phân công. Nhờ quản trị viên gắn bảng này với kết nối trước."}
+                if name and name not in allowed:
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": k, "error": f"Bảng '{name}' chưa được gắn với kết nối này hoặc nằm ngoài miền bạn được phân công. Nhờ quản trị viên gắn bảng này trước."}
         if req_schema and not sp17_mod.IDENT_RE.match(req_schema):
             return {"status_code": 400, "error": f"Tên schema không hợp lệ: '{req_schema}'"}
         if req_tz not in ("Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore"):
@@ -3093,6 +3115,11 @@ class SPM05OperatorService:
         column = text["column_name"] or str(spec.get(col_key or "") or "")
         if needs_col and not column:
             errs["column_name"] = "Chọn cột cần giám sát."
+        # Bỏ trống thì bộ sinh SQL dùng tên bảng mẫu, tức đo nhầm một bảng người dùng không chọn
+        second = {"DQ-07": "dim_table", "DQ-11": "target_table"}.get(dq) or {
+            "cross_table_compare": "target_table", "detail_vs_summary_sum": "summary_table"}.get(str(spec.get("consistency_type") or "") if dq == "DQ-06" else "")
+        if second and not spec.get(second):
+            errs[second] = "Chọn bảng cần đối chiếu."
         if errs:
             return errs, None
         partition = text["partition_col"] or "observed_for"
@@ -3277,6 +3304,9 @@ class SPM05OperatorService:
             if not self.iam.domain_in_scope(auth["user"], row["domain"]):
                 return {"status_code": 403, "error": "Monitor nằm ngoài phạm vi domain"}
             hist = json.loads(row["history_json"] or "[]")
+            src_cfg = hist[-1]["config"] if action == "rollback" and hist else json.loads(row["config_json"] or "{}")
+            if action in ("clone", "rollback") and self._mapping_missing(auth["user"], row["asset_fqn"], src_cfg.get("conn_id")):
+                return {"status_code": 403, "error_code": "TABLE_NOT_MAPPED", "error": f"Bảng '{row['asset_fqn']}' chưa được gắn với kết nối này. Nhờ quản trị viên gắn bảng trước."}
             if action == "clone":
                 new_id = f"MON-{uuid.uuid4().hex[:6].upper()}"
                 self.con.execute(
@@ -3677,10 +3707,11 @@ class SPM05OperatorService:
         ad = om_adapter.OpenMetadataAdapter(base_url=resolved["base_url"], jwt_token=resolved["token"])
         mode = str(b.get("mode") or "full")
         om_inst = str(b.get("om_instance") or "default")
-        res = self.sp21.catalog.sync_from_adapter(
-            ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms(),
-            created_by=auth["user"]["user_id"],
-        )
+        with self._om_sync_lock:
+            res = self.sp21.catalog.sync_from_adapter(
+                ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms(),
+                created_by=auth["user"]["user_id"],
+            )
         return {"status_code": 200 if res.get("status") == "PUBLISHED" else 502, **res}
 
     def replay_outbox_delivery(self, session_id, delivery_id, *, extra_attempts=2):
@@ -3825,14 +3856,14 @@ class SPM05OperatorService:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
             return {"status_code": 400, "error": "Dịch vụ đang chạy chế độ Demo Offline — cần cấu hình OpenMetadataRestIamCatalog để đồng bộ REST"}
-        with self._lock:
+        with self._om_sync_lock, self._lock:
             res = self.iam.sync_if_stale(force=bool(force), incremental=bool(incremental))
             self._refresh_fixture_from_rest_catalog()
             sp21_sync = None
             if getattr(self.iam, "adapter", None) is not None and not res.get("cached"):
                 sp21_sync = self.sp21.catalog.sync_from_adapter(
                     self.iam.adapter,
-                    om_instance=str(getattr(self.iam, "om_instance", None) or "default"),
+                    om_instance=self._om_instance(),
                     mode="incremental" if incremental else "full",
                     now_ms=self.clock.now_ms(),
                     created_by=auth["user"]["user_id"],
@@ -3846,6 +3877,44 @@ class SPM05OperatorService:
                 if sp21_sync["status"] != "PUBLISHED":
                     out["warning"] = f"Đã cập nhật người dùng và bảng, nhưng cây tổ chức chưa đồng bộ được: {sp21_sync.get('error', '')}"
             return out
+
+    def _om_instance(self):
+        return str(getattr(self.iam, "om_instance", None) or "default")
+
+    def refresh_openmetadata(self, *, publish_org=True):
+        """DEC-68: một lần làm mới tự động. Gọi mạng ngoài khóa để không chặn người dùng."""
+        with self._om_sync_lock:
+            self.iam.sync_all(include_lineage=not self.iam.lineage_by_fqn)
+            with self._lock:
+                self._refresh_fixture_from_rest_catalog()
+            if not publish_org:
+                return None
+            res = self.sp21.catalog.sync_from_adapter(
+                self.iam.adapter, om_instance=self._om_instance(), now_ms=self.clock.now_ms(), created_by="system", skip_unchanged=True)
+        if res["status"] != "PUBLISHED":
+            raise RuntimeError(f"Cây tổ chức chưa đồng bộ được: {res['error']}")
+        return res
+
+    def start_om_refresh(self, *, publish_org=True):
+        """Chỉ tiến trình web ghi cây tổ chức; scheduler và outbox chỉ làm mới người dùng, bảng trong bộ nhớ của mình."""
+        if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog) or self.iam.adapter is None:
+            return
+        snap = self.sp21.catalog.active_snapshot(self._om_instance())
+        if snap:  # khởi động lại không làm bản đã hết hạn dùng được trở lại
+            self.sp21.pdp.set_policy_snapshot_expiry(snap["expires_at_ms"], om_instance=self._om_instance())
+
+        def _loop():
+            while not self._om_refresh_stop.is_set():
+                wait_s = sp21_mod.SNAPSHOT_TTL_S / 3  # lỗi hai lần liên tiếp vẫn còn lần thứ ba trước khi hết hạn
+                try:
+                    self.refresh_openmetadata(publish_org=publish_org)
+                    wait_s = min(wait_s, float(self.config_store.get_section("openmetadata_connection")["value"].get("sync_interval_s") or wait_s))
+                except Exception:
+                    logger.exception("Chưa làm mới được dữ liệu OpenMetadata, sẽ thử lại")
+                self._om_refresh_stop.wait(wait_s)
+
+        self._om_refresh_thread = threading.Thread(target=_loop, name="om-refresh", daemon=True)
+        self._om_refresh_thread.start()
 
     def _public_connection(self, conn_id, *, can_manage=True):
         rec = self.config_store.get_connection(conn_id)
