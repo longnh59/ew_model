@@ -1036,6 +1036,8 @@ class MultiDBConnector:
         database = str(conn_cfg.get("database") or "")
         username = str(conn_cfg.get("username") or "")
         timeout_int = max(1, int(timeout_s))
+        if dtype != "duckdb":
+            sp22_conn.refuse_reserved_host(host, port)
 
         if dtype == "duckdb":
             import duckdb  # type: ignore[import-not-found]
@@ -1558,6 +1560,7 @@ class SP07ConfigCenterStore:
         limit: int = 50,
         offset: int = 0,
         live_access: bool = False,
+        allow_disabled: bool = False,
     ) -> dict[str, Any]:
         conn = self.get_connection(conn_id)
         if not conn:
@@ -1565,7 +1568,7 @@ class SP07ConfigCenterStore:
         return {
             "conn_id": conn_id,
             **self.connector.discover_schemas_and_tables(
-                self.runtime_config(conn, allow_disabled=True) if live_access else conn["config"],
+                self.runtime_config(conn, allow_disabled=allow_disabled) if live_access else conn["config"],
                 schema_filter=schema_filter,
                 search=search,
                 limit=limit,

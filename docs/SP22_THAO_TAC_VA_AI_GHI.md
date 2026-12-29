@@ -26,7 +26,7 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-22 và các quyết đị
 | Sửa phương án | Phương án ở trạng thái Nháp, Chờ phê duyệt hoặc Đã từ chối và chưa bị người khác sửa |
 | Gửi phương án để duyệt | Phương án ở trạng thái Nháp và chưa bị người khác sửa |
 
-AI không phê duyệt, không chạy phương án và không ghi vào CSDL nguồn. Người viết bản mới nhất của phương án được coi là người lập và không được tự duyệt bản đó. Phương án có email, số điện thoại hoặc dữ liệu nhạy cảm khác không được gửi nội dung ra mô hình AI. Tắt quyền ghi của một tác tử làm mất hiệu lực các đề nghị đang chờ của tác tử đó.
+AI không phê duyệt, không chạy phương án và không ghi vào CSDL nguồn. Người đã tạo hoặc đã sửa bất kỳ phiên bản nào của phương án không được tự duyệt phương án đó. Phương án có email, số điện thoại hoặc dữ liệu nhạy cảm khác không được gửi nội dung ra mô hình AI. Tắt quyền ghi của một tác tử làm mất hiệu lực các đề nghị đang chờ của tác tử đó.
 
 Mô hình có suy luận cần giới hạn token cao hơn mức mặc định 1.200. Khi thử với một mô hình 27 tỷ tham số, một lượt lập phương án dùng khoảng 6.400 token.
 
@@ -36,7 +36,8 @@ Mô hình có suy luận cần giới hạn token cao hơn mức mặc định 1
 - Kiểm tra được trước khi lưu. Đổi máy chủ, cổng, CSDL hoặc tài khoản thì phải nhập lại mật khẩu.
 - Web và scheduler phải dùng chung `EW_AI_VAULT_MASTER_KEY` (hoặc `EW_AI_VAULT_KEY_FILE`). Khi lưu trên PostgreSQL mà thiếu khóa, hệ thống không nhận mật khẩu và nêu lý do. Khi lưu trên SQLite, hệ thống tự sinh tệp khóa cạnh CSDL. Mất khóa thì phải nhập lại mọi mật khẩu.
 - Không dùng được địa chỉ thuộc dải dành riêng của hạ tầng (như 169.254.169.254) và không dùng được biến môi trường chứa bí mật của chính hệ thống.
-- Người không có quyền quản trị chỉ chọn được bảng vật lý trùng với bảng đã chọn trong danh mục hoặc đã được gắn với kết nối.
+- Người không có quyền quản trị chỉ chọn được bảng đối chiếu, bảng tổng hợp và bảng danh mục thuộc các miền mình được phân công.
+- Người không có quyền quản trị chỉ chọn được schema và bảng vật lý trùng với bảng đã chọn trong danh mục hoặc đã được gắn với kết nối.
 - Kết nối đã tắt chỉ quản trị viên mở lại được để kiểm tra.
 - Kết nối cũ dùng `password_env` hoặc `dsn_env` tiếp tục hoạt động.
 
@@ -60,6 +61,7 @@ Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. 
 ## 6. Giới hạn hiện tại
 
 - `cusum_k`, `cusum_h` và `eta_slack_warn_min` được lưu nhưng engine chưa đọc. Trang Tham số phát hiện không hiển thị ba tham số này.
+- Khi bảng chưa được gắn với kết nối, hệ thống so khớp theo tên bảng. Người dùng vẫn chọn được một kết nối khác có bảng trùng tên (Q-66).
 - Bảng chưa được gán miền trong OpenMetadata mang miền `unassigned`. Chỉ người có phạm vi toàn hệ thống nhìn thấy các bảng này.
 
 ## 7. Nội dung cần xác nhận
@@ -70,3 +72,4 @@ Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. 
 | Q-63 | Đơn vị giữ khóa chủ, nơi sao lưu và chu kỳ đổi khóa | DEC-63 | Chưa xác định |
 | Q-64 | Danh sách tác tử, hướng dẫn và quyền đề nghị ghi của từng tác tử khi chạy chính thức | DEC-66 | Chờ xác nhận |
 | Q-65 | Thời hạn hiệu lực của một đề nghị ghi chưa được trả lời (hiện không hết hạn) | DEC-65 | Chưa xác định |
+| Q-66 | Có bắt buộc gắn mọi bảng với kết nối trước khi kỹ sư tạo giám sát hay không | Tạo giám sát | Chưa xác định |

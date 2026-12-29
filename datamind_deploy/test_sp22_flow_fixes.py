@@ -309,10 +309,14 @@ class TestAIWrites(_Base):
         self.assertEqual({k: plan[k] for k in req["payload"] if k != "steps"}, {k: v for k, v in req["payload"].items() if k != "steps"})
         self.assertLessEqual({"summary", "hypothesis", "success_criteria"}, set(req["payload"]))
 
-    def test_last_editor_cannot_approve(self):
+    def test_nobody_who_wrote_a_version_can_approve(self):
         pid = self.decide(self.ask(self.PLAN)["write_request"])["plan_id"]
         self.svc.sp18_plans.update_plan_draft(ADMIN, pid, {"stop_conditions": "Dừng khi nguồn lỗi", "rollback_plan": "Giữ nguyên dữ liệu"})
-        self.assertEqual(self.svc.sp18_plans.get_latest_revision(pid)["proposer_id"], self.svc.iam.resolve_session(ADMIN)["user_id"])
+        self.svc.sp18_plans.update_plan_draft(DE, pid, {"summary": "Sửa một chữ"})  # sửa sau cùng không xóa vai trò tác giả của quản trị viên
+        self.assertEqual(self.svc.transition_action_plan(DE, pid, "submit")["status_code"], 200)
+        r = self.svc.transition_action_plan(ADMIN, pid, "approve")
+        self.assertEqual(r["status_code"], 403)
+        self.assertIn("đã sửa", r["error"])
 
 
 class TestMonitorBypass(_Base):
@@ -326,7 +330,14 @@ class TestMonitorBypass(_Base):
     def test_engineer_cannot_read_another_table_or_a_disabled_connection(self):
         r = self.svc.preview_monitor_wizard(DE, self.monitor(trial_run=True))
         self.assertEqual(r["error_code"], "TABLE_NOT_MATCHED")
+        self.assertEqual(self.svc.preview_monitor_wizard(DE, self.monitor(table_name=FQN.split(".")[-1], schema_name="finance"))["error_code"], "TABLE_NOT_MATCHED")
+        second = self.monitor("DQ-11", table_name=FQN.split(".")[-1], rule_spec={"target_table": "luong_nhan_vien"})
+        self.assertEqual(self.svc.preview_monitor_wizard(DE, second)["field"], "target_table")
+        second["rule_spec"]["target_table"] = "stg_banking_t05"
+        self.assertEqual(self.svc.preview_monitor_wizard(DE, second)["status_code"], 200)
         self.svc.con.execute("UPDATE sp07_db_connection SET status='DISABLED'")
+        self.assertEqual(self.svc.discover_db_connection(DE, "CONN-T", live_access=True)["status_code"], 400)
+        self.assertEqual(self.svc.discover_db_connection(ADMIN, "CONN-T", live_access=True)["status_code"], 200)
         r = self.svc.preview_monitor_wizard(ADMIN, self.monitor(trial_run=True))
         self.assertFalse(r["trial"]["ok"])
         self.assertIn("đang tắt", r["trial"]["cause"])

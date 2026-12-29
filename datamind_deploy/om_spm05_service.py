@@ -1094,6 +1094,17 @@ class SPM05OperatorService:
             if changed:
                 self.con.commit()
 
+    def _plan_authors(self, plan_row) -> set[str]:
+        """Mọi người từng viết một phiên bản của phương án: người tạo và người sửa đều không được tự duyệt."""
+        rows = self.con.execute("SELECT DISTINCT proposer_id FROM sp18_plan_revision WHERE plan_id=?", (plan_row["plan_id"],)).fetchall()
+        return {plan_row["proposer_id"], *(r["proposer_id"] for r in rows)}
+
+    def _tables_in_scope(self, user, conn_id) -> set[str]:
+        """Tên bảng (chữ thường) của các tài sản người dùng được cấu hình, dùng khi quy tắc đọc thêm bảng thứ hai."""
+        names = {a["fqn"].split(".")[-1] for a in self.fixture["assets"].values() if a.get("fqn") and self.iam.domain_in_scope(user, a["domain"])}
+        names |= {m["physical_table"] for m in self.sp17_sources.list_mappings_for_user(user) if m["status"] != "ROLLED_BACK" and m["conn_id"] == conn_id}
+        return {str(n).lower() for n in names if n}
+
     def _resolve_asset_strict(self, asset_key, *, om_instance=None):
         """SP-21.2 (F-112): Phân giải tài sản ưu tiên canonical asset_id; trả (None, 409_error) nếu bare FQN mơ hồ giữa >=2 OM instance."""
         key = str(asset_key or "").strip()
@@ -1403,7 +1414,7 @@ class SPM05OperatorService:
             team_inc = [i for i in open_inc if i["team_id"] in set(user["teams"]) or "*" in user["domains"]]
             pending_plans = [
                 dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE state='PENDING_APPROVAL'").fetchall()
-                if ("approve_plan" in user["permissions"] and r["proposer_id"] != user["user_id"])
+                if ("approve_plan" in user["permissions"] and user["user_id"] not in self._plan_authors(r))
                 and self._pdp_allow(
                     user,
                     asset_id=(dict(r).get("asset_id") or (self.fixture["assets"].get(r["asset_fqn"]) or {}).get("asset_id")),
@@ -2539,8 +2550,8 @@ class SPM05OperatorService:
                 return {"status_code": 409, "error_code": "PLAN_HASH_CONFLICT", "error": "Nội dung kế hoạch đã thay đổi so với bản băm đã xem."}
 
             # Nguyên tắc tách người lập và người duyệt (ngay cả Administrator cũng không tự duyệt kế hoạch của chính mình!)
-            if action in ("approve", "reject") and pl["proposer_id"] == user["user_id"]:
-                return {"status_code": 403, "error": "Chính sách tách người lập và người duyệt: không được tự phê duyệt/từ chối kế hoạch do chính bạn tạo"}
+            if action in ("approve", "reject") and user["user_id"] in self._plan_authors(pl):
+                return {"status_code": 403, "error": "Chính sách tách người lập và người duyệt: không được tự phê duyệt/từ chối kế hoạch do chính bạn tạo hoặc đã sửa"}
 
             cur = pl["state"]
             sim_json = pl["simulation_result_json"]
@@ -2855,11 +2866,21 @@ class SPM05OperatorService:
                 return {"status_code": 400, "error": f"Sai mapping: '{mapping_id}' gắn kết nối '{mapped_rec['conn_id']}', không khớp '{req_conn_id}'"}
             if req_table and mapped_rec.get("physical_table") and req_table != mapped_rec["physical_table"]:
                 return {"status_code": 400, "error": f"Sai mapping: bảng vật lý của '{mapping_id}' là '{mapped_rec['physical_table']}', không khớp '{req_table}'"}
+            if req_schema and mapped_rec.get("physical_schema") and req_schema != mapped_rec["physical_schema"]:
+                return {"status_code": 400, "error": f"Sai mapping: schema của '{mapping_id}' là '{mapped_rec['physical_schema']}', không khớp '{req_schema}'"}
         if req_table and not sp17_mod.IDENT_RE.match(req_table):
             return {"status_code": 400, "error": f"Tên bảng vật lý không hợp lệ: '{req_table}'"}
-        if not mapped_rec and req_table and req_table.lower() != asset_fqn.split(".")[-1].lower() and "manage_governance" not in auth["user"]["permissions"]:
-            # quyền xét theo miền của bảng đã chọn, nên không cho trỏ sang bảng vật lý khác
-            return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": "table_name", "error": f"Bảng '{req_table}' khác bảng đã chọn '{asset_fqn}'. Nhờ quản trị viên gắn bảng này với kết nối trước."}
+        if "manage_governance" not in auth["user"]["permissions"]:
+            # Quyền xét theo miền của bảng đã chọn, nên không cho trỏ sang schema hoặc bảng vật lý khác
+            fqn_parts = [""] + asset_fqn.lower().split(".")
+            default_schema = str(((self.config_store.get_connection(req_conn_id) if req_conn_id else None) or {"config": {}})["config"].get("schema") or "")
+            if not mapped_rec and ((req_table and req_table.lower() != fqn_parts[-1]) or (req_schema and req_schema.lower() not in (fqn_parts[-2], default_schema.lower()))):
+                return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": "table_name", "error": f"Bảng '{(req_schema + '.') if req_schema else ''}{req_table}' khác bảng đã chọn '{asset_fqn}'. Nhờ quản trị viên gắn bảng này với kết nối trước."}
+            second = {k: str((body.get("rule_spec") or {}).get(k) or "").strip() for k in ("target_table", "summary_table", "dim_table")}
+            allowed = self._tables_in_scope(auth["user"], req_conn_id) if any(second.values()) else set()
+            for k, name in second.items():
+                if name and name.lower() not in allowed:
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": k, "error": f"Bảng '{name}' không nằm trong các miền bạn được phân công. Nhờ quản trị viên gắn bảng này với kết nối trước."}
         if req_schema and not sp17_mod.IDENT_RE.match(req_schema):
             return {"status_code": 400, "error": f"Tên schema không hợp lệ: '{req_schema}'"}
         if req_tz not in ("Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore"):
@@ -3854,6 +3875,7 @@ class SPM05OperatorService:
                 limit=limit,
                 offset=offset,
                 live_access=bool(live_access),
+                allow_disabled="manage_governance" in (a_gov if a_gov["allowed"] else a_mon)["user"]["permissions"],
             )
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}

@@ -24,7 +24,7 @@ _IP_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|(?<![\w:])(?:[0
 # Bí mật của chính hệ thống: không cho kết nối nguồn mượn tên để gửi giá trị sang máy chủ khác
 SYSTEM_SECRET_ENVS = frozenset({
     "EW_PG_PASSWORD", "DQ_PG_DSN", "EW_PG16_TEST_DSN", "OM_BOT_TOKEN", "OM_JWT_TOKEN", "EW_AI_VAULT_MASTER_KEY", "EW_AI_VAULT_KEY_FILE",
-    "DQ_OIDC_HS256_SECRET", "DQ_PII_SALT", "DQ_AI_GATEWAY_TOKEN", "DQ_WEBHOOK_URL",
+    "DQ_OIDC_HS256_SECRET", "DQ_PII_SALT", "DQ_AI_GATEWAY_TOKEN", "DQ_WEBHOOK_URL", "DQ_API_TOKEN", "DQ_LLM_API_KEY",
 })
 
 
@@ -157,12 +157,11 @@ def probe_connection(connector: Any, cfg: dict[str, Any], *, table_limit: int = 
             port = int(cfg.get("port") or adapter.default_port or 0)
             host = str(cfg.get("host") or "")
             try:
-                # Địa chỉ nội bộ của hạ tầng đám mây (169.254.x.x...) không bao giờ là máy chủ CSDL; CSDL trong mạng nội bộ vẫn hợp lệ
-                if any(llm_mod._is_ip_blocked_metadata(str(a[4][0])) for a in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)):
-                    msg = "Địa chỉ này thuộc dải dành riêng của hạ tầng, không phải máy chủ CSDL."
-                    steps.append(_step("server", labels["server"], "FAIL", msg))
-                    return done(False, field="host", cause=msg)
+                refuse_reserved_host(host, port)
                 socket.create_connection((host, port), timeout=timeout_s).close()
+            except FieldError as exc:
+                steps.append(_step("server", labels["server"], "FAIL", str(exc)))
+                return done(False, field=exc.field, cause=str(exc))
             except OSError as exc:
                 field, cause = explain_failure(exc)
                 steps.append(_step("server", labels["server"], "FAIL", cause))
@@ -207,6 +206,12 @@ def probe_connection(connector: Any, cfg: dict[str, Any], *, table_limit: int = 
     return done(True, tables=[
         {"schema": t["schema"], "table": t["table"], "columns": t["columns"]} for t in disc["tables"]
     ], table_total=total, table_count=total)
+
+
+def refuse_reserved_host(host: str, port: int) -> None:
+    """Địa chỉ nội bộ của hạ tầng đám mây (169.254.x.x...) không bao giờ là máy chủ CSDL; CSDL trong mạng nội bộ vẫn hợp lệ."""
+    if any(llm_mod._is_ip_blocked_metadata(str(a[4][0])) for a in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)):
+        raise FieldError("host", "Địa chỉ này thuộc dải dành riêng của hạ tầng, không phải máy chủ CSDL.")
 
 
 def default_schema(cfg: dict[str, Any], schema: str = "") -> str:
