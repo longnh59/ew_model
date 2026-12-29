@@ -892,8 +892,10 @@ def collect_and_compute_dq_on_connection(
         row = _query_one(con, sql, params, row_limit=1)
         n = int(_row_val(row, 0, "n") or 0)
         wm = str(_row_val(row, 1, "wm") or "")
+        # SP24-F07: đã nhập số dòng tối thiểu thì 0 dòng là dưới ngưỡng; không nhập thì vẫn là thiếu dữ liệu (Q-74)
+        has_value = n > 0 or bool(spec.get("min_rows"))
         return {
-            "ok": True, "status": "OK" if n > 0 else "INSUFFICIENT_DATA", "observed_value": float(n) if n > 0 else None,
+            "ok": True, "status": "OK" if has_value else "INSUFFICIENT_DATA", "observed_value": float(n) if has_value else None,
             "denominator": n, "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
             "detail": f"Volume row_count={n} (watermark={wm})",
         }
@@ -904,6 +906,12 @@ def collect_and_compute_dq_on_connection(
         n = int(_row_val(row, 0, "n") or 0)
         bad = int(_row_val(row, 1, "bad") or 0)
         wm = str(_row_val(row, 2, "wm") or "")
+        if str(metric or "").lower() == "missing_partitions":  # SP24-F08: kỳ có mặt hay không, không phải tỷ lệ trống
+            return {
+                "ok": True, "status": "PASS" if n > 0 else "FAIL", "observed_value": 0.0 if n > 0 else 1.0, "denominator": n,
+                "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
+                "detail": f"Phân vùng có {n} dòng" if n > 0 else "Thiếu phân vùng: 0 dòng",
+            }
         val = round(bad / n, 6) if n > 0 else None
         return {
             "ok": True, "status": "OK" if n > 0 else "INSUFFICIENT_DATA", "observed_value": val, "denominator": n,
@@ -1219,17 +1227,18 @@ def evaluate_dq_via_real_engine(
         }
 
     # DQ-09 (Schema Drift) & DQ-16 (Data Contract) đã chấm trạng thái chuẩn bằng dq_ew.detect.classify_schema_diff / contract rules
-    if dq_code in ("DQ-09", "DQ-16") and collected.get("status") in ("PASS", "WARN", "FAIL"):
+    missing_part = dq_code == "DQ-03" and str(cfg.get("metric") or "").lower() == "missing_partitions"
+    if (dq_code in ("DQ-09", "DQ-16") or missing_part) and collected.get("status") in ("PASS", "WARN", "FAIL"):
         st_direct = str(collected["status"])
         return {
             "status": st_direct,
             "observed_value": float(val),
             "denominator": n,
-            "threshold_text": f"{dq_code} contract/schema policy",
+            "threshold_text": "Phân vùng phải có dữ liệu" if missing_part else f"{dq_code} contract/schema policy",
             "expected_range": [0.0, 0.0],
             "detail": f"dq_ew.Engine ({dq_code}): {st_direct} — {collected.get('detail', '')}",
             "detector_version": "dq_ew-engine-sp12-v1",
-            "method": "STATE_DIFF" if dq_code == "DQ-09" else "CONTRACT_RULE",
+            "method": "RULE" if missing_part else "STATE_DIFF" if dq_code == "DQ-09" else "CONTRACT_RULE",
         }
 
     # Kiểm tra mẫu tối thiểu cho các metric tỷ lệ

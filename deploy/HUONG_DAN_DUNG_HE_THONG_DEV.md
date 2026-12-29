@@ -866,3 +866,10 @@ rm -rf /opt/ew_model/demo_sqlite
 ```
 
 *(Lưu ý: thao tác này xóa vĩnh viễn dữ liệu demo đã seed; chạy lại `bash deploy/demo_multi_storage/run_demo_setup.sh` để dựng lại từ đầu.)*
+
+---
+
+## Phần 10 — Nghiệm thu SP-24
+
+- Nâng bản có sao lưu và kiểm khôi phục: `deploy/demo_multi_storage/sp24_upgrade.sh`, xem [quyết định phát hành](../docs/SP24_RELEASE_DECISION.md).
+- Chạy nghiệm thu: `deploy/demo_multi_storage/sp24.sh`, xem mục 4 của [báo cáo kiểm thử](../docs/SP24_KIEM_THU_TICH_HOP_DEV.md).

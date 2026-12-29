@@ -36,11 +36,12 @@ DOMAINS: list[dict[str, str]] = [
     {"name": "Finance", "displayName": "Tài chính & Đối soát (Finance)", "domainType": "Consumer-aligned", "description": "Đối soát sổ cái GL, Nostro, doanh thu phí và báo cáo NHNN (MinIO + SQLite + Postgres mart)."},
 ]
 
+# Đội Finance có cả người chỉ đọc (Manager) nên không đặt vai trò mặc định: EW cộng gộp vai trò của đội vào từng thành viên
 TEAMS: list[dict[str, Any]] = [
     {"name": "team_banking_ops", "displayName": "Đội Dữ liệu Ngân hàng", "teamType": "Group", "domain": "Banking", "defaultRoles": ["DataEngineer"], "description": "Phụ trách raw/stg/core của kho bank_dwh."},
     {"name": "team_ecom_data", "displayName": "Đội Dữ liệu TMĐT", "teamType": "Group", "domain": "Ecommerce", "defaultRoles": ["DataEngineer"], "description": "Phụ trách hệ thống MySQL ecom_oltp và ecom_mart."},
     {"name": "team_digital_platform", "displayName": "Đội Nền tảng Kênh số", "teamType": "Group", "domain": "Digital", "defaultRoles": ["DataPlatformOps"], "description": "Phụ trách ClickHouse telemetry, API gateway và OTP SLA."},
-    {"name": "team_finance_risk", "displayName": "Đội Tài chính & Rủi ro", "teamType": "Group", "domain": "Finance", "defaultRoles": ["DataSteward"], "description": "Phụ trách đối soát sổ cái, báo cáo điều hành và kiểm soát chất lượng dữ liệu."},
+    {"name": "team_finance_risk", "displayName": "Đội Tài chính & Rủi ro", "teamType": "Group", "domain": "Finance", "defaultRoles": [], "description": "Phụ trách đối soát sổ cái, báo cáo điều hành và kiểm soát chất lượng dữ liệu."},
 ]
 
 USERS: list[dict[str, Any]] = [
@@ -857,7 +858,7 @@ STARTER_MONITORS: list[dict[str, Any]] = [
         "column_name": "amount",
         "metric": "rule_fail_rate",
         "available_metrics": ["rule_fail_rate"],
-        "rule_spec": {"rule_type": "range", "min_value": 0},
+        "rule_spec": {"rule_type": "range", "min_val": 0},
         "max_allowed": 0.001,
         "mode": "ACTIVE",
         "tier": 1,
@@ -918,7 +919,7 @@ STARTER_MONITORS: list[dict[str, Any]] = [
         "column_name": "otp_delivery_ms",
         "metric": "rule_fail_rate",
         "available_metrics": ["rule_fail_rate"],
-        "rule_spec": {"rule_type": "range", "min_value": 0},
+        "rule_spec": {"rule_type": "range", "min_val": 0},
         "max_allowed": 0.0,
         "mode": "ACTIVE",
         "tier": 1,

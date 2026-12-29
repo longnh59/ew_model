@@ -171,6 +171,83 @@ class TestScheduler(_Base):
         self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")["status"], "SKIPPED_DISABLED")
 
 
+class TestSp24Findings(_Base):
+    def test_run_is_limited_to_own_domains(self):
+        # SP24-F06: kỹ sư Banking không chạy và không đọc được kết quả giám sát miền khác
+        rows = self.svc.con.execute("SELECT monitor_id, domain FROM spm05_monitor").fetchall()
+        other = next(r["monitor_id"] for r in rows if r["domain"] == "ecommerce")
+        own = next(r["monitor_id"] for r in rows if r["domain"] == "banking")
+        self.assertEqual(self.svc.run_single_monitor(DE, other)["status_code"], 403)
+        self.assertEqual(self.svc.run_scheduler_cycle(DE, monitor_ids=[own, other])["status_code"], 403)
+        self.assertEqual(self.svc.run_single_monitor(DE, own)["status_code"], 200)
+
+    def test_owner_list_is_scoped_before_the_cut(self):
+        # SP24-F14: 60 bảng miền khác đứng trước không được che bảng trong phạm vi
+        own = self.svc.fixture["assets"].pop(FQN)
+        for i in range(70):
+            self.svc.fixture["assets"][f"x.{i}"] = {"fqn": f"x.{i}", "domain": "telecom", "owners": []}
+        self.svc.fixture["assets"][FQN] = own
+        with patch.object(self.svc.iam, "domain_in_scope", lambda u, d: d == "banking"):
+            cc = self.svc.get_config_center(ADMIN)
+        self.assertIn(FQN, [a["fqn"] for a in cc["assets_ownership"]])
+        self.assertEqual(cc["assets_ownership_total"], sum(a["domain"] == "banking" for a in self.svc.fixture["assets"].values()))
+
+    def test_verified_session_can_execute_in_production(self):
+        # SP24-F11: bộ chạy nền không có phiên nên trước đây chặn mọi phương án ở production
+        inc = self.svc.con.execute("SELECT incident_id FROM spm05_incident WHERE domain='banking' AND incident_status NOT IN ('RESOLVED','CLOSED')").fetchone()[0]
+        pid = self.svc.create_action_plan(DE, inc, {"title": "Thử", "rollback_plan": "Không đổi dữ liệu", "submit_for_approval": True,
+                                             "steps": [{"tool_code": "check_registered_source", "params": {"conn_id": "CONN-T"}, "label": "Nguồn"},
+                                                       {"tool_code": "manual_review", "label": "Xem lại"}]})["plan_id"]
+        self.assertEqual(self.svc.transition_action_plan(ADMIN, pid, "approve", reason="ok", expected_version=1)["status_code"], 200)
+        run = lambda: self.svc.sp18_plans.enqueue_execution(ADMIN, pid, mode="REAL_EXECUTION", confirm_execution=True)
+        self.svc.production_mode = True
+        self.assertEqual(run()["error_code"], "UNVERIFIED_OM_USER_PERMISSIONS")
+        real = self.svc.iam.authorize
+
+        def verified(*a, **k):
+            r = real(*a, **k)
+            return {**r, "user": {**r["user"], "om_permissions_verified": True, "om_verified_until": until}} if r["allowed"] else r
+        until = (datetime.now(VN) + timedelta(hours=1)).isoformat()
+        gone = self.svc.config_store.get_connection("CONN-T")
+        with patch.object(self.svc.iam, "authorize", verified), \
+             patch.object(self.svc.config_store, "get_connection", return_value={**gone, "status": "DISABLED"}), \
+             patch.object(self.svc.config_store, "test_saved_connection") as src:
+            off = run()["run"]
+        self.assertEqual(off["steps_result"][0]["status"], "FAILED")  # kết nối đã tắt: không mở, không kẹt ở RUNNING
+        self.assertFalse(src.called)
+        with patch.object(self.svc.iam, "authorize", verified), \
+             patch.object(self.svc.config_store, "test_saved_connection", return_value={"ok": True, "mode": "live_access_verified"}) as src:
+            got = run()["run"]
+        self.assertTrue(src.call_args.kwargs["live_access"])  # SP24-F13: chỉ xem cấu hình thì CSDL máy chủ luôn "chưa xác minh"
+        self.assertEqual(got["status"], "WAITING_MANUAL", got)
+        row = dict(self.svc.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (got["run_id"],)).fetchone())
+        self.assertTrue(self.svc.sp18_plans._validate_run_authorization_and_approval(row)[0])
+        # Phiên tạo lượt chạy hết hạn: tiến trình nền dừng; người khác xác nhận thì giữ nguyên trạng thái; người tạo đăng nhập lại thì chạy tiếp
+        self.svc.con.execute("UPDATE sp18_execution_run SET om_verified_until=? WHERE run_id=?", ((datetime.now(VN) - timedelta(minutes=1)).isoformat(), got["run_id"]))
+        row = dict(self.svc.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (got["run_id"],)).fetchone())
+        self.assertFalse(self.svc.sp18_plans._validate_run_authorization_and_approval(row)[0])
+        confirm = lambda: self.svc.sp18_plans.confirm_manual_step(ADMIN, got["run_id"], step_id=got["steps_result"][1]["step_id"], note="đã xem")
+        with patch.object(self.svc.iam, "authorize", lambda *a, **k: (lambda r: {**r, "user": {**r["user"], "user_id": "nguoi_khac"}})(verified(*a, **k))):
+            self.assertEqual(confirm()["error_code"], "OM_REVERIFY_REQUIRED")
+        with patch.object(self.svc.iam, "authorize", verified):
+            self.assertEqual(confirm()["run"]["status"], "COMPLETED")
+
+    def test_collectors_read_empty_partition(self):
+        # SP24-F07, F08: đo qua SQL thật trên phân vùng rỗng
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.execute("CREATE TABLE t(k TEXT, observed_for TEXT, updated_at TEXT)")
+            con.execute("INSERT INTO t VALUES('a','2026-12-20','2026-12-20 20:00:00')")
+            for code, metric, day, spec, want in (("DQ-02", "row_count", "2026-12-21", {"min_rows": 100}, "FAIL"),
+                                                  ("DQ-02", "row_count", "2026-12-21", {}, "INSUFFICIENT_DATA"),
+                                                  ("DQ-03", "missing_partitions", "2026-12-21", {}, "FAIL"),
+                                                  ("DQ-03", "missing_partitions", "2026-12-20", {}, "PASS")):
+                got = col.collect_and_compute_dq_on_connection(con, dialect="sqlite", conn_id="C", dq_code=code, table="t", column="k", metric=metric, observed_for=day, rule_spec=spec)
+                ev = col.evaluate_dq_via_real_engine(
+                    monitor={"monitor_id": "M", "asset_fqn": "a.t", "alert_code": code, "dq_code": code, "config": {"metric": metric, "rule_spec": spec}},
+                    collected={**got, "observed_for": day}, det_params=DET)
+                self.assertEqual(ev["status"], want)
+
+
 class TestOwnerAndScope(_Base):
     def _own(self, *owners):
         self.svc.iam.teams_by_id["team_banking_ops"] = {"team_id": "team_banking_ops", "domain": "banking", "domains": ["banking"]}

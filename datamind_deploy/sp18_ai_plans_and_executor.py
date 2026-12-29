@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS sp18_execution_run (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    om_verified_until TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_sp18_run_plan ON sp18_execution_run(plan_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_sp18_run_status ON sp18_execution_run(status, lease_expires_at);
@@ -394,6 +395,11 @@ class SP18PlanAndExecutorService:
             else:
                 self.con.execute("ALTER TABLE sp18_plan_revision ADD COLUMN IF NOT EXISTS approved_at TEXT")
                 self.con.execute("ALTER TABLE sp18_plan_revision ADD COLUMN IF NOT EXISTS verified_evidence_id TEXT")
+            # SP24-F11: hạn dùng kết quả hỏi quyền OpenMetadata của phiên đã tạo lượt chạy
+            if self._is_pg:
+                self.con.execute("ALTER TABLE sp18_execution_run ADD COLUMN IF NOT EXISTS om_verified_until TEXT")
+            elif "om_verified_until" not in {r[1] for r in self.con.execute("PRAGMA table_info(sp18_execution_run)").fetchall()}:
+                self.con.execute("ALTER TABLE sp18_execution_run ADD COLUMN om_verified_until TEXT")
             self.con.commit()
 
     def list_allowed_tools(self) -> list[dict[str, Any]]:
@@ -570,6 +576,7 @@ class SP18PlanAndExecutorService:
         *,
         asset_id: str | None = None,
         asset_fqn: str | None = None,
+        om_verified: bool = False,
     ) -> tuple[bool, dict[str, Any] | None, str]:
         """F-96 & SP-21.6: Kiểm tra lại quyền SỐNG của actor qua PDP (chặn user bị thu hồi/hết quyền/mất nhóm)."""
         import om_spm05_iam as iam_mod
@@ -588,7 +595,7 @@ class SP18PlanAndExecutorService:
         sp21 = getattr(self.svc, "sp21", None)
         if sp21 is not None:
             pdp_res = sp21.pdp.evaluate(
-                {**u, "permissions": sorted(perms)},
+                {**u, "permissions": sorted(perms), "om_permissions_verified": om_verified or bool(u.get("om_permissions_verified"))},
                 asset_id=asset_id,
                 domain=domain,
                 asset_type="table",
@@ -597,6 +604,22 @@ class SP18PlanAndExecutorService:
             if not pdp_res["allowed"]:
                 return False, None, f"PDP từ chối '{required_perm}' ({pdp_res['reason_code']}): {pdp_res['reason_vi']}"
         return True, {**u, "permissions": sorted(perms)}, "OK"
+
+    @staticmethod
+    def _run_om_verified(run_row: dict[str, Any]) -> bool:
+        until = parse_iso_ts(run_row.get("om_verified_until"))
+        return until is not None and datetime.now(timezone.utc) < until
+
+    def _renew_run_verification(self, run_data: dict[str, Any], user: dict[str, Any]) -> dict[str, Any] | None:
+        """Lượt chạy chờ người qua đêm: người tạo lượt chạy đăng nhập lại thì gia hạn; người khác thì giữ nguyên trạng thái và báo rõ, không chuyển BLOCKED."""
+        if not self.svc.production_mode or self._run_om_verified(run_data):
+            return None
+        if user["user_id"] == run_data["actor_id"] and user.get("om_permissions_verified"):
+            run_data["om_verified_until"] = user.get("om_verified_until")
+            self.con.execute("UPDATE sp18_execution_run SET om_verified_until=? WHERE run_id=?", (run_data["om_verified_until"], run_data["run_id"]))
+            return None
+        return {"status_code": 409, "error_code": "OM_REVERIFY_REQUIRED", "run": run_data,
+                "error": f"Phiên đã tạo lượt chạy này hết hạn. {run_data['actor_id']} cần đăng nhập lại và tự xác nhận bước này."}
 
     def _validate_run_authorization_and_approval(
         self,
@@ -645,12 +668,15 @@ class SP18PlanAndExecutorService:
             return False, None, None, None, f"BLOCKED: Sự cố '{run_row['incident_id']}' đã {inc['incident_status']}."
 
         req_perm = "simulate_plan" if run_row["mode"] == "DRY_RUN" else "execute_plan"
+        # SP24-F11: bộ chạy nền không có phiên đăng nhập. Lượt chạy chỉ được tạo khi phiên đã xác minh quyền xem bảng (enqueue_execution),
+        # nên dùng lại kết quả đó đến khi phiên ấy hết hạn; vai trò, miền, thu hồi vẫn kiểm theo lần đồng bộ mới nhất
         ok_perm, actor_user, perm_msg = self._check_actor_live_permission(
             str(run_row["actor_id"]),
             req_perm,
             str(run_row["domain"]),
             asset_id=inc.get("asset_id"),
             asset_fqn=inc.get("asset_fqn"),
+            om_verified=self._run_om_verified(run_row),
         )
         if not ok_perm:
             return False, None, None, None, f"BLOCKED (F-96 IAM): {perm_msg}"
@@ -883,6 +909,11 @@ class SP18PlanAndExecutorService:
             inc_row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (cur["incident_id"],)).fetchone()
             if not inc_row or inc_row["incident_status"] in ("RESOLVED", "CLOSED"):
                 return {"status_code": 400, "error": "Sự cố không tồn tại hoặc đã đóng — từ chối thực thi."}
+            sp21 = getattr(self.svc, "sp21", None)
+            if sp21 is not None:
+                dec = sp21.pdp.evaluate(user, asset_id=inc_row["asset_id"], domain=cur["domain"], asset_type="table", action=req_perm)
+                if not dec["allowed"]:
+                    return {"status_code": 403, "error_code": dec["reason_code"], "error": dec["reason_vi"]}
             if cur["state"] not in ("APPROVED", "SIMULATED"):
                 return {"status_code": 400, "error": f"Chỉ được thực thi kế hoạch đã phê duyệt (APPROVED/SIMULATED); hiện tại '{cur['state']}'."}
             if expected_version is not None and int(expected_version) != int(cur["version"]):
@@ -904,11 +935,11 @@ class SP18PlanAndExecutorService:
                 "INSERT INTO sp18_execution_run("
                 "run_id, plan_id, plan_version, approved_hash, incident_id, domain, mode, status, actor_id, trace_id, "
                 "idempotency_key, worker_id, fencing_token, lease_expires_at, attempt_count, max_retries, cancel_requested, "
-                "external_job_id, steps_result_json, evidence_json, error_clean, created_at, started_at, finished_at, updated_at"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,0,1,?,NULL,'[]','{}',NULL,?,NULL,NULL,?)",
+                "external_job_id, steps_result_json, evidence_json, error_clean, created_at, started_at, finished_at, updated_at, om_verified_until"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,0,1,?,NULL,'[]','{}',NULL,?,NULL,NULL,?,?)",
                 (
                     run_id, plan_id, int(cur["version"]), cur["canonical_hash"], cur["incident_id"], cur["domain"],
-                    mode_u, "QUEUED", user["user_id"], trace_id, idem, None, cancel_val, now, now,
+                    mode_u, "QUEUED", user["user_id"], trace_id, idem, None, cancel_val, now, now, user.get("om_verified_until"),
                 ),
             )
             self.svc._audit(user["user_id"], user["role"], f"sp18_run_enqueue_{mode_u.lower()}", "plan_run", run_id, cur["domain"], None, "QUEUED", f"Xếp hàng {mode_u} cho {plan_id} v{cur['version']} (trace={trace_id})")
@@ -1079,11 +1110,28 @@ class SP18PlanAndExecutorService:
                 if t_code == "check_registered_source":
                     cid = str(params.get("conn_id") or orig_ev.get("conn_id") or "").strip()
                     tbl = str(params.get("table_name") or orig_ev.get("table_name") or "").strip()
-                    if not cid or not self.svc.config_store.get_connection(cid):
+                    src_cid = str(orig_ev.get("conn_id") or "")
+                    conn = self.svc.config_store.get_connection(cid) if cid else None
+                    if src_cid and cid != src_cid:
+                        st_res["status"] = "FAILED"
+                        st_res["detail"] = f"Kết nối '{cid}' không phải nguồn của sự cố ('{src_cid}')."
+                    elif conn and str(conn.get("status") or "").upper() == "DISABLED":
+                        st_res["status"] = "FAILED"
+                        st_res["detail"] = f"Kết nối '{cid}' đang tắt; quản trị viên cần bật lại trước khi kiểm tra nguồn."
+                    elif not conn:
                         st_res["status"] = "UNVERIFIED"
                         st_res["detail"] = f"Chưa đăng ký hoặc không tìm thấy kết nối '{cid or 'rỗng'}' để kiểm tra nguồn thật."
                     else:
-                        tr = self.svc.config_store.test_saved_connection(cid, live_access=False)
+                        # SP24-F13: đây là lượt thực thi đã được duyệt và bước đo lại cũng mở kết nối thật; trước đây chỉ xem cấu hình nên CSDL máy chủ luôn "chưa xác minh"
+                        disc: dict[str, Any] = {}
+                        try:
+                            tr = self.svc.config_store.test_saved_connection(cid, live_access=True)
+                            if tr.get("ok") and tbl:
+                                disc = self.svc.config_store.discover_saved_connection(cid, live_access=True, search=tbl, limit=50)
+                                if disc.get("error"):
+                                    tr = {**tr, "ok": False, "error": disc["error"]}
+                        except ValueError as exc:  # thiếu mật khẩu, kho khóa hoặc kết nối vừa bị tắt: ghi vào bước, không để lượt chạy kẹt ở RUNNING
+                            tr = {"ok": False, "error": str(exc)}
                         if tr.get("mode") == "missing_driver":
                             st_res["status"] = "UNVERIFIED"
                             st_res["detail"] = str(tr.get("error") or "Thiếu driver kết nối nguồn.")
@@ -1091,10 +1139,9 @@ class SP18PlanAndExecutorService:
                             st_res["status"] = "UNVERIFIED"
                             st_res["detail"] = "CSDL máy chủ mới kiểm tra cấu hình — chưa xác minh truy cập thật."
                         elif tr.get("ok"):
-                            tbl_ok = True
-                            if tbl:
-                                disc = self.svc.config_store.discover_saved_connection(cid, search=tbl, limit=10)
-                                tbl_ok = any(t.get("table") == tbl for t in (disc.get("tables") or []))
+                            # Chỉ so tên bảng thì bảng cùng tên ở schema khác sẽ bị nhận nhầm
+                            schema = str(orig_ev.get("schema_name") or "")
+                            tbl_ok = not tbl or any(t.get("table") == tbl and (not schema or t.get("schema") == schema) for t in (disc.get("tables") or []))
                             st_res["status"] = "EXECUTED" if tbl_ok else "FAILED"
                             st_res["detail"] = (
                                 f"Truy cập thật '{cid}' thành công và xác nhận bảng '{tbl or 'tất cả'}' tồn tại."
@@ -1519,6 +1566,9 @@ class SP18PlanAndExecutorService:
                 self.con.commit()
                 return {"status_code": 409, "error_code": "MANUAL_STEP_NOT_AWAITING", "error": f"Bước '{req_step_id}' không ở trạng thái chờ xác nhận thủ công (hiện tại: '{t_stat}').", "run": run_data}
 
+            stale = self._renew_run_verification(run_data, auth["user"])
+            if stale:
+                return stale
             ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(run_data)
             now_dt = _now_dt()
             now = now_dt.isoformat(timespec="microseconds")
@@ -1677,6 +1727,9 @@ class SP18PlanAndExecutorService:
                 self.con.commit()
                 return {"status_code": 409, "reconciled": False, "error_code": "RECONCILE_STATE_CONFLICT", "error": f"Chỉ được đối soát run đang ở NEEDS_RECONCILE (hiện tại: '{run_data['status']}').", "run": run_data}
 
+            stale = self._renew_run_verification(run_data, auth["user"])
+            if stale:
+                return stale
             ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(run_data)
             now_dt = _now_dt()
             now = now_dt.isoformat(timespec="microseconds")

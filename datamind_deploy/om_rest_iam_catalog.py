@@ -15,6 +15,7 @@ import hmac
 import json
 import os
 import time
+from datetime import datetime, timezone
 import urllib.error
 from typing import Any
 
@@ -736,6 +737,8 @@ class OpenMetadataRestIamCatalog:
         out = {**user, "oidc_jti": claims.get("jti"), "oidc_sub": claims.get("sub"), "om_view_access": view}
         if view == "allow":
             out["om_permissions_verified"] = True
+            if claims.get("exp"):
+                out["om_verified_until"] = datetime.fromtimestamp(float(claims["exp"]), timezone.utc).isoformat()
         return out, 200, "OK"
 
     def domain_in_scope(self, user: dict[str, Any] | None, domain: str | None) -> bool:

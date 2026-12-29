@@ -2473,6 +2473,7 @@ class SP07MonitoringScheduler:
             "source": collected.get("source"),
             "dialect": collected.get("dialect", "sqlite"),
             "conn_id": (mon.get("config") or {}).get("conn_id"),
+            "schema_name": (mon.get("config") or {}).get("schema_name") or "",
             "table_name": (mon.get("config") or {}).get("table_name") or mon["asset_fqn"].split(".")[-1],
             "column_name": mon.get("column_name") or (mon.get("config") or {}).get("column_name") or "",
             "watermark": collected.get("watermark", ""),
@@ -2529,7 +2530,7 @@ class SP07MonitoringScheduler:
                 prio, sev, int(mon.get("tier") or 2),
                 "NEW", "ASSIGNED" if routing["assignee_id"] else "UNASSIGNED", "NONE", "PENDING_OUTBOX", "NOT_STARTED", "PENDING",
                 1, None, routing["owner_id"], routing["team_id"], routing["assignee_id"], routing["assignee_type"],
-                evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), 0.0,
+                evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), None,  # SP24-F15: chưa tính mức lệch thì để trống, không ghi 0%
                 evaluated["threshold_text"], evaluated["denominator"],
                 evaluated["method"], "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED",
                 now, deadline, sla_min, 0, "still_failing",

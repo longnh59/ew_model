@@ -488,7 +488,7 @@
         body = `
           <section class="card stack-sm">
             <div class="card-header">
-              <h2 class="card-title">${list.length} bảng</h2>
+              <h2 class="card-title">${UI.esc(list.length < (cc.assets_ownership_total || 0) ? `${list.length} trong ${cc.assets_ownership_total}` : list.length)} bảng</h2>
             </div>
             <div class="table-wrap"><table class="data-table">
               <thead><tr><th scope="col">Bảng</th><th scope="col">Miền</th><th scope="col">Mức quan trọng</th><th scope="col">Chủ sở hữu</th><th scope="col">Đội phụ trách</th><th scope="col">Tình trạng</th></tr></thead>

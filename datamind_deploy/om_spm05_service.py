@@ -352,6 +352,7 @@ def _build_demo_scenarios_through_real_engine(collector=None):
 class SPM05OperatorService:
     """Dịch vụ nền tảng SP-M05 hợp nhất (SQLite bền vững, RBAC chặt, AI chỉ đọc, Outbox thật)."""
 
+
     def __init__(
         self,
         db_path=":memory:",
@@ -3794,9 +3795,9 @@ class SPM05OperatorService:
             history = self.config_store.list_history(limit=40)
             sched_st = self.scheduler.get_status(limit=25)
             assets_owner = []
-            for a in list(self.fixture["assets"].values())[:60]:
-                if not self.iam.domain_in_scope(user, a.get("domain")):
-                    continue
+            # SP24-F14: lọc phạm vi trước khi cắt 60 dòng, nếu không người dùng có thể không thấy bảng của chính mình
+            in_scope = [a for a in self.fixture["assets"].values() if self.iam.domain_in_scope(user, a.get("domain"))]
+            for a in in_scope[:60]:
                 owners = a.get("owners") or []
                 active_owners = sum(el.split_owners(owners, self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2], [])
                 ost = "MISSING_OWNER" if not owners else ("INACTIVE_OWNER_ONLY" if not active_owners else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
@@ -3810,6 +3811,7 @@ class SPM05OperatorService:
                 "supported_dialects": dialects,
                 "db_connections": conns,
                 "assets_ownership": assets_owner,
+                "assets_ownership_total": len(in_scope),
                 "templates_count": len(self.catalog_doc.get("templates") or []),
                 "agent_options": {
                     "tools": [{"code": k, "label": v["label_vi"]} for k, v in sp18_mod.ALLOWED_PLAN_TOOLS.items()],
@@ -4126,10 +4128,23 @@ class SPM05OperatorService:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         return {"status_code": 200, **self.scheduler.get_status(limit=30)}
 
+    def _monitors_in_scope(self, user, monitor_ids):
+        """SP24-F06: chỉ chạy giám sát thuộc miền của người bấm. Trả (danh sách được chạy, lỗi)."""
+        with self._lock:
+            rows = self.con.execute("SELECT monitor_id, domain FROM spm05_monitor ORDER BY monitor_id").fetchall()
+        mine = [r["monitor_id"] for r in rows if self.iam.domain_in_scope(user, r["domain"])]
+        outside = {r["monitor_id"] for r in rows} - set(mine)
+        if (monitor_ids and outside.intersection(monitor_ids)) or (not monitor_ids and outside and not mine):
+            return [], {"status_code": 403, "error": "Giám sát nằm ngoài phạm vi miền dữ liệu của bạn."}
+        return list(monitor_ids or mine), None
+
     def run_scheduler_cycle(self, session_id, *, observed_for=None, force_rerun=False, monitor_ids=None):
         auth = self.iam.authorize(session_id, "configure_monitor")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        monitor_ids, err = self._monitors_in_scope(auth["user"], monitor_ids)
+        if err:
+            return err
         res = self.scheduler.run_cycle(
             trigger_type="manual",
             observed_for=observed_for,
@@ -4143,6 +4158,9 @@ class SPM05OperatorService:
         auth = self.iam.authorize(session_id, "configure_monitor")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        _, err = self._monitors_in_scope(auth["user"], [monitor_id])
+        if err:
+            return err
         try:
             res = self.scheduler.run_single_monitor(
                 monitor_id,
