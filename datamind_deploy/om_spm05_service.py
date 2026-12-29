@@ -2847,7 +2847,8 @@ class SPM05OperatorService:
         req_tz = str(body.get("timezone") or "Asia/Ho_Chi_Minh").strip()
         if req_conn_id and not self.config_store.get_connection(req_conn_id):
             return {"status_code": 400, "error": f"Kết nối nguồn '{req_conn_id}' không tồn tại trong Connection Registry"}
-        if mapped_rec and mapping_id:
+        if mapped_rec:
+            mapping_id = mapping_id or mapped_rec["mapping_id"]
             if asset_fqn and mapped_rec["fqn"] != asset_fqn:
                 return {"status_code": 400, "error": f"Sai mapping: '{mapping_id}' thuộc '{mapped_rec['fqn']}', không khớp '{asset_fqn}'"}
             if req_conn_id and mapped_rec.get("conn_id") and req_conn_id != mapped_rec["conn_id"]:
@@ -2856,6 +2857,9 @@ class SPM05OperatorService:
                 return {"status_code": 400, "error": f"Sai mapping: bảng vật lý của '{mapping_id}' là '{mapped_rec['physical_table']}', không khớp '{req_table}'"}
         if req_table and not sp17_mod.IDENT_RE.match(req_table):
             return {"status_code": 400, "error": f"Tên bảng vật lý không hợp lệ: '{req_table}'"}
+        if not mapped_rec and req_table and req_table.lower() != asset_fqn.split(".")[-1].lower() and "manage_governance" not in auth["user"]["permissions"]:
+            # quyền xét theo miền của bảng đã chọn, nên không cho trỏ sang bảng vật lý khác
+            return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": "table_name", "error": f"Bảng '{req_table}' khác bảng đã chọn '{asset_fqn}'. Nhờ quản trị viên gắn bảng này với kết nối trước."}
         if req_schema and not sp17_mod.IDENT_RE.match(req_schema):
             return {"status_code": 400, "error": f"Tên schema không hợp lệ: '{req_schema}'"}
         if req_tz not in ("Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore"):
@@ -2912,6 +2916,10 @@ class SPM05OperatorService:
         if body.get("trial_run") and conn_rec and not field_errors:
             trial = (self._trial_run(body, tpl, rule_spec_clean, conn_rec, source_check) if source_check["reachable"]
                      else {"ok": False, "periods": [], "cause": source_check["cause"], "technical_detail": source_check["technical_detail"]})
+        if trial:
+            with self._lock:
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "monitor_trial_run", "db_connection", conn_id, asset["domain"], None, "OK" if trial.get("ok") else "FAILED", f"Chạy thử {alert_code} trên bảng {req_table or asset_fqn}")
+                self.con.commit()
         dialect_info = sp12_col.get_dialect_support_matrix().get(sp12_col.normalize_dialect(db_type))
         q_cost = sp12_col.estimate_query_cost(db_type=db_type, dq_code=tpl["dq_dimension"], rule_spec=rule_spec_clean)
         dn_fqns, _ = self.lineage.traverse_downstream(asset_fqn) if asset_fqn in self.fixture["assets"] else ([], [])
@@ -3153,6 +3161,9 @@ class SPM05OperatorService:
                 if not hist:
                     return {"status_code": 400, "error": "Monitor chưa có phiên bản trước để rollback"}
                 prev = hist.pop()
+                may_activate = "activate_monitor" in auth["user"]["permissions"] and self._connection_is_verified(prev["config"].get("conn_id"))
+                if prev["mode"] == "ACTIVE" and not may_activate:
+                    prev["mode"] = "SHADOW"  # khôi phục nội dung, không đi vòng qua quyền và điều kiện bật chính thức
                 self.con.execute(
                     "UPDATE spm05_monitor SET mode=?, config_json=?, column_name=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
                     (prev["mode"], json.dumps(prev["config"], ensure_ascii=False), prev.get("column_name", row["column_name"]), prev["version"], json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id),
@@ -3737,13 +3748,13 @@ class SPM05OperatorService:
             if password:
                 cfg[sp22_conn.RUNTIME_SECRET_KEY] = sp22_conn.RuntimeSecret(password)
             elif cfg.get("secret_version"):
-                cfg = self.config_store.runtime_config({**prev, "config": cfg})
+                cfg = self.config_store.runtime_config({**prev, "config": cfg}, allow_disabled=True)
         except ValueError as exc:
             return {"status_code": 400, "error": str(exc), "field": getattr(exc, "field", "")}
         res = sp22_conn.probe_connection(self.config_store.connector, cfg)
         with self._lock:
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "probe_db_connection", "db_connection", str((body or {}).get("conn_id") or "(chưa lưu)"), "all",
-                        None, res["verification_status"], f"Kiểm tra kết nối {cfg['db_type']} trước khi lưu: {'đạt' if res['ok'] else res['cause']}")
+                        None, res["verification_status"], f"Kiểm tra kết nối {cfg['db_type']} tới {cfg.get('host') or cfg.get('path')}:{cfg.get('port') or ''} trước khi lưu: {'đạt' if res['ok'] else res['cause']}")
             self.con.commit()
         return {"status_code": 200, **res}
 

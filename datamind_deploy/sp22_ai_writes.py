@@ -119,10 +119,7 @@ class AIWriteRequests:
         txt = f"\n\nVAI TRÒ CỦA BẠN: {agent['name']}\n{agent['instructions']}\n"
         if not can_write or not agent["allowed_writes"]:
             return txt + "Bạn không được đề nghị ghi trong vai trò này.\n"
-        plans = [
-            {k: p[k] for k in ("plan_id", "version", "state", *PLAN_TEXT_FIELDS, "steps")}
-            for p in self._plans_of(incident_id) if p["state"] in AI_EDITABLE_STATES
-        ]
+        plans = [self._plan_for_prompt(p) for p in self._plans_of(incident_id) if p["state"] in AI_EDITABLE_STATES]
         return txt + (
             "\nQUYỀN GHI (có người dùng cho phép): bạn được đề nghị ghi phương án. Hệ thống hỏi người dùng rồi mới ghi, nên không nói là đã ghi xong.\n"
             "Khi người dùng muốn tạo, sửa hoặc gửi duyệt phương án, viết phần giải thích ngắn rồi kết thúc bằng ĐÚNG MỘT khối sau, nội dung là JSON hợp lệ:\n"
@@ -135,6 +132,16 @@ class AIWriteRequests:
             f"Công cụ được dùng trong steps: {json.dumps(tools, ensure_ascii=False)}\n"
             f"Phương án đang có của sự cố: {json.dumps(plans, ensure_ascii=False)}\n"
         )
+
+    @staticmethod
+    def _plan_for_prompt(p: dict[str, Any]) -> dict[str, Any]:
+        """R-25: phương án do người gõ có thể chứa email, số điện thoại; gặp thì chỉ gửi mã và trạng thái ra LLM."""
+        body = {k: p[k] for k in (*PLAN_TEXT_FIELDS, "steps")}
+        try:
+            ai_adv.scan_for_sensitive_data(body)
+        except ai_adv.SensitiveDataError:
+            body = {"note": "Nội dung bị ẩn vì có dữ liệu nhạy cảm. Không đề nghị sửa phương án này."}
+        return {**{k: p[k] for k in ("plan_id", "version", "state")}, **body}
 
     def _plans_of(self, incident_id: str) -> list[dict[str, Any]]:
         ids = [r["plan_id"] for r in self.con.execute("SELECT DISTINCT plan_id FROM sp18_plan_revision WHERE incident_id=?", (incident_id,)).fetchall()]
@@ -205,6 +212,8 @@ class AIWriteRequests:
             missing = [k for k in ("title", "steps") if not payload.get(k)]
             if missing:
                 raise ValueError(f"thiếu {', '.join(missing)}")
+            for k in PLAN_TEXT_FIELDS:  # trường AI bỏ trống ghi là trống, không để hệ thống tự điền chữ người dùng chưa thấy
+                payload.setdefault(k, "")
             return action, None, None, payload
         plan_id = str(data.get("plan_id") or "")
         cur = self.svc.sp18_plans.get_latest_revision(plan_id)
@@ -228,6 +237,7 @@ class AIWriteRequests:
             **{k: row[k] for k in ("request_id", "incident_id", "agent_id", "message_id", "action", "plan_id", "base_version", "payload_hash", "state", "created_at", "decided_at")},
             "action_label": WRITE_ACTIONS[row["action"]], "payload": payload, "result": json.loads(row["result_json"] or "{}"),
             "before": {k: cur.get(k) for k in payload} if cur and row["state"] == "PENDING" else None,
+            "submit_content": {k: cur.get(k) for k in (*PLAN_TEXT_FIELDS, "steps")} if cur and row["state"] == "PENDING" and row["action"] == "submit_plan" else None,
             "stale": bool(row["state"] == "PENDING" and row["plan_id"] and (not cur or int(cur["version"]) != int(row["base_version"]))),
         }
 
@@ -278,6 +288,7 @@ class AIWriteRequests:
             try:
                 res = self._apply(session_id, row)
             except Exception as exc:
+                self.con.rollback()  # không để phương án ghi dở được lưu cùng trạng thái lỗi
                 self._finish(row, user, {"status_code": 500, "error": f"Lỗi hệ thống khi ghi ({type(exc).__name__})"})
                 raise
             self._finish(row, user, res)

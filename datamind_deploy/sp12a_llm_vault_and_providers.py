@@ -425,7 +425,11 @@ class CredentialVault:
         if not hmac.compare_digest(hashlib.sha256(aad_bytes).hexdigest(), str(record["aad_hash"])):
             raise VaultCryptoError("AAD hash không khớp — nghi ngờ giả mạo bản ghi credential")
         if self.backend_name == "cryptography_aes256_gcm":
-            pt = self._encryptor(mk).decrypt(nonce, ct + tag, aad_bytes)
+            from cryptography.exceptions import InvalidTag
+            try:
+                pt = self._encryptor(mk).decrypt(nonce, ct + tag, aad_bytes)
+            except InvalidTag as exc:
+                raise VaultCryptoError("Không giải mã được: khóa chủ khác khóa lúc lưu, hoặc bản ghi đã bị sửa") from exc
         else:
             pt = self._encryptor.decrypt(mk, nonce, ct, tag, aad_bytes)
         return pt.decode("utf-8")

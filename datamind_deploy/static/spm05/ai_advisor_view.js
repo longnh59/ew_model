@@ -105,7 +105,11 @@
   function planValueHtml(key, v) {
     if (v == null || v === "" || (Array.isArray(v) && !v.length)) return '<span class="muted">(trống)</span>';
     if (key !== "steps") return UI.esc(v);
-    return `<ol>${v.map(x => `<li>${UI.esc(x.label || x)}${x.tool_code && x.tool_code !== "manual_review" ? ` <span class="mono xs muted">${UI.esc(x.tool_code)}</span>` : ""}</li>`).join("")}</ol>`;
+    const step = x => {
+      const params = Object.entries(x.params || {}).map(([k, p]) => `${k} = ${typeof p === "object" ? JSON.stringify(p) : p === "" ? "(trống)" : p}`).join("; ");
+      return `<li>${UI.esc(x.label || x)}${x.tool_code && x.tool_code !== "manual_review" ? ` <span class="mono xs muted">${UI.esc(x.tool_code)}${params ? " · " + UI.esc(params) : ""}</span>` : ""}${x.expected_output ? `<div class="xs muted">Cần đạt: ${UI.esc(x.expected_output)}</div>` : ""}</li>`;
+    };
+    return `<ol>${v.map(step).join("")}</ol>`;
   }
 
   function writeRequestHtml(r, canWrite) {
@@ -113,11 +117,12 @@
       const [st, txt] = WRITE_STATE_VI[r.state] || ["UNKNOWN", r.state];
       return `<div class="write-card" data-write-state="${UI.esc(r.state)}"><div class="row-wrap">${UI.statusBadge(st, txt)}<span class="small">${UI.esc(r.action_label)} ${UI.esc(r.result.plan_id || "")}</span></div>${r.result.error ? `<div class="inline-error">${UI.esc(r.result.error)}</div>` : ""}</div>`;
     }
+    const content = r.submit_content || r.payload; // gửi duyệt: hiện nguyên nội dung của bản sẽ gửi
     return `<div class="write-card stack-sm" data-write-state="PENDING">
       <strong>${UI.esc(r.action_label)}${r.plan_id ? " " + UI.esc(r.plan_id) : ""}: chờ bạn cho phép</strong>
-      ${Object.keys(PLAN_FIELDS_VI).filter(k => k in r.payload).map(k => `<div><div class="xs muted">${PLAN_FIELDS_VI[k]}</div>
-        ${r.before ? `<div class="write-before"><span class="sr-only">Trước: </span>${planValueHtml(k, r.before[k])}</div>` : ""}
-        <div class="${r.before ? "write-after" : ""}">${r.before ? '<span class="sr-only">Sau: </span>' : ""}${planValueHtml(k, r.payload[k])}</div></div>`).join("")}
+      ${Object.keys(PLAN_FIELDS_VI).filter(k => k in content).map(k => `<div><div class="xs muted">${PLAN_FIELDS_VI[k]}</div>
+        ${r.before && k in r.before ? `<div class="write-before"><span class="sr-only">Trước: </span>${planValueHtml(k, r.before[k])}</div>` : ""}
+        <div class="${r.before ? "write-after" : ""}">${r.before ? '<span class="sr-only">Sau: </span>' : ""}${planValueHtml(k, content[k])}</div></div>`).join("")}
       ${r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy từ chối và hỏi lại.</div>' : ""}
       ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale ? "disabled" : ""}>Cho phép ghi</button>
         <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Từ chối</button></div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
@@ -202,7 +207,7 @@
         return `
           <div class="state-box">
             <strong>Sẵn sàng điều tra ${UI.esc(inc.incident_id)}</strong>
-            <p class="xs muted">Ngữ cảnh gửi lên LLM chỉ gồm bằng chứng tổng hợp thực tế đã lọc PII/bí mật . Hãy nhập câu hỏi hoặc chọn gợi ý bên dưới.</p>
+            <p class="xs muted">Ngữ cảnh gửi lên LLM chỉ gồm bằng chứng tổng hợp thực tế đã lọc PII/bí mật. Hãy nhập câu hỏi hoặc chọn gợi ý bên dưới.</p>
           </div>`;
       }
       return msgs.map(function (m) {

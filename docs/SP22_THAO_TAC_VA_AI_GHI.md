@@ -6,7 +6,7 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-22 và các quyết đị
 
 | Mã | Nội dung | Nguồn | Trạng thái |
 |---|---|---|---|
-| DEC-61 | Kỳ ngày được so với ngày cùng loại: đủ 5 điểm cùng thứ thì so theo thứ; đủ 10 điểm cùng loại (ngày làm việc hoặc cuối tuần) thì so trong loại đó; chưa đủ thì so với toàn bộ lịch sử và dùng giá trị cùng loại để lọc báo động giả | Báo cáo rà soát, REQ về báo động giả cuối tuần; 5 điểm lấy từ `min_points` của `dq_ew` | Đã cài đặt; mốc 10 điểm chờ xác nhận (Q-62) |
+| DEC-61 | Kỳ ngày được so với ngày cùng loại: đủ 5 điểm cùng thứ thì so theo thứ; đủ 10 điểm cùng loại (ngày làm việc hoặc cuối tuần) thì so trong loại đó; chưa đủ thì so với toàn bộ lịch sử. Khi đó, số dòng (DQ-02) nằm trong khoảng nhỏ nhất đến lớn nhất của các ngày cùng loại, nới 14,5% mỗi phía, được coi là bình thường | Báo cáo rà soát, REQ về báo động giả cuối tuần; 5 điểm và 14,5% lấy từ `dq_ew` (`min_points`, sàn sai lệch trong `engine.py`) | Đã cài đặt; mốc 10 điểm chờ xác nhận (Q-62) |
 | DEC-62 | `mad_z_thresh` do quản trị viên đổi được áp dụng cho mọi giám sát; để mặc định thì dùng độ nhạy theo Tier của `dq_ew` | Báo cáo rà soát, mục tham số không có tác dụng | Đã cài đặt |
 | DEC-63 | Người dùng nhập mật khẩu CSDL trên giao diện. Hệ thống mã hóa AES-256-GCM, gắn với mã kết nối, không trả lại qua API. Thay cho phần "chỉ lưu tên biến môi trường" của R-24 | Yêu cầu của người phụ trách sản phẩm | Đã cài đặt; nơi giữ khóa chủ chờ xác nhận (Q-63) |
 | DEC-64 | Quyền xem bảng được hỏi OpenMetadata khi đăng nhập, bằng token của chính người dùng, và nằm trong phiên do máy chủ ký | Báo cáo rà soát, danh sách trống khi đăng nhập thật | Đã cài đặt |
@@ -24,9 +24,9 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-22 và các quyết đị
 |---|---|
 | Tạo phương án mới | Người dùng có quyền `propose_plan` trên miền của sự cố |
 | Sửa phương án | Phương án ở trạng thái Nháp, Chờ phê duyệt hoặc Đã từ chối và chưa bị người khác sửa |
-| Gửi phương án để duyệt | Như trên |
+| Gửi phương án để duyệt | Phương án ở trạng thái Nháp và chưa bị người khác sửa |
 
-AI không phê duyệt, không chạy phương án và không ghi vào CSDL nguồn. Người lập phương án vẫn không được tự duyệt phương án của mình. Tắt quyền ghi của một tác tử làm mất hiệu lực các đề nghị đang chờ của tác tử đó.
+AI không phê duyệt, không chạy phương án và không ghi vào CSDL nguồn. Người viết bản mới nhất của phương án được coi là người lập và không được tự duyệt bản đó. Phương án có email, số điện thoại hoặc dữ liệu nhạy cảm khác không được gửi nội dung ra mô hình AI. Tắt quyền ghi của một tác tử làm mất hiệu lực các đề nghị đang chờ của tác tử đó.
 
 Mô hình có suy luận cần giới hạn token cao hơn mức mặc định 1.200. Khi thử với một mô hình 27 tỷ tham số, một lượt lập phương án dùng khoảng 6.400 token.
 
@@ -34,7 +34,10 @@ Mô hình có suy luận cần giới hạn token cao hơn mức mặc định 1
 
 - Thêm, sửa và kiểm tra kết nối nằm trên một trang. Kết quả kiểm tra hiện trong hộp thoại theo từng bước.
 - Kiểm tra được trước khi lưu. Đổi máy chủ, cổng, CSDL hoặc tài khoản thì phải nhập lại mật khẩu.
-- Web và scheduler phải dùng chung `EW_AI_VAULT_MASTER_KEY` (hoặc `EW_AI_VAULT_KEY_FILE`). Thiếu khóa thì hệ thống không nhận mật khẩu và nêu lý do. Mất khóa thì phải nhập lại mọi mật khẩu.
+- Web và scheduler phải dùng chung `EW_AI_VAULT_MASTER_KEY` (hoặc `EW_AI_VAULT_KEY_FILE`). Khi lưu trên PostgreSQL mà thiếu khóa, hệ thống không nhận mật khẩu và nêu lý do. Khi lưu trên SQLite, hệ thống tự sinh tệp khóa cạnh CSDL. Mất khóa thì phải nhập lại mọi mật khẩu.
+- Không dùng được địa chỉ thuộc dải dành riêng của hạ tầng (như 169.254.169.254) và không dùng được biến môi trường chứa bí mật của chính hệ thống.
+- Người không có quyền quản trị chỉ chọn được bảng vật lý trùng với bảng đã chọn trong danh mục hoặc đã được gắn với kết nối.
+- Kết nối đã tắt chỉ quản trị viên mở lại được để kiểm tra.
 - Kết nối cũ dùng `password_env` hoặc `dsn_env` tiếp tục hoạt động.
 
 ## 4. Quy tắc thao tác
@@ -63,7 +66,7 @@ Menu trái gồm ba nhóm: Vận hành, Thiết lập giám sát, Quản trị. 
 
 | Mã | Nội dung | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| Q-62 | Số điểm lịch sử tối thiểu để so riêng ngày làm việc và cuối tuần (đang dùng 10) | DEC-61 | Chờ xác nhận |
+| Q-62 | Số điểm lịch sử tối thiểu để so riêng ngày làm việc và cuối tuần (đang dùng 10). Mức nới 14,5% và việc chỉ cần một ngày cùng loại để lọc: một ngày thấp bất thường trong lịch sử có thể che lần sụt sau | DEC-61 | Chờ xác nhận |
 | Q-63 | Đơn vị giữ khóa chủ, nơi sao lưu và chu kỳ đổi khóa | DEC-63 | Chưa xác định |
 | Q-64 | Danh sách tác tử, hướng dẫn và quyền đề nghị ghi của từng tác tử khi chạy chính thức | DEC-66 | Chờ xác nhận |
 | Q-65 | Thời hạn hiệu lực của một đề nghị ghi chưa được trả lời (hiện không hết hạn) | DEC-65 | Chưa xác định |

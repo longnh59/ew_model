@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                     svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="IDLE")
                     log.info(
                         "Hoàn tất chu kỳ scheduler: %s",
-                        json.dumps({"status": res.get("status"), "executed": res.get("executed_count", 0), "escalated": esc.get("escalated_count", 0)}, ensure_ascii=False),
+                        json.dumps({"status": res.get("status"), "executed": res.get("executed_count", 0), "errors": res.get("error_count", 0), "escalated": esc.get("escalated_count", 0)}, ensure_ascii=False),
                     )
                 else:
                     svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="outbox-worker", status="RUNNING")
@@ -233,6 +233,10 @@ def main(argv: list[str] | None = None) -> int:
                 log.exception("Chu kỳ %s lỗi — thử lại ở chu kỳ sau", args.role)
                 if args.once:
                     raise
+                try:
+                    svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role=args.role, status="ERROR")
+                except Exception:
+                    log.exception("Không ghi được trạng thái lỗi của tiến trình")
             if args.once:
                 break
             time.sleep(max(1.0, float(args.interval_s)))

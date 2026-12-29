@@ -788,6 +788,7 @@ class SP18PlanAndExecutorService:
             next_ver = int(cur["version"]) + 1
             nxt = {
                 **cur,
+                "proposer_id": auth["user"]["user_id"],  # người viết bản mới nhất là người lập: không được tự duyệt nội dung mình vừa sửa
                 "version": next_ver,
                 "title": str(body.get("title") if "title" in body else cur["title"]).strip(),
                 "summary": str(body.get("summary") if "summary" in body else cur["summary"]).strip(),

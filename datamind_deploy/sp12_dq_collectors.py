@@ -132,7 +132,9 @@ def _validate_threshold_pairs(dq_code: str, spec: dict[str, Any]) -> None:
             raise ValueError(f"{label} là tỷ lệ, phải trong khoảng 0..1 (ví dụ 5% = 0.05)")
     if w_key in spec and f_key in spec and spec[w_key] > spec[f_key]:
         raise ValueError("Ngưỡng cảnh báo phải nhỏ hơn hoặc bằng ngưỡng sự cố")
-    if dq_code == "DQ-02" and spec.get("min_rows") not in (None, ""):
+    if dq_code == "DQ-02" and spec.get("min_rows") in (None, ""):
+        spec.pop("min_rows", None)
+    elif dq_code == "DQ-02":
         spec["min_rows"] = finite_number(spec["min_rows"], "Số dòng tối thiểu")
         if spec["min_rows"] < 0:
             raise ValueError("Số dòng tối thiểu không được âm")

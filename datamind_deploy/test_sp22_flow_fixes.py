@@ -19,6 +19,7 @@ for _p in (str(HERE.parent / "dq_ew"), str(HERE)):
 
 import om_ai_advisor as ai_adv
 import om_spm05_service as svc_mod
+import sp07_config_and_scheduler as sp07_mod
 import sp08_runtime_core as sp08_core
 import sp12_dq_collectors as col
 import sp12a_llm_vault_and_providers as llm_mod
@@ -132,12 +133,13 @@ class TestMonitorInput(_Base):
             self.assertEqual(r["status_code"], 400, (change, r))
             self.assertIn(field, r["field_errors"], change)
 
-    def test_trial_run_reads_real_rows_and_writes_nothing(self):
+    def test_trial_run_reads_real_rows_and_writes_only_an_audit_line(self):
         before = self.svc.con.total_changes
         r = self.svc.preview_monitor_wizard(ADMIN, self.monitor(trial_run=True))
         self.assertTrue(r["trial"]["ok"], r["trial"])
         self.assertEqual((len(r["trial"]["periods"]), r["trial"]["latest_period"]["value"], r["trial"]["latest_period"]["rows"]), (14, 0.02, 100))
-        self.assertEqual(self.svc.con.total_changes, before)
+        self.assertEqual(self.svc.con.total_changes, before + 1)
+        self.assertIn("monitor_trial_run", "\n".join(self.svc.con.iterdump()))
 
     def test_active_needs_a_verified_connection(self):
         self.svc.upsert_db_connection(ADMIN, {"conn_id": "CONN-X", "name": "x", "db_type": "postgresql", "host": "127.0.0.1", "port": 1, "database": "d", "username": "u"})
@@ -291,6 +293,58 @@ class TestAIWrites(_Base):
         with patch.object(llm_mod, "call_provider_chat", return_value={"content": "Trả lời", "usage": {}, "latency_ms": 1.0, "request_id": "r"}) as call:
             self.svc.send_incident_ai_chat(DE, self.inc, prompt_text="Vì sao?")
         self.assertNotIn("ew-write", call.call_args.kwargs["messages"][0]["content"])
+
+
+    def test_plan_with_personal_data_is_not_sent_to_the_model(self):
+        pid = self.decide(self.ask(self.PLAN)["write_request"])["plan_id"]
+        self.assertEqual(self.svc.sp18_plans.update_plan_draft(DE, pid, {"summary": "Gọi nguyen.van.a@congty.vn 0912345678"})["status_code"], 200)
+        self.ask(self.PLAN)
+        self.assertIn(pid, self.system_prompt)
+        self.assertNotIn("congty.vn", self.system_prompt)
+        self.assertNotIn("0912345678", self.system_prompt)
+
+    def test_user_sees_everything_that_will_be_written(self):
+        req = self.ask(self.PLAN)["write_request"]
+        plan = self.svc.sp18_plans.get_latest_revision(self.decide(req)["plan_id"])
+        self.assertEqual({k: plan[k] for k in req["payload"] if k != "steps"}, {k: v for k, v in req["payload"].items() if k != "steps"})
+        self.assertLessEqual({"summary", "hypothesis", "success_criteria"}, set(req["payload"]))
+
+    def test_last_editor_cannot_approve(self):
+        pid = self.decide(self.ask(self.PLAN)["write_request"])["plan_id"]
+        self.svc.sp18_plans.update_plan_draft(ADMIN, pid, {"stop_conditions": "Dừng khi nguồn lỗi", "rollback_plan": "Giữ nguyên dữ liệu"})
+        self.assertEqual(self.svc.sp18_plans.get_latest_revision(pid)["proposer_id"], self.svc.iam.resolve_session(ADMIN)["user_id"])
+
+
+class TestMonitorBypass(_Base):
+    def test_rollback_does_not_switch_on_without_permission(self):
+        self.svc.config_store.probe_saved_connection("CONN-T")
+        self.assertIn(self.svc.save_monitor(ADMIN, self.monitor())["status_code"], (200, 201))
+        for act in ("activate", "disable"):
+            self.assertEqual(self.svc.mutate_monitor_state(ADMIN, "MON-T", act)["status_code"], 200)
+        self.assertEqual(self.svc.mutate_monitor_state(DE, "MON-T", "rollback")["mode"], "SHADOW")
+
+    def test_engineer_cannot_read_another_table_or_a_disabled_connection(self):
+        r = self.svc.preview_monitor_wizard(DE, self.monitor(trial_run=True))
+        self.assertEqual(r["error_code"], "TABLE_NOT_MATCHED")
+        self.svc.con.execute("UPDATE sp07_db_connection SET status='DISABLED'")
+        r = self.svc.preview_monitor_wizard(ADMIN, self.monitor(trial_run=True))
+        self.assertFalse(r["trial"]["ok"])
+        self.assertIn("đang tắt", r["trial"]["cause"])
+
+    def test_probe_refuses_infrastructure_address_and_system_secret(self):
+        cfg = {"name": "x", "db_type": "postgresql", "host": "169.254.169.254", "port": 80, "database": "d", "username": "u", "password": "p"}
+        with patch.object(sp07_mod, "_is_driver_installed", return_value=True), \
+                patch.object(sp22_conn.socket, "create_connection") as dial:
+            self.assertEqual(self.svc.probe_db_connection(ADMIN, cfg)["field"], "host")
+            dial.assert_not_called()
+        r = self.svc.probe_db_connection(ADMIN, {**cfg, "password": "", "password_env": "OM_BOT_TOKEN"})
+        self.assertEqual((r["status_code"], r["field"]), (400, "password"))
+
+    def test_wrong_master_key_is_explained(self):
+        vault = self.svc.personal_ai.vault
+        rec = vault.encrypt_secret(owner_user_id="o", credential_ref_id="c", secret_value="bi-mat")
+        with patch.object(vault, "_require_master_key", return_value=b"k" * 32), self.assertRaises(llm_mod.VaultCryptoError):
+            vault.decrypt_secret(rec, expected_owner_user_id="o")
 
 
 class TestNotifications(_Base):

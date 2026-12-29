@@ -541,6 +541,8 @@ class MultiDBConnector:
             "row_limit": row_limit,
             "read_only": True,
         }
+        if cfg["password_env"] in sp22_conn.SYSTEM_SECRET_ENVS:
+            raise sp22_conn.FieldError("password", "Biến môi trường này là bí mật của chính hệ thống, không dùng cho kết nối nguồn.")
         if db_type == "sqlite" and not cfg["path"]:
             raise ValueError("Kết nối SQLite bắt buộc khai báo đường dẫn tệp (path)")
         return cfg
@@ -1411,8 +1413,10 @@ class SP07ConfigCenterStore:
             return {r["conn_id"]: {"password_updated_at": r["updated_at"], "password_updated_by": r["updated_by"]}
                     for r in self.con.execute("SELECT conn_id, updated_at, updated_by FROM sp22_db_connection_secret").fetchall()}
 
-    def runtime_config(self, conn: dict[str, Any]) -> dict[str, Any]:
+    def runtime_config(self, conn: dict[str, Any], *, allow_disabled: bool = False) -> dict[str, Any]:
         """Cấu hình để mở kết nối: kèm mật khẩu giải mã trong RuntimeSecret nếu có. KHÔNG trả ra API."""
+        if conn.get("status") == "DISABLED" and not allow_disabled:  # chỉ quản trị viên kiểm tra lại mới được mở kết nối đã tắt
+            raise ValueError(f"Kết nối '{conn['conn_id']}' đang tắt nên không đọc được dữ liệu.")
         cfg = dict(conn["config"])
         if not cfg.get("secret_version"):
             return cfg
@@ -1452,6 +1456,10 @@ class SP07ConfigCenterStore:
         return cfg, existing, password
 
     def upsert_connection(self, body: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
+        with self._lock:  # đọc bản cũ và ghi trong cùng một khóa, nếu không lần lưu song song làm lệch phiên bản mật khẩu
+            return self._upsert_connection(body, actor_id=actor_id)
+
+    def _upsert_connection(self, body: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
         cfg, prev, password = self.prepare_connection(body)
         cid = str(body.get("conn_id") or f"CONN-{cfg['db_type'].upper()}-{uuid.uuid4().hex[:5].upper()}").strip()
         if not re.match(r"^[A-Za-z0-9_-]{3,64}$", cid):
@@ -1524,7 +1532,7 @@ class SP07ConfigCenterStore:
         if not conn:
             raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
         try:
-            res = sp22_conn.probe_connection(self.connector, self.runtime_config(conn))
+            res = sp22_conn.probe_connection(self.connector, self.runtime_config(conn, allow_disabled=True))
         except ValueError as exc:
             res = {"ok": False, "steps": [], "field": "password", "cause": str(exc), "error": str(exc), "technical_detail": "",
                    "mode": "live_access_failed", "verification_status": "UNVERIFIED", "tables": [], "table_total": 0}
@@ -1535,7 +1543,7 @@ class SP07ConfigCenterStore:
         conn = self.get_connection(conn_id)
         if not conn:
             raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
-        res = self.connector.test_connection(self.runtime_config(conn) if live_access else conn["config"], live_access=bool(live_access))
+        res = self.connector.test_connection(self.runtime_config(conn, allow_disabled=True) if live_access else conn["config"], live_access=bool(live_access))
         if res.get("mode") == "dry_run_ready":
             return {"conn_id": conn_id, **res}
         self._record_test_result(conn_id, res)
@@ -1557,7 +1565,7 @@ class SP07ConfigCenterStore:
         return {
             "conn_id": conn_id,
             **self.connector.discover_schemas_and_tables(
-                self.runtime_config(conn) if live_access else conn["config"],
+                self.runtime_config(conn, allow_disabled=True) if live_access else conn["config"],
                 schema_filter=schema_filter,
                 search=search,
                 limit=limit,

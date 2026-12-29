@@ -98,8 +98,8 @@
 
   function runBadge(status) {
     const s = String(status), trial = s.startsWith("SHADOW") ? " (theo dõi thử)" : "";
-    const hit = [["PASS", "Bình thường"], ["WARN", "Cảnh báo"], ["FAIL", "Lỗi"], ["INSUFFICIENT_DATA", "Chưa đủ dữ liệu"], ["SKIP", "Bỏ qua"]].find(x => s.includes(x[0]));
-    return hit ? [hit[0], hit[1] + trial] : ["WARN", s];
+    const hit = [["BREACH_UNCONFIRMED", "Vi phạm, chưa đủ số kỳ"], ["PASS", "Bình thường"], ["WARN", "Cảnh báo"], ["FAIL", "Lỗi"], ["INSUFFICIENT_DATA", "Chưa đủ dữ liệu"], ["SKIP", "Bỏ qua"]].find(x => s.includes(x[0]));
+    return hit ? [hit[0] === "BREACH_UNCONFIRMED" ? "WARN" : hit[0], hit[1] + trial] : ["WARN", s];
   }
 
   function agentForm(a, options, isNew) {
