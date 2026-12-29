@@ -91,3 +91,39 @@
 - `docs/SP21_1_QA_REPORT.md`
 - `docs/SP21_1_RELEASE_DECISION.md`
 - `docs/SP21_ROLLBACK.md` (đã bổ sung rollback migration `008`)
+
+---
+
+## 7. Bổ sung SP-21.2 — Instance Isolation, Legacy Migration, Lifecycle & Ambiguity Rejection (F-109..F-112)
+
+- **Base commit SP-21.1**: `dc1d109b3788eb3dc7f62d268016de33f960f4ee`
+- **Code verified SHA**: `f54c584d214e26e703ca85fee48dac4f993944bf`
+- **Final HEAD SHA**: `cdecd67374704eec5bc7f1291676e65a71b5cc96` (nhánh `feat/sp21-om-governance`, không merge `main`, không tạo nhánh mới, không force push)
+- **Trạng thái**: **`REVIEW`** (dừng chờ Chief Architect thẩm định độc lập; không tự phê duyệt).
+
+### Các commit SP-21.2
+1. `423f14d` — `fix(sp21.2): resolve F-109..F-112 instance isolation, migration 008/009, lifecycle and FQN ambiguity`
+2. `f54c584` — `fix(sp21.2): clean up PG16 F-110 legacy migration rows for repeated CI runs`
+3. `cdecd67` — `docs(sp21.2): record 4/4 GREEN CI run 52449366223 evidence in SP21_2_QA_REPORT.md`
+
+### Tóm tắt RED → GREEN (`datamind_deploy/test_sp21_2_isolation_and_migration.py`)
+- **RED baseline** (trước sửa): `Ran 4 tests in 4.652s — FAILED (failures=3, errors=1)`
+- **GREEN** (sau sửa): `Ran 4 tests in 4.700s — OK`; toàn bộ `datamind_deploy`: **262/262 OK** (`175.084s`).
+  - **F-109**: Cô lập `membership`, `role`, `policy` và `snapshot expiry` theo `om_instance` (migration `009` thêm `sp21_om_policy_rule.om_instance` + `ix_sp21_pol_inst`).
+  - **F-110**: SQL `008` (`DO $$` initdb-safe + ANSI SQL cho `sp21_om_policy_rule`) & Python helper `migrate_legacy_asset_ids` / `rollback_canonical_asset_ids` bảo toàn toàn bộ 5 bảng nghiệp vụ (`catalog`, `monitor`, `incident`, `plan`, `policy_rule`) + `history_90d` qua UP → lặp idempotent → DOWN → UP lại (SQLite + PostgreSQL 16).
+  - **F-111**: Giữ tombstone `MISSING_IN_FULL_SNAPSHOT` khi user biến mất ở full snapshot; không suy diễn xóa ở incremental delta; từ chối ngay HTTP 403 `PRINCIPAL_INACTIVE_OR_REVOKED` trên phiên đang mở; rule `ALLOW` hết hạn trả `PERMISSION_EXPIRED` (không rơi xuống domain scope).
+  - **F-112**: `_resolve_asset_strict` trả HTTP 409 `AMBIGUOUS_ASSET_FQN` (kèm `candidates`) khi FQN mơ hồ giữa ≥2 OM instance trên `get_asset_detail`, `resolve_deep_link`, `explain_access`, `preview_monitor_wizard`, `save_monitor`; `filter_lineage_graph` fail-closed; đồng bộ canonical `asset_id` xuyên suốt UI (`Explore`, `Grid`, `Assets`, `Monitor Wizard`, `Incident Detail`) và Scheduler.
+
+### Kết quả GitHub Actions (**4/4 GREEN trên cả code commit lẫn FINAL HEAD**)
+- **Run FINAL HEAD (`cdecd67`)**: [52450285288](https://github.com/longnh59/ew_model/actions/runs/52450285288) — **`conclusion: success` (4/4)**
+- **Run mã nguồn đã kiểm chứng (`f54c584`)**: [52449366223](https://github.com/longnh59/ew_model/actions/runs/52449366223) — **`conclusion: success` (4/4)**
+  - `test (3.11)`: `success` (`dq_ew=82`, `live_lab=63`, `datamind_deploy=262`, `benchmarks=48`, **tổng `455`**)
+  - `test (3.13)`: `success` (`dq_ew=82`, `live_lab=63`, `datamind_deploy=262`, `benchmarks=48`, **tổng `455`**)
+  - `sp13-postgres`: `success` (PostgreSQL 16 thật + migration `005..009` UP→DOWN→UP + F-109..F-112)
+  - `sp13-browser`: `success` (Playwright: 2 instance trùng FQN & UUID → HTTP 409 `AMBIGUOUS_ASSET_FQN` + mở đúng chi tiết tài sản qua `data-open-asset-id`)
+
+### Tài liệu SP-21.2 trên `feat/sp21-om-governance`
+- `docs/SP21_2_FINDINGS.md`
+- `docs/SP21_2_QA_REPORT.md`
+- `docs/SP21_2_RELEASE_DECISION.md`
+- `docs/SP21_ROLLBACK.md` (đã bổ sung rollback migration `008` + `009`)
