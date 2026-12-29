@@ -960,6 +960,7 @@ def seed_sqlite(dates: list[date], rng: random.Random, sqlite_dir: Path | None =
         cur.executemany("INSERT INTO fee_revenue_audit(observed_for,fee_type,fee_amount,waived_amount,updated_at) VALUES (?,?,?,?,?)", fee_rows)
         cur.executemany("INSERT INTO treasury_fx_rates(observed_for,pair,mid_rate,buy_rate,sell_rate,updated_at) VALUES (?,?,?,?,?,?)", fx_rows)
         con.commit()
+    os.chmod(str(db_path), 0o644)
 
     return {
         "gl_daily_settlement": len(gl_rows),

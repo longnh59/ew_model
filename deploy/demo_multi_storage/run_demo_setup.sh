@@ -46,10 +46,13 @@ cd "${SCRIPT_DIR}"
 docker compose --env-file "${DEMO_ENV}" up -d --wait demo_bank_pg demo_ecom_mysql demo_telemetry_ch demo_datalake_minio
 
 echo "=== [3/6] Build demo_seeder & seed ${DAYS} days + real DQ anomalies ==="
-docker compose --env-file "${DEMO_ENV}" --profile tools build demo_seeder
-docker compose --env-file "${DEMO_ENV}" --profile tools run --rm \
-  demo_seeder python /app/seed_all_sources.py --days "${DAYS}"
-chmod 644 "${SQLITE_DIR}/demo_finance_lake.db"
+if [[ "${SKIP_SEED:-0}" != "1" ]]; then
+  docker compose --env-file "${DEMO_ENV}" --profile tools build demo_seeder
+  docker compose --env-file "${DEMO_ENV}" --profile tools run --rm \
+    demo_seeder python /app/seed_all_sources.py --days "${DAYS}"
+else
+  echo "Skipping seed (SKIP_SEED=1)"
+fi
 
 echo "=== [4/6] Publish metadata, domains, PII tags & 5-hop lineage to OpenMetadata 2.1.2 ==="
 docker compose --env-file "${DEMO_ENV}" --profile tools run --rm \
