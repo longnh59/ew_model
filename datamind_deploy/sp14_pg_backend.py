@@ -664,6 +664,15 @@ class BackendPG(unittest.TestCase):
                     leg_id = "table:pg-leg-210"
                     can_id = "pg-leg:table:pg-leg-210"
                     now_pg = svc2.clock.now().isoformat()
+                    for _sql_del in (
+                        "DELETE FROM spm05_plan WHERE plan_id='PLN-PG-LEG'",
+                        "DELETE FROM spm05_incident WHERE incident_id='INC-PG-LEG'",
+                        "DELETE FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'",
+                        "DELETE FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'",
+                        "DELETE FROM sp21_asset_id_migration_map WHERE om_entity_id='pg-leg-210'",
+                        "DELETE FROM sp21_om_asset_catalog WHERE om_entity_id='pg-leg-210'",
+                    ):
+                        svc2.con.execute(_sql_del)
                     svc2.con.execute(
                         "INSERT INTO sp21_om_asset_catalog(asset_id,om_instance,om_entity_id,om_entity_type,fqn,previous_fqns_json,name,snapshot_id,source,created_at,updated_at) "
                         "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -693,36 +702,47 @@ class BackendPG(unittest.TestCase):
                     svc2.con.commit()
                     up008 = (up_dir / "008_sp21_1_canonical_asset_id_up.sql").read_text(encoding="utf-8")
                     dn008 = (down_dir / "008_sp21_1_canonical_asset_id_down.sql").read_text(encoding="utf-8")
-                    with closing(pg_drv.connect(dsn)) as mig_pg:
-                        mig_pg.autocommit = False
-                        with closing(mig_pg.cursor()) as mcur:
-                            for _ in range(2):
+                    try:
+                        with closing(pg_drv.connect(dsn)) as mig_pg:
+                            mig_pg.autocommit = False
+                            with closing(mig_pg.cursor()) as mcur:
+                                for _ in range(2):
+                                    for st_sql in sp08_core._split_sql_statements(up008):
+                                        mcur.execute(st_sql)
+                                    mig_pg.commit()
+                                mcur.execute("SELECT asset_id FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], can_id)
+                                mcur.execute("SELECT asset_id FROM spm05_incident WHERE incident_id='INC-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], can_id)
+                                mcur.execute("SELECT asset_id FROM spm05_plan WHERE plan_id='PLN-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], can_id)
+                                mcur.execute("SELECT resource_scope_id FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], can_id)
+                                for st_sql in sp08_core._split_sql_statements(dn008):
+                                    mcur.execute(st_sql)
+                                mig_pg.commit()
+                                mcur.execute("SELECT asset_id FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], leg_id)
+                                mcur.execute("SELECT asset_id FROM spm05_plan WHERE plan_id='PLN-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], leg_id)
+                                mcur.execute("SELECT resource_scope_id FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], leg_id)
                                 for st_sql in sp08_core._split_sql_statements(up008):
                                     mcur.execute(st_sql)
                                 mig_pg.commit()
-                            mcur.execute("SELECT asset_id FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], can_id)
-                            mcur.execute("SELECT asset_id FROM spm05_incident WHERE incident_id='INC-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], can_id)
-                            mcur.execute("SELECT asset_id FROM spm05_plan WHERE plan_id='PLN-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], can_id)
-                            mcur.execute("SELECT resource_scope_id FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], can_id)
-                            for st_sql in sp08_core._split_sql_statements(dn008):
-                                mcur.execute(st_sql)
-                            mig_pg.commit()
-                            mcur.execute("SELECT asset_id FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], leg_id)
-                            mcur.execute("SELECT asset_id FROM spm05_plan WHERE plan_id='PLN-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], leg_id)
-                            mcur.execute("SELECT resource_scope_id FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], leg_id)
-                            for st_sql in sp08_core._split_sql_statements(up008):
-                                mcur.execute(st_sql)
-                            mig_pg.commit()
-                            mcur.execute("SELECT asset_id FROM spm05_incident WHERE incident_id='INC-PG-LEG'")
-                            self.assertEqual(mcur.fetchone()[0], can_id)
-                    svc2.sp21.pdp.remove_policy_rule("POL-PG-LEG")
+                                mcur.execute("SELECT asset_id FROM spm05_incident WHERE incident_id='INC-PG-LEG'")
+                                self.assertEqual(mcur.fetchone()[0], can_id)
+                    finally:
+                        for _sql_del in (
+                            "DELETE FROM spm05_plan WHERE plan_id='PLN-PG-LEG'",
+                            "DELETE FROM spm05_incident WHERE incident_id='INC-PG-LEG'",
+                            "DELETE FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'",
+                            "DELETE FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'",
+                            "DELETE FROM sp21_asset_id_migration_map WHERE om_entity_id='pg-leg-210'",
+                            "DELETE FROM sp21_om_asset_catalog WHERE om_entity_id='pg-leg-210'",
+                        ):
+                            svc2.con.execute(_sql_del)
+                        svc2.con.commit()
                 finally:
                     s_a.shutdown(); s_a.server_close(); t_a.join(timeout=5)
                     s_b.shutdown(); s_b.server_close(); t_b.join(timeout=5)
