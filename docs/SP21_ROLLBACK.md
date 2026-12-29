@@ -1,18 +1,23 @@
-# SP-21 / SP-21.1 — Hướng dẫn Rollback & Khôi phục
+# SP-21 / SP-21.1 / SP-21.2 — Hướng dẫn Rollback & Khôi phục
 
 ## 1. Rollback cơ sở dữ liệu (PostgreSQL 16)
 
-Chạy script migration đảo ngược **theo thứ tự ngược** (`008` trước, sau đó `007`):
+Chạy script migration đảo ngược **theo thứ tự ngược** (`009` → `008` → `007`):
 
 ```sql
+\i deploy/migrations/down/009_sp21_2_instance_isolation_down.sql
 \i deploy/migrations/down/008_sp21_1_canonical_asset_id_down.sql
 \i deploy/migrations/down/007_sp21_om_governance_down.sql
 ```
 
-### Hiệu ứng migration `008` (SP-21.1 — F-106)
-- `008_sp21_1_canonical_asset_id_up.sql` tạo bảng ánh xạ `sp21_asset_id_migration_map` và chuyển các bản ghi `asset_id` 2 phần cũ (`entity_type:om_entity_id`) sang dạng chuẩn 3 phần (`om_instance:entity_type:om_entity_id`). File chỉ thao tác trên bảng `sp21_*` (an toàn khi chạy trong `/docker-entrypoint-initdb.d`).
-- `008_sp21_1_canonical_asset_id_down.sql` khôi phục lại `asset_id` 2 phần cũ cho các bản ghi không gây xung đột khóa chính (và chỉ có duy nhất 1 `om_instance` ánh xạ tới `old_asset_id`), sau đó xóa chỉ mục `ix_sp21_aid_map_old` và bảng `sp21_asset_id_migration_map`.
-- Trong ứng dụng (SQLite/PostgreSQL), có thể gọi trực tiếp helper có ghi audit:
+### Hiệu ứng migration `009` (SP-21.2 — F-109 / F-111)
+- `009_sp21_2_instance_isolation_up.sql` bổ sung `sp21_om_policy_rule.om_instance` (+ index `ix_sp21_pol_inst`) và `sp21_om_user_membership.sync_status` (`ACTIVE` mặc định, phục vụ tombstone `MISSING_IN_FULL_SNAPSHOT` / `DELETED_IN_OM` / `INACTIVE_IN_OM`).
+- `009_sp21_2_instance_isolation_down.sql` xóa index `ix_sp21_pol_inst` và 2 cột bổ sung `om_instance`, `sync_status`. Lưu ý: sao lưu các quy tắc policy có `om_instance != ''` trước khi rollback nếu cần giữ ranh giới đa instance.
+
+### Hiệu ứng migration `008` (SP-21.1 / SP-21.2 — F-106 / F-110)
+- `008_sp21_1_canonical_asset_id_up.sql` tạo bảng ánh xạ `sp21_asset_id_migration_map`, chuyển các bản ghi `asset_id` 2 phần cũ (`entity_type:om_entity_id`) sang dạng chuẩn 3 phần (`om_instance:entity_type:om_entity_id`) trên `sp21_om_asset_catalog`, `sp21_om_policy_rule` (`resource_scope_type='asset_id'`), và (qua block `DO $$` kiểm tra `to_regclass(...) IS NOT NULL`) trên `spm05_monitor`, `spm05_incident`, `spm05_plan`. An toàn khi chạy trong `/docker-entrypoint-initdb.d`.
+- `008_sp21_1_canonical_asset_id_down.sql` khôi phục đồng bộ lại `asset_id` 2 phần cũ trên **toàn bộ 5 bảng** cho các bản ghi không gây xung đột khóa chính (và chỉ có duy nhất 1 `om_instance` ánh xạ tới `old_asset_id`), sau đó xóa chỉ mục `ix_sp21_aid_map_old` và bảng `sp21_asset_id_migration_map`.
+- Trong ứng dụng (SQLite/PostgreSQL), gọi trực tiếp helper có ghi audit và đối soát idempotent:
 
 ```python
 mig = svc.sp21.migrate_legacy_asset_ids(actor_id="usr_admin_sys")

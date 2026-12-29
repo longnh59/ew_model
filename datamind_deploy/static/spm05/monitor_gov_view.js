@@ -330,6 +330,7 @@
     const subTab = (opts && opts.tab) || (opts && opts.openWizard ? "wizard" : (state.monitorTab || "list"));
     state.monitorTab = subTab;
     if (opts && opts.prefillAsset) state.wizard.asset_fqn = opts.prefillAsset;
+    if (opts && opts.prefillAssetId) state.wizard.asset_id = opts.prefillAssetId;
 
     try {
       const data = await API.get("/api/v2/monitors");
@@ -339,7 +340,10 @@
       const conns = data.connections || [];
       const dialectMatrix = data.dialect_matrix || {};
       const wiz = state.wizard;
-      if (!wiz.asset_fqn && assets.length) wiz.asset_fqn = assets[0].fqn;
+      if (!wiz.asset_fqn && assets.length) {
+        wiz.asset_fqn = assets[0].fqn;
+        wiz.asset_id = assets[0].asset_id || "";
+      }
       if (!wiz.conn_id && conns.length) {
         wiz.conn_id = conns[0].conn_id;
         wiz.db_type = conns[0].db_type || "sqlite";
@@ -368,7 +372,7 @@
                   return `<tr>
                     <td class="mono">${UI.esc(m.monitor_id)}</td>
                     <td><strong>${UI.esc(m.name_vi)}</strong><div class="xs muted">Mẫu: ${UI.esc(m.alert_code)} · Detector: ${UI.esc(m.detector)}</div></td>
-                    <td class="mono xs">${UI.esc(m.asset_fqn)}</td>
+                    <td class="mono xs">${UI.esc(m.asset_fqn)}${m.asset_id ? `<div class="muted">ID: ${UI.esc(m.asset_id)}</div>` : ""}</td>
                     <td>${UI.esc(m.dq_code)}</td>
                     <td>${UI.statusBadge(m.mode)}</td>
                     <td class="tabular">v${m.version} (${(m.history || []).length} bản cũ)</td>
@@ -414,7 +418,7 @@
           "6. Phân vùng", "7. Baseline", "8. Tier & SLA", "9. Dry-Run", "10. Lưu SHADOW",
         ];
         const selConn = conns.find(function (c) { return c.conn_id === wiz.conn_id; }) || conns[0];
-        const selAsset = assets.find(function (a) { return a.fqn === wiz.asset_fqn; }) || assets[0];
+        const selAsset = assets.find(function (a) { return (wiz.asset_id && a.asset_id === wiz.asset_id) || a.fqn === wiz.asset_fqn; }) || assets[0];
         const matchingTpls = tpls.filter(function (t) { return t.dq_dimension === wiz.dq_code; });
         const selTpl = tpls.find(function (t) { return t.alert_code === wiz.alert_code; }) || matchingTpls[0] || tpls[0];
         if (selTpl && !wiz.alert_code) wiz.alert_code = selTpl.alert_code;
@@ -680,7 +684,11 @@
           if (foundC) wiz.db_type = foundC.db_type || "sqlite";
         }
         const aSel = container.querySelector("#wizAsset");
-        if (aSel) wiz.asset_fqn = aSel.value;
+        if (aSel) {
+          wiz.asset_fqn = aSel.value;
+          const foundA = assets.find(function (a) { return a.fqn === wiz.asset_fqn; });
+          if (foundA && foundA.asset_id) wiz.asset_id = foundA.asset_id;
+        }
         const tbInp = container.querySelector("#wizTableName");
         if (tbInp) wiz.table_name = tbInp.value.trim();
         const nInp = container.querySelector("#wizName");
@@ -731,7 +739,7 @@
       const runPreviewCall = async function () {
         const av = (wiz.metrics_csv || "").split(",").map(function (x) { return x.trim(); }).filter(Boolean);
         const r = await API.post("/api/v2/monitors/preview", {
-          asset_fqn: wiz.asset_fqn, alert_code: wiz.alert_code, conn_id: wiz.conn_id, db_type: wiz.db_type,
+          asset_id: wiz.asset_id || "", asset_fqn: wiz.asset_fqn, alert_code: wiz.alert_code, conn_id: wiz.conn_id, db_type: wiz.db_type,
           mapping_id: wiz.mapping_id || "", schema_name: wiz.schema_name || "", table_name: wiz.table_name || "",
           timezone: wiz.timezone || "Asia/Ho_Chi_Minh", rule_spec: wiz.rule_spec, available_metrics: av,
         });
@@ -758,7 +766,7 @@
         const modeVal = container.querySelector("#wizMode").value;
         try {
           const r = await API.post("/api/v2/monitors", {
-            asset_fqn: wiz.asset_fqn, alert_code: wiz.alert_code, name_vi: wiz.name_vi,
+            asset_id: wiz.asset_id || "", asset_fqn: wiz.asset_fqn, alert_code: wiz.alert_code, name_vi: wiz.name_vi,
             conn_id: wiz.conn_id, mapping_id: wiz.mapping_id || "", schema_name: wiz.schema_name || "",
             table_name: wiz.table_name, column_name: wiz.column_name, timezone: wiz.timezone || "Asia/Ho_Chi_Minh",
             partition_col: wiz.partition_col, watermark_col: wiz.watermark_col, batch_type: wiz.batch_type,

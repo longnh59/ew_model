@@ -126,7 +126,7 @@
                       ? UI.statusBadge("WARN", "Thiếu owner")
                       : (it.owner_status === "INACTIVE_OWNER_ONLY" ? UI.statusBadge("FAIL", "Owner ngừng HĐ") : `<span class="xs">${UI.esc((it.owners || []).join(", ") || "—")}</span>`);
                     return `<tr>
-                      <td><strong>${UI.esc(it.name)}</strong><div class="mono xs muted">${UI.esc(it.fqn)}</div><div class="mono xs muted">ID: ${UI.esc(it.asset_id)}</div></td>
+                      <td><strong>${UI.esc(it.name)}</strong><div class="mono xs muted">${UI.esc(it.fqn)}</div><div class="mono xs muted">${it.om_instance ? `<span class="badge badge-info">${UI.esc(it.om_instance)}</span> ` : ""}ID: ${UI.esc(it.asset_id)}</div></td>
                       <td>${UI.esc(domLabel)}${it.data_product ? `<div class="xs muted">${UI.esc(it.data_product)}</div>` : ""}</td>
                       <td>${ownBadge}</td>
                       <td class="tabular">${it.open_incident_count}${it.p1_count > 0 ? " " + UI.priorityBadge("P1") : ""}</td>
@@ -180,7 +180,7 @@
                   ${grid.rows.map(function (r, rIdx) {
                     return `<tr>
                       <td class="sticky-col">
-                        <button type="button" class="btn btn-ghost btn-sm" data-open-asset="${UI.esc(r.asset_fqn)}"><strong>${UI.esc(r.name)}</strong></button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-open-asset="${UI.esc(r.asset_fqn)}" data-open-asset-id="${UI.esc(r.asset_id || r.asset_fqn)}"><strong>${UI.esc(r.name)}</strong></button>
                         <div class="xs muted">${UI.esc(r.domain)} · Tier ${r.tier}</div>
                       </td>
                       ${r.cells.map(function (c, cIdx) {
@@ -208,7 +208,7 @@
                       <td>${UI.statusBadge(a.status)}</td>
                       <td>${UI.renderSparklineSvg(a.sparkline)}</td>
                       <td class="tabular">${a.open_incident_count}</td>
-                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(a.fqn)}">Mở tài sản</button></td>
+                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(a.fqn)}" data-open-asset-id="${UI.esc(a.asset_id || a.fqn)}">Mở tài sản</button></td>
                     </tr>`;
                   }).join("")}
                 </tbody>
@@ -308,6 +308,7 @@
           UI.openDrawer("Bằng chứng ô Grid · " + cell.date, `
             <div class="stack-md">
               <div class="kv-row"><span>Tài sản</span><strong class="mono">${UI.esc(cell.asset_fqn)}</strong></div>
+              ${cell.asset_id ? `<div class="kv-row"><span>Asset ID</span><span class="mono xs">${UI.esc(cell.asset_id)}</span></div>` : ""}
               <div class="kv-row"><span>Ngày dữ liệu</span><strong>${UI.esc(cell.date)}</strong></div>
               <div class="kv-row"><span>Trạng thái</span>${UI.statusBadge(cell.status)}</div>
               <div class="kv-row"><span>Giá trị tổng hợp</span><span class="tabular">${cell.observed_value == null ? "Không có dữ liệu (Không suy diễn PASS)" : UI.esc(cell.observed_value)}</span></div>
@@ -316,7 +317,7 @@
             </div>
           `);
           const openBtn = document.getElementById("drawerOpenAsset");
-          if (openBtn) openBtn.addEventListener("click", function () { UI.closeDrawer(); navigate("asset_detail", { fqn: cell.asset_fqn }); });
+          if (openBtn) openBtn.addEventListener("click", function () { UI.closeDrawer(); navigate("asset_detail", { fqn: cell.asset_id || cell.asset_fqn }); });
         });
       });
     } catch (err) {
@@ -403,7 +404,7 @@
       container.querySelectorAll("[data-asset-tab]").forEach(function (btn) {
         btn.addEventListener("click", function () { renderAssetDetail(container, state, navigate, fqn, btn.dataset.assetTab); });
       });
-      container.querySelector("[data-create-mon]").addEventListener("click", function () { navigate("monitor_config", { prefillAsset: a.fqn, openWizard: true }); });
+      container.querySelector("[data-create-mon]").addEventListener("click", function () { navigate("monitor_config", { prefillAsset: a.fqn, prefillAssetId: a.asset_id, openWizard: true }); });
       container.querySelectorAll("[data-open-inc]").forEach(function (btn) {
         btn.addEventListener("click", function () { navigate("incident_detail", { incidentId: btn.dataset.openInc }); });
       });

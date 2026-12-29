@@ -288,7 +288,7 @@
               ${UI.statusBadge(inc.incident_status)}
             </div>
             <h1>${UI.esc(inc.title)}</h1>
-            <p class="page-subtitle">Tài sản: <span class="mono">${UI.esc(inc.asset_fqn)}</span> · SLA: <strong>${UI.esc(slaText)}</strong> · Phát hiện lúc: ${UI.esc(inc.detected_at)}</p>
+            <p class="page-subtitle">Tài sản: <span class="mono">${UI.esc(inc.asset_fqn)}</span>${inc.asset_id ? ` · ID: <span class="mono">${UI.esc(inc.asset_id)}</span>` : ""} · SLA: <strong>${UI.esc(slaText)}</strong> · Phát hiện lúc: ${UI.esc(inc.detected_at)}</p>
           </div>
           <div class="row-wrap">
             ${act.claim ? `<button type="button" class="btn btn-primary" id="btnClaim">Tiếp nhận</button>` : ""}

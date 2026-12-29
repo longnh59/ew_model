@@ -1088,11 +1088,13 @@ class SPM05OperatorService:
             if changed:
                 self.con.commit()
 
-    def _resolve_asset(self, asset_key):
+    def _resolve_asset_strict(self, asset_key, *, om_instance=None):
+        """SP-21.2 (F-112): Phân giải tài sản ưu tiên canonical asset_id; trả (None, 409_error) nếu bare FQN mơ hồ giữa >=2 OM instance."""
         key = str(asset_key or "").strip()
         if not key:
-            return None
-        cat_a = self.sp21.catalog.get_asset_by_id(key)
+            return None, None
+        inst = str(om_instance or "").strip() or None
+        cat_a = self.sp21.catalog.get_asset_by_id(key, om_instance=inst)
         if cat_a:
             doms = sp21_mod.extract_domain_set(domains=cat_a.get("domains"), domain=cat_a.get("primary_domain") or cat_a.get("domain"))
             return {
@@ -1101,27 +1103,38 @@ class SPM05OperatorService:
                 "domains": doms,
                 "owners": [o.get("name") or o.get("id") for o in (cat_a.get("owners") or []) if isinstance(o, dict)],
                 "team_id": None,
+            }, None
+        fqn_hits = self.sp21.catalog.find_active_by_fqn(key, om_instance=inst)
+        if len(fqn_hits) > 1:
+            return None, {
+                "status_code": 409,
+                "error_code": "AMBIGUOUS_ASSET_FQN",
+                "error": f"FQN '{key}' trùng trên {len(fqn_hits)} OpenMetadata instance — vui lòng truyền canonical asset_id hoặc om_instance.",
+                "candidates": [h["asset_id"] for h in fqn_hits],
             }
-        # F-104: When matching by FQN, prefer ACTIVE catalog assets so a deleted table A cannot shadow new table B reusing A's old FQN.
-        for cand in self.sp21.catalog.list_assets(include_deleted=False):
-            if cand.get("fqn") == key:
-                doms = sp21_mod.extract_domain_set(domains=cand.get("domains"), domain=cand.get("primary_domain") or cand.get("domain"))
-                return {
-                    **cand,
-                    "domain": doms[0] if doms else "",
-                    "domains": doms,
-                    "owners": [o.get("name") or o.get("id") for o in (cand.get("owners") or []) if isinstance(o, dict)],
-                    "team_id": None,
-                }
+        if len(fqn_hits) == 1:
+            cand = fqn_hits[0]
+            doms = sp21_mod.extract_domain_set(domains=cand.get("domains"), domain=cand.get("primary_domain") or cand.get("domain"))
+            return {
+                **cand,
+                "domain": doms[0] if doms else "",
+                "domains": doms,
+                "owners": [o.get("name") or o.get("id") for o in (cand.get("owners") or []) if isinstance(o, dict)],
+                "team_id": None,
+            }, None
         a = self.fixture.get("assets", {}).get(key)
         if a:
-            return a
+            return a, None
         a = self.fixture.get("assets_by_id", {}).get(key)
         if a:
-            return a
-        return None
+            return a, None
+        return None, None
 
-    def _pdp_allow(self, user, *, asset_id, domain=None, domains=None, action, asset_type="table"):
+    def _resolve_asset(self, asset_key, *, om_instance=None):
+        asset, _err = self._resolve_asset_strict(asset_key, om_instance=om_instance)
+        return asset
+
+    def _pdp_allow(self, user, *, asset_id, domain=None, domains=None, om_instance=None, action, asset_type="table"):
         return self.sp21.pdp.evaluate(
             user,
             asset_id=str(asset_id) if asset_id else None,
@@ -1129,6 +1142,7 @@ class SPM05OperatorService:
             action=action,
             domain=domain,
             domains=domains,
+            om_instance=om_instance,
         )
 
     def _row_to_incident(self, row):
@@ -1450,25 +1464,28 @@ class SPM05OperatorService:
                 "observed_value": vals[0]["observed_value"] if len(vals) == 1 else None,
                 "detail":f"{label_fqn} kỳ {period}: {status} ({len(vals)} monitor đã ghi nhận)"}
 
-    def get_asset_detail(self, session_id, fqn):
-        asset = self._resolve_asset(fqn)
+    def get_asset_detail(self, session_id, fqn, *, om_instance=None):
+        asset, amb_err = self._resolve_asset_strict(fqn, om_instance=om_instance)
+        if amb_err:
+            return amb_err
         if not asset:
             return {"status_code": 404, "error": f"Không tìm thấy tài sản {fqn}"}
         eff_fqn = str(asset.get("fqn") or fqn)
         eff_aid = asset.get("asset_id")
+        eff_inst = asset.get("om_instance") or om_instance
         eff_doms = sp21_mod.extract_domain_set(domains=asset.get("domains"), domain=asset.get("primary_domain") or asset.get("domain"))
         # F-105: Authorize action without truncating to primary_domain; enforce ALL domains in PDP.
         auth = self.iam.authorize(session_id, "view_asset")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
-        pdp_dec = self._pdp_allow(auth["user"], asset_id=eff_aid, domains=eff_doms, action="view_asset", asset_type=asset.get("asset_type", "table"))
+        pdp_dec = self._pdp_allow(auth["user"], asset_id=eff_aid, domains=eff_doms, om_instance=eff_inst, action="view_asset", asset_type=asset.get("asset_type", "table"))
         if not pdp_dec["allowed"]:
             return {"status_code": pdp_dec["http_status"], "error_code": pdp_dec["reason_code"], "error": pdp_dec["reason_vi"]}
         with self._lock:
             ups_raw, _ = self.lineage.traverse_upstream(eff_fqn)
             dns_raw, _ = self.lineage.traverse_downstream(eff_fqn)
-            ups, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], ups_raw, [])
-            dns, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], dns_raw, [])
+            ups, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], ups_raw, [], om_instance=eff_inst)
+            dns, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], dns_raw, [], om_instance=eff_inst)
             dashboards = [d for d in dns if self.fixture["assets"].get(d, {}).get("asset_type") == "dashboard"]
             # F-104: Bind incidents and monitors STRICTLY by stable asset_id (NEVER OR asset_fqn!).
             if eff_aid:
@@ -1480,11 +1497,11 @@ class SPM05OperatorService:
             incs = [
                 inc_i for r in inc_rows
                 for inc_i in [self._row_to_incident(r)]
-                if self._pdp_allow(auth["user"], asset_id=inc_i.get("asset_id"), domains=eff_doms or [inc_i["domain"]], action="view_incidents")["allowed"]
+                if self._pdp_allow(auth["user"], asset_id=inc_i.get("asset_id"), domains=eff_doms or [inc_i["domain"]], om_instance=eff_inst, action="view_incidents")["allowed"]
             ]
             mons = [
                 dict(r) for r in mon_rows
-                if self._pdp_allow(auth["user"], asset_id=(r["asset_id"] or eff_aid), domains=eff_doms or [r["domain"]], action="view_monitors")["allowed"]
+                if self._pdp_allow(auth["user"], asset_id=(r["asset_id"] or eff_aid), domains=eff_doms or [r["domain"]], om_instance=eff_inst, action="view_monitors")["allowed"]
             ]
             today = self.clock.now().date()
             days = [(today-timedelta(days=i)).isoformat() for i in reversed(range(90))]
@@ -1739,13 +1756,15 @@ class SPM05OperatorService:
             self.con.commit()
             return resp
 
-    def resolve_deep_link(self, session_id, *, asset_fqn="", incident_id="", source=""):
-        """SP-06 (Vai trò 4): Kiểm tra quyền phía server trước khi mở deep link từ OpenMetadata -> EW."""
+    def resolve_deep_link(self, session_id, *, asset_fqn="", asset_id="", om_instance="", incident_id="", source=""):
+        """SP-06 / SP-21.2 (F-112): Kiểm tra quyền phía server & từ chối FQN mơ hồ trước khi mở deep link."""
         with self._lock:
             target_domain = None
             target_domains = []
+            target_om_instance = str(om_instance or "").strip() or None
             target_view = "my_workspace"
             resolved_fqn = str(asset_fqn or "").strip()
+            resolved_aid = str(asset_id or "").strip()
             resolved_inc = str(incident_id or "").strip()
 
             target_asset_id = None
@@ -1754,17 +1773,24 @@ class SPM05OperatorService:
                 if not row:
                     return {"status_code": 404, "error": f"Không tìm thấy sự cố {resolved_inc}"}
                 target_domain = row["domain"]
+                target_domains = [target_domain] if target_domain else []
                 target_asset_id = row["asset_id"] or (self.fixture["assets"].get(row["asset_fqn"]) or {}).get("asset_id")
                 resolved_fqn = resolved_fqn or row["asset_fqn"]
+                parsed_iaid = sp21_mod.parse_canonical_asset_id(target_asset_id)
+                if parsed_iaid:
+                    target_om_instance = parsed_iaid[0]
                 target_view = "incident_detail"
                 req_action = "view_incidents"
-            elif resolved_fqn:
-                asset = self._resolve_asset(resolved_fqn)
+            elif resolved_aid or resolved_fqn:
+                asset, amb_err = self._resolve_asset_strict(resolved_aid or resolved_fqn, om_instance=target_om_instance)
+                if amb_err:
+                    return amb_err
                 if not asset:
-                    return {"status_code": 404, "error": f"Không tìm thấy tài sản {resolved_fqn}"}
+                    return {"status_code": 404, "error": f"Không tìm thấy tài sản {resolved_aid or resolved_fqn}"}
                 target_domains = sp21_mod.extract_domain_set(domains=asset.get("domains"), domain=asset.get("primary_domain") or asset.get("domain"))
                 target_domain = target_domains[0] if target_domains else ""
                 target_asset_id = asset.get("asset_id")
+                target_om_instance = asset.get("om_instance") or target_om_instance
                 resolved_fqn = asset.get("fqn") or resolved_fqn
                 target_view = "asset_detail"
                 req_action = "view_asset"
@@ -1776,7 +1802,7 @@ class SPM05OperatorService:
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
             if target_asset_id or target_domain:
-                pdp_dl = self._pdp_allow(auth["user"], asset_id=target_asset_id, domain=(target_domain if not resolved_fqn else None), domains=(target_domains if resolved_fqn else None), action=req_action)
+                pdp_dl = self._pdp_allow(auth["user"], asset_id=target_asset_id, domain=(target_domain if not resolved_fqn else None), domains=(target_domains if resolved_fqn else None), om_instance=target_om_instance, action=req_action)
                 if not pdp_dl["allowed"]:
                     return {"status_code": pdp_dl["http_status"], "error_code": pdp_dl["reason_code"], "error": pdp_dl["reason_vi"]}
 
@@ -1791,6 +1817,8 @@ class SPM05OperatorService:
                 "status_code": 200,
                 "source": source or "openmetadata",
                 "target_view": target_view,
+                "asset_id": target_asset_id,
+                "om_instance": target_om_instance,
                 "asset_fqn": resolved_fqn,
                 "incident_id": resolved_inc or None,
                 "deep_links": links,
@@ -2636,11 +2664,16 @@ class SPM05OperatorService:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         if self.production_mode and isinstance(body.get("rule_spec"), dict) and "active_upstream_incidents_override" in body["rule_spec"]:
             return {"status_code": 400, "error_code": "SIMULATION_ONLY", "error": "Production chỉ sử dụng số sự cố upstream đo được."}
-        asset_fqn = str(body.get("asset_fqn") or "")
+        asset_id_in = str(body.get("asset_id") or "").strip()
+        asset_fqn = str(body.get("asset_fqn") or "").strip()
+        om_inst_in = str(body.get("om_instance") or "").strip() or None
         alert_code = str(body.get("alert_code") or "")
         mapping_id = str(body.get("mapping_id") or "").strip()
-        asset = self.fixture["assets"].get(asset_fqn)
-        mapped_rec = self.sp17_sources.get_mapping(mapping_id) if mapping_id else self.sp17_sources.get_mapping_by_fqn(asset_fqn)
+        # F-112: Resolve strictly by canonical asset_id first; reject ambiguous bare FQN with HTTP 409!
+        asset, amb_err = self._resolve_asset_strict(asset_id_in or asset_fqn, om_instance=om_inst_in)
+        if amb_err:
+            return amb_err
+        mapped_rec = self.sp17_sources.get_mapping(mapping_id) if mapping_id else self.sp17_sources.get_mapping_by_fqn(asset["fqn"] if asset else asset_fqn)
         if mapping_id and not mapped_rec:
             return {"status_code": 400, "error": f"Không tìm thấy mapping nguồn '{mapping_id}'"}
         if mapping_id and mapped_rec and mapped_rec["status"] == "ROLLED_BACK":
@@ -2658,7 +2691,8 @@ class SPM05OperatorService:
                 "team_id": f"team_{mapped_rec['domain']}" if mapped_rec["domain"] else None,
             }
         if not asset:
-            return {"status_code": 400, "error": f"Chưa chọn tài sản hợp lệ: {asset_fqn}"}
+            return {"status_code": 400, "error": f"Chưa chọn tài sản hợp lệ: {asset_id_in or asset_fqn}"}
+        asset_fqn = str(asset.get("fqn") or asset_fqn)
         if not self.iam.domain_in_scope(auth["user"], asset["domain"]):
             return {"status_code": 403, "error": f"Bạn không có quyền cấu hình cho domain {asset['domain']}"}
         # SP-17: Xác thực chéo conn_id / mapping_id / schema / table_name / timezone
@@ -2807,7 +2841,7 @@ class SPM05OperatorService:
                     ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (mid, tpl["alert_code"], tpl["dq_dimension"], body.get("name_vi") or tpl["name_vi"],
                      asset["fqn"], str(body.get("column_name") or ""), asset["domain"], tpl["detector"],
-                     desired_mode, asset["tier"], (asset["owners"][0] if asset["owners"] else None), asset["team_id"],
+                     desired_mode, int(body.get("tier") or asset.get("tier") or 3), (asset["owners"][0] if asset["owners"] else None), asset["team_id"],
                      json.dumps(cfg, ensure_ascii=False), 1, "[]", auth["user"]["user_id"], _now_iso(), asset.get("asset_id")),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "create_monitor", "monitor", mid, asset["domain"],
@@ -2962,6 +2996,7 @@ class SPM05OperatorService:
                 sch_name = a.get("schema_name") or (parts[2] if len(parts) >= 4 else (parts[1] if len(parts) >= 3 else "public"))
                 combined[aid] = {
                     "asset_id": aid,
+                    "om_instance": a.get("om_instance") or "",
                     "fqn": fqn,
                     "name": a.get("name") or parts[-1],
                     "asset_type": a.get("asset_type") or a.get("type") or "table",
@@ -2986,6 +3021,7 @@ class SPM05OperatorService:
                 own_names = [o.get("name") or o.get("id") for o in (ca.get("owners") or []) if isinstance(o, dict)]
                 combined[aid] = {
                     "asset_id": aid,
+                    "om_instance": ca.get("om_instance") or "",
                     "fqn": fqn,
                     "name": ca.get("name") or fqn.split(".")[-1],
                     "asset_type": ca.get("asset_type") or "table",
@@ -3054,11 +3090,10 @@ class SPM05OperatorService:
                     continue
                 if own_f == "mine" and user["user_id"] not in (it["owners"] or []):
                     continue
-                if own_f == "my_team" and not (
-                    (it["team_id"] and it["team_id"] in user_teams)
-                    or bool(set(it["owners"] or []) & user_teams)
-                ):
-                    continue
+                if own_f == "my_team":
+                    eff_inst_teams = set(user.get("teams") or []) | set(self.sp21.org.get_user_effective_teams(user["user_id"], om_instance=(it.get("om_instance") or None)))
+                    if not ((it["team_id"] and it["team_id"] in eff_inst_teams) or bool(set(it["owners"] or []) & eff_inst_teams)):
+                        continue
                 if q and q not in (it["name"] + " " + it["fqn"] + " " + it["asset_id"] + " " + " ".join(it["domains"])).lower():
                     continue
                 items.append({
@@ -3167,12 +3202,13 @@ class SPM05OperatorService:
             return {"status_code": 401, "error": "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."}
         target_uid = str((body or {}).get("target_user_id") or user["user_id"]).strip()
         asset_id = str((body or {}).get("asset_id") or (body or {}).get("asset_fqn") or "").strip()
+        om_inst = str((body or {}).get("om_instance") or "").strip() or None
         asset_type = str((body or {}).get("asset_type") or "table").strip()
         action = str((body or {}).get("action") or "view_asset").strip()
         if not asset_id:
             return {"status_code": 400, "error": "Bắt buộc chọn tài sản (asset_id hoặc asset_fqn)."}
         res = self.sp21.pdp.explain_access(
-            user, target_user_id=target_uid, asset_id=asset_id, asset_type=asset_type, action=action,
+            user, target_user_id=target_uid, asset_id=asset_id, asset_type=asset_type, action=action, om_instance=om_inst,
         )
         with self._lock:
             self._audit(

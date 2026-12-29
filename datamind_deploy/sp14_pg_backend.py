@@ -160,6 +160,7 @@ class BackendPG(unittest.TestCase):
             ("006_sp18_ai_plans_and_runs_up.sql", "006_sp18_ai_plans_and_runs_down.sql"),
             ("007_sp21_om_governance_up.sql", "007_sp21_om_governance_down.sql"),
             ("008_sp21_1_canonical_asset_id_up.sql", "008_sp21_1_canonical_asset_id_down.sql"),
+            ("009_sp21_2_instance_isolation_up.sql", "009_sp21_2_instance_isolation_down.sql"),
         ]
         for up_f, dn_f in expected_pairs:
             self.assertTrue((up_dir / up_f).is_file(), up_f)
@@ -173,8 +174,8 @@ class BackendPG(unittest.TestCase):
         with closing(pg_drv.connect(dsn)) as raw_pg:
             raw_pg.autocommit = False
             with closing(raw_pg.cursor()) as cur:
-                # 1. Migrations 005..008 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql"):
+                # 1. Migrations 005..009 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -182,11 +183,11 @@ class BackendPG(unittest.TestCase):
                                 continue
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
+                for fname in ("009_sp21_2_instance_isolation_down.sql", "008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
                     for stmt in sp08_core._split_sql_statements((down_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -624,6 +625,104 @@ class BackendPG(unittest.TestCase):
                     self.assertFalse(d2["allowed"])
                     self.assertEqual((d1["reason_code"], d2["reason_code"]), ("EXPLICIT_DENY", "EXPLICIT_DENY"))
                     svc2.sp21.pdp.remove_policy_rule("PG-F105-DENY-FIN")
+
+                    # SP-21.2 PG16 checks: F-109 policy instance isolation, F-110 SQL 008 UP->re-run->DOWN->UP with full legacy links,
+                    # F-111 full-snapshot tombstone, F-112 ambiguous bare FQN 409
+                    svc2.sp21.pdp.add_policy_rule(
+                        policy_id="PG-F109-DENY-A", policy_name="Deny inst-a only",
+                        subject_type="USER", subject_id="de_bank_om",
+                        resource_scope_type="domain", resource_scope_id="banking",
+                        ew_actions=["view_asset"], effect="DENY", om_instance="pg-inst-a",
+                    )
+                    da_109 = svc2.sp21.pdp.evaluate(u_de_pg, asset_id="pg-inst-a:table:pg-shared-uuid", action="view_asset")
+                    db_109 = svc2.sp21.pdp.evaluate(u_de_pg, asset_id="pg-inst-b:table:pg-shared-uuid", action="view_asset")
+                    self.assertFalse(da_109["allowed"])
+                    self.assertTrue(db_109["allowed"])
+                    svc2.sp21.pdp.remove_policy_rule("PG-F109-DENY-A")
+
+                    # F-112 on PG16: sync same FQN on pg-inst-b too -> bare FQN returns 409 AMBIGUOUS_ASSET_FQN
+                    svc2.con.execute(
+                        "UPDATE sp21_om_asset_catalog SET fqn=? WHERE asset_id=?",
+                        ("pg_dup.dwh.public.payments", "pg-inst-a:table:pg-shared-uuid"),
+                    )
+                    svc2.con.execute(
+                        "UPDATE sp21_om_asset_catalog SET fqn=? WHERE asset_id=?",
+                        ("pg_dup.dwh.public.payments", "pg-inst-b:table:pg-shared-uuid"),
+                    )
+                    svc2.con.commit()
+                    amb_pg = svc2.get_asset_detail(tok_admin, "pg_dup.dwh.public.payments")
+                    self.assertEqual(amb_pg["status_code"], 409, amb_pg)
+                    self.assertEqual(amb_pg.get("error_code"), "AMBIGUOUS_ASSET_FQN")
+
+                    # F-111 on PG16: tombstone when user omitted in full snapshot
+                    svc2.sp21.org.ingest_users([], om_instance="pg-inst-a", om_version="2.1.0", source="OPENMETADATA_REST", replace_instance=True)
+                    lc_pg = svc2.sp21.org.get_user_lifecycle("pg-u1", om_instance="pg-inst-a")
+                    self.assertTrue(lc_pg["known"] and lc_pg["deleted"] and not lc_pg["active"])
+                    self.assertEqual(lc_pg["sync_status"], "MISSING_IN_FULL_SNAPSHOT")
+
+                    # F-110 on PG16: real SQL 008 UP -> idempotent re-run -> DOWN -> UP preserving monitor, incident, plan, policy
+                    leg_id = "table:pg-leg-210"
+                    can_id = "pg-leg:table:pg-leg-210"
+                    now_pg = svc2.clock.now().isoformat()
+                    svc2.con.execute(
+                        "INSERT INTO sp21_om_asset_catalog(asset_id,om_instance,om_entity_id,om_entity_type,fqn,previous_fqns_json,name,snapshot_id,source,created_at,updated_at) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (leg_id, "pg-leg", "pg-leg-210", "table", "pg_leg.d.sc.t", "[]", "t", "SNAP-PG0", "OPENMETADATA_REST", now_pg, now_pg),
+                    )
+                    svc2.con.execute(
+                        "INSERT INTO spm05_monitor(monitor_id,alert_code,dq_code,name_vi,asset_fqn,asset_id,domain,detector,mode,tier,config_json,version,history_json,created_by,updated_at) "
+                        "VALUES('MON-PG-LEG','LW01','LW01','PG Legacy Mon','pg_leg.d.sc.t',?,'banking','rule_based','ACTIVE',1,'{}',1,'[]','admin_sys_om',?)",
+                        (leg_id, now_pg),
+                    )
+                    svc2.con.execute(
+                        "INSERT INTO spm05_incident(incident_id,title,description_vi,asset_fqn,asset_name,asset_id,domain,dq_code,dq_dimension,monitor_id,metric,priority,severity,tier,incident_status,assignment_status,approval_status,notification_status,recovery_status,om_sync_status,is_root,detection_method,detection_type,confidence,provenance,detected_at,sla_deadline_at,sla_minutes_left,overdue,original_evidence_json,downstream_json,verified_downstreams_json,root_causes_json,version,escalation_history_json,occurrences_json) "
+                        "VALUES('INC-PG-LEG','PG Legacy Inc','PG','pg_leg.d.sc.t','t',?,'banking','LW01','completeness','MON-PG-LEG','null_rate','P1','HIGH',1,'NEW','UNASSIGNED','NONE','QUEUED','STILL_FAILING','PENDING',1,'rule_based','anomaly','HIGH','TEST',?,?,30,0,'{}','[]','[]','[]',1,'[]','[]')",
+                        (leg_id, now_pg, now_pg),
+                    )
+                    svc2.con.execute(
+                        "INSERT INTO spm05_plan(plan_id,incident_id,title,summary,asset_fqn,asset_id,domain,risk_level,steps_json,evidence_refs_json,success_criteria,rollback_plan,proposer_id,state,created_at,updated_at) "
+                        "VALUES('PLN-PG-LEG','INC-PG-LEG','PG Legacy Plan','Sum','pg_leg.d.sc.t',?,'banking','LOW','[]','[]','Pass','Rollback','admin_sys_om','DRAFT',?,?)",
+                        (leg_id, now_pg, now_pg),
+                    )
+                    svc2.sp21.pdp.add_policy_rule(
+                        policy_id="POL-PG-LEG", policy_name="PG Legacy Pol",
+                        subject_type="USER", subject_id="de_bank_om",
+                        resource_scope_type="asset_id", resource_scope_id=leg_id,
+                        ew_actions=["view_asset"], effect="ALLOW",
+                    )
+                    svc2.con.commit()
+                    up008 = (up_dir / "008_sp21_1_canonical_asset_id_up.sql").read_text(encoding="utf-8")
+                    dn008 = (down_dir / "008_sp21_1_canonical_asset_id_down.sql").read_text(encoding="utf-8")
+                    with closing(pg_drv.connect(dsn)) as mig_pg:
+                        mig_pg.autocommit = False
+                        with closing(mig_pg.cursor()) as mcur:
+                            for _ in range(2):
+                                for st_sql in sp08_core._split_sql_statements(up008):
+                                    mcur.execute(st_sql)
+                                mig_pg.commit()
+                            mcur.execute("SELECT asset_id FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], can_id)
+                            mcur.execute("SELECT asset_id FROM spm05_incident WHERE incident_id='INC-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], can_id)
+                            mcur.execute("SELECT asset_id FROM spm05_plan WHERE plan_id='PLN-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], can_id)
+                            mcur.execute("SELECT resource_scope_id FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], can_id)
+                            for st_sql in sp08_core._split_sql_statements(dn008):
+                                mcur.execute(st_sql)
+                            mig_pg.commit()
+                            mcur.execute("SELECT asset_id FROM spm05_monitor WHERE monitor_id='MON-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], leg_id)
+                            mcur.execute("SELECT asset_id FROM spm05_plan WHERE plan_id='PLN-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], leg_id)
+                            mcur.execute("SELECT resource_scope_id FROM sp21_om_policy_rule WHERE policy_id='POL-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], leg_id)
+                            for st_sql in sp08_core._split_sql_statements(up008):
+                                mcur.execute(st_sql)
+                            mig_pg.commit()
+                            mcur.execute("SELECT asset_id FROM spm05_incident WHERE incident_id='INC-PG-LEG'")
+                            self.assertEqual(mcur.fetchone()[0], can_id)
+                    svc2.sp21.pdp.remove_policy_rule("POL-PG-LEG")
                 finally:
                     s_a.shutdown(); s_a.server_close(); t_a.join(timeout=5)
                     s_b.shutdown(); s_b.server_close(); t_b.join(timeout=5)

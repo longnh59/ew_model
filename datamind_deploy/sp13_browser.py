@@ -671,6 +671,50 @@ def check_sp21_playwright(browser, base, svc):
     finally:
         om_srv.shutdown(); om_srv.server_close(); om_th.join(timeout=5)
 
+    # 7. SP-21.2 Playwright check (F-112): 2 OM instances sharing exact FQN & entity ID
+    dup_fqn = "pw_dup.dwh.public.payments"
+    dup_st = {"tables": [{"id": "pw-dup-99", "name": "payments", "fullyQualifiedName": dup_fqn, "domains": [{"name": "banking"}], "owners": []}]}
+    class _OMHDup(BaseHTTPRequestHandler):
+        def log_message(self, *_a): pass
+        def do_GET(self):
+            p = _up.urlparse(self.path).path
+            b = {"version": "2.1.0"} if p == "/api/v1/system/version" else ({"data": dup_st["tables"], "paging": {}} if p == "/api/v1/tables" else {"data": [], "paging": {}})
+            raw = _json.dumps(b).encode("utf-8")
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    dup_srv = ThreadingHTTPServer(("127.0.0.1", 0), _OMHDup)
+    dup_th = threading.Thread(target=dup_srv.serve_forever, daemon=True)
+    dup_th.start()
+    try:
+        ad_dup = _om.OpenMetadataAdapter(base_url=f"http://127.0.0.1:{dup_srv.server_port}", jwt_token="pw-dup")
+        svc.sp21.catalog.sync_from_adapter(ad_dup, om_instance="pw-inst-x", mode="full")
+        svc.sp21.catalog.sync_from_adapter(ad_dup, om_instance="pw-inst-y", mode="full")
+        aid_x = "pw-inst-x:table:pw-dup-99"
+        aid_y = "pw-inst-y:table:pw-dup-99"
+        p_f112 = browser.new_page(viewport={"width": 1366, "height": 768})
+        try:
+            p_f112.goto(base + "/#/data_health")
+            p_f112.locator("#loginUser").select_option("sess-admin-sys")
+            p_f112.locator("#loginDemo").click()
+            p_f112.locator('[data-health-mode="explore"]').click()
+            p_f112.locator("[data-sp21-explore]").wait_for()
+            amb_res = p_f112.evaluate("""async (fqn) => {
+                const r = await fetch('/api/v2/assets/' + encodeURIComponent(fqn), {
+                    headers: {'Authorization': 'Bearer sess-admin-sys'}
+                });
+                return {status: r.status, body: await r.json()};
+            }""", dup_fqn)
+            assert amb_res["status"] == 409 and amb_res["body"].get("error_code") == "AMBIGUOUS_ASSET_FQN", amb_res
+            p_f112.locator(f'.explore-results [data-open-asset-id="{aid_x}"]').wait_for()
+            p_f112.locator(f'.explore-results [data-open-asset-id="{aid_y}"]').wait_for()
+            p_f112.locator(f'.explore-results [data-open-asset-id="{aid_y}"]').click()
+            p_f112.locator("[data-asset-detail-tabs]").wait_for()
+            assert aid_y in p_f112.locator("#mainView").inner_text()
+            print("SP21.2 Playwright PASS: ambiguous bare FQN HTTP 409 + canonical asset_id Explore navigation")
+        finally:
+            p_f112.close()
+    finally:
+        dup_srv.shutdown(); dup_srv.server_close(); dup_th.join(timeout=5)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:

@@ -1630,9 +1630,13 @@ class SP07MonitoringScheduler:
                 return mw
         return None
 
-    def _resolve_owner_routing(self, asset_fqn: str, domain: str, fallback_owner: str | None = None, fallback_team: str | None = None) -> dict[str, Any]:
-        """Xác định người phụ trách từ OpenMetadata/IAM (xử lý multi-owner, owner nghỉ việc, thiếu owner)."""
-        asset = self.service.fixture["assets"].get(asset_fqn) or {}
+    def _resolve_owner_routing(self, asset_fqn: str, domain: str, fallback_owner: str | None = None, fallback_team: str | None = None, *, asset_id: str | None = None) -> dict[str, Any]:
+        """Xác định người phụ trách từ OpenMetadata/IAM (ưu tiên tra cứu theo canonical asset_id trước FQN)."""
+        asset = None
+        if asset_id and hasattr(self.service, "sp21"):
+            asset = self.service.sp21.catalog.get_asset_by_id(asset_id)
+        if not asset:
+            asset = self.service.fixture["assets"].get(asset_fqn) or {}
         raw_owners = asset.get("owners") or ([fallback_owner] if fallback_owner else [])
         active_users = []
         inactive_users = []
@@ -2156,16 +2160,23 @@ class SP07MonitoringScheduler:
     ) -> tuple[str, dict[str, Any] | None]:
         """Sinh hoặc cập nhật sự cố ENGINE_GENERATED nguyên tử & idempotent (F-84), gán đúng owner & chuẩn bị Outbox."""
         con = tx_con if tx_con is not None else self.service.con
-        existing = con.execute(
-            "SELECT incident_id, version, priority, severity, sla_minutes_left, sla_deadline_at, escalation_history_json, occurrences_json "
-            "FROM spm05_incident WHERE monitor_id=? AND asset_fqn=? AND incident_status != 'RESOLVED' LIMIT 1",
-            (mon["monitor_id"], mon["asset_fqn"]),
-        ).fetchone()
+        if mon.get("asset_id"):
+            existing = con.execute(
+                "SELECT incident_id, version, priority, severity, sla_minutes_left, sla_deadline_at, escalation_history_json, occurrences_json "
+                "FROM spm05_incident WHERE monitor_id=? AND asset_id=? AND incident_status != 'RESOLVED' LIMIT 1",
+                (mon["monitor_id"], str(mon["asset_id"])),
+            ).fetchone()
+        else:
+            existing = con.execute(
+                "SELECT incident_id, version, priority, severity, sla_minutes_left, sla_deadline_at, escalation_history_json, occurrences_json "
+                "FROM spm05_incident WHERE monitor_id=? AND asset_id IS NULL AND asset_fqn=? AND incident_status != 'RESOLVED' LIMIT 1",
+                (mon["monitor_id"], mon["asset_fqn"]),
+            ).fetchone()
 
         prio = "P1" if (evaluated["status"] == "FAIL" and int(mon.get("tier") or 2) <= 2) else ("P2" if evaluated["status"] == "FAIL" else "P3")
         sev = "CRITICAL" if prio == "P1" else ("HIGH" if prio == "P2" else "MEDIUM")
         prio_rank = {"P1": 1, "P2": 2, "P3": 3, "P4": 4}
-        routing = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"))
+        routing = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"), asset_id=mon.get("asset_id"))
         cur_dt = exec_dt or self.clock.now()
         now = cur_dt.isoformat(timespec="seconds")
         notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]

@@ -305,30 +305,36 @@ class _DictRow(dict):
 
 
 def _split_sql_statements(script: str) -> list[str]:
-    """Tách kịch bản DDL thành từng câu lệnh SQL an toàn (tôn trọng chuỗi nháy đơn) để thực thi trên PostgreSQL không dùng executescript."""
+    """Tách kịch bản DDL thành từng câu lệnh SQL an toàn (tôn trọng chuỗi nháy đơn và block dollar-quoted $$...$$)."""
     stmts: list[str] = []
     buf: list[str] = []
     in_single = False
+    in_dollar = False
     i = 0
     n = len(script)
     while i < n:
-        if not in_single and script.startswith("--", i):
+        if not in_single and not in_dollar and script.startswith("--", i):
             end = script.find("\n", i)
             if end < 0:
                 break
             i = end
+        if not in_single and script.startswith("$$", i):
+            in_dollar = not in_dollar
+            buf.append("$$")
+            i += 2
+            continue
         ch = script[i]
-        if ch == "'" and not in_single:
+        if not in_dollar and ch == "'" and not in_single:
             in_single = True
             buf.append(ch)
-        elif ch == "'" and in_single:
+        elif not in_dollar and ch == "'" and in_single:
             if i + 1 < n and script[i + 1] == "'":
                 buf.append("''")
                 i += 1
             else:
                 in_single = False
                 buf.append(ch)
-        elif ch == ";" and not in_single:
+        elif ch == ";" and not in_single and not in_dollar:
             stmt = "".join(buf).strip()
             if stmt:
                 stmts.append(stmt)

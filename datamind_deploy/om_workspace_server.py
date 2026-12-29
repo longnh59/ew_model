@@ -355,6 +355,8 @@ def _v2_deeplink_resolve(svc, _m, _body, headers, query):
     r = svc.resolve_deep_link(
         _extract_session_id(headers, query),
         asset_fqn=(query.get("asset_fqn") or [""])[0],
+        asset_id=(query.get("asset_id") or [""])[0],
+        om_instance=(query.get("om_instance") or [""])[0],
         incident_id=(query.get("incident_id") or [""])[0],
         source=(query.get("source") or ["openmetadata"])[0],
     )

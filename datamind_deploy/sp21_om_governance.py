@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS sp21_om_user_membership (
     source TEXT NOT NULL DEFAULT 'OPENMETADATA_REST',
     om_version TEXT NOT NULL DEFAULT '',
     synced_at TEXT NOT NULL,
+    sync_status TEXT NOT NULL DEFAULT 'ACTIVE',
     UNIQUE (om_instance, om_user_id, om_team_id, membership_type, via_om_team_id)
 );
 CREATE TABLE IF NOT EXISTS sp21_om_sync_snapshot (
@@ -208,7 +209,8 @@ CREATE TABLE IF NOT EXISTS sp21_om_policy_rule (
     condition_supported INTEGER NOT NULL DEFAULT 1,
     expires_at_ms INTEGER,
     synced_at_ms INTEGER NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1
+    active INTEGER NOT NULL DEFAULT 1,
+    om_instance TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sp21_sp20_limit_backup (
     backup_id TEXT PRIMARY KEY,
@@ -247,6 +249,15 @@ def canonical_asset_id(om_instance: str, entity_type: str, om_entity_id: str) ->
     if not inst or not etype or not eid:
         raise ValueError("canonical_asset_id yêu cầu đủ om_instance, entity_type và om_entity_id")
     return f"{inst}:{etype}:{eid}"
+
+
+def parse_canonical_asset_id(asset_id: str | None) -> tuple[str, str, str] | None:
+    """SP-21.2 (F-109/F-112): Phân tích khóa 3 phần (om_instance, entity_type, om_entity_id); trả None nếu không phải khóa chuẩn."""
+    s = str(asset_id or "").strip()
+    parts = s.split(":", 2)
+    if len(parts) == 3 and all(p.strip() for p in parts):
+        return parts[0].strip(), parts[1].strip().lower(), parts[2].strip()
+    return None
 
 
 def extract_domain_set(domains: Any = None, domain: str | None = None) -> list[str]:
@@ -586,15 +597,31 @@ class SP21OrgIdentityGraph:
         with ctx_lock:
             teams_map = {t["om_team_id"]: t for t in self._list_teams_unlocked(om_instance=om_instance)}
             teams_by_name = {t["team_name"]: t for t in teams_map.values()}
+            prior_users: dict[str, dict[str, Any]] = {}
             if replace_instance:
+                for pr in self.con.execute(
+                    "SELECT om_user_id, user_name, email, display_name, is_admin, domains_json FROM sp21_om_user_membership WHERE om_instance=?",
+                    (om_instance,),
+                ).fetchall():
+                    prior_users.setdefault(str(pr["om_user_id"]), {
+                        "om_user_id": str(pr["om_user_id"]),
+                        "user_name": str(pr["user_name"] or pr["om_user_id"]),
+                        "email": str(pr["email"] or ""),
+                        "display_name": str(pr["display_name"] or pr["om_user_id"]),
+                        "is_admin": bool(pr["is_admin"]),
+                        "domains_json": str(pr["domains_json"] or "[]"),
+                    })
                 self.con.execute("DELETE FROM sp21_om_user_membership WHERE om_instance=?", (om_instance,))
+            seen_uids: set[str] = set()
             for u in raw_users or []:
                 uid = str(u.get("id") or u.get("name") or "").strip()
                 uname = str(u.get("name") or uid).strip()
                 if not uid:
                     continue
+                seen_uids.add(uid)
                 deleted = bool(u.get("deleted", False))
                 u_active = (not deleted) and (u.get("isActive", True) is not False)
+                u_sync_status = "DELETED_IN_OM" if deleted else ("INACTIVE_IN_OM" if not u_active else "ACTIVE")
                 is_admin = bool(u.get("isAdmin", False))
                 d_refs, _ = _normalize_domain_refs(u, detect_contract_profile(om_version))
                 # Clear prior memberships for this user on same om_instance
@@ -616,14 +643,14 @@ class SP21OrgIdentityGraph:
                 self.con.execute(
                     "INSERT INTO sp21_om_user_membership("
                     "membership_pk,om_instance,om_user_id,user_name,email,display_name,user_active,user_deleted,"
-                    "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at"
-                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at,sync_status"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         f"{om_instance}:{uid}::DIRECT_USER_ROLE:", om_instance, uid, uname,
                         str(u.get("email") or "").strip().lower(), str(u.get("displayName") or uname),
                         self._b(u_active), self._b(deleted), "", "DIRECT_USER_ROLE", "",
                         json.dumps(direct_roles, ensure_ascii=False), json.dumps(d_refs, ensure_ascii=False),
-                        self._b(is_admin), self._b(u_active), source, om_version, now,
+                        self._b(is_admin), self._b(u_active), source, om_version, now, u_sync_status,
                     ),
                 )
 
@@ -650,14 +677,14 @@ class SP21OrgIdentityGraph:
                     self.con.execute(
                         "INSERT INTO sp21_om_user_membership("
                         "membership_pk,om_instance,om_user_id,user_name,email,display_name,user_active,user_deleted,"
-                        "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at"
-                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at,sync_status"
+                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             f"{om_instance}:{uid}:{tid}:DIRECT_TEAM:{tid}", om_instance, uid, uname,
                             str(u.get("email") or "").strip().lower(), str(u.get("displayName") or uname),
                             self._b(u_active), self._b(deleted), tid, "DIRECT_TEAM", tid,
                             json.dumps(t_roles, ensure_ascii=False), json.dumps(d_refs, ensure_ascii=False),
-                            self._b(is_admin), self._b(mem_active), source, om_version, now,
+                            self._b(is_admin), self._b(mem_active), source, om_version, now, u_sync_status,
                         ),
                     )
                     # Traverse valid ancestors strictly upward for inherited default roles
@@ -686,14 +713,14 @@ class SP21OrgIdentityGraph:
                         self.con.execute(
                             "INSERT INTO sp21_om_user_membership("
                             "membership_pk,om_instance,om_user_id,user_name,email,display_name,user_active,user_deleted,"
-                            "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at"
-                            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at,sync_status"
+                            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 pk, om_instance, uid, uname,
                                 str(u.get("email") or "").strip().lower(), str(u.get("displayName") or uname),
                                 self._b(u_active), self._b(deleted), anc_id, "INHERITED_TEAM", tid,
                                 json.dumps(anc_roles, ensure_ascii=False), json.dumps(d_refs, ensure_ascii=False),
-                                self._b(is_admin), self._b(mem_active), source, om_version, now,
+                                self._b(is_admin), self._b(mem_active), source, om_version, now, u_sync_status,
                             ),
                         )
                         for pid in anc["parent_om_team_ids"]:
@@ -701,8 +728,28 @@ class SP21OrgIdentityGraph:
 
                 out_users.append({
                     "om_user_id": uid, "user_name": uname, "team_ids": team_ids,
-                    "role_bindings": bindings, "active": u_active, "deleted": deleted, "source": source,
+                    "role_bindings": bindings, "active": u_active, "deleted": deleted,
+                    "sync_status": u_sync_status, "source": source,
                 })
+            # F-111: Full snapshot preserves tombstone rows for disappeared users so active sessions are revoked immediately.
+            # Incremental deltas (replace_instance=False) NEVER mark omitted users deleted.
+            if replace_instance:
+                for missing_uid, pinfo in prior_users.items():
+                    if missing_uid in seen_uids:
+                        continue
+                    self.con.execute(
+                        "INSERT INTO sp21_om_user_membership("
+                        "membership_pk,om_instance,om_user_id,user_name,email,display_name,user_active,user_deleted,"
+                        "om_team_id,membership_type,via_om_team_id,om_roles_json,domains_json,is_admin,active,source,om_version,synced_at,sync_status"
+                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            f"{om_instance}:{missing_uid}::DIRECT_USER_ROLE:", om_instance, missing_uid, pinfo["user_name"],
+                            pinfo["email"], pinfo["display_name"],
+                            self._b(False), self._b(True), "", "DIRECT_USER_ROLE", "",
+                            "[]", pinfo["domains_json"],
+                            self._b(False), self._b(False), source, om_version, now, "MISSING_IN_FULL_SNAPSHOT",
+                        ),
+                    )
             if commit:
                 self.con.commit()
         if commit:
@@ -749,15 +796,55 @@ class SP21OrgIdentityGraph:
         with self._lock:
             if om_instance:
                 rows = self.con.execute(
-                    "SELECT DISTINCT om_team_id FROM sp21_om_user_membership WHERE om_instance=? AND om_user_id=? AND active=? AND om_team_id!=''",
-                    (om_instance, user_id, self._b(True)),
+                    "SELECT DISTINCT om_team_id FROM sp21_om_user_membership WHERE om_instance=? AND om_user_id=? AND active=? AND user_active=? AND user_deleted=? AND om_team_id!=''",
+                    (om_instance, user_id, self._b(True), self._b(True), self._b(False)),
                 ).fetchall()
             else:
                 rows = self.con.execute(
-                    "SELECT DISTINCT om_team_id FROM sp21_om_user_membership WHERE om_user_id=? AND active=? AND om_team_id!=''",
-                    (user_id, self._b(True)),
+                    "SELECT DISTINCT om_team_id FROM sp21_om_user_membership WHERE om_user_id=? AND active=? AND user_active=? AND user_deleted=? AND om_team_id!=''",
+                    (user_id, self._b(True), self._b(True), self._b(False)),
                 ).fetchall()
         return sorted(str(r["om_team_id"]) for r in rows if r["om_team_id"])
+
+    def get_user_effective_roles(self, user_id: str, om_instance: str | None = None) -> list[str]:
+        with self._lock:
+            if om_instance:
+                rows = self.con.execute(
+                    "SELECT om_roles_json FROM sp21_om_user_membership WHERE om_instance=? AND om_user_id=? AND active=? AND user_active=? AND user_deleted=?",
+                    (om_instance, user_id, self._b(True), self._b(True), self._b(False)),
+                ).fetchall()
+            else:
+                rows = self.con.execute(
+                    "SELECT om_roles_json FROM sp21_om_user_membership WHERE om_user_id=? AND active=? AND user_active=? AND user_deleted=?",
+                    (user_id, self._b(True), self._b(True), self._b(False)),
+                ).fetchall()
+        out: set[str] = set()
+        for r in rows:
+            for rb in json.loads(r["om_roles_json"] or "[]"):
+                if isinstance(rb, dict) and rb.get("active", True) and rb.get("om_role_name"):
+                    out.add(str(rb["om_role_name"]))
+        return sorted(out)
+
+    def get_user_lifecycle(self, user_id: str, om_instance: str | None = None) -> dict[str, Any]:
+        """SP-21.2 (F-111): Kiểm tra trạng thái sống của user theo đúng om_instance (từ chối ngay khi inactive/deleted/missing)."""
+        if not om_instance:
+            return {"known": False, "active": True, "deleted": False, "sync_status": "UNKNOWN"}
+        with self._lock:
+            rows = self.con.execute(
+                "SELECT user_active, user_deleted, sync_status FROM sp21_om_user_membership WHERE om_instance=? AND om_user_id=?",
+                (om_instance, user_id),
+            ).fetchall()
+        if not rows:
+            return {"known": False, "active": True, "deleted": False, "sync_status": "UNKNOWN"}
+        any_deleted = any(bool(r["user_deleted"]) for r in rows)
+        all_inactive = all(not bool(r["user_active"]) for r in rows)
+        sync_st = str(rows[0]["sync_status"] or ("DELETED_IN_OM" if any_deleted else ("INACTIVE_IN_OM" if all_inactive else "ACTIVE")))
+        return {
+            "known": True,
+            "active": (not any_deleted) and (not all_inactive),
+            "deleted": any_deleted,
+            "sync_status": sync_st,
+        }
 
     def _list_teams_unlocked(self, om_instance: str | None = None) -> list[dict[str, Any]]:
         if om_instance:
@@ -801,6 +888,7 @@ class SP21OrgIdentityGraph:
                 "is_admin": bool(r["is_admin"]), "team_ids": [], "inherited_team_ids": [],
                 "role_bindings": [], "domains": json.loads(r["domains_json"] or "[]"),
                 "source": r["source"], "om_version": r["om_version"],
+                "sync_status": r["sync_status"] if "sync_status" in r.keys() else "ACTIVE",
             })
             if r["membership_type"] == "DIRECT_TEAM" and r["om_team_id"] and r["om_team_id"] not in rec["team_ids"]:
                 rec["team_ids"].append(r["om_team_id"])
@@ -1065,7 +1153,7 @@ class SP21CatalogStore:
                     ),
                 )
                 self.con.commit()
-            self.rt.pdp.set_policy_snapshot_expiry(exp_ms)
+            self.rt.pdp.set_policy_snapshot_expiry(exp_ms, om_instance=om_instance)
             self.rt.bump_policy_version(f"catalog_published:{snap_id}")
             return {
                 "status": "PUBLISHED", "snapshot_id": snap_id, "om_instance": om_instance,
@@ -1164,6 +1252,24 @@ class SP21CatalogStore:
                     return self._row_to_asset(rows[0])
         return None
 
+    def find_active_by_fqn(self, fqn: str, *, om_instance: str | None = None) -> list[dict[str, Any]]:
+        """SP-21.2 (F-112): Trả toàn bộ tài sản ACTIVE khớp FQN (lọc theo om_instance nếu có) để phát hiện mơ hồ."""
+        target = str(fqn or "").strip()
+        if not target:
+            return []
+        with self._lock:
+            if om_instance:
+                rows = self.con.execute(
+                    "SELECT * FROM sp21_om_asset_catalog WHERE fqn=? AND om_instance=? AND catalog_status='ACTIVE' ORDER BY asset_id",
+                    (target, om_instance),
+                ).fetchall()
+            else:
+                rows = self.con.execute(
+                    "SELECT * FROM sp21_om_asset_catalog WHERE fqn=? AND catalog_status='ACTIVE' ORDER BY asset_id",
+                    (target,),
+                ).fetchall()
+        return [self._row_to_asset(r) for r in rows]
+
     def list_assets(self, *, om_instance: str | None = None, include_deleted: bool = False) -> list[dict[str, Any]]:
         with self._lock:
             clauses = []
@@ -1187,12 +1293,17 @@ class SP21PolicyDecisionPoint:
         self._lock = runtime._lock
         self._is_pg = runtime._is_pg
         self._snapshot_expires_at_ms: int | None = None
+        self._snapshot_expiry_by_instance: dict[str, int | None] = {}
 
     def _b(self, val: bool):
         return bool(val) if self._is_pg else (1 if val else 0)
 
-    def set_policy_snapshot_expiry(self, expires_at_ms: int | None) -> None:
-        self._snapshot_expires_at_ms = int(expires_at_ms) if expires_at_ms is not None else None
+    def set_policy_snapshot_expiry(self, expires_at_ms: int | None, *, om_instance: str | None = None) -> None:
+        val = int(expires_at_ms) if expires_at_ms is not None else None
+        if om_instance:
+            self._snapshot_expiry_by_instance[str(om_instance).strip()] = val
+        else:
+            self._snapshot_expires_at_ms = val
 
     def add_policy_rule(
         self,
@@ -1213,6 +1324,7 @@ class SP21PolicyDecisionPoint:
         condition_supported: bool = True,
         expires_at_ms: int | None = None,
         require_explicit_allow: bool = False,
+        om_instance: str | None = None,
     ) -> dict[str, Any]:
         rule_id = f"RULE-{uuid.uuid4().hex[:8].upper()}"
         now_ms = _now_ms()
@@ -1222,25 +1334,30 @@ class SP21PolicyDecisionPoint:
         via = list(grant_via or [])
         if require_explicit_allow and "explicit_allow_required" not in via:
             via.append("explicit_allow_required")
+        eff_inst = str(om_instance or "").strip()
+        if not eff_inst and resource_scope_type == "asset_id":
+            parsed_aid = parse_canonical_asset_id(resource_scope_id)
+            if parsed_aid:
+                eff_inst = parsed_aid[0]
         with self._lock:
             self.con.execute(
                 "INSERT INTO sp21_om_policy_rule("
                 "rule_id,policy_version,policy_id,policy_name,source_type,subject_type,subject_id,"
                 "grant_origin,grant_via_json,resource_type,resource_scope_type,resource_scope_id,"
-                "om_operations_json,ew_actions_json,effect,condition_expr,condition_supported,expires_at_ms,synced_at_ms,active"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "om_operations_json,ew_actions_json,effect,condition_expr,condition_supported,expires_at_ms,synced_at_ms,active,om_instance"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     rule_id, self.rt.policy_version, policy_id, policy_name, source_type,
                     subject_type.upper(), subject_id, grant_origin.upper(), json.dumps(via, ensure_ascii=False),
                     resource_type, resource_scope_type, resource_scope_id,
                     json.dumps(list(ACTION_TO_OM_OPS.get(ew_actions[0], ("ViewBasic",))) if ew_actions else [], ensure_ascii=False),
                     json.dumps(list(ew_actions), ensure_ascii=False),
-                    eff, condition_expr, self._b(condition_supported), expires_at_ms, now_ms, self._b(True),
+                    eff, condition_expr, self._b(condition_supported), expires_at_ms, now_ms, self._b(True), eff_inst,
                 ),
             )
             self.con.commit()
         self.rt.bump_policy_version(f"policy_rule_added:{policy_id}")
-        return {"rule_id": rule_id, "policy_id": policy_id, "effect": eff}
+        return {"rule_id": rule_id, "policy_id": policy_id, "effect": eff, "om_instance": eff_inst}
 
     def remove_policy_rule(self, policy_id: str) -> int:
         with self._lock:
@@ -1249,9 +1366,15 @@ class SP21PolicyDecisionPoint:
         self.rt.bump_policy_version(f"policy_rule_removed:{policy_id}")
         return int(cur.rowcount or 0)
 
-    def list_policy_rules(self) -> list[dict[str, Any]]:
+    def list_policy_rules(self, *, om_instance: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self.con.execute("SELECT * FROM sp21_om_policy_rule WHERE active=? ORDER BY policy_id, rule_id", (self._b(True),)).fetchall()
+            if om_instance is not None:
+                rows = self.con.execute(
+                    "SELECT * FROM sp21_om_policy_rule WHERE active=? AND (om_instance='' OR om_instance=?) ORDER BY policy_id, rule_id",
+                    (self._b(True), str(om_instance).strip()),
+                ).fetchall()
+            else:
+                rows = self.con.execute("SELECT * FROM sp21_om_policy_rule WHERE active=? ORDER BY policy_id, rule_id", (self._b(True),)).fetchall()
         return [{
             "rule_id": r["rule_id"], "policy_version": r["policy_version"],
             "policy_id": r["policy_id"], "policy_name": r["policy_name"],
@@ -1265,6 +1388,7 @@ class SP21PolicyDecisionPoint:
             "effect": r["effect"], "condition_expr": r["condition_expr"],
             "condition_supported": bool(r["condition_supported"]),
             "expires_at_ms": r["expires_at_ms"], "synced_at_ms": r["synced_at_ms"],
+            "om_instance": r["om_instance"] if "om_instance" in r.keys() else "",
         } for r in rows]
 
     def _result(self, *, allowed: bool, decision: str, reason_code: str, http_status: int, reason_vi: str, om_decision: str, ew_decision: str, limit_decision: str, now_ms: int, matched_rules=None, unverified_conditions=None) -> dict[str, Any]:
@@ -1284,7 +1408,7 @@ class SP21PolicyDecisionPoint:
             "q26_status": "OPEN_UNDECIDED",
         }
 
-    def evaluate(self, subject: dict[str, Any] | None, *, asset_id: str | None, asset_type: str = "table", action: str, domain: str | None = None, domains: list[Any] | None = None, context: dict[str, Any] | None = None, policy_version: str | None = None) -> dict[str, Any]:
+    def evaluate(self, subject: dict[str, Any] | None, *, asset_id: str | None, asset_type: str = "table", action: str, domain: str | None = None, domains: list[Any] | None = None, om_instance: str | None = None, context: dict[str, Any] | None = None, policy_version: str | None = None) -> dict[str, Any]:
         ctx = context or {}
         now_ms = int(ctx.get("now_ms") if ctx.get("now_ms") is not None else _now_ms())
 
@@ -1298,7 +1422,40 @@ class SP21PolicyDecisionPoint:
             return self._result(allowed=False, decision="DENY", reason_code="RAW_ROW_ACCESS_FORBIDDEN", http_status=403, reason_vi="Hệ thống cấm đọc hoặc xuất dữ liệu dòng thô.", om_decision="DENY", ew_decision="DENY", limit_decision="DENY", now_ms=now_ms)
         if policy_version is not None and str(policy_version) != str(self.rt.policy_version):
             return self._result(allowed=False, decision="DENY", reason_code="POLICY_VERSION_MISMATCH", http_status=403, reason_vi="Phiên bản chính sách đã thay đổi — cần kiểm tra lại.", om_decision="DENY", ew_decision="UNCHECKED", limit_decision="UNCHECKED", now_ms=now_ms)
-        if self._snapshot_expires_at_ms is not None and now_ms > self._snapshot_expires_at_ms:
+
+        # F-109: Resolve target om_instance strictly from argument, canonical asset_id, or catalog row
+        eff_domains = extract_domain_set(domains=domains, domain=domain)
+        asset_known = False
+        cat_asset = None
+        target_instance = str(om_instance or "").strip() or None
+        if not target_instance and asset_id:
+            parsed_aid = parse_canonical_asset_id(asset_id)
+            if parsed_aid:
+                target_instance = parsed_aid[0]
+        if asset_id:
+            cat_asset = self.rt.catalog.get_asset_by_id(asset_id, om_instance=target_instance)
+            if not cat_asset:
+                cat_asset = self.rt.svc.fixture.get("assets_by_id", {}).get(asset_id)
+            if cat_asset:
+                asset_known = True
+                if not target_instance and cat_asset.get("om_instance"):
+                    target_instance = str(cat_asset["om_instance"]).strip() or None
+                if not eff_domains:
+                    eff_domains = extract_domain_set(
+                        domains=cat_asset.get("domains"),
+                        domain=cat_asset.get("primary_domain") or cat_asset.get("domain"),
+                    )
+
+        # F-109: Per-instance snapshot expiry check; if global expiry is also set, honor the stricter (earlier) deadline.
+        exp_candidates = [
+            v for v in (
+                self._snapshot_expiry_by_instance.get(target_instance) if target_instance else None,
+                self._snapshot_expires_at_ms,
+            )
+            if v is not None
+        ]
+        exp_ms = min(exp_candidates) if exp_candidates else None
+        if exp_ms is not None and now_ms > exp_ms:
             return self._result(allowed=False, decision="DENY", reason_code="POLICY_SNAPSHOT_EXPIRED", http_status=403, reason_vi="Snapshot quyền OpenMetadata đã hết hạn — từ chối an toàn.", om_decision="DENY", ew_decision="UNCHECKED", limit_decision="UNCHECKED", now_ms=now_ms)
 
         # Production fail-closed when OM per-user effective permission has not been verified!
@@ -1310,36 +1467,36 @@ class SP21PolicyDecisionPoint:
             )
 
         uid = str(subject.get("user_id") or "")
+        # F-111: Immediately deny active sessions if user became inactive, deleted, or missing in a full snapshot for target_instance
+        if target_instance:
+            lc = self.rt.org.get_user_lifecycle(uid, om_instance=target_instance)
+            if lc["known"] and (lc["deleted"] or not lc["active"]):
+                return self._result(
+                    allowed=False, decision="DENY", reason_code="PRINCIPAL_INACTIVE_OR_REVOKED", http_status=403,
+                    reason_vi=f"Tài khoản '{uid}' đã ngừng hoạt động hoặc bị xóa khỏi '{target_instance}' ({lc['sync_status']}).",
+                    om_decision="DENY", ew_decision="DENY", limit_decision="UNCHECKED", now_ms=now_ms,
+                )
+
+        # F-109: Strictly isolate effective teams & roles to target_instance (no cross-instance bleed)
         subject_teams = set(subject.get("teams") or [])
-        subject_teams.update(self.rt.org.get_user_effective_teams(uid))
+        subject_teams.update(self.rt.org.get_user_effective_teams(uid, om_instance=target_instance))
         subject_roles = set(subject.get("om_roles") or [])
+        if target_instance:
+            subject_roles.update(self.rt.org.get_user_effective_roles(uid, om_instance=target_instance))
         if subject.get("role"):
             subject_roles.add(str(subject["role"]))
 
-        # F-105: Evaluate effective policy across ALL domains of the asset (order-invariant; DENY wins on ANY domain).
-        eff_domains = extract_domain_set(domains=domains, domain=domain)
-        asset_known = False
-        if asset_id:
-            cat_asset = self.rt.catalog.get_asset_by_id(asset_id)
-            if not cat_asset:
-                cat_asset = self.rt.svc.fixture.get("assets_by_id", {}).get(asset_id)
-            if cat_asset:
-                asset_known = True
-                if not eff_domains:
-                    eff_domains = extract_domain_set(
-                        domains=cat_asset.get("domains"),
-                        domain=cat_asset.get("primary_domain") or cat_asset.get("domain"),
-                    )
-
-        rules = self.list_policy_rules()
+        rules = self.list_policy_rules(om_instance=target_instance if target_instance else "")
+        if not target_instance:
+            # Demo fixture assets without om_instance still respect legacy global ("") and demo-sp21 rules
+            rules = self.list_policy_rules()
         matched_allows: list[dict[str, Any]] = []
         matched_denies: list[dict[str, Any]] = []
         unverified_conds: list[dict[str, Any]] = []
         explicit_allow_required_for_asset = False
+        expired_allow_seen = False
 
         for r in rules:
-            if r["expires_at_ms"] is not None and now_ms > int(r["expires_at_ms"]):
-                continue
             # Scope match
             sc_t = r["resource_scope_type"]
             sc_id = r["resource_scope_id"]
@@ -1369,6 +1526,10 @@ class SP21PolicyDecisionPoint:
                 or (st == "TEAM" and sid in subject_teams)
                 or (st == "ROLE" and sid in subject_roles)
             )
+            if r["expires_at_ms"] is not None and now_ms > int(r["expires_at_ms"]):
+                if sub_match and r["effect"] == "ALLOW":
+                    expired_allow_seen = True
+                continue
             if not sub_match:
                 continue
             if not r["condition_supported"]:
@@ -1404,9 +1565,11 @@ class SP21PolicyDecisionPoint:
             )
 
         if explicit_allow_required_for_asset and not matched_allows:
+            rc = "PERMISSION_EXPIRED" if expired_allow_seen else "DEFAULT_DENY"
+            rv = "Quy tắc ALLOW trên tài sản này đã hết hạn — từ chối an toàn." if expired_allow_seen else "Không còn nhóm hoặc quy tắc ALLOW hợp lệ trên tài sản này."
             return self._result(
-                allowed=False, decision="DENY", reason_code="DEFAULT_DENY", http_status=403,
-                reason_vi="Không còn nhóm hoặc quy tắc ALLOW hợp lệ trên tài sản này.",
+                allowed=False, decision="DENY", reason_code=rc, http_status=403,
+                reason_vi=rv,
                 om_decision="DEFAULT_DENY", ew_decision="UNCHECKED", limit_decision="UNCHECKED", now_ms=now_ms,
                 matched_rules=[], unverified_conditions=unverified_conds,
             )
@@ -1451,7 +1614,7 @@ class SP21PolicyDecisionPoint:
             matched_rules=matched_allows, unverified_conditions=unverified_conds,
         )
 
-    def explain_access(self, requester: dict[str, Any] | None, *, target_user_id: str, asset_id: str, asset_type: str = "table", action: str = "view_asset", context: dict[str, Any] | None = None) -> dict[str, Any]:
+    def explain_access(self, requester: dict[str, Any] | None, *, target_user_id: str, asset_id: str, asset_type: str = "table", action: str = "view_asset", om_instance: str | None = None, context: dict[str, Any] | None = None) -> dict[str, Any]:
         if not requester or not requester.get("active"):
             return {"status_code": 401, "error": "Chưa xác thực người yêu cầu."}
         req_uid = str(requester.get("user_id") or "")
@@ -1462,7 +1625,7 @@ class SP21PolicyDecisionPoint:
         # Look up target subject (no auto-grant!)
         target = self.rt.svc.iam.users_by_id.get(target_user_id)
         if not target:
-            om_u = next((u for u in self.rt.org.list_users_with_bindings() if u["om_user_id"] == target_user_id), None)
+            om_u = next((u for u in self.rt.org.list_users_with_bindings(om_instance=om_instance) if u["om_user_id"] == target_user_id), None)
             if om_u:
                 target = {
                     "user_id": om_u["om_user_id"], "om_id": om_u["om_user_id"], "display_name": om_u["display_name"],
@@ -1476,13 +1639,25 @@ class SP21PolicyDecisionPoint:
         else:
             target_full = dict(target)
 
-        # Look up asset domain from catalog or fixture
-        asset_obj = self.rt.catalog.get_asset_by_id(asset_id)
+        # Look up asset domain from catalog or fixture (F-112: fail closed 409 on ambiguous bare FQN)
+        asset_obj = self.rt.catalog.get_asset_by_id(asset_id, om_instance=om_instance)
+        if not asset_obj:
+            fqn_hits = self.rt.catalog.find_active_by_fqn(asset_id, om_instance=om_instance)
+            if len(fqn_hits) > 1:
+                return {
+                    "status_code": 409,
+                    "error_code": "AMBIGUOUS_ASSET_FQN",
+                    "error": f"FQN '{asset_id}' trùng trên nhiều OpenMetadata instance — vui lòng truyền canonical asset_id hoặc om_instance.",
+                    "candidates": [h["asset_id"] for h in fqn_hits],
+                }
+            if len(fqn_hits) == 1:
+                asset_obj = fqn_hits[0]
         if not asset_obj:
             asset_obj = self.rt.svc.fixture.get("assets_by_id", {}).get(asset_id)
         if not asset_obj:
             asset_obj = next((a for a in self.rt.svc.fixture.get("assets", {}).values() if a.get("asset_id") == asset_id or a.get("fqn") == asset_id), None)
         eff_asset_id = str((asset_obj or {}).get("asset_id") or asset_id)
+        eff_om_inst = (asset_obj or {}).get("om_instance") or om_instance
         eff_domains = extract_domain_set(
             domains=(asset_obj or {}).get("domains"),
             domain=(asset_obj or {}).get("primary_domain") or (asset_obj or {}).get("domain"),
@@ -1490,15 +1665,15 @@ class SP21PolicyDecisionPoint:
         eff_domain = eff_domains[0] if eff_domains else None
 
         # Anti-oracle: check if requester can see this asset BEFORE exposing asset metadata!
-        req_view = self.evaluate(requester, asset_id=eff_asset_id, asset_type=asset_type, action="view_asset", domains=eff_domains, context=context)
+        req_view = self.evaluate(requester, asset_id=eff_asset_id, asset_type=asset_type, action="view_asset", domains=eff_domains, om_instance=eff_om_inst, context=context)
         redacted = (not req_view["allowed"]) or (asset_obj is None)
         asset_summary = None if redacted else {
-            "asset_id": eff_asset_id, "fqn": asset_obj.get("fqn"), "name": asset_obj.get("name"),
+            "asset_id": eff_asset_id, "om_instance": eff_om_inst, "fqn": asset_obj.get("fqn"), "name": asset_obj.get("name"),
             "asset_type": asset_obj.get("asset_type", "table"), "domain": eff_domain, "domains": eff_domains,
             "owner_status": asset_obj.get("owner_status"),
         }
 
-        dec = self.evaluate(target_full, asset_id=eff_asset_id, asset_type=asset_type, action=action, domains=eff_domains, context=context)
+        dec = self.evaluate(target_full, asset_id=eff_asset_id, asset_type=asset_type, action=action, domains=eff_domains, om_instance=eff_om_inst, context=context)
         matched = dec.get("matched_rules") or []
         return {
             "status_code": 200,
@@ -1515,14 +1690,23 @@ class SP21PolicyDecisionPoint:
             "verification_mode": "UNVERIFIED" if self.rt.svc.production_mode else "OFFLINE_DECLARED_SIM",
         }
 
-    def filter_lineage_graph(self, subject: dict[str, Any] | None, nodes: list[str], edges: list[dict[str, Any]] | None = None) -> tuple[list[str], list[dict[str, Any]]]:
+    def filter_lineage_graph(self, subject: dict[str, Any] | None, nodes: list[str], edges: list[dict[str, Any]] | None = None, *, om_instance: str | None = None) -> tuple[list[str], list[dict[str, Any]]]:
         allowed_nodes: list[str] = []
         assets_by_fqn = self.rt.svc.fixture.get("assets", {})
         for n in nodes or []:
-            a = assets_by_fqn.get(n)
+            cat_a = self.rt.catalog.get_asset_by_id(n, om_instance=om_instance)
+            if not cat_a:
+                hits = self.rt.catalog.find_active_by_fqn(n, om_instance=om_instance)
+                if len(hits) > 1:
+                    # F-112: Ambiguous FQN without om_instance MUST fail closed (exclude from lineage graph)
+                    continue
+                if len(hits) == 1:
+                    cat_a = hits[0]
+            a = cat_a or assets_by_fqn.get(n)
             aid = str(a["asset_id"]) if a else str(n)
-            doms = extract_domain_set(domains=(a or {}).get("domains"), domain=(a or {}).get("domain")) if a else []
-            if self.evaluate(subject, asset_id=aid, asset_type=str((a or {}).get("asset_type") or "table"), action="view_asset", domains=doms or None)["allowed"]:
+            eff_inst = (a or {}).get("om_instance") or om_instance
+            doms = extract_domain_set(domains=(a or {}).get("domains"), domain=(a or {}).get("primary_domain") or (a or {}).get("domain")) if a else []
+            if self.evaluate(subject, asset_id=aid, asset_type=str((a or {}).get("asset_type") or "table"), action="view_asset", domains=doms or None, om_instance=eff_inst)["allowed"]:
                 allowed_nodes.append(n)
         allowed_set = set(allowed_nodes)
         allowed_edges = [
@@ -1571,23 +1755,29 @@ class SP21GovernanceRuntime:
                 else:
                     for stmt in sp08_core._split_sql_statements(SP21_SCHEMA_SQL):
                         self.con.execute(stmt)
-                up_008_path = _pl.Path(__file__).resolve().parent.parent / "deploy" / "migrations" / "up" / "008_sp21_1_canonical_asset_id_up.sql"
-                if up_008_path.is_file():
-                    for stmt in sp08_core._split_sql_statements(up_008_path.read_text(encoding="utf-8")):
-                        self.con.execute(stmt)
                 try:
                     existing_cols = {
                         (str(r["table_name"]), str(r["column_name"]))
                         for r in self.con.execute(
                             "SELECT table_name, column_name FROM information_schema.columns "
-                            "WHERE table_schema = current_schema() AND table_name IN ('spm05_incident','spm05_monitor','spm05_plan')"
+                            "WHERE table_schema = current_schema() AND table_name IN ('spm05_incident','spm05_monitor','spm05_plan','sp21_om_policy_rule','sp21_om_user_membership')"
                         ).fetchall()
                     }
                     has_info_schema = True
                 except Exception:
                     existing_cols = set()
                     has_info_schema = False
+                up_008_path = _pl.Path(__file__).resolve().parent.parent / "deploy" / "migrations" / "up" / "008_sp21_1_canonical_asset_id_up.sql"
+                if up_008_path.is_file():
+                    for stmt in sp08_core._split_sql_statements(up_008_path.read_text(encoding="utf-8")):
+                        if stmt.strip().upper().startswith("DO $$") and not has_info_schema:
+                            continue
+                        self.con.execute(stmt)
                 if has_info_schema:
+                    up_009_path = _pl.Path(__file__).resolve().parent.parent / "deploy" / "migrations" / "up" / "009_sp21_2_instance_isolation_up.sql"
+                    if up_009_path.is_file():
+                        for stmt in sp08_core._split_sql_statements(up_009_path.read_text(encoding="utf-8")):
+                            self.con.execute(stmt)
                     for tbl, col in (
                         ("spm05_incident", "asset_id"),
                         ("spm05_incident", "owner_team_id"),
@@ -1601,16 +1791,18 @@ class SP21GovernanceRuntime:
                     self.con.execute("CREATE INDEX IF NOT EXISTS ix_spm05_mon_asset_id ON spm05_monitor(asset_id)")
             else:
                 self.con.executescript(SP21_SCHEMA_SQL)
-                for tbl, col in (
-                    ("spm05_incident", "asset_id"),
-                    ("spm05_incident", "owner_team_id"),
-                    ("spm05_incident", "oncall_team_id"),
-                    ("spm05_monitor", "asset_id"),
-                    ("spm05_plan", "asset_id"),
+                for tbl, col, ddl in (
+                    ("spm05_incident", "asset_id", "TEXT"),
+                    ("spm05_incident", "owner_team_id", "TEXT"),
+                    ("spm05_incident", "oncall_team_id", "TEXT"),
+                    ("spm05_monitor", "asset_id", "TEXT"),
+                    ("spm05_plan", "asset_id", "TEXT"),
+                    ("sp21_om_policy_rule", "om_instance", "TEXT NOT NULL DEFAULT ''"),
+                    ("sp21_om_user_membership", "sync_status", "TEXT NOT NULL DEFAULT 'ACTIVE'"),
                 ):
                     cols = {r["name"] for r in self.con.execute(f"PRAGMA table_info({tbl})").fetchall()}
                     if col not in cols:
-                        self.con.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} TEXT")
+                        self.con.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
             self.con.commit()
 
     def load_demo_contract_fixture(self) -> dict[str, Any]:
@@ -1679,9 +1871,10 @@ class SP21GovernanceRuntime:
         return {"status_code": 200, "migration_batch_id": batch_id, "restored_count": restored}
 
     def migrate_legacy_asset_ids(self, *, actor_id: str = "system") -> dict[str, Any]:
-        """SP-21.1 (F-106): Chuyển đổi an toàn asset_id kiểu cũ (entity_type:om_entity_id) sang (om_instance:entity_type:om_entity_id)."""
+        """SP-21.1 / SP-21.2 (F-106/F-110): Chuyển đổi & đối soát idempotent asset_id 2 phần -> 3 phần trên TOÀN BỘ 5 bảng nghiệp vụ."""
         now = _now_iso()
         migrated = 0
+        reconciled_refs = 0
         skipped_conflicts = 0
         with self._lock:
             rows = self.con.execute(
@@ -1705,27 +1898,52 @@ class SP21GovernanceRuntime:
                     (new_id, old_id, r["om_instance"], r["om_entity_type"], r["om_entity_id"], now),
                 )
                 self.con.execute("UPDATE sp21_om_asset_catalog SET asset_id=?, updated_at=? WHERE asset_id=?", (new_id, now, old_id))
-                # Update unambiguous references on operational tables only when single row owned old_id
-                if sum(1 for x in legacy_rows if str(x["asset_id"]) == old_id) == 1:
-                    for _tbl in ("spm05_monitor", "spm05_incident", "spm05_plan"):
-                        self.con.execute(f"UPDATE {_tbl} SET asset_id=? WHERE asset_id=?", (new_id, old_id))
                 migrated += 1
-            if migrated:
+
+            # F-110: Always reconcile ALL unambiguous entries recorded in sp21_asset_id_migration_map
+            # (covers SQL 008 running on catalog before Python helper or interrupted upgrades).
+            map_rows = self.con.execute(
+                "SELECT new_asset_id, old_asset_id, om_instance FROM sp21_asset_id_migration_map"
+            ).fetchall()
+            old_counts: dict[str, int] = {}
+            for mr in map_rows:
+                oid = str(mr["old_asset_id"])
+                old_counts[oid] = old_counts.get(oid, 0) + 1
+            for mr in map_rows:
+                old_id = str(mr["old_asset_id"])
+                new_id = str(mr["new_asset_id"])
+                if old_counts[old_id] != 1:
+                    continue
+                for _tbl in ("spm05_monitor", "spm05_incident", "spm05_plan"):
+                    cur = self.con.execute(f"UPDATE {_tbl} SET asset_id=? WHERE asset_id=?", (new_id, old_id))
+                    reconciled_refs += int(cur.rowcount or 0)
+                cur_pol = self.con.execute(
+                    "UPDATE sp21_om_policy_rule SET resource_scope_id=? WHERE resource_scope_type='asset_id' AND resource_scope_id=?",
+                    (new_id, old_id),
+                )
+                reconciled_refs += int(cur_pol.rowcount or 0)
+            if migrated or reconciled_refs:
                 self.svc._audit(
-                    actor_id, "Administrator", "sp21_1_asset_id_migrated",
+                    actor_id, "Administrator", "sp21_2_asset_id_migrated",
                     "asset_catalog", "migration-008", "all",
                     "LEGACY_2PART", "CANONICAL_3PART",
-                    f"Chuyển đổi {migrated} asset_id sang dạng chuẩn (bỏ qua xung đột: {skipped_conflicts})",
+                    f"Chuyển đổi {migrated} asset_id, đối soát {reconciled_refs} tham chiếu (bỏ qua xung đột: {skipped_conflicts})",
                 )
             self.con.commit()
-        if migrated:
+        if migrated or reconciled_refs:
             self.bump_policy_version("asset_id_migrated")
-        return {"status_code": 200, "migrated_count": migrated, "skipped_conflicts": skipped_conflicts}
+        return {
+            "status_code": 200,
+            "migrated_count": migrated,
+            "reconciled_refs": reconciled_refs,
+            "skipped_conflicts": skipped_conflicts,
+        }
 
     def rollback_canonical_asset_ids(self, *, actor_id: str = "system") -> dict[str, Any]:
-        """SP-21.1 (F-106): Rollback các bản ghi asset_id đã chuyển đổi khi không gây xung đột khóa chính."""
+        """SP-21.1 / SP-21.2 (F-106/F-110): Rollback asset_id trên TOÀN BỘ 5 bảng nghiệp vụ khi không xung đột khóa chính."""
         now = _now_iso()
         restored = 0
+        restored_refs = 0
         skipped_conflicts = 0
         with self._lock:
             rows = self.con.execute(
@@ -1751,17 +1969,28 @@ class SP21GovernanceRuntime:
                 )
                 if cur.rowcount:
                     for _tbl in ("spm05_monitor", "spm05_incident", "spm05_plan"):
-                        self.con.execute(f"UPDATE {_tbl} SET asset_id=? WHERE asset_id=?", (old_id, new_id))
+                        c_ref = self.con.execute(f"UPDATE {_tbl} SET asset_id=? WHERE asset_id=?", (old_id, new_id))
+                        restored_refs += int(c_ref.rowcount or 0)
+                    c_pol = self.con.execute(
+                        "UPDATE sp21_om_policy_rule SET resource_scope_id=? WHERE resource_scope_type='asset_id' AND resource_scope_id=?",
+                        (old_id, new_id),
+                    )
+                    restored_refs += int(c_pol.rowcount or 0)
                     self.con.execute("DELETE FROM sp21_asset_id_migration_map WHERE new_asset_id=?", (new_id,))
                     restored += 1
-            if restored:
+            if restored or restored_refs:
                 self.svc._audit(
-                    actor_id, "Administrator", "sp21_1_asset_id_rolled_back",
+                    actor_id, "Administrator", "sp21_2_asset_id_rolled_back",
                     "asset_catalog", "migration-008", "all",
                     "CANONICAL_3PART", "LEGACY_2PART",
-                    f"Khôi phục {restored} asset_id về dạng 2 phần cũ (bỏ qua xung đột: {skipped_conflicts})",
+                    f"Khôi phục {restored} asset_id, {restored_refs} tham chiếu về dạng 2 phần cũ (bỏ qua xung đột: {skipped_conflicts})",
                 )
             self.con.commit()
-        if restored:
+        if restored or restored_refs:
             self.bump_policy_version("asset_id_rolled_back")
-        return {"status_code": 200, "restored_count": restored, "skipped_conflicts": skipped_conflicts}
+        return {
+            "status_code": 200,
+            "restored_count": restored,
+            "restored_refs": restored_refs,
+            "skipped_conflicts": skipped_conflicts,
+        }
