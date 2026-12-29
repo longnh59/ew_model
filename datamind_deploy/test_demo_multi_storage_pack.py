@@ -14,8 +14,9 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PACK_DIR = ROOT / "deploy" / "demo_multi_storage"
-if str(PACK_DIR) not in sys.path:
-    sys.path.insert(0, str(PACK_DIR))
+for _p in (str(ROOT / "dq_ew"), str(HERE), str(PACK_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import catalog_spec as spec
 import ingest_and_enrich_om as om_pub

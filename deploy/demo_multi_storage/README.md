@@ -11,7 +11,7 @@ Gói triển khai demo cô lập cho **`ew-platform-dev-01`** gồm **4 loại l
 | **PostgreSQL 16** | `demo_bank_pg` / `bank_dwh` (`raw`, `stg`, `core`, `mart`) | `5435` | `dwh_ro` | 14 bảng/view (12–16 cột ở bảng lõi) |
 | **MySQL 8.4** | `demo_ecom_mysql` / `ecom_oltp`, `ecom_mart` | `3307` | `ecom_ro` | 8 bảng/view |
 | **ClickHouse 24.8** | `demo_telemetry_ch` / `analytics_olap` | `8123` (HTTP), `9009` | `ch_ro` | 6 bảng/view |
-| **MinIO S3** | `demo_datalake_minio` (`datalake-raw`, `curated`, `reports`) | `9002` (API), `9003` (UI) | — | 3 bucket (CSV + manifest 90 ngày) |
+| **RustFS (S3-compatible, thay thế MinIO S3)** | `demo_datalake_minio` (`datalake-raw`, `curated`, `reports`) | `9002` (API), `9003` (UI) | — | 3 bucket (CSV + manifest 90 ngày) |
 | **SQLite** | `/opt/ew_model/demo_sqlite/demo_finance_lake.db` | mount `:ro` | file read-only | 4 bảng tài chính |
 
 ## 2. Lineage xuyên lưu trữ (5 tầng)
