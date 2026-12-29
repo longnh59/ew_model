@@ -812,9 +812,10 @@ def seed_clickhouse(dates: list[date], rng: random.Random) -> dict[str, int]:
         client.insert(f"{dbname}.rpt_digital_conversion", conv_rows,
                       column_names=["observed_for", "platform", "funnel_checkouts", "otp_success_rate", "api_error_rate", "updated_at"])
 
-        # Least-privilege read-only user ch_ro
+        # Least-privilege read-only user ch_ro via RBAC SELECT-only grants
+        # (no user-level SETTINGS readonly lock so EW's clickhouse_connect can send readonly=1).
         client.command(f"DROP USER IF EXISTS {ro_user}")
-        client.command(f"CREATE USER {ro_user} IDENTIFIED WITH sha256_password BY '{ro_pass}' SETTINGS readonly = 2")
+        client.command(f"CREATE USER {ro_user} IDENTIFIED WITH sha256_password BY '{ro_pass}'")
         client.command(f"GRANT SELECT ON {dbname}.* TO {ro_user}")
         client.command(f"GRANT SELECT ON system.tables TO {ro_user}")
         client.command(f"GRANT SELECT ON system.columns TO {ro_user}")

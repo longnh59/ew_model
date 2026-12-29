@@ -81,12 +81,30 @@ def _entity_ref(entity_id: str, entity_type: str, name: str = "") -> dict[str, A
     return ref
 
 
-def _owner_refs(owner_names: list[str], user_ids: dict[str, str]) -> list[dict[str, Any]]:
+_DOMAIN_TEAM = {
+    "Banking": "team_banking_ops",
+    "Ecommerce": "team_ecom_data",
+    "Digital": "team_digital_platform",
+    "Finance": "team_finance_risk",
+}
+
+
+def _owner_refs(
+    owner_names: list[str],
+    user_ids: dict[str, str],
+    team_ids: dict[str, str] | None = None,
+    fallback_team: str = "",
+) -> list[dict[str, Any]]:
+    # Intentionally ownerless assets (empty owners list) stay ownerless.
+    if not owner_names:
+        return []
     refs = []
     for nm in owner_names:
         uid = user_ids.get(nm)
         if uid:
             refs.append(_entity_ref(uid, "user", nm))
+    if not refs and team_ids and fallback_team and fallback_team in team_ids:
+        refs.append(_entity_ref(team_ids[fallback_team], "team", fallback_team))
     return refs
 
 
@@ -121,6 +139,7 @@ def _upsert_db_bundle(
     db_name: str,
     tables: list[dict[str, Any]],
     user_ids: dict[str, str],
+    team_ids: dict[str, str],
     entity_ids: dict[str, str],
     errors: list[str],
 ) -> dict[str, int]:
@@ -170,7 +189,7 @@ def _upsert_db_bundle(
             "tags": [{"tagFQN": t["tier"], "labelType": "Manual", "state": "Confirmed"}],
             "domains": [t["domain"]],
         }
-        orefs = _owner_refs(t.get("owners", []), user_ids)
+        orefs = _owner_refs(t.get("owners", []), user_ids, team_ids, _DOMAIN_TEAM.get(t["domain"], ""))
         if orefs:
             payload["owners"] = orefs
         if t.get("viewDefinition"):
@@ -245,10 +264,10 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
         if r.get("name") and r.get("id"):
             role_ids[r["name"]] = str(r["id"])
 
-    # 3. Teams
+    # 3. Teams (OM 2.1.2 CreateTeam.defaultRoles expects role UUID strings)
     team_ids: dict[str, str] = {}
     for team in spec.TEAMS:
-        def_roles = [_entity_ref(role_ids[rn], "role", rn) for rn in team["defaultRoles"] if rn in role_ids]
+        def_roles = [role_ids[rn] for rn in team["defaultRoles"] if rn in role_ids]
         payload: dict[str, Any] = {
             "name": team["name"],
             "displayName": team["displayName"],
@@ -266,9 +285,17 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
         else:
             errors.append(f"team {team['name']}: {err}")
 
-    # 4. Users
+    # 4. Users (load existing OM users; skip HTTP 403 gracefully when bot is non-admin)
     user_ids: dict[str, str] = {}
+    existing_users_resp = client.safe_get("/users?limit=100") or {}
+    for eu in existing_users_resp.get("data") or []:
+        if eu.get("name") and eu.get("id"):
+            user_ids[str(eu["name"])] = str(eu["id"])
+
+    users_skipped_non_admin: list[str] = []
     for u in spec.USERS:
+        if u["name"] in user_ids:
+            continue
         existing = client.safe_get(f"/users/name/{urllib.parse.quote(u['name'])}")
         if existing and existing.get("id"):
             user_ids[u["name"]] = str(existing["id"])
@@ -294,8 +321,12 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
                         pass
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:240]
+            code = exc.code
             exc.close()
-            errors.append(f"user {u['name']}: HTTP {exc.code}: {detail}")
+            if code == 403:
+                users_skipped_non_admin.append(u["name"])
+            else:
+                errors.append(f"user {u['name']}: HTTP {code}: {detail}")
 
     entity_ids: dict[str, str] = {}
     service_stats: dict[str, Any] = {}
@@ -312,7 +343,7 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
     service_stats[spec.PG_SERVICE] = _upsert_db_bundle(
         client, service_name=spec.PG_SERVICE, service_type="Postgres",
         connection_cfg=pg_conn, db_name=spec.PG_DB, tables=spec.POSTGRES_TABLES,
-        user_ids=user_ids, entity_ids=entity_ids, errors=errors,
+        user_ids=user_ids, team_ids=team_ids, entity_ids=entity_ids, errors=errors,
     )
 
     mysql_conn = {
@@ -325,7 +356,7 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
     service_stats[spec.MYSQL_SERVICE] = _upsert_db_bundle(
         client, service_name=spec.MYSQL_SERVICE, service_type="Mysql",
         connection_cfg=mysql_conn, db_name=spec.MYSQL_DB, tables=spec.MYSQL_TABLES,
-        user_ids=user_ids, entity_ids=entity_ids, errors=errors,
+        user_ids=user_ids, team_ids=team_ids, entity_ids=entity_ids, errors=errors,
     )
 
     ch_conn = {
@@ -338,7 +369,7 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
     service_stats[spec.CH_SERVICE] = _upsert_db_bundle(
         client, service_name=spec.CH_SERVICE, service_type="Clickhouse",
         connection_cfg=ch_conn, db_name=spec.CH_DB, tables=spec.CLICKHOUSE_TABLES,
-        user_ids=user_ids, entity_ids=entity_ids, errors=errors,
+        user_ids=user_ids, team_ids=team_ids, entity_ids=entity_ids, errors=errors,
     )
 
     # 6. MinIO Storage Service & Containers
@@ -376,7 +407,7 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
                 "domains": [cont["domain"]],
                 "tags": [{"tagFQN": cont["tier"], "labelType": "Manual", "state": "Confirmed"}],
             }
-            orefs = _owner_refs(cont.get("owners", []), user_ids)
+            orefs = _owner_refs(cont.get("owners", []), user_ids, team_ids, _DOMAIN_TEAM.get(cont["domain"], ""))
             if orefs:
                 cpayload["owners"] = orefs
             ok_c, cobj, err_c = client.safe_put("/containers", cpayload)
@@ -435,6 +466,7 @@ def run_publish(*, register_pipelines: bool = False) -> dict[str, Any]:
         "domains_ok": domain_ok,
         "teams_ok": len(team_ids),
         "users_ok": len(user_ids),
+        "users_skipped_non_admin": users_skipped_non_admin,
         "services": service_stats,
         "lineage_edges_ok": lin_ok,
         "lineage_edges_total": len(spec.LINEAGE_EDGES),

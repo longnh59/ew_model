@@ -56,12 +56,15 @@ USERS: list[dict[str, Any]] = [
 # PostgreSQL: bank_dwh (4 schemas, 14 tables/views, 12-16 columns on core tables)
 # ---------------------------------------------------------------------------
 def _col(name: str, om_type: str, desc: str, *, pii: bool = False) -> dict[str, Any]:
-    return {
+    col: dict[str, Any] = {
         "name": name,
         "dataType": om_type,
         "description": desc,
         "tags": [{"tagFQN": "PII.Sensitive", "labelType": "Manual", "state": "Confirmed"}] if pii else [],
     }
+    if om_type.upper() in ("CHAR", "VARCHAR", "BINARY", "VARBINARY"):
+        col["dataLength"] = 255
+    return col
 
 
 POSTGRES_TABLES: list[dict[str, Any]] = [

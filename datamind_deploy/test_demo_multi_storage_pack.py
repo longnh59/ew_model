@@ -45,6 +45,15 @@ class TestDemoMultiStoragePack(unittest.TestCase):
             t = next(x for x in spec.POSTGRES_TABLES if x["name"] == tname)
             self.assertGreaterEqual(len(t["columns"]), 12, tname)
 
+        # OM 2.1.2 requires dataLength > 0 on CHAR/VARCHAR/BINARY/VARBINARY columns
+        for group in (spec.POSTGRES_TABLES, spec.MYSQL_TABLES, spec.CLICKHOUSE_TABLES, spec.MINIO_CONTAINERS):
+            for ent in group:
+                for col in ent["columns"]:
+                    if str(col.get("dataType", "")).upper() in ("CHAR", "VARCHAR", "BINARY", "VARBINARY"):
+                        dl = col.get("dataLength")
+                        self.assertIsInstance(dl, int, f"{ent['name']}.{col['name']} missing int dataLength")
+                        self.assertGreater(dl, 0, f"{ent['name']}.{col['name']} invalid dataLength={dl}")
+
         # Governance edge cases: ownerless + inactive owner
         ownerless = [t["name"] for t in spec.POSTGRES_TABLES if not t["owners"]]
         self.assertIn("raw_loan_repayment", ownerless)
