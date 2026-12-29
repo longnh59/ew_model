@@ -620,8 +620,8 @@ def seed_mysql(dates: list[date], rng: random.Random) -> dict[str, int]:
             cur.executemany("INSERT INTO ecom_oltp.shipments VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", ship_rows)
             cur.executemany("INSERT INTO ecom_mart.rpt_daily_gmv VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", gmv_rows)
 
-            cur.execute(f"CREATE USER IF NOT EXISTS '{ro_user}'@'%' IDENTIFIED BY %s", (ro_pass,))
-            cur.execute(f"ALTER USER '{ro_user}'@'%' IDENTIFIED BY %s", (ro_pass,))
+            cur.execute(f"CREATE USER IF NOT EXISTS '{ro_user}'@'%%' IDENTIFIED BY %s", (ro_pass,))
+            cur.execute(f"ALTER USER '{ro_user}'@'%%' IDENTIFIED BY %s", (ro_pass,))
             cur.execute(f"GRANT SELECT ON ecom_oltp.* TO '{ro_user}'@'%'")
             cur.execute(f"GRANT SELECT ON ecom_mart.* TO '{ro_user}'@'%'")
             cur.execute("FLUSH PRIVILEGES")
@@ -814,8 +814,10 @@ def seed_clickhouse(dates: list[date], rng: random.Random) -> dict[str, int]:
 
         # Least-privilege read-only user ch_ro
         client.command(f"DROP USER IF EXISTS {ro_user}")
-        client.command(f"CREATE USER {ro_user} IDENTIFIED WITH sha256_password BY '{ro_pass}' SETTINGS readonly = 1")
+        client.command(f"CREATE USER {ro_user} IDENTIFIED WITH sha256_password BY '{ro_pass}' SETTINGS readonly = 2")
         client.command(f"GRANT SELECT ON {dbname}.* TO {ro_user}")
+        client.command(f"GRANT SELECT ON system.tables TO {ro_user}")
+        client.command(f"GRANT SELECT ON system.columns TO {ro_user}")
 
         return {
             f"{dbname}.raw_app_events": len(ev_rows),
@@ -845,7 +847,7 @@ def seed_minio(dates: list[date], rng: random.Random) -> dict[str, int]:
         endpoint_url=endpoint,
         aws_access_key_id=user,
         aws_secret_access_key=password,
-        config=Config(signature_version="s3v4"),
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
         region_name="us-east-1",
     )
     existing = {b["Name"] for b in s3.list_buckets().get("Buckets", [])}
