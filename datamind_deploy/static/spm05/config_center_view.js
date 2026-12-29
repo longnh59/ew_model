@@ -87,7 +87,7 @@
     } else {
       body = table(["Tài khoản","Đơn vị / Nhóm","Vai trò","Trạng thái","Quyền"],users.map(u=>{
         const a = account(u);
-        return [name(u),a?E(access.units[a.unit]+" / "+a.group):E((u.teams||[]).join(", ")||"—"),role(u.role),u.active?"Hoạt động":"Đã ngừng",
+        return [name(u),a?E(access.units[a.unit]+" / "+a.group):E((u.teams||[]).map(UI.teamVi).join(", ")||"—"),role(u.role),u.active?"Hoạt động":"Đã ngừng",
           a && u.active && !["NoAccess","Administrator"].includes(u.role)?`<button class="btn btn-sm" data-account="${E(u.user_id)}">${a.denied.length?"Đã giới hạn":"Phân quyền"}</button>`:"Theo nguồn"];
       }));
     }
@@ -223,7 +223,7 @@
                   const rbs = (u.role_bindings || []).map(function (r) { return `${r.om_role_name} (${r.grant_mode})`; }).join(", ");
                   return `<tr>
                     <td><strong>${UI.esc(u.display_name || u.user_name)}</strong><div class="mono xs muted">${UI.esc(u.om_user_id)}</div></td>
-                    <td class="mono xs">${UI.esc((u.team_ids || []).join(", ") || "—")}</td>
+                    <td class="mono xs">${UI.esc((u.team_ids || []).map(UI.teamVi).join(", ") || "—")}</td>
                     <td class="xs">${UI.esc(rbs || "NoAccess")}</td>
                     <td>${UI.statusBadge(u.active ? "PASS" : "FAIL", u.active ? "Hoạt động" : "Ngừng hoạt động")}</td>
                   </tr>`;
@@ -511,10 +511,10 @@
                 return `<tr data-find="${UI.esc([a.fqn, UI.unitVi(a.domain), ...(a.owners || []), "tier " + a.tier].join(" ").toLowerCase())}">
                   <td><strong>${UI.esc(a.name || a.fqn.split(".").pop())}</strong><div class="mono xs muted">${UI.esc(a.fqn)}</div></td>
                   <td>${UI.esc(UI.unitVi(a.domain))}</td>
-                  <td class="tabular">Tier ${UI.esc(a.tier)}</td>
-                  <td class="mono xs">${UI.esc((a.owners || []).join(", ") || "Chưa gán")}</td>
-                  <td class="small" title="${UI.esc(a.team_id || "")}">${UI.esc(((gov.teams || []).find(x => x.team_id === a.team_id) || {}).name || a.team_id || "Chưa có đội")}</td>
-                  <td>${UI.statusBadge(st, { MISSING_OWNER: "Thiếu chủ sở hữu", INACTIVE_OWNER_ONLY: "Chủ sở hữu đã nghỉ" }[a.owner_status] || "Đủ")}</td>
+                  <td class="tabular">${UI.esc(a.tier)}</td>
+                  <td class="small">${UI.esc((a.owners || []).map(UI.teamVi).join(", ") || "Chưa gán")}</td>
+                  <td class="small" title="${UI.esc(a.team_id || "")}">${UI.esc(UI.teamVi(a.team_id) || "Chưa có đội")}</td>
+                  <td>${UI.statusBadge(st, { MISSING_OWNER: "Thiếu chủ sở hữu", INACTIVE_OWNER_ONLY: "Chủ sở hữu đã ngừng hoạt động" }[a.owner_status] || "Đủ")}</td>
                 </tr>`;
               }).join("")}</tbody>
             </table></div>
@@ -543,14 +543,20 @@
             </section>
             <section class="card stack-sm">
               <div class="card-header"><h2 class="card-title">Thời hạn theo mức quan trọng</h2></div>
-              <p class="small muted">Mức quan trọng (Tier) lấy từ OpenMetadata, Tier 1 là quan trọng nhất. Quá hạn thì sự cố được báo lên đội chuyển cấp. ${UI.esc(sla.policy_note || "")}</p>
+              <p class="small muted">Mức quan trọng lấy từ OpenMetadata (Tier), mức 1 là quan trọng nhất. Sự cố P1 luôn dùng hạn của mức 1, P2 dùng hạn của mức 2, còn lại theo mức của bảng.</p>
               <div class="table-wrap"><table class="data-table">
-                <thead><tr><th scope="col">Mức</th><th scope="col">Hạn phát hiện (phút)</th><th scope="col">Hạn tiếp nhận (phút)</th><th scope="col">Hạn xử lý xong (phút)</th><th scope="col">Đội chuyển cấp</th></tr></thead>
-                <tbody>${["tier_1", "tier_2", "tier_3", "tier_4"].map(function (tk) {
-                  const t = sla[tk] || {};
-                  return `<tr><td><strong>${UI.esc(tk.replace("tier_", "Tier "))}</strong></td><td class="tabular">${UI.esc(t.sla_minutes)}</td><td class="tabular">${UI.esc(t.ack_minutes)}</td><td class="tabular">${UI.esc(t.resolve_minutes)}</td><td title="${UI.esc(t.escalation_team)}">${UI.esc(((gov.teams || []).find(x => x.team_id === t.escalation_team) || {}).name || t.escalation_team || "Chưa đặt")}</td></tr>`;
+                <thead><tr><th scope="col">Mức</th><th scope="col">Hạn xử lý (phút)</th><th scope="col">Quá hạn thì báo cho</th></tr></thead>
+                <tbody>${[1, 2, 3, 4].map(function (n) {
+                  const t = sla["tier_" + n] || {}, known = (gov.teams || []).some(x => x.team_id === t.escalation_team);
+                  return `<tr><td><strong>Mức ${n}</strong></td>
+                    <td><input class="input" type="number" min="1" id="slaMin${n}" aria-label="Hạn xử lý mức ${n}, phút" value="${UI.esc(t.sla_minutes)}" ${canManage ? "" : "disabled"}></td>
+                    <td><select class="select" id="slaTeam${n}" aria-label="Đội nhận báo quá hạn mức ${n}" ${canManage ? "" : "disabled"}><option value="">Đội phụ trách bảng</option>${(gov.teams || []).map(x => `<option value="${UI.esc(x.team_id)}" ${x.team_id === t.escalation_team ? "selected" : ""}>${UI.esc(x.name || x.team_id)}</option>`).join("")}</select>
+                      ${t.escalation_team && !known ? `<div class="xs muted">Đang đặt ${UI.esc(t.escalation_team)}, đội này không có trong OpenMetadata nên tin sẽ gửi cho đội phụ trách bảng.</div>` : ""}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>
+              ${UI.help("Giảm số phút thì sự cố bị tính quá hạn sớm hơn và đội nhận tin sớm hơn. Chỉ áp dụng cho sự cố mở sau khi lưu.")}
+              <div class="inline-error" id="slaError" role="alert"></div>
+              ${canManage ? '<div class="row-wrap"><button type="button" class="btn btn-primary" id="btnSaveSla">Lưu thời hạn</button></div>' : ""}
             </section>
           </div>`;
       } else if (subTab === "scheduler") {
@@ -683,7 +689,8 @@
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">Thời điểm</th><th scope="col">Người thực hiện</th><th scope="col">Hành động</th><th scope="col">Đối tượng</th><th scope="col">Chi tiết</th></tr></thead>
                 <tbody>${(gov.audit_log || []).map(function (a) {
-                  return `<tr><td class="xs muted">${UI.esc(UI.time(a.recorded_at))}</td><td>${UI.esc(who(a.actor_id))}<div class="xs muted">${UI.esc(UI.roleVi(a.actor_role))}</div></td><td title="${UI.esc(a.action)}">${UI.esc(UI.actionVi(a.action))}</td><td class="mono xs">${UI.esc(a.target_id)}</td><td class="small">${String(a.detail || "").length > 160 ? `${UI.esc(a.detail.slice(0, 120))}… <details><summary class="xs">Xem hết</summary>${UI.esc(a.detail)}</details>` : UI.esc(a.detail)}</td></tr>`;
+                  const detail = UI.plain(a.detail);
+                  return `<tr><td class="xs muted">${UI.esc(UI.time(a.recorded_at))}</td><td>${UI.esc(who(a.actor_id))}<div class="xs muted">${UI.esc(UI.roleVi(a.actor_role))}</div></td><td title="${UI.esc(a.action)}">${UI.esc(UI.actionVi(a.action))}</td><td class="mono xs">${UI.esc(a.target_id)}</td><td class="small">${detail.length > 160 ? `${UI.esc(detail.slice(0, 120))}… <details><summary class="xs">Xem hết</summary>${UI.esc(detail)}</details>` : UI.esc(detail)}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>
             </section>
@@ -875,6 +882,17 @@
           UI.showToast("Đã lưu độ nhạy. Áp dụng từ lần đo kế tiếp.", "success");
           renderConfigCenter(container, state, navigate, { tab: "detector" });
         } catch (err) { container.querySelector("#detError").textContent = err.message; }
+      });
+
+      const saveSlaBtn = container.querySelector("#btnSaveSla");
+      if (saveSlaBtn) saveSlaBtn.addEventListener("click", async function () {
+        const value = { ...secs.tier_sla.value };
+        for (const n of [1, 2, 3, 4]) value["tier_" + n] = { ...value["tier_" + n], sla_minutes: Number(container.querySelector("#slaMin" + n).value), escalation_team: container.querySelector("#slaTeam" + n).value };
+        try {
+          await API.post("/api/v2/config/sections/tier_sla", { reason: "Sửa từ trang quản trị", value });
+          UI.showToast("Đã lưu thời hạn. Áp dụng cho sự cố mở từ bây giờ.", "success");
+          renderConfigCenter(container, state, navigate, { tab: "detector" });
+        } catch (err) { container.querySelector("#slaError").textContent = UI.plain(err.message); }
       });
 
       // Tab 6: Scheduler

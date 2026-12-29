@@ -305,6 +305,7 @@
     const boot = await API.get("/api/v2/bootstrap");
     if (!boot.user || !boot.user.active) throw new Error("Tài khoản đã ngừng hoạt động.");
     state.user = boot.user;
+    UI.setTeams(boot.teams);
     state.incidentTab = "overview";
     state.govTab = "ops";
     state.aiPanelOpen = null;

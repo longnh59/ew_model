@@ -71,7 +71,7 @@
                     <td><span class="badge ${slaCls}">${UI.esc(slaText)}</span></td>
                     <td>${UI.statusBadge(i.incident_status)}</td>
                     <td>${UI.statusBadge(recVer ? recVer.recovery_state : i.recovery_status)}</td>
-                    <td class="small">${UI.esc(i.assignee_name || i.assignee_id || "Chưa giao")}</td>
+                    <td class="small">${UI.esc(i.assignee_name || UI.teamVi(i.assignee_id) || "Chưa giao")}</td>
                   </tr>`;
                 }).join("")}
               </tbody>
@@ -205,7 +205,7 @@
             </section>
             <section class="card stack-sm">
               <h2 class="card-title">Ảnh hưởng và người phụ trách</h2>
-              <div class="kv-row"><span>Bảng và báo cáo phía sau</span><button type="button" class="btn btn-sm btn-ghost" data-go-tab="lineage">${inc.downstreams.length} tài sản</button></div>
+              <div class="kv-row"><span>Bảng và báo cáo phía sau</span><button type="button" class="btn btn-sm btn-ghost" data-go-tab="lineage">${inc.downstreams.length} bảng, báo cáo</button></div>
               <div class="kv-row"><span>Chủ sở hữu</span><span>${UI.esc(userName(inc.owner_id) || "Thiếu chủ sở hữu")}</span></div>
               <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc((inc.team_id !== "unassigned_owner_escalation" && teamName(inc.team_id)) || "Chưa có đội, quản trị viên đang theo dõi")}</span></div>
               <div class="kv-row"><span>Đang giao cho</span><strong>${UI.esc(userName(inc.assignee_id) || "Chưa tiếp nhận")}</strong></div>
@@ -273,8 +273,8 @@
               ${UI.renderLineageSvg(inc.asset_name, data.upstreams, inc.downstreams)}
             </section>
             <section class="card">
-              <div class="card-header"><h2 class="card-title">Danh sách tài sản và báo cáo chịu ảnh hưởng (${inc.downstreams.length})</h2></div>
-              ${!inc.downstreams.length ? UI.emptyState("Chưa ghi nhận tài sản phụ thuộc trực tiếp", "") : `
+              <div class="card-header"><h2 class="card-title">Danh sách bảng và báo cáo chịu ảnh hưởng (${inc.downstreams.length})</h2></div>
+              ${!inc.downstreams.length ? UI.emptyState("Chưa có bảng hay báo cáo nào phía sau", "") : `
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">Tài sản</th><th scope="col">Loại</th><th scope="col">Miền</th><th scope="col">Trạng thái phục hồi</th></tr></thead>
                 <tbody>${inc.downstreams.map(function (d) {

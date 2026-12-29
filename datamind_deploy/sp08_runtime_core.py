@@ -981,7 +981,9 @@ class SLAEscalationEngine:
                     continue
 
                 tcfg = tier_sla.get(f"tier_{r['tier']}", {})
-                target_team = str(tcfg.get("escalation_team") or r["team_id"] or "team_ops")
+                target_team = str(tcfg.get("escalation_team") or "")
+                if target_team not in self.service.iam.teams_by_id:  # để trống, hoặc đội không còn trong danh mục: báo về đội phụ trách bảng thay vì gửi vào chỗ không có người
+                    target_team = str(r["team_id"] or "team_ops")
                 safe_msg = dq_engine.sanitize_notification_message(
                     f"[ESCALATION L{level}][{r['priority']}] Sự cố {r['incident_id']} quá hạn SLA {overdue_min} phút — chuyển cấp tới {target_team}",
                     "aggregate_only",

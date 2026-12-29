@@ -275,7 +275,10 @@ class TestSP08ContinuousRuntime20Scenarios(unittest.TestCase):
 
                 # 15: P1 quá SLA -> chuyển cấp L1 + L2 + sinh Digest ngày/tuần (aggregate_only, không PII)
                 clock.advance(minutes=90)
+                sla = svc.config_store.get_section("tier_sla")["value"]  # đội chuyển cấp không có trong danh mục thì tin phải về đội phụ trách bảng
+                svc.config_store.update_section("tier_sla", {k: ({**v, "escalation_team": "doi_khong_co"} if isinstance(v, dict) else v) for k, v in sla.items()}, actor_id="usr_admin_sys", reason="test")
                 esc = svc.sla_engine.check_and_escalate(now_dt=clock.now())
+                self.assertEqual({e["target_team"] for e in esc["escalations"] if e["incident_id"] == inc_id}, {inc_after_leave["team_id"]})
                 self.assertGreaterEqual(esc["escalated_count"], 1)
                 self.assertTrue(any(e["incident_id"] == inc_id for e in esc["escalations"]))
                 # Gọi lại ngay -> idempotent, không chuyển cấp trùng!

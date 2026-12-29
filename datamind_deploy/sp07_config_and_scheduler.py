@@ -216,7 +216,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "tier_2": {"sla_minutes": 60, "ack_minutes": 30, "resolve_minutes": 180, "escalation_team": "team_finance"},
             "tier_3": {"sla_minutes": 240, "ack_minutes": 60, "resolve_minutes": 480, "escalation_team": "team_ecommerce"},
             "tier_4": {"sla_minutes": 1440, "ack_minutes": 240, "resolve_minutes": 1440, "escalation_team": "team_telecom"},
-            "policy_note": "Ngưỡng SLA tạm thời phục vụ cấu hình vận hành; chờ chốt chính thức theo DEC/Q.",
+            "policy_note": "Các số mặc định là tạm thời, chờ xác nhận.",
         },
         "scheduler_and_maintenance": {
             "enabled": True,
@@ -360,7 +360,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             ack = int(cfg.get("ack_minutes", 30))
             res = int(cfg.get("resolve_minutes", 120))
             if sla <= 0 or ack <= 0 or res < ack:
-                raise ValueError(f"Cấu hình SLA không hợp lệ cho {tk}: yêu cầu sla>0, ack>0, resolve>=ack")
+                raise ValueError(f"Hạn xử lý của {tk.replace('tier_', 'mức ')} phải lớn hơn 0 phút.")
             clean[tk] = {
                 "sla_minutes": sla,
                 "ack_minutes": ack,

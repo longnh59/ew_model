@@ -34,9 +34,9 @@
         ["overview", "Theo miền"],
         ["explore", "Khám phá dữ liệu"],
         ["grid", "Theo ngày"],
-        ["assets", "Danh sách tài sản (" + assets.length + ")"],
-        ["dimensions", "16 Nhóm chất lượng"],
-        ["pipelines", "Pipeline (" + (data.pipelines || []).length + ")"],
+        ["assets", "Danh sách bảng (" + assets.length + ")"],
+        ["dimensions", "Theo dấu hiệu"],
+        ["pipelines", "Luồng xử lý (" + (data.pipelines || []).length + ")"],
       ];
 
       let exploreData = null;
@@ -87,23 +87,24 @@
             }).join("")}
           </details>`;
         }).join("");
+        const manyOm = new Set(eItems.map(it => it.om_instance)).size > 1;
         const pipeCount = (eTree.pipelines || []).length;
         const dashCount = (eTree.dashboards || []).length;
         bodyHtml = `
           <section class="card stack-md" data-sp21-explore>
             <div class="explore-toolbar">
-              <input type="search" class="input" id="exploreSearchInput" data-explore-search aria-label="Tìm tài sản dữ liệu" placeholder="Tìm tên bảng, FQN, mã asset_id..." value="${UI.esc(ef.search)}">
+              <input type="search" class="input" id="exploreSearchInput" data-explore-search aria-label="Tìm bảng" placeholder="Tìm tên bảng" value="${UI.esc(ef.search)}">
               <select class="select" id="exploreDomainFilter" data-explore-domain aria-label="Lọc miền">
                 <option value="">Tất cả miền</option>
-                ${(eFacets.domains || []).map(function (d) { return `<option value="${UI.esc(d.id)}" ${ef.domain === d.id ? "selected" : ""}>${UI.esc(d.id)} (${d.count})</option>`; }).join("")}
+                ${(eFacets.domains || []).map(function (d) { return `<option value="${UI.esc(d.id)}" ${ef.domain === d.id ? "selected" : ""}>${UI.esc(UI.unitVi(d.id))} (${d.count})</option>`; }).join("")}
               </select>
-              <select class="select" id="exploreServiceFilter" data-explore-service aria-label="Lọc Service">
-                <option value="">Tất cả Service</option>
+              <select class="select" id="exploreServiceFilter" data-explore-service aria-label="Lọc kho dữ liệu">
+                <option value="">Tất cả kho dữ liệu</option>
                 ${(eFacets.services || []).map(function (s) { return `<option value="${UI.esc(s.id)}" ${ef.service === s.id ? "selected" : ""}>${UI.esc(s.id)} (${s.count})</option>`; }).join("")}
               </select>
               <select class="select" id="exploreTeamFilter" data-explore-team aria-label="Lọc Đội phụ trách">
-                <option value="">Tất cả Team</option>
-                ${(eFacets.teams || []).map(function (t) { return `<option value="${UI.esc(t.id)}" ${ef.team === t.id ? "selected" : ""}>${UI.esc(t.id)} (${t.count})</option>`; }).join("")}
+                <option value="">Tất cả đội</option>
+                ${(eFacets.teams || []).map(function (t) { return `<option value="${UI.esc(t.id)}" ${ef.team === t.id ? "selected" : ""}>${UI.esc(UI.teamVi(t.id))} (${t.count})</option>`; }).join("")}
               </select>
               <select class="select" id="exploreProductFilter" data-explore-product aria-label="Lọc sản phẩm dữ liệu">
                 <option value="">Tất cả sản phẩm dữ liệu</option>
@@ -114,26 +115,26 @@
               ${ownChoices.map(function (pair) {
                 return `<button type="button" class="btn btn-sm ${ef.ownership === pair[0] ? "btn-primary" : ""}" data-explore-own="${pair[0]}" aria-pressed="${ef.ownership === pair[0]}">${UI.esc(pair[1])}</button>`;
               }).join("")}
-              <span class="xs muted">Đang hiển thị <strong>${eItems.length}</strong> / ${exploreData.total_permitted || 0} tài sản được phép · Chính sách: <span class="mono">${UI.esc(exploreData.policy_version || "sp21-v1")}</span></span>
+              <span class="xs muted">Đang hiển thị <strong>${eItems.length}</strong> / ${exploreData.total_permitted || 0} bảng bạn được xem</span>
             </div>
             <div class="explore-layout">
               <aside class="explore-tree card" aria-label="Cây danh mục OpenMetadata">
                 <h2 class="card-title">Cây danh mục</h2>
-                ${treeHtml || `<p class="xs muted">Không có tài sản phù hợp bộ lọc hoặc ngoài phạm vi quyền.</p>`}
+                ${treeHtml || `<p class="xs muted">Không có bảng phù hợp bộ lọc hoặc ngoài phạm vi quyền.</p>`}
                 ${pipeCount ? `<div class="xs muted">Pipeline: ${pipeCount}</div>` : ""}
                 ${dashCount ? `<div class="xs muted">Dashboard: ${dashCount}</div>` : ""}
               </aside>
               <div class="explore-results">
-                ${!eItems.length ? UI.emptyState("Không tìm thấy tài sản phù hợp", "Thử xóa bộ lọc tìm kiếm hoặc kiểm tra quyền tại Quản trị → Vì sao có quyền?.") : `
+                ${!eItems.length ? UI.emptyState("Không tìm thấy bảng phù hợp", "Thử xóa bộ lọc tìm kiếm hoặc kiểm tra quyền tại Quản trị → Vì sao có quyền?.") : `
                 <div class="table-wrap"><table class="data-table">
-                  <thead><tr><th scope="col">Tài sản</th><th scope="col">Miền / Sản phẩm</th><th scope="col">Chủ sở hữu</th><th scope="col">Sự cố</th><th scope="col">Mở</th></tr></thead>
+                  <thead><tr><th scope="col">Bảng</th><th scope="col">Miền / Sản phẩm</th><th scope="col">Chủ sở hữu</th><th scope="col">Sự cố</th><th scope="col">Mở</th></tr></thead>
                   <tbody>${eItems.map(function (it) {
-                    const domLabel = (it.domains && it.domains.length) ? it.domains.join(", ") : "Chưa gán miền";
+                    const domLabel = (it.domains && it.domains.length) ? it.domains.map(UI.unitVi).join(", ") : "Chưa gán miền";
                     const ownBadge = it.owner_status === "MISSING_OWNER"
-                      ? UI.statusBadge("WARN", "Thiếu owner")
-                      : (it.owner_status === "INACTIVE_OWNER_ONLY" ? UI.statusBadge("FAIL", "Owner ngừng HĐ") : `<span class="xs">${UI.esc((it.owners || []).join(", ") || "—")}</span>`);
+                      ? UI.statusBadge("WARN", "Chưa có chủ sở hữu")
+                      : (it.owner_status === "INACTIVE_OWNER_ONLY" ? UI.statusBadge("FAIL", "Chủ sở hữu đã ngừng hoạt động") : `<span class="xs">${UI.esc((it.owners || []).map(UI.teamVi).join(", ") || "—")}</span>`);
                     return `<tr>
-                      <td><strong>${UI.esc(it.name)}</strong><div class="mono xs muted">${UI.esc(it.fqn)}</div><div class="mono xs muted">${it.om_instance ? `<span class="badge badge-info">${UI.esc(it.om_instance)}</span> ` : ""}ID: ${UI.esc(it.asset_id)}</div></td>
+                      <td><strong>${UI.esc(it.name)}</strong><div class="mono xs muted">${UI.esc(it.fqn)}</div>${manyOm ? `<div class="xs muted">Từ OpenMetadata ${UI.esc(it.om_instance)}</div>` : ""}</td>
                       <td>${UI.esc(domLabel)}${it.data_product ? `<div class="xs muted">${UI.esc(it.data_product)}</div>` : ""}</td>
                       <td>${ownBadge}</td>
                       <td class="tabular">${it.open_incident_count}${it.p1_count > 0 ? " " + UI.priorityBadge("P1") : ""}</td>
@@ -155,7 +156,7 @@
                   ${UI.statusBadge(...DOMAIN_STATE[d.health_state])}
                 </div>
                 <div class="xs muted">Sản phẩm dữ liệu: ${UI.esc(d.data_product)}</div>
-                <div class="kv-row"><span>Tỷ lệ tài sản đạt</span><strong class="tabular">${UI.esc(pct)} (${d.pass_count}/${d.evaluated_count})</strong></div>
+                <div class="kv-row"><span>Tỷ lệ bảng đạt</span><strong class="tabular">${UI.esc(pct)} (${d.pass_count}/${d.evaluated_count})</strong></div>
                 <div class="kv-row"><span>Lỗi / Cảnh báo / Thiếu DL</span><span class="tabular">${d.fail_count} / ${d.warn_count} / ${d.insufficient_count}</span></div>
                 <div class="kv-row"><span>Đang giám sát / Tổng số bảng</span><span class="tabular">${d.monitored_count} / ${d.asset_count}</span></div>
                 <div class="kv-row"><span>Sự cố mở</span><strong class="tabular">${d.open_incidents}</strong></div>
@@ -179,7 +180,7 @@
               <table class="status-grid-table">
                 <thead>
                   <tr>
-                    <th scope="col" class="sticky-col">Tài sản / Bảng</th>
+                    <th scope="col" class="sticky-col">Bảng</th>
                     ${grid.dates.map(function (dt) { return `<th scope="col">${UI.esc(dt)}</th>`; }).join("")}
                   </tr>
                 </thead>
@@ -188,7 +189,7 @@
                     return `<tr>
                       <td class="sticky-col">
                         <button type="button" class="btn btn-ghost btn-sm" data-open-asset="${UI.esc(r.asset_fqn)}" data-open-asset-id="${UI.esc(r.asset_id || r.asset_fqn)}"><strong>${UI.esc(r.name)}</strong></button>
-                        <div class="xs muted">${UI.esc(r.domain)} · Tier ${r.tier}</div>
+                        <div class="xs muted">${UI.esc(UI.unitVi(r.domain))} · Mức quan trọng: ${r.tier ?? "chưa xác định"}</div>
                       </td>
                       ${r.cells.map(function (c, cIdx) {
                         return `<td><button type="button" class="grid-cell-btn cell-${UI.esc(c.status)}" data-grid-cell="${rIdx}:${cIdx}" title="${UI.esc(c.detail)}" aria-label="${UI.esc(c.detail)}">${UI.gridGlyph(c.status)}</button></td>`;
@@ -204,18 +205,17 @@
           <section class="card">
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th scope="col">Tài sản (FQN)</th><th scope="col">Loại</th><th scope="col">Miền</th><th scope="col">Tier</th><th scope="col">Trạng thái</th><th scope="col">Xu hướng 14 ngày</th><th scope="col">Sự cố mở</th><th scope="col">Chi tiết</th></tr></thead>
+                <thead><tr><th scope="col">Bảng</th><th scope="col">Miền</th><th scope="col">Mức quan trọng</th><th scope="col">Trạng thái</th><th scope="col">14 ngày qua</th><th scope="col">Sự cố mở</th><th scope="col">Chi tiết</th></tr></thead>
                 <tbody>
                   ${assets.map(function (a) {
                     return `<tr>
-                      <td class="mono">${UI.esc(a.fqn)}</td>
-                      <td>${UI.esc(a.asset_type)}</td>
-                      <td>${UI.esc(a.domain)}</td>
-                      <td>Tier ${a.tier}</td>
+                      <td><strong>${UI.esc(a.fqn.split(".").pop())}</strong><div class="mono xs muted">${UI.esc(a.fqn)}</div></td>
+                      <td>${UI.esc(UI.unitVi(a.domain))}</td>
+                      <td class="tabular">${a.tier ?? "Chưa xác định"}</td>
                       <td>${UI.statusBadge(a.status)}</td>
                       <td>${UI.renderSparklineSvg(a.sparkline)}</td>
                       <td class="tabular">${a.open_incident_count}</td>
-                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(a.fqn)}" data-open-asset-id="${UI.esc(a.asset_id || a.fqn)}">Mở tài sản</button></td>
+                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(a.fqn)}" data-open-asset-id="${UI.esc(a.asset_id || a.fqn)}">Mở</button></td>
                     </tr>`;
                   }).join("")}
                 </tbody>
@@ -227,20 +227,20 @@
           <div class="grid-3">
             ${dims.map(function (dm) {
               return `<div class="card stack-sm">
-                <div class="row-wrap"><strong>${UI.esc(dm.dq_code)}</strong>${UI.statusBadge(dm.status)}</div>
-                <div class="small muted">Sự cố đang mở: <strong>${dm.open_count}</strong> (P1: ${dm.p1_count})</div>
+                <div class="row-wrap"><strong title="${UI.esc(dm.dq_code)}">${UI.esc(UI.DQ_GOALS_VI[dm.dq_code] || dm.dq_code)}</strong>${UI.statusBadge(dm.status)}</div>
+                <div class="small muted">Sự cố đang mở: <strong>${dm.open_count}</strong> (${dm.p1_count} khẩn cấp)</div>
               </div>`;
             }).join("")}
           </div>`;
       } else {
-        bodyHtml = `
+        bodyHtml = !(data.pipelines || []).length ? UI.emptyState("Chưa có luồng xử lý nào", "Danh sách này lấy từ OpenMetadata. Khai báo pipeline ở đó rồi đồng bộ lại.") : `
           <section class="card">
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th scope="col">Pipeline ID</th><th scope="col">FQN</th><th scope="col">Miền</th><th scope="col">Đội phụ trách</th></tr></thead>
+                <thead><tr><th scope="col">Luồng xử lý</th><th scope="col">Tên đầy đủ</th><th scope="col">Miền</th><th scope="col">Đội phụ trách</th></tr></thead>
                 <tbody>
                   ${(data.pipelines || []).map(function (p) {
-                    return `<tr><td class="mono">${UI.esc(p.pipeline_id)}</td><td class="mono">${UI.esc(p.fqn)}</td><td>${UI.esc(p.domain)}</td><td>${UI.esc(p.owner_team)}</td></tr>`;
+                    return `<tr><td class="mono">${UI.esc(p.pipeline_id)}</td><td class="mono">${UI.esc(p.fqn)}</td><td>${UI.esc(UI.unitVi(p.domain))}</td><td>${UI.esc(UI.teamVi(p.owner_team))}</td></tr>`;
                   }).join("")}
                 </tbody>
               </table>
@@ -314,13 +314,13 @@
           const cell = grid.rows[Number(parts[0])].cells[Number(parts[1])];
           UI.openDrawer("Bằng chứng ô Grid · " + cell.date, `
             <div class="stack-md">
-              <div class="kv-row"><span>Tài sản</span><strong class="mono">${UI.esc(cell.asset_fqn)}</strong></div>
+              <div class="kv-row"><span>Bảng</span><strong class="mono">${UI.esc(cell.asset_fqn)}</strong></div>
               ${cell.asset_id ? `<div class="kv-row"><span>Asset ID</span><span class="mono xs">${UI.esc(cell.asset_id)}</span></div>` : ""}
               <div class="kv-row"><span>Ngày dữ liệu</span><strong>${UI.esc(cell.date)}</strong></div>
               <div class="kv-row"><span>Trạng thái</span>${UI.statusBadge(cell.status)}</div>
               <div class="kv-row"><span>Giá trị tổng hợp</span><span class="tabular">${cell.observed_value == null ? "Không có dữ liệu (Không suy diễn PASS)" : UI.esc(cell.observed_value)}</span></div>
               <p class="small muted">${UI.esc(cell.detail)}</p>
-              <button type="button" class="btn btn-primary" id="drawerOpenAsset">Mở chi tiết tài sản</button>
+              <button type="button" class="btn btn-primary" id="drawerOpenAsset">Mở chi tiết bảng</button>
             </div>
           `);
           const openBtn = document.getElementById("drawerOpenAsset");
@@ -363,7 +363,7 @@
           <section class="card stack-sm">
             <div class="card-header"><h2 class="card-title">Lịch sử chất lượng tổng hợp (90 ngày gần nhất)</h2></div>
             ${UI.renderTimeSeriesSvg((data.history_90d || []).slice(-30))}
-            <div class="xs muted">Số monitor đang gắn trên tài sản (đã lọc theo quyền): <strong>${(data.monitors || []).length}</strong></div>
+            <div class="xs muted">Số giám sát của bảng này: <strong>${(data.monitors || []).length}</strong></div>
           </section>`;
       } else if (activeTab === "impact") {
         dBody = `
@@ -378,7 +378,7 @@
         dBody = `
           <section class="card">
             <div class="card-header"><h2 class="card-title">Sự cố liên quan (${(data.incidents || []).length})</h2></div>
-            ${!(data.incidents || []).length ? UI.emptyState("Chưa có sự cố nào trên tài sản này", "") : `
+            ${!(data.incidents || []).length ? UI.emptyState("Bảng này chưa có sự cố nào", "") : `
             <div class="table-wrap"><table class="data-table">
               <thead><tr><th scope="col">Mã</th><th scope="col">Mức độ</th><th scope="col">Tiêu đề</th><th scope="col">Trạng thái</th><th scope="col">Mở</th></tr></thead>
               <tbody>${data.incidents.map(function (i) {
@@ -391,7 +391,7 @@
         <div class="page-header">
           <div>
             <h1>${UI.esc(a.name)}</h1>
-            <p class="page-subtitle mono">${UI.esc(a.fqn)} · Miền: ${UI.esc(UI.unitVi(a.domain))} · Tier ${a.tier}</p>
+            <p class="page-subtitle mono">${UI.esc(a.fqn)} · Miền: ${UI.esc(UI.unitVi(a.domain))} · Mức quan trọng: ${a.tier ?? "chưa xác định"}</p>
           </div>
           <div class="row-wrap">
             <button type="button" class="btn" data-back-health>Quay lại ${state.healthMode === "explore" ? "Khám phá dữ liệu" : "Sức khỏe dữ liệu"}</button>

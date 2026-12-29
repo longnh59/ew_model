@@ -77,10 +77,11 @@ def _secret_ref(job_code: str) -> str:
     return f"REPAIR:{job_code}"
 
 
-def _run(con: Any, sql: str, params: tuple[Any, ...] = ()) -> None:
+def _run(con: Any, sql: str, params: tuple[Any, ...] = ()) -> int:
     cur = con.cursor()
     try:
         cur.execute(sql, params)
+        return int(cur.rowcount or 0)
     finally:
         cur.close()
 
@@ -295,10 +296,13 @@ class RepairJobs:
         if hit:
             raise RepairRefused(f"Bảng {hit[0][0]} được khai báo xóa theo bảng này nên chưa sửa gì. Cần nạp lại bằng quy trình riêng.")
 
-    def _replace(self, con: Any, ad: Any, job: dict[str, Any], period: str, select_sql: str, cols: list[str], params: tuple[Any, ...], expect: int) -> None:
+    def _replace(self, con: Any, ad: Any, job: dict[str, Any], period: str, select_sql: str, cols: list[str], params: tuple[Any, ...], expect: int, old: int) -> None:
         n = self._names(job, ad)
         lst = ", ".join(col.qid_checked(c, ad, "column") for c in cols)
-        _run(con, f"DELETE FROM {n['t']} WHERE {n['p']} = {n['ph']}", (period,))
+        # Không phải CSDL nào cũng khóa được bảng: số dòng xóa khác số dòng vừa sao lưu nghĩa là có tiến trình khác vừa ghi vào kỳ này
+        gone = _run(con, f"DELETE FROM {n['t']} WHERE {n['p']} = {n['ph']}", (period,))
+        if gone not in (-1, old):
+            raise RepairRefused(f"Có tiến trình khác vừa ghi vào kỳ {period} trong lúc sửa. Đã hủy giao dịch, dữ liệu giữ nguyên.")
         _run(con, f"INSERT INTO {n['t']} ({lst}) {select_sql}", params)
         got = _count(con, f"SELECT COUNT(*) FROM {n['t']} WHERE {n['p']} = {n['ph']}", (period,))
         if got != expect:
@@ -361,13 +365,14 @@ class RepairJobs:
                         _run(con, f"LOCK TABLE {n['t']} IN SHARE ROW EXCLUSIVE MODE")
                     m = self._measure(con, ad, job, period)
                     _run(con, f"CREATE TABLE {b} AS SELECT * FROM {n['t']} WHERE 1=0")
-                    _run(con, f"INSERT INTO {b} SELECT * FROM {n['t']} WHERE {n['p']} = {n['ph']}", (period,))
+                    if _run(con, f"INSERT INTO {b} SELECT * FROM {n['t']} WHERE {n['p']} = {n['ph']}", (period,)) not in (-1, m["rows_before"]):
+                        raise RepairRefused(f"Có tiến trình khác vừa ghi vào kỳ {period} trong lúc sao lưu. Chưa sửa gì.")
                     if job["operation"] == "reload_partition":
                         lst = ", ".join(col.qid_checked(c, ad, "column") for c in m["cols"])
                         sql = f"SELECT {lst} FROM {n['src']} WHERE {n['p']} = {n['ph']}"
                     else:
                         sql = self._dedup_sql(job, ad, b, m["cols"], n)
-                    self._replace(con, ad, job, period, sql, m["cols"], (period,), m["rows_after"])
+                    self._replace(con, ad, job, period, sql, m["cols"], (period,), m["rows_after"], m["rows_before"])
                     if time.monotonic() - t0 > _MAX_SECONDS:
                         raise RepairRefused(f"Sửa quá {_MAX_SECONDS} giây nên đã hủy, dữ liệu giữ nguyên. Bảng này cần nạp lại bằng quy trình riêng.")
                     committing = True
@@ -560,7 +565,7 @@ class RepairJobs:
                         raise RepairRefused(f"Kỳ {period} đang có {now} dòng, khác {r['rows_after']} dòng lúc sửa xong. Đã có người hoặc job khác ghi thêm nên không hoàn tác tự động.")
                     cols = _columns(con, n["t"])
                     lst = ", ".join(col.qid_checked(c, ad, "column") for c in cols)
-                    self._replace(con, ad, job, period, f"SELECT {lst} FROM {b}", cols, (), r["rows_before"])
+                    self._replace(con, ad, job, period, f"SELECT {lst} FROM {b}", cols, (), r["rows_before"], now)
                     committing = True
                     con.commit()
                 except Exception:

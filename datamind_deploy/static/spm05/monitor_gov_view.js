@@ -2,7 +2,7 @@
 (function (global) {
   "use strict";
 
-  const DQ_GOALS_VI = {
+  const DQ_GOALS_VI = UI.DQ_GOALS_VI = {
     "DQ-01": "Đúng hạn (Freshness)", "DQ-02": "Khối lượng (Volume)",
     "DQ-03": "Đầy đủ (Completeness)", "DQ-04": "Không trùng (Uniqueness)",
     "DQ-05": "Hợp lệ (Validity)", "DQ-06": "Nhất quán (Consistency)",

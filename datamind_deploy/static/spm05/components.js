@@ -102,7 +102,7 @@
 
   // Mã lý do của máy chủ -> câu người dùng hiểu và biết phải làm gì tiếp
   const REASON_VI = {
-    ALL_RECOVERY_GATES_PASSED: "Mọi điều kiện phục hồi đều đạt.", METRIC_STILL_VIOLATING: "Số đo vẫn vượt ngưỡng. Kiểm tra lại bước sửa.",
+    REAL_EXECUTION: "chạy thật", ALL_RECOVERY_GATES_PASSED: "Mọi điều kiện phục hồi đều đạt.", METRIC_STILL_VIOLATING: "Số đo vẫn vượt ngưỡng. Kiểm tra lại bước sửa.",
     IMPROVED_BUT_OUTSIDE_SLA_OR_BAND: "Số đo đã giảm nhưng chưa về mức bình thường.", AWAITING_CONSECUTIVE_CLEAN_PERIODS: "Cần thêm kỳ đạt liên tiếp trước khi đóng.",
     STALE_WATERMARK_NOT_NEWER: "Bảng chưa có dữ liệu mới kể từ lúc phát hiện lỗi. Hãy sửa hoặc nạp lại dữ liệu rồi đo lại.",
     SAMPLE_BELOW_MINIMUM: "Kỳ này có quá ít dòng để kết luận.", DOWNSTREAM_IMPACTS_STILL_OPEN: "Bảng phía sau vẫn còn sự cố chưa đóng.",
@@ -112,10 +112,16 @@
   };
   const reasonVi = code => REASON_VI[code] || STATUS_META[code]?.label || plain(code || "");
 
+  // Tên đội theo mã, nạp một lần lúc đăng nhập; mã không có trong danh mục thì giữ nguyên để còn tra được
+  const TEAMS = Object.create(null);
+  const setTeams = list => (list || []).forEach(t => { TEAMS[t.team_id] = t.name || t.team_id; });
+  const teamVi = id => TEAMS[id] || id;
+
   // Bỏ mã nội bộ khỏi câu do máy chủ trả về trước khi hiện cho người dùng
   function plain(text) {
     return String(text ?? "").replace(/^BLOCKED(?: \([^)]*\))?:\s*/, "").replace(/\b(?:HTTP )?\((?:HTTP )?\d{3}\)/g, "")
-      .replace(/\b[A-Z][A-Z]+(?:_[A-Z]+)*\b/g, w => REASON_VI[w] || (STATUS_META[w] && w !== "NEW" ? "“" + STATUS_META[w].label + "”" : w));
+      .replace(/\b[A-Z][A-Z]+(?:_[A-Z]+)*\b/g, w => REASON_VI[w] || (STATUS_META[w] && w !== "NEW" ? "“" + STATUS_META[w].label + "”" : w))
+      .replace(/\b(?:team:)?(\w+)\b/g, (w, id) => TEAMS[id] || w);
   }
 
   const ACTION_VI = {
@@ -450,7 +456,7 @@
     unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",hr:"Nhân sự",public:"Dữ liệu công",central:"Toàn hệ thống",unassigned:"Chưa gán miền"})[key] || key,
     esc, icon, statusBadge, priorityBadge, gridGlyph,
     renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg,
-    showToast, clearToasts, help, plain, reasonVi, actionVi, metricVi, rangeVi, slaOf, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
+    showToast, clearToasts, help, plain, setTeams, teamVi, reasonVi, actionVi, metricVi, rangeVi, slaOf, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
     emptyState, errorState, skeletonBlock,
   };
 })(window);
