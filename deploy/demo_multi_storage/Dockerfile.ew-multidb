@@ -1,0 +1,6 @@
+# DEV-only overlay image adding multi-DB read-only drivers on top of ew-model-dev:local.
+# Keeps production deploy/docker/Dockerfile and datamind_deploy/requirements.txt untouched.
+FROM ew-model-dev:local
+USER root
+RUN pip install --no-cache-dir "pymysql>=1.1.0" "clickhouse-connect>=0.7.0" "duckdb>=1.1.0"
+USER ewops

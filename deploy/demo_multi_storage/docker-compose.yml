@@ -1,0 +1,163 @@
+name: ew-demo-sources
+
+# Multi-Storage DEV Demo Sources:
+#   1. demo_bank_pg       (PostgreSQL 16)       -> 127.0.0.1:5435
+#   2. demo_ecom_mysql    (MySQL 8.4)           -> 127.0.0.1:3307
+#   3. demo_telemetry_ch  (ClickHouse 24.8)     -> 127.0.0.1:8123 / 9009
+#   4. demo_datalake_minio (MinIO S3)           -> 127.0.0.1:9002 / 9003
+#   5. demo_finance_lake.db (SQLite)            -> /opt/ew_model/demo_sqlite/
+#
+# All host ports bind ONLY to 127.0.0.1 so nothing is exposed publicly.
+
+services:
+  demo_bank_pg:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bank_dwh
+      POSTGRES_USER: dwh_admin
+      POSTGRES_PASSWORD: ${DEMO_PG_ADMIN_PASS:?missing DEMO_PG_ADMIN_PASS}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:5435:5432"
+    volumes:
+      - pg_bank_data:/var/lib/postgresql/data
+    networks:
+      - openmetadata_app_net
+      - ew-dev_default
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dwh_admin -d bank_dwh"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  demo_ecom_mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+07:00
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DEMO_MYSQL_ROOT_PASS:?missing DEMO_MYSQL_ROOT_PASS}
+      MYSQL_DATABASE: ecom_oltp
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - mysql_ecom_data:/var/lib/mysql
+    networks:
+      - openmetadata_app_net
+      - ew-dev_default
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  demo_telemetry_ch:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: analytics_olap
+      CLICKHOUSE_USER: ch_admin
+      CLICKHOUSE_PASSWORD: ${DEMO_CH_ADMIN_PASS:?missing DEMO_CH_ADMIN_PASS}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9009:9000"
+    volumes:
+      - ch_telemetry_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    networks:
+      - openmetadata_app_net
+      - ew-dev_default
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  demo_datalake_minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${DEMO_MINIO_USER:?missing DEMO_MINIO_USER}
+      MINIO_ROOT_PASSWORD: ${DEMO_MINIO_PASS:?missing DEMO_MINIO_PASS}
+      TZ: Asia/Ho_Chi_Minh
+    ports:
+      - "127.0.0.1:9002:9000"
+      - "127.0.0.1:9003:9001"
+    volumes:
+      - minio_lake_data:/data
+    networks:
+      - openmetadata_app_net
+      - ew-dev_default
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  demo_seeder:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: Dockerfile.seeder
+    image: ew-demo-seeder:local
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      DEMO_PG_HOST: demo_bank_pg
+      DEMO_PG_PORT: "5432"
+      DEMO_PG_DB: bank_dwh
+      DEMO_PG_ADMIN_USER: dwh_admin
+      DEMO_PG_ADMIN_PASS: ${DEMO_PG_ADMIN_PASS}
+      DEMO_PG_RO_USER: dwh_ro
+      DEMO_PG_RO_PASS: ${DEMO_PG_RO_PASS:?missing DEMO_PG_RO_PASS}
+      DEMO_MYSQL_HOST: demo_ecom_mysql
+      DEMO_MYSQL_PORT: "3306"
+      DEMO_MYSQL_ROOT_PASS: ${DEMO_MYSQL_ROOT_PASS}
+      DEMO_MYSQL_RO_USER: ecom_ro
+      DEMO_MYSQL_RO_PASS: ${DEMO_MYSQL_RO_PASS:?missing DEMO_MYSQL_RO_PASS}
+      DEMO_CH_HOST: demo_telemetry_ch
+      DEMO_CH_PORT: "8123"
+      DEMO_CH_DB: analytics_olap
+      DEMO_CH_ADMIN_USER: ch_admin
+      DEMO_CH_ADMIN_PASS: ${DEMO_CH_ADMIN_PASS}
+      DEMO_CH_RO_USER: ch_ro
+      DEMO_CH_RO_PASS: ${DEMO_CH_RO_PASS:?missing DEMO_CH_RO_PASS}
+      DEMO_MINIO_ENDPOINT: http://demo_datalake_minio:9000
+      DEMO_MINIO_USER: ${DEMO_MINIO_USER}
+      DEMO_MINIO_PASS: ${DEMO_MINIO_PASS}
+      DEMO_SQLITE_DIR: /demo_sqlite
+      OM_BASE_URL: ${OM_BASE_URL:-https://om-tls:8443/api/v1}
+      OM_BOT_TOKEN: ${OM_BOT_TOKEN:-}
+      EW_API_URL: ${EW_API_URL:-http://web:8766}
+      DQ_OIDC_ISSUER: ${DQ_OIDC_ISSUER:-}
+      DQ_OIDC_AUDIENCE: ${DQ_OIDC_AUDIENCE:-}
+      DQ_OIDC_HS256_SECRET: ${DQ_OIDC_HS256_SECRET:-}
+      SSL_CERT_FILE: /etc/ew/certs/dev-cert.pem
+    volumes:
+      - ${DEMO_SQLITE_HOST_DIR:-/opt/ew_model/demo_sqlite}:/demo_sqlite
+      - ${EW_TLS_CERT_PATH:-/opt/ew_model/certs/dev-cert.pem}:/etc/ew/certs/dev-cert.pem:ro
+    networks:
+      - openmetadata_app_net
+      - ew-dev_default
+
+volumes:
+  pg_bank_data:
+  mysql_ecom_data:
+  ch_telemetry_data:
+  minio_lake_data:
+
+networks:
+  openmetadata_app_net:
+    external: true
+  ew-dev_default:
+    external: true

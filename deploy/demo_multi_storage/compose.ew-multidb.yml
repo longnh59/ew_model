@@ -1,0 +1,18 @@
+# DEV-only compose overlay for EW Model (deploy/docker/compose.dev.yml).
+# Adds read-only multi-DB drivers, read-only SQLite demo mount, and password_env references.
+x-multidb: &multidb
+  image: ew-model-dev-multidb:local
+  environment:
+    DEMO_PG_RO_PASS: ${DEMO_PG_RO_PASS:?missing DEMO_PG_RO_PASS}
+    DEMO_MYSQL_RO_PASS: ${DEMO_MYSQL_RO_PASS:?missing DEMO_MYSQL_RO_PASS}
+    DEMO_CH_RO_PASS: ${DEMO_CH_RO_PASS:?missing DEMO_CH_RO_PASS}
+  volumes:
+    - ${DEMO_SQLITE_HOST_DIR:-/opt/ew_model/demo_sqlite}:/var/lib/ew_model/demo_sqlite:ro
+
+services:
+  web:
+    <<: *multidb
+  scheduler:
+    <<: *multidb
+  outbox:
+    <<: *multidb
