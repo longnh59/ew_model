@@ -329,7 +329,8 @@
       history.replaceState(null,"",location.pathname);
       location.reload();
     });
-    document.getElementById("signOut").addEventListener("click", () => {
+    document.getElementById("signOut").addEventListener("click", async () => {
+      try { await API.post("/api/v2/auth/logout", {}); } catch (_) {}
       sessionStorage.removeItem("spm05_session");
       API.setSession("");
       history.replaceState(null,"",location.pathname);
@@ -361,15 +362,49 @@
         const saved = sessionStorage.getItem("spm05_session");
         if (saved) await enter(saved);
       } else {
-        form.innerHTML = `<p class="small muted">Sử dụng mã truy cập ngắn hạn do hệ thống định danh của đơn vị cấp. Mã chỉ được giữ trong bộ nhớ của trang.</p>
-          <form class="stack-md"><label class="form-group">Mã truy cập OIDC<input class="input" type="password" autocomplete="off" required></label><button class="btn btn-primary">Đăng nhập</button></form>`;
-        form.querySelector("form").addEventListener("submit", e => {
+        form.innerHTML = `<p class="small muted">Đăng nhập bằng tài khoản <strong>OpenMetadata</strong> của bạn (EW không lưu mật khẩu cục bộ).</p>
+          <form id="omAccountLoginForm" class="stack-md">
+            <label class="form-group">Email tài khoản<input id="loginEmail" class="input" type="email" autocomplete="username" placeholder="admin@open-metadata.org" required></label>
+            <label class="form-group">Mật khẩu<input id="loginPassword" class="input" type="password" autocomplete="current-password" required></label>
+            <button id="loginSubmit" class="btn btn-primary" type="submit">Đăng nhập</button>
+          </form>
+          <details class="small stack-sm">
+            <summary class="muted">Hoặc đăng nhập bằng Mã truy cập OIDC (SSO/JWT)</summary>
+            <form id="oidcTokenLoginForm" class="stack-md">
+              <label class="form-group">Mã truy cập OIDC<input id="loginOidcToken" class="input" type="password" autocomplete="off" required></label>
+              <button class="btn" type="submit">Đăng nhập bằng mã OIDC</button>
+            </form>
+          </details>`;
+        form.querySelector("#omAccountLoginForm").addEventListener("submit", async e => {
           e.preventDefault();
-          const input = form.querySelector("input");
+          error.textContent = "";
+          const emailInput = form.querySelector("#loginEmail");
+          const passInput = form.querySelector("#loginPassword");
+          const btn = form.querySelector("#loginSubmit");
+          const email = emailInput.value.trim();
+          const password = passInput.value;
+          passInput.value = "";
+          if (!email || !password) return;
+          btn.disabled = true;
+          try {
+            const res = await API.post("/api/v2/auth/login", { email, password });
+            if (!res?.token) throw new Error("Không nhận được phiên đăng nhập.");
+            await enter(res.token);
+          } catch (err) {
+            error.textContent = err?.message || "Đăng nhập thất bại. Vui lòng kiểm tra email và mật khẩu.";
+          } finally {
+            btn.disabled = false;
+          }
+        });
+        form.querySelector("#oidcTokenLoginForm").addEventListener("submit", e => {
+          e.preventDefault();
+          const input = form.querySelector("#loginOidcToken");
           const token = input.value.trim();
           input.value = "";
           if (token) enter(token);
         });
+        const saved = sessionStorage.getItem("spm05_session");
+        if (saved) await enter(saved);
       }
     } catch (_) { form.textContent = "Không kết nối được máy chủ. Hãy tải lại trang."; }
   }

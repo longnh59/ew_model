@@ -17,6 +17,6 @@ RUN pip install --no-cache-dir \
     "boto3>=1.35.0"
 
 WORKDIR /app
-COPY catalog_spec.py seed_all_sources.py ingest_and_enrich_om.py sync_to_ew.py /app/
+COPY catalog_spec.py seed_all_sources.py ingest_and_enrich_om.py sync_to_ew.py provision_om_accounts.py /app/
 
 CMD ["python", "/app/seed_all_sources.py"]

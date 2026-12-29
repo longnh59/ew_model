@@ -3,6 +3,7 @@
 Tất cả đường dẫn API OpenMetadata được tập trung tại OM_API_PATHS để dễ đổi theo phiên bản (SP-1b).
 Mọi thông tin xác thực chỉ đọc từ biến môi trường OM_JWT_TOKEN; địa chỉ máy chủ đọc từ OM_BASE_URL.
 """
+import base64
 import json
 import math
 import os
@@ -158,6 +159,23 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
                     raise
                 time.sleep(self.retry_backoff_s * (2 ** attempt))
         raise last_exc
+
+    def authenticate_user(self, email: str, password: str) -> dict:
+        """Xác thực tài khoản trực tiếp với OpenMetadata POST /api/v1/users/login (mật khẩu base64, không lưu mật khẩu tại EW)."""
+        if not self.base_url:
+            raise ValueError("Chưa cấu hình OM_BASE_URL cho OpenMetadataAdapter")
+        b64_pw = base64.b64encode(password.encode("utf-8")).decode("ascii")
+        url = f"{self.base_url}/api/v1/users/login"
+        data = json.dumps({"email": email, "password": b64_pw}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={"Accept": "application/json", "Content-Type": "application/json"},
+        )
+        with self._opener.open(req, timeout=min(10, self.timeout)) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
 
     def _paginate(self, path_base, query_params=None, page_size=100):
         """CON-08: Đọc toàn bộ các trang kết quả qua paging.after thay vì giới hạn cứng 200."""

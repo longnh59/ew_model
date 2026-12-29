@@ -682,7 +682,19 @@ def _v2_governance_om_contract_sync(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_auth_login(svc, _m, body, _headers, _query):
+    r = svc.login_with_om_account(body or {})
+    return r.get("status_code", 200), r
+
+
+def _v2_auth_logout(svc, _m, _body, headers, query):
+    r = svc.logout_session(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
 ROUTES_V2 = (
+    ("POST", re.compile(r"^/api/v2/auth/login$"), _v2_auth_login),
+    ("POST", re.compile(r"^/api/v2/auth/logout$"), _v2_auth_logout),
     ("GET", re.compile(r"^/api/v2/explore/assets$"), _v2_explore_assets),
     ("GET", re.compile(r"^/api/v2/governance/org$"), _v2_governance_org),
     ("POST", re.compile(r"^/api/v2/governance/permission-check$"), _v2_governance_permission_check),

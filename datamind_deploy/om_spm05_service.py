@@ -477,6 +477,7 @@ class SPM05OperatorService:
         )
         self.sp17_sources = sp17_mod.SP17OpenMetadataSourceManager(self)
         self.sp18_plans = sp18_mod.SP18PlanAndExecutorService(self)
+        self._login_failures: dict[str, list[float]] = {}
 
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
@@ -1230,6 +1231,125 @@ class SPM05OperatorService:
                 raise
             self.iam.limits[uid] = new
             return {"status_code": 200, "account": new}
+
+    def login_with_om_account(self, body):
+        """Xác thực tài khoản Email + Mật khẩu trực tiếp qua OpenMetadata (không lưu mật khẩu cục bộ tại EW)."""
+        import time
+        import urllib.error
+
+        if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
+            return {"status_code": 400, "error": "Đăng nhập tài khoản OpenMetadata chỉ khả dụng khi kết nối OpenMetadata REST."}
+        if self.iam.adapter is None or self.iam.oidc_verifier is None:
+            return {"status_code": 400, "error": "Chưa cấu hình OpenMetadata REST adapter hoặc bộ xác thực phiên phía máy chủ."}
+
+        email_l = str((body or {}).get("email") or "").strip().lower()
+        password = str((body or {}).get("password") or "")
+        if not email_l or not password:
+            return {"status_code": 400, "error": "Vui lòng nhập đầy đủ email và mật khẩu OpenMetadata."}
+
+        now = time.time()
+        with self._lock:
+            hist = [t for t in self._login_failures.get(email_l, []) if now - t < 300.0]
+            if len(hist) >= 5:
+                self._login_failures[email_l] = hist
+                return {"status_code": 429, "error": "Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau 5 phút."}
+            self._login_failures[email_l] = hist
+
+        try:
+            om_resp = self.iam.adapter.authenticate_user(email_l, password)
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code in (400, 401, 403):
+                with self._lock:
+                    self._login_failures.setdefault(email_l, []).append(time.time())
+                return {"status_code": 401, "error": "Email hoặc mật khẩu OpenMetadata không đúng."}
+            return {"status_code": 503, "error": f"OpenMetadata trả HTTP {code} khi xác thực tài khoản."}
+        except Exception:
+            return {"status_code": 503, "error": "Không kết nối được OpenMetadata để xác thực tài khoản."}
+
+        if not isinstance(om_resp, dict) or not str(om_resp.get("accessToken") or "").strip():
+            with self._lock:
+                self._login_failures.setdefault(email_l, []).append(time.time())
+            return {"status_code": 401, "error": "Email hoặc mật khẩu OpenMetadata không đúng."}
+
+        with self._lock:
+            self._login_failures.pop(email_l, None)
+
+        matched_uid = self.iam.users_by_lookup.get(email_l)
+        if not matched_uid:
+            try:
+                with self._lock:
+                    self.iam.sync_if_stale(force=True, include_lineage=False)
+                    self._refresh_fixture_from_rest_catalog()
+            except Exception:
+                pass
+            matched_uid = self.iam.users_by_lookup.get(email_l)
+
+        if not matched_uid:
+            return {"status_code": 403, "error": "Tài khoản chưa được đồng bộ hoặc ánh xạ trong OpenMetadata (từ chối mặc định)."}
+
+        user = self.iam.users_by_id.get(matched_uid)
+        if not user or matched_uid in self.iam.revoked_user_ids or not user.get("active"):
+            return {"status_code": 403, "error": f"Tài khoản {matched_uid} đã bị thu hồi quyền hoặc ngừng hoạt động."}
+        if user.get("role") == "NoAccess" or not user.get("permissions"):
+            return {"status_code": 403, "error": f"Tài khoản {matched_uid} chưa được ánh xạ vai trò EW hợp lệ."}
+
+        secret = self.iam.oidc_verifier._get_secret()
+        if not secret:
+            return {"status_code": 500, "error": "Máy chủ chưa cấu hình khóa ký phiên (DQ_OIDC_HS256_SECRET)."}
+
+        iat = int(time.time())
+        ttl = 8 * 3600
+        claims = {
+            "sub": email_l,
+            "email": email_l,
+            "preferred_username": user["user_id"],
+            "iat": iat,
+            "exp": iat + ttl,
+            "jti": str(uuid.uuid4()),
+        }
+        if self.iam.oidc_verifier.issuer:
+            claims["iss"] = self.iam.oidc_verifier.issuer
+        if self.iam.oidc_verifier.audience:
+            claims["aud"] = self.iam.oidc_verifier.audience
+        tok = rest_iam_mod.issue_hs256_jwt(claims, secret)
+
+        with self._lock:
+            self._audit(
+                user["user_id"], user["role"], "auth_login", "session", user["user_id"], "all",
+                None, "OPENMETADATA_BASIC_AUTH", "Đăng nhập bằng tài khoản OpenMetadata",
+            )
+            self.con.commit()
+
+        return {
+            "status_code": 200,
+            "token": tok,
+            "expires_in": ttl,
+            "user": {
+                "user_id": user["user_id"],
+                "display_name": user["display_name"],
+                "email": user.get("email", email_l),
+                "role": user["role"],
+                "domains": user.get("domains", []),
+                "permissions": user.get("permissions", []),
+            },
+        }
+
+    def logout_session(self, session_id):
+        """Thu hồi tức thời phiên làm việc hiện tại (jti)."""
+        sid = str(session_id or "").strip()
+        if isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog) and sid and self.iam.oidc_verifier is not None:
+            try:
+                claims = self.iam.oidc_verifier.verify(sid)
+                jti = str(claims.get("jti") or "").strip()
+                if jti:
+                    self.iam.revoke_token(jti)
+            except Exception:
+                pass
+        elif hasattr(self.iam, "revoke_session") and sid:
+            self.iam.revoke_session(sid)
+        return {"status_code": 200, "ok": True}
 
     def get_bootstrap(self, session_id):
         ident = self.iam.list_demo_identities()
