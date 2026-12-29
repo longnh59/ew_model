@@ -99,6 +99,7 @@ def verify_incident_recovery(
                 "q59_auto_close": "UNDECIDED_MANUAL_ONLY",
                 "evidence_ttl_minutes_configured": evidence_ttl_min,
                 "required_stable_periods": req_stable,
+                **({"data_changed_at": pol["data_changed_at"]} if pol.get("data_changed_at") else {}),
             },
         }
 
@@ -164,7 +165,11 @@ def verify_incident_recovery(
         )
     raw_orig_wm = original_evidence.get("watermark")
     orig_wm = _parse_ts(str(raw_orig_wm)) if (raw_orig_wm is not None and str(raw_orig_wm).strip()) else None
-    if orig_wm is not None and new_wm <= orig_wm:
+    # DEC-74: dữ liệu đã được sửa lúc `data_changed_at` và lần đo này diễn ra sau đó thì mốc cập nhật cũ không còn là dấu hiệu "chưa nạp lại"
+    changed_at = _parse_ts(str(pol["data_changed_at"])) if pol.get("data_changed_at") else None
+    remeasured_at = _parse_ts(str(remeasure_observation.get("measured_at") or ""))
+    measured_after_change = bool(changed_at and remeasured_at and remeasured_at > changed_at)
+    if orig_wm is not None and new_wm <= orig_wm and not measured_after_change:
         return _result(
             RecoveryState.STILL_FAILING,
             "STALE_WATERMARK_NOT_NEWER",

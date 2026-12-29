@@ -56,6 +56,7 @@ import sp22_ai_writes as sp22_ai
 import sp22_connections as sp22_conn
 import sp18_ai_plans_and_executor as sp18_mod
 import sp21_om_governance as sp21_mod
+import sp25_repair_jobs as sp25_repair
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 logger = logging.getLogger("om_spm05_service")
@@ -493,6 +494,7 @@ class SPM05OperatorService:
         self.config_store.vault = self.personal_ai.vault  # DEC-63: một khóa chủ cho khóa AI và mật khẩu CSDL
         self.sp17_sources = sp17_mod.SP17OpenMetadataSourceManager(self)
         self.sp18_plans = sp18_mod.SP18PlanAndExecutorService(self)
+        self.repair_jobs = sp25_repair.RepairJobs(self)
         self.ai_writes = sp22_ai.AIWriteRequests(self)
         if self.store.backend_type == "postgresql":
             self.con.execute(f"SELECT pg_advisory_unlock({PG_MIGRATION_ADVISORY_LOCK_KEY})")
@@ -1934,7 +1936,8 @@ class SPM05OperatorService:
                 "ai_diagnose": ("use_ai_advisor" in perms),
                 "propose_plan": is_open and ("propose_plan" in perms),
                 "approve_plan": is_open and ("approve_plan" in perms),
-                "remeasure": is_open and ("remeasure_incident" in perms),
+                "remeasure": is_open and bool({"remeasure_incident", "verify_recovery"} & perms),
+                "execute_plan": is_open and ("execute_plan" in perms),
                 "close": is_open and ("close_incident" in perms),
             }
             assignable_users = [
@@ -1981,6 +1984,9 @@ class SPM05OperatorService:
                 "chart_points": history_pts,
                 "upstreams": ups,
                 "plans": plans,
+                "repair_options": self.repair_jobs.for_incident(inc) if "propose_plan" in perms else [],
+                "repair_runs": self.repair_jobs.runs_for_incident(incident_id),
+                "plan_tools": [{"code": k, "label": v["label_vi"]} for k, v in sp18_mod.ALLOWED_PLAN_TOOLS.items()],
                 "ai_history": ai_hist,
                 "audit_timeline": audit,
                 "allowed_actions": allowed_actions,
@@ -2158,6 +2164,12 @@ class SPM05OperatorService:
         }
         if sched_cfg.get("recovery_evidence_ttl_minutes") is not None:
             pol["evidence_ttl_minutes"] = float(sched_cfg["recovery_evidence_ttl_minutes"])
+        # DEC-74 (Q-75): hai trường hợp mốc cập nhật không mới hơn dù dữ liệu đã được sửa thật
+        repaired = self.repair_jobs.repaired_at(inc["incident_id"]) if hasattr(self, "repair_jobs") else None
+        if repaired:
+            pol["data_changed_at"] = repaired
+        elif inc.get("dq_code") == "DQ-13":  # mốc của nhóm này là giờ dữ liệu về lớn nhất; sửa bản ghi về trễ làm mốc lùi lại
+            pol["data_changed_at"] = (inc.get("original_evidence") or {}).get("measured_at")
         return pol
 
     @staticmethod
@@ -2371,6 +2383,9 @@ class SPM05OperatorService:
             if not row:
                 return {"status_code": 404, "error": f"Không tìm thấy sự cố {incident_id}"}
             auth = self.iam.authorize(session_id, "remeasure_incident", domain=row["domain"])
+            if not auth["allowed"]:  # DEC-73 (Q-73): người có quyền xác minh phục hồi cũng được đo lại; đo lại chỉ đọc nguồn
+                verify = self.iam.authorize(session_id, "verify_recovery", domain=row["domain"])
+                auth = verify if verify["allowed"] else auth
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
             return self._run_remeasure_internal(auth["user"], incident_id, idempotency_key=idempotency_key)

@@ -188,6 +188,7 @@ class BackendPG(unittest.TestCase):
             ("008_sp21_1_canonical_asset_id_up.sql", "008_sp21_1_canonical_asset_id_down.sql"),
             ("009_sp21_2_instance_isolation_up.sql", "009_sp21_2_instance_isolation_down.sql"),
             ("010_sp22_connection_secret_ai_write_up.sql", "010_sp22_connection_secret_ai_write_down.sql"),
+            ("011_sp25_repair_jobs_up.sql", "011_sp25_repair_jobs_down.sql"),
         ]
         for up_f, dn_f in expected_pairs:
             self.assertTrue((up_dir / up_f).is_file(), up_f)
@@ -202,7 +203,7 @@ class BackendPG(unittest.TestCase):
             raw_pg.autocommit = False
             with closing(raw_pg.cursor()) as cur:
                 # 1. Migrations 005..009 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql", "010_sp22_connection_secret_ai_write_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql", "010_sp22_connection_secret_ai_write_up.sql", "011_sp25_repair_jobs_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -210,11 +211,11 @@ class BackendPG(unittest.TestCase):
                                 continue
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("010_sp22_connection_secret_ai_write_down.sql", "009_sp21_2_instance_isolation_down.sql", "008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
+                for fname in ("011_sp25_repair_jobs_down.sql", "010_sp22_connection_secret_ai_write_down.sql", "009_sp21_2_instance_isolation_down.sql", "008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
                     for stmt in sp08_core._split_sql_statements((down_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql", "010_sp22_connection_secret_ai_write_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql", "010_sp22_connection_secret_ai_write_up.sql", "011_sp25_repair_jobs_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")

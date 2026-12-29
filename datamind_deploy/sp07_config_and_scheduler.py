@@ -1519,17 +1519,21 @@ class SP07ConfigCenterStore:
                 (cid, cfg["name"], cfg["db_type"], json.dumps(cfg, ensure_ascii=False), status_val, ver_status, tested_at, last_err, actor_id, now),
             )
             if enc:
-                self.con.execute(
-                    "INSERT INTO sp22_db_connection_secret(conn_id, secret_version, crypto_backend, key_version, nonce_b64, ciphertext_b64, tag_b64, aad_hash, updated_by, updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conn_id) DO UPDATE SET secret_version=excluded.secret_version, "
-                    "crypto_backend=excluded.crypto_backend, key_version=excluded.key_version, nonce_b64=excluded.nonce_b64, "
-                    "ciphertext_b64=excluded.ciphertext_b64, tag_b64=excluded.tag_b64, aad_hash=excluded.aad_hash, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
-                    (cid, cfg["secret_version"], enc["crypto_backend"], enc["key_version"], enc["nonce_b64"], enc["ciphertext_b64"], enc["tag_b64"], enc["aad_hash"], actor_id, now),
-                )
+                self.store_secret(cid, cfg["secret_version"], enc, actor_id, now)
             elif not cfg.get("secret_version"):
                 self.con.execute("DELETE FROM sp22_db_connection_secret WHERE conn_id=?", (cid,))
             self.con.commit()
             return self.get_connection(cid)
+
+    def store_secret(self, ref: str, version: str, enc: dict[str, Any], actor_id: str, now: str) -> None:
+        """Lưu bản mã mật khẩu CSDL. Người gọi giữ khóa và commit. `ref` là mã kết nối hoặc `REPAIR:<mã job>` (tài khoản ghi của job sửa dữ liệu)."""
+        self.con.execute(
+            "INSERT INTO sp22_db_connection_secret(conn_id, secret_version, crypto_backend, key_version, nonce_b64, ciphertext_b64, tag_b64, aad_hash, updated_by, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conn_id) DO UPDATE SET secret_version=excluded.secret_version, "
+            "crypto_backend=excluded.crypto_backend, key_version=excluded.key_version, nonce_b64=excluded.nonce_b64, "
+            "ciphertext_b64=excluded.ciphertext_b64, tag_b64=excluded.tag_b64, aad_hash=excluded.aad_hash, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (ref, version, enc["crypto_backend"], enc["key_version"], enc["nonce_b64"], enc["ciphertext_b64"], enc["tag_b64"], enc["aad_hash"], actor_id, now),
+        )
 
     def set_connection_enabled(self, conn_id: str, enabled: bool) -> dict[str, Any]:
         with self._lock:

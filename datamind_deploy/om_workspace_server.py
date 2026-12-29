@@ -724,7 +724,37 @@ def _v2_auth_logout(svc, _m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_repair_list(svc, _m, _body, headers, query):
+    r = svc.repair_jobs.list(_extract_session_id(headers, query))
+    return r["status_code"], r
+
+
+def _v2_repair_save(svc, _m, body, headers, query):
+    r = svc.repair_jobs.save(_extract_session_id(headers, query), body)
+    return r["status_code"], r
+
+
+def _v2_repair_probe(svc, _m, body, headers, query):
+    r = svc.repair_jobs.probe(_extract_session_id(headers, query), body)
+    return r["status_code"], r
+
+
+def _v2_repair_state(svc, m, body, headers, query):
+    r = svc.repair_jobs.set_state(_extract_session_id(headers, query), m.group("id"), str(body.get("action") or ""))
+    return r["status_code"], r
+
+
+def _v2_repair_rollback(svc, m, _body, headers, query):
+    r = svc.repair_jobs.rollback(_extract_session_id(headers, query), m.group("id"))
+    return r["status_code"], r
+
+
 ROUTES_V2 = (
+    ("GET", re.compile(r"^/api/v2/repair-jobs$"), _v2_repair_list),
+    ("POST", re.compile(r"^/api/v2/repair-jobs$"), _v2_repair_save),
+    ("POST", re.compile(r"^/api/v2/repair-jobs/probe$"), _v2_repair_probe),
+    ("POST", re.compile(r"^/api/v2/repair-jobs/(?P<id>[A-Za-z0-9_-]+)/state$"), _v2_repair_state),
+    ("POST", re.compile(r"^/api/v2/repair-runs/(?P<id>[A-Za-z0-9_-]+)/rollback$"), _v2_repair_rollback),
     ("POST", re.compile(r"^/api/v2/auth/login$"), _v2_auth_login),
     ("POST", re.compile(r"^/api/v2/auth/logout$"), _v2_auth_logout),
     ("GET", re.compile(r"^/api/v2/explore/assets$"), _v2_explore_assets),
