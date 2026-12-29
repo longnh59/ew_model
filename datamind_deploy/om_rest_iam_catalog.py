@@ -455,6 +455,8 @@ class OpenMetadataRestIamCatalog:
                     new_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
                 except Exception:
                     new_lineage[fqn] = {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
+            elif fqn in self.lineage_by_fqn:  # bỏ qua lineage là không đọc lại, không phải xóa
+                new_lineage[fqn] = self.lineage_by_fqn[fqn]
 
         # SP-07: Đồng bộ pipelines và dashboards từ OpenMetadata (chịu lỗi 404 nếu OM cũ/mock tối giản chưa bật endpoint)
         new_pipelines: dict[str, dict[str, Any]] = {}
@@ -712,7 +714,13 @@ class OpenMetadataRestIamCatalog:
         if user.get("role") == "NoAccess" or not user.get("permissions"):
             return None, 403, f"Tài khoản {matched_uid} chưa được ánh xạ vai trò EW hợp lệ"
 
-        return {**user, "oidc_jti": claims.get("jti"), "oidc_sub": claims.get("sub")}, 200, "OK"
+        # DEC-64: kết quả hỏi quyền từ OpenMetadata lúc đăng nhập nằm trong phiên do máy chủ ký; vai trò và trạng thái vẫn lấy theo lần đồng bộ mới nhất.
+        # ponytail: quyền bảng bị thu hồi trong OpenMetadata có hiệu lực ở lần đăng nhập sau (phiên tối đa 8 giờ); cần tức thời thì hỏi lại theo TTL
+        view = str(claims.get("ew_om_view") or "unverified")
+        out = {**user, "oidc_jti": claims.get("jti"), "oidc_sub": claims.get("sub"), "om_view_access": view}
+        if view == "allow":
+            out["om_permissions_verified"] = True
+        return out, 200, "OK"
 
     def domain_in_scope(self, user: dict[str, Any] | None, domain: str | None) -> bool:
         if not user or not user.get("active"):

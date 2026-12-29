@@ -708,6 +708,7 @@ class TestSP12SixteenDQFullE2EMatrix(unittest.TestCase):
             sc, pv = _http_json(base, "POST", "/api/v2/monitors/preview", token=tok, body={
                 "asset_fqn": "dwh.banking.raw_banking_t02", "alert_code": "DQ05-T01",
                 "conn_id": "CONN-SP12-LIVE", "available_metrics": dq05_req,
+                "table_name": "raw_giao_dich", "column_name": "amount",
                 "rule_spec": {"rule_type": "range", "min_val": 0, "max_val": 1000000},
             })
             self.assertEqual(sc, 200, pv)

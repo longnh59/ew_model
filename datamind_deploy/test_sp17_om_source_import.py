@@ -87,8 +87,8 @@ class TestSP17OmSourceImport(unittest.TestCase):
         self.src_sqlite = self.tmp_dir / "source_orders.db"
         with closing(sqlite3.connect(self.src_sqlite)) as con:
             for i in range(1, 8):
-                con.execute(f"CREATE TABLE tbl_{i:02d} (id INTEGER PRIMARY KEY, observed_for TEXT, amount REAL)")
-                con.execute(f"INSERT INTO tbl_{i:02d} VALUES (1, '2026-12-20', {i * 100.0})")
+                con.execute(f"CREATE TABLE tbl_{i:02d} (id INTEGER PRIMARY KEY, observed_for TEXT, amount REAL, updated_at TEXT)")
+                con.execute(f"INSERT INTO tbl_{i:02d} VALUES (1, '2026-12-20', {i * 100.0}, '2026-12-20T23:00:00+07:00')")
             con.commit()
         self.svc = SPM05OperatorService(db_path=str(self.db_path))
 

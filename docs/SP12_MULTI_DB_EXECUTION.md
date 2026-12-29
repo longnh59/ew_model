@@ -36,6 +36,6 @@
    - Mọi kết nối được bọc trong `contextlib.closing(...)` bảo đảm không rò rỉ file descriptor / socket khi xảy ra ngoại lệ hoặc timeout.
 4. **Bảo vệ bí mật (R-24):**
    - Cấm lưu `password`, `passwd`, `secret`, `token`, `api_key`, `jwt`, `access_key` dạng rõ trong cấu hình kết nối (`reject_plaintext_secrets`).
-   - Chỉ lưu tham chiếu tên biến môi trường (`password_env`, `dsn_env`) và giải mã tại thời điểm mở kết nối.
+   - Lưu mật khẩu đã mã hóa AES-256-GCM (DEC-63) hoặc tên biến môi trường (`password_env`, `dsn_env`); chỉ giải mã khi mở kết nối.
 5. **Trung thực với dialect chưa kiểm chứng:**
    - Khi driver chưa cài đặt, `test_connection()`, `discover_schemas_and_tables()` và `collect_metric_readonly()` đồng loạt trả `ok=False`, `status="UNVERIFIED"`, `verification_status="UNVERIFIED"` kèm câu SQL push-down dry-run để kỹ sư hạ tầng rà soát trước khi triển khai DEV.

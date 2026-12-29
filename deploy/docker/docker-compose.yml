@@ -26,6 +26,9 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
+      args:
+        EW_GIT_SHA: ${EW_GIT_SHA:-}
+        EW_GIT_BRANCH: ${EW_GIT_BRANCH:-}
     container_name: ew-web
     restart: unless-stopped
     depends_on:
@@ -55,6 +58,9 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
+      args:
+        EW_GIT_SHA: ${EW_GIT_SHA:-}
+        EW_GIT_BRANCH: ${EW_GIT_BRANCH:-}
     container_name: ew-scheduler
     restart: unless-stopped
     depends_on:
@@ -83,6 +89,9 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
+      args:
+        EW_GIT_SHA: ${EW_GIT_SHA:-}
+        EW_GIT_BRANCH: ${EW_GIT_BRANCH:-}
     container_name: ew-outbox-worker
     restart: unless-stopped
     depends_on:

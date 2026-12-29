@@ -1195,6 +1195,7 @@ class PersonalAIService:
         connection_id: str | None = None,
         model_id: str | None = None,
         conversation_id: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Xác thực RBAC, quét PII/SQL ghi, dựng Real Investigation Context, lấy kết nối cá nhân và lưu message user."""
         prompt_clean = str(prompt_text or "").strip()
@@ -1206,6 +1207,12 @@ class PersonalAIService:
             if err:
                 raise llm_mod.LLMProviderError("POLICY_BLOCKED", err["error"], http_status=err["status_code"])
             assert user is not None and inc is not None
+            agent = None
+            if agent_id:
+                agent = self.svc.ai_writes.agent(str(agent_id))
+                if not agent:
+                    raise llm_mod.LLMProviderError("INVALID_REQUEST", "Tác tử đã chọn không tồn tại hoặc đang tắt.", http_status=400)
+            can_write = bool(agent and self.svc.iam.authorize(session_id, "propose_plan", domain=inc["domain"])["allowed"])
 
             # Kiểm tra PII/bí mật/SQL ghi trên prompt TRƯỚC khi gọi bất kỳ provider nào!
             try:
@@ -1264,8 +1271,10 @@ class PersonalAIService:
             )
             self.con.commit()
 
+            agent_prompt = self.svc.ai_writes.prompt_for(agent, incident_id, can_write=can_write) if agent else ""
+
         system_prompt = (
-            "Bạn là Trợ lý điều tra chất lượng dữ liệu (chế độ CHỈ ĐỌC) của hệ thống EW Data Quality. "
+            "Bạn là Trợ lý điều tra chất lượng dữ liệu (chỉ đọc dữ liệu nguồn) của hệ thống EW Data Quality. "
             "Trả lời bằng tiếng Việt rõ ràng, chính xác, chỉ dựa trên ngữ cảnh JSON thực tế dưới đây.\n"
             "QUY TẮC BẮT BUỘC:\n"
             "1. Phân tách rõ 5 phần khi phân tích: **Sự kiện đã quan sát (Observed facts)**, **Giả thuyết (Hypotheses)**, "
@@ -1275,7 +1284,7 @@ class PersonalAIService:
             "3. Tuyệt đối KHÔNG đề xuất tự thực thi SQL ghi (INSERT/UPDATE/DELETE/DROP/ALTER) hay tự đóng sự cố.\n"
             "4. Trả lời đúng câu hỏi cụ thể của người vận hành.\n\n"
             f"NGỮ CẢNH ĐIỀU TRA THỰC TẾ (ĐÃ LỌC PII & TỔNG HỢP):\n{ctx_json}"
-        )
+        ) + agent_prompt
         llm_messages = [{"role": "system", "content": system_prompt}, *history_msgs, {"role": "user", "content": prompt_clean}]
         return {
             "user": user,
@@ -1290,13 +1299,18 @@ class PersonalAIService:
             "allowed_eids": set(real_ctx["allowed_evidence_ids"]),
             "payload_sha": payload_sha,
             "llm_messages": llm_messages,
+            "agent": agent if can_write else None,
         }
 
     def _save_assistant_outcome(self, prep: dict[str, Any], *, content: str | None, error_code: str | None, status_code: int, usage: dict[str, Any] | None, latency_ms: float | None, request_id: str | None) -> dict[str, Any]:
+        write_request, write_error = None, ""
         cited = sorted({m for m in EVIDENCE_ID_RE.findall(content or "") if m in prep["allowed_eids"]})
         now = _now_iso()
         msg_id = f"MSG-{uuid.uuid4().hex[:8].upper()}"
         with self._lock:
+            if content and prep["agent"] and not error_code:
+                content, write_request, write_error = self.svc.ai_writes.capture(
+                    content=content, message_id=msg_id, user=prep["user"], inc=prep["inc"], agent=prep["agent"], now=now)
             if content is not None:
                 self.con.execute(
                     "INSERT INTO ai_message(message_id, conversation_id, owner_user_id, role, content, provider_id, model_id, status_code, error_code, evidence_refs_json, usage_json, latency_ms, request_id, created_at) "
@@ -1321,6 +1335,8 @@ class PersonalAIService:
             "conversation_id": prep["conversation_id"],
             "role": "assistant",
             "content": content or "",
+            "write_request": write_request,
+            "write_error": write_error,
             "provider_id": prep["conn"]["provider_id"],
             "model_id": prep["model_id"],
             "evidence_refs": cited,
@@ -1339,12 +1355,13 @@ class PersonalAIService:
         connection_id: str | None = None,
         model_id: str | None = None,
         conversation_id: str | None = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Gọi LLM thật (non-streaming) cho điều tra sự cố. KHÔNG BAO GIỜ fallback câu trả lời giả."""
         try:
             prep = self._prepare_chat_call(
                 session_id, incident_id, prompt_text=prompt_text,
-                connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+                connection_id=connection_id, model_id=model_id, conversation_id=conversation_id, agent_id=agent_id,
             )
         except llm_mod.LLMProviderError as exc:
             return {"status_code": exc.http_status, "ok": False, "error_code": exc.error_code, "error": exc.message}
@@ -1401,13 +1418,14 @@ class PersonalAIService:
         connection_id: str | None = None,
         model_id: str | None = None,
         conversation_id: str | None = None,
+        agent_id: str | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream phản hồi LLM thật theo từng token (SSE) và lưu hội thoại khi hoàn tất."""
         try:
             prep = self._prepare_chat_call(
                 session_id, incident_id, prompt_text=prompt_text,
-                connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+                connection_id=connection_id, model_id=model_id, conversation_id=conversation_id, agent_id=agent_id,
             )
         except llm_mod.LLMProviderError as exc:
             yield {"event": "error", "status_code": exc.http_status, "error_code": exc.error_code, "error": exc.message}

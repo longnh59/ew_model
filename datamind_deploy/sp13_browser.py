@@ -15,6 +15,7 @@ def check(browser, base, width, height):
     page.on("requestfailed", lambda r: errors.append(r.failure) if "/api/" in r.url else None)
     page.goto(base + "/#/incident/INC-003")
     page.locator("#skipDemo").click()
+    page.locator("#btnToggleAiPanel").click()  # chưa có mô hình thì ngăn AI đóng sẵn
     page.locator("#aiUnconfiguredState").wait_for()
     assert page.locator("#btnAiSend").is_disabled()
     assert page.locator("#aiChatHistory .ai-msg-assistant").count() == 0
@@ -124,7 +125,8 @@ def check_sources(browser, base, tmp):
     assert page.locator("#newDatabase").count() == 0
     assert page.locator("[data-db-monitor]").count() > 0
     page.locator("#identitySelect").select_option("sess-admin-sys")
-    page.locator('[data-nav-id="governance"]').wait_for()
+    page.locator('.nav-group > summary').wait_for()
+    assert not page.locator('[data-nav-id="governance"]').is_visible()  # nhóm Quản trị thu gọn mặc định
     page.locator('[data-nav-id="sources"]').click()
     page.locator("#newDatabase").click()
     page.locator("#dbType").select_option("postgresql")
@@ -136,20 +138,26 @@ def check_sources(browser, base, tmp):
     page.locator("#dbType").select_option("sqlite")
     page.locator("#dbName").fill("SP16 Source")
     page.locator("#dbPath").fill(str(source))
-    page.locator("#btnAddDbConn").click()
-    with page.expect_response("**/config/databases") as saved:
-        page.locator("[data-confirm-ok]").click()
+    with page.expect_response("**/config/databases") as saved:  # lưu thường không hỏi lại (RULE-02)
+        page.locator("#btnAddDbConn").click()
     assert saved.value.status == 201
     cid = saved.value.json()["connection"]["conn_id"]
-    test = page.locator(f'[data-db-test="{cid}"]')
-    test.wait_for()
     row = page.get_by_role("row").filter(has_text="SP16 Source")
-    assert "Chưa kiểm tra" in row.inner_text()
-    with page.expect_response("**/databases/*/test") as tested:
+    row.wait_for()
+    test = page.locator(f'[data-db-test="{cid}"]')
+    if not test.is_visible():
+        row.locator("summary, [data-menu-toggle]").first.click()
+    with page.expect_response("**/databases/*/probe") as tested:
         test.click()
     assert tested.value.json()["ok"]
-    page.locator(f'[data-db-disc="{cid}"]').click()
-    page.locator("#dbActionResult").get_by_text(table, exact=True).wait_for()
+    page.locator('[data-probe-result="ok"]').wait_for()
+    page.keyboard.press("Escape")
+    disc = page.locator(f'[data-db-disc="{cid}"]')
+    if not disc.is_visible():
+        row.locator("summary, [data-menu-toggle]").first.click()
+    disc.click()
+    page.locator(".modal-box").get_by_text(table).first.wait_for()
+    page.keyboard.press("Escape")
     page.screenshot(path="sp13-sp16-sources.png", full_page=True)
     page.locator(f'[data-db-monitor="{cid}"]').click()
     assert page.locator("#wizConn").input_value() == cid
@@ -189,6 +197,7 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
     try:
         sys_txt = p_adm.locator("#systemBuildInfo").inner_text()
         assert "SP-18.3" in sys_txt and "DEMO" in sys_txt, sys_txt
+        p_adm.locator('.nav-group > summary').click()
         p_adm.locator('[data-nav-id="governance"]').click()
         p_adm.locator('[data-gov-tab="om"]').click()
         p_adm.locator("#btnOmPreflight").click()
@@ -230,7 +239,6 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
     c_ops, p_ops, e_ops = _new_role_page("sess-ops-core")
     try:
         p_de.goto(base + "/#/incident/INC-003")
-        p_de.locator("#aiUnconfiguredState").wait_for()
         _open_ai_tab(p_de)
 
         p_de.locator("#btnTabNewPlan").click()
@@ -447,6 +455,7 @@ def check_account_access(browser, base):
     page.screenshot(path="sp13-login.png")
     page.locator("#loginUser").select_option("sess-admin-sys")
     page.locator("#loginDemo").click()
+    page.locator('.nav-group > summary').click()
     page.locator('[data-nav-id="governance"]').click()
     page.locator('[data-gov-tab="iam"]').click()
     for tab in ["units","groups","roles","iam"]:
@@ -485,6 +494,7 @@ def check_sp21_playwright(browser, base, svc):
     p_adm.goto(base + "/#/governance")
     p_adm.locator("#loginUser").select_option("sess-admin-sys")
     p_adm.locator("#loginDemo").click()
+    p_adm.locator('#sidebarNav [data-gov-tab="iam"]').click()
     p_adm.locator('[data-gov-tab="org_tree"]').wait_for()
     p_adm.locator('[data-gov-tab="org_tree"]').click()
     p_adm.locator("[data-sp21-governance]").wait_for()
@@ -747,7 +757,7 @@ if __name__ == "__main__":
                     page = browser.new_page()
                     page.goto(f"http://127.0.0.1:{httpd.server_port}/#/incident/INC-003")
                     page.locator("#skipDemo").click()
-                    page.locator("#aiUnconfiguredState").wait_for()
+                    page.locator("#aiUnconfiguredState").wait_for()  # có cổng tổ chức thì ngăn AI tự mở
                     assert page.locator("#btnAiSend").is_disabled()
                     page.locator("#aiDrawerConnSelect").select_option("organization_gateway")
                     page.locator("#aiPromptInput").fill("Kiểm tra bằng chứng tổng hợp")

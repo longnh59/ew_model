@@ -300,7 +300,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                     "conn_id": "CONN-MISSING", "name": "Missing SQLite", "db_type": "sqlite",
                     "path": str(td_path / "does_not_exist.db"), "max_concurrency": 2, "query_timeout_s": 1.0, "read_only": True,
                 })
-                col_miss = svc.config_store.connector.collect_metric_readonly("CONN-MISSING", svc.config_store.get_connection("CONN-MISSING")["config"], table="txn_core_banking")
+                col_miss = svc.config_store.connector.collect_metric_readonly("CONN-MISSING", svc.config_store.get_connection("CONN-MISSING")["config"], table="txn_core_banking", column="so_dinh_danh")
                 self.assertFalse(col_miss["ok"])
                 self.assertEqual(col_miss["status"], "UNAVAILABLE")
 
@@ -449,6 +449,12 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 rdy = svc.check_readiness()
                 self.assertTrue(rdy["ready"])
 
+                # ISSUE-36: người dùng đã đồng bộ nhưng cây tổ chức chưa có thì phải nói rõ, không báo chung là đã đồng bộ
+                before = svc.get_sync_status(tok)
+                self.assertEqual((before["consistent"], before["issues"]), (False, ["org_snapshot"]))
+                self.assertEqual(before["tables"]["received"], 1)
+                self.assertEqual(sum(h["count"] for h in before["hidden_reasons"]), 1 - before["tables"]["visible"])
+
                 # Cache hit khi force=False trong TTL
                 sync_cached = svc.sync_openmetadata(tok, force=False)
                 self.assertEqual(sync_cached["status_code"], 200)
@@ -460,6 +466,12 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 self.assertEqual(sync_inc["sync"]["sync_mode"], "incremental")
                 self.assertEqual(sync_inc["sync"]["tables"], 2)
                 self.assertIn("dwh.banking.core_delta", svc.fixture["assets"])
+                self.assertEqual("warning" in sync_inc, sync_inc["sp21_sync"]["status"] != "PUBLISHED")
+                org = svc.get_sync_status(tok)["layers"][2]
+                self.assertEqual(org["state"], "FAILED" if "warning" in sync_inc else "OK")
+                svc.sync_openmetadata(tok, force=True, incremental=True)  # đồng bộ thêm lần nữa không được làm lệch số bảng
+                again = svc.get_sync_status(tok)
+                self.assertEqual(again["layers"][2]["counts"].get("tables"), again["layers"][1]["counts"]["tables"], again)
             finally:
                 svc.close()
         finally:
@@ -481,10 +493,17 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 self.assertEqual(dialects["sqlite"]["verification_status"], "VERIFIED_LOCAL")
                 self.assertEqual(dialects["postgresql"]["verification_status"], "UNVERIFIED")
 
-                # 2. Cấm lưu password dạng rõ (R-24)
+                # 2. DEC-63: nhận mật khẩu ở đúng trường `password` nhưng không lưu/trả dạng rõ; trường khác vẫn bị R-24 chặn
+                enc_db = svc.upsert_db_connection("sess-admin-sys", {
+                    "name": "PG mã hóa", "db_type": "postgresql", "host": "pg.internal",
+                    "database": "dwh", "password": "plaintext-secret-forbidden",
+                })
+                self.assertEqual(enc_db["status_code"], 201)
+                self.assertNotIn("plaintext-secret-forbidden", json.dumps(enc_db, ensure_ascii=False))
+                self.assertNotIn("plaintext-secret-forbidden", "\n".join(svc.con.iterdump()))
                 bad_db = svc.upsert_db_connection("sess-admin-sys", {
                     "name": "Bad PG", "db_type": "postgresql", "host": "pg.internal",
-                    "database": "dwh", "password": "plaintext-secret-forbidden",
+                    "database": "dwh", "token": "plaintext-secret-forbidden",
                 })
                 self.assertEqual(bad_db["status_code"], 400)
                 self.assertIn("R-24", bad_db["error"])

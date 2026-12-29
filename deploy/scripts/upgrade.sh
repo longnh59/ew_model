@@ -56,6 +56,7 @@ else
   run_step "Step 1/8 Preflight" bash deploy/scripts/preflight.sh --live --env-file="$ENV_FILE"
   # shellcheck disable=SC1090
   set -a; source "$ENV_FILE"; set +a
+  export EW_GIT_SHA="$(git rev-parse HEAD 2>/dev/null || true)" EW_GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 fi
 
 # Bước 2: Backup & xác minh SHA-256

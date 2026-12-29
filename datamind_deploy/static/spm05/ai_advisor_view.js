@@ -98,6 +98,42 @@
     });
   }
 
+  // DEC-65: AI chỉ đề nghị; nội dung ghi hiện đủ ở đây và chỉ ghi khi người dùng bấm cho phép.
+  const PLAN_FIELDS_VI = { title: "Tiêu đề", summary: "Tóm tắt", hypothesis: "Giả thuyết nguyên nhân", steps: "Các bước", success_criteria: "Tiêu chí hoàn thành", stop_conditions: "Điều kiện dừng", rollback_plan: "Cách quay lui" };
+  const WRITE_STATE_VI = { APPROVED: ["PASS", "Đã ghi"], REJECTED: ["INACTIVE", "Đã từ chối"], FAILED: ["FAIL", "Không ghi được"], APPLYING: ["WARN", "Đang ghi"] };
+
+  function planValueHtml(key, v) {
+    if (v == null || v === "" || (Array.isArray(v) && !v.length)) return '<span class="muted">(trống)</span>';
+    if (key !== "steps") return UI.esc(v);
+    const step = x => {
+      const params = Object.entries(x.params || {}).map(([k, p]) => `${k} = ${typeof p === "object" ? JSON.stringify(p) : p === "" ? "(trống)" : p}`).join("; ");
+      return `<li>${UI.esc(x.label || x)}${x.tool_code && x.tool_code !== "manual_review" ? ` <span class="mono xs muted">${UI.esc(x.tool_code)}${params ? " · " + UI.esc(params) : ""}</span>` : ""}${x.expected_output ? `<div class="xs muted">Cần đạt: ${UI.esc(x.expected_output)}</div>` : ""}</li>`;
+    };
+    return `<ol>${v.map(step).join("")}</ol>`;
+  }
+
+  const WRITE_BUTTON_VI = { create_plan: "Tạo bản nháp phương án", update_plan: "Cập nhật phương án", submit_plan: "Gửi phương án đi duyệt" };
+
+  function writeRequestHtml(r, canWrite) {
+    if (r.state !== "PENDING") {
+      const [st, txt] = WRITE_STATE_VI[r.state] || ["UNKNOWN", r.state];
+      return `<div class="write-card" data-write-state="${UI.esc(r.state)}"><div class="row-wrap">${UI.statusBadge(st, txt)}<span class="small">${UI.esc(r.action_label)} ${UI.esc(r.result.plan_id || "")}</span></div>${r.result.error ? `<div class="inline-error">${UI.esc(r.result.error)}</div>` : ""}</div>`;
+    }
+    const content = r.submit_content || r.payload; // gửi duyệt: hiện nguyên nội dung của bản sẽ gửi
+    return `<div class="write-card stack-sm" data-write-state="PENDING">
+      <strong>${UI.esc(r.action_label)}${r.plan_id ? " " + UI.esc(r.plan_id) : ""}: chờ bạn cho phép</strong>
+      ${Object.keys(PLAN_FIELDS_VI).filter(k => k in content).map(k => `<div><div class="xs muted">${PLAN_FIELDS_VI[k]}</div>
+        ${r.before && k in r.before ? `<div class="write-before"><span class="sr-only">Trước: </span>${planValueHtml(k, r.before[k])}</div>` : ""}
+        <div class="${r.before ? "write-after" : ""}">${r.before ? '<span class="sr-only">Sau: </span>' : ""}${planValueHtml(k, content[k])}</div></div>`).join("")}
+      ${r.expired ? '<div class="notice-box small">Sự cố đã đóng nên đề nghị này hết hiệu lực.</div>' : r.stale ? '<div class="notice-box small">Phương án đã có bản mới hơn bản AI đọc. Hãy bỏ qua và hỏi lại.</div>' : ""}
+      ${canWrite ? `<div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-write-decide="approve" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}" ${r.stale || r.expired ? "disabled" : ""}>${UI.esc(WRITE_BUTTON_VI[r.action] || r.action_label)}</button>
+        <button type="button" class="btn btn-sm" data-write-decide="reject" data-write-id="${UI.esc(r.request_id)}" data-write-hash="${UI.esc(r.payload_hash)}">Bỏ qua đề xuất</button></div>` : '<div class="small muted">Tài khoản của bạn không có quyền đề xuất phương án.</div>'}
+      <div class="inline-error" role="alert"></div>
+    </div>`;
+  }
+
+  const visibleReply = text => String(text || "").replace(/```ew-write[\s\S]*$/, "\n\n_Đang soạn đề nghị ghi phương án…_");
+
   async function renderSidePanel(panelEl, inc, state, navigate, refreshFn) {
     abortActiveStream();
     panelEl.innerHTML = `<div class="ai-drawer-header"><strong>Trợ lý AI điều tra</strong></div><div class="ai-chat-history">${UI.skeletonBlock(4)}</div>`;
@@ -108,12 +144,15 @@
     let hasOrg = false;
     let convs = [];
     let sysEv = null;
+    let writes = { requests: [], agents: [], can_write: false };
     try {
-      const [cData, cvData, seData] = await Promise.all([
+      const [cData, cvData, seData, wData] = await Promise.all([
         API.get("/api/v2/me/ai-connections"),
         API.get(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-conversations`),
         API.get(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/system-evidence`),
+        API.get(`/api/v2/incidents/${encodeURIComponent(inc.incident_id)}/ai-write-requests`),
       ]);
+      writes = wData;
       conns = (cData.connections || []).filter(function (c) { return c.enabled; });
       hasOrg = cData.organization_gateway_available === true;
       convs = cvData.conversations || [];
@@ -147,6 +186,12 @@
 
     const canProposePlan = !!(state.user && (state.user.permissions || []).indexOf("propose_plan") >= 0 && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED");
 
+    // Mặc định chỉ hỏi đáp (""); tác tử có quyền đề nghị ghi phải do người dùng chọn
+    if (!writes.can_write || !writes.agents.some(a => a.agent_id === state.selectedAgentId)) {
+      state.selectedAgentId = "";
+    }
+    const writesOf = mid => writes.requests.filter(r => r.message_id === mid).map(r => writeRequestHtml(r, writes.can_write)).join("");
+
     const renderMessagesHtml = function (msgs) {
       if (usingOrg) return '<div class="state-box">Cổng AI tổ chức · Mỗi câu hỏi được gửi riêng cùng bằng chứng tổng hợp. Lịch sử cá nhân không được gửi.</div>';
       if (!hasConfiguredAi) {
@@ -164,7 +209,7 @@
         return `
           <div class="state-box">
             <strong>Sẵn sàng điều tra ${UI.esc(inc.incident_id)}</strong>
-            <p class="xs muted">Ngữ cảnh gửi lên LLM chỉ gồm bằng chứng tổng hợp thực tế đã lọc PII/bí mật (chế độ chỉ đọc). Hãy nhập câu hỏi hoặc chọn gợi ý bên dưới.</p>
+            <p class="xs muted">Ngữ cảnh gửi lên LLM chỉ gồm bằng chứng tổng hợp thực tế đã lọc PII/bí mật. Hãy nhập câu hỏi hoặc chọn gợi ý bên dưới.</p>
           </div>`;
       }
       return msgs.map(function (m) {
@@ -182,7 +227,9 @@
               </span>
             </div>
             ${isUser ? `<div>${UI.esc(m.content)}</div>` : renderSafeMarkdown(m.content, evLookup)}
-            ${canDraftFromMsg ? `<div class="row-wrap"><button type="button" class="btn btn-sm" data-plan-from-msg="${UI.esc(m.message_id)}" data-plan-source-kind="personal_ai">Tạo phương án từ câu trả lời này</button></div>` : ""}
+            ${m.write_error ? `<div class="inline-error">${UI.esc(m.write_error)}</div>` : ""}
+            ${isUser ? "" : writesOf(m.message_id)}
+            ${canDraftFromMsg && !writes.requests.some(r => r.message_id === m.message_id) ? `<div class="row-wrap"><button type="button" class="btn btn-sm" data-plan-from-msg="${UI.esc(m.message_id)}" data-plan-source-kind="personal_ai">Tạo phương án từ câu trả lời này</button></div>` : ""}
           </article>`;
       }).join("");
     };
@@ -193,7 +240,7 @@
         <div class="ai-drawer-header-top">
           <div class="row-wrap">
             <h2 class="card-title">Trợ lý AI điều tra</h2>
-            <span class="badge badge-info">Chỉ đọc</span>
+            <span class="badge badge-info" id="aiWriteMode"></span>
           </div>
           <div class="row-wrap">
             <button type="button" class="btn btn-sm" id="btnAiNewConv" ${hasConfiguredAi && !usingOrg ? "" : "disabled"} title="Tạo hội thoại mới">+ Mới</button>
@@ -208,6 +255,10 @@
             }).join("") : '<option value="">Chưa kết nối mô hình AI</option>'}
             ${hasOrg ? `<option value="organization_gateway" ${usingOrg ? "selected" : ""}>Cổng AI tổ chức</option>` : ""}
           </select>
+          <select class="select" id="aiAgentSelect" aria-label="Chọn tác tử" ${hasConfiguredAi && !usingOrg ? "" : "disabled"}>
+            <option value="">Chỉ hỏi đáp</option>
+            ${writes.agents.map(a => `<option value="${UI.esc(a.agent_id)}" ${a.agent_id === state.selectedAgentId ? "selected" : ""}>${UI.esc(a.name)}</option>`).join("")}
+          </select>
           <button type="button" class="btn btn-sm" id="btnAiOpenSettings">Cấu hình AI</button>
         </div>
         <div class="row-wrap">
@@ -219,6 +270,7 @@
       </div>
 
       <div class="ai-chat-history" id="aiChatHistory" tabindex="0" aria-label="Lịch sử hội thoại điều tra AI">
+        ${writes.requests.filter(r => r.state === "PENDING" && !(activeConv && activeConv.messages.some(m => m.message_id === r.message_id))).map(r => writeRequestHtml(r, writes.can_write)).join("")}
         ${renderMessagesHtml(activeConv ? activeConv.messages : [])}
       </div>
 
@@ -250,6 +302,28 @@
       userPinnedUp = false;
       historyEl.scrollTop = historyEl.scrollHeight;
       latestBtn.classList.add("is-hidden");
+    });
+    const agentSel = panelEl.querySelector("#aiAgentSelect");
+    const showWriteMode = () => {
+      const a = usingOrg ? null : writes.agents.find(x => x.agent_id === agentSel.value);
+      panelEl.querySelector("#aiWriteMode").textContent = a && a.allowed_writes.length && writes.can_write ? "Ghi khi bạn cho phép" : "Chỉ đọc";
+    };
+    agentSel.addEventListener("change", () => { state.selectedAgentId = agentSel.value; showWriteMode(); });
+    showWriteMode();
+    historyEl.addEventListener("click", async ev => {
+      const btn = ev.target.closest("[data-write-decide]");
+      if (!btn) return;
+      const card = btn.closest(".write-card");
+      card.querySelectorAll("button").forEach(b => { b.disabled = true; });
+      try {
+        const r = await API.post(`/api/v2/ai/write-requests/${encodeURIComponent(btn.dataset.writeId)}/decision`, { decision: btn.dataset.writeDecide, payload_hash: btn.dataset.writeHash });
+        UI.showToast(btn.dataset.writeDecide === "approve" ? `Đã ghi phương án ${r.plan_id}` : "Đã từ chối. Không có gì được ghi.", "success");
+        if (btn.dataset.writeDecide === "approve" && typeof refreshFn === "function") refreshFn("ai");
+        else card.outerHTML = writeRequestHtml(r.request, writes.can_write);
+      } catch (err) {
+        card.querySelector(".inline-error").textContent = err.message;
+        card.querySelectorAll("button").forEach(b => { b.disabled = false; });
+      }
     });
     const showVerification = function () {
       const c = conns.find(function (item) { return item.connection_id === selectedConnId; });
@@ -431,6 +505,7 @@
             prompt_text: q,
             connection_id: selectedConnId || null,
             conversation_id: state.activeConversationId || null,
+            agent_id: agentSel.value || null,
           }),
         });
         if (!resp.body) throw new Error("Trình duyệt không hỗ trợ đọc stream phản hồi");
@@ -459,7 +534,7 @@
               state.activeConversationId = evObj.conversation_id;
             } else if (evType === "delta" && evObj.delta) {
               streamedText += evObj.delta;
-              bodyTarget.innerHTML = renderSafeMarkdown(streamedText, evLookup);
+              bodyTarget.innerHTML = renderSafeMarkdown(visibleReply(streamedText), evLookup);
               scrollIfNotPinned();
             } else if (evType === "error") {
               assistantArt.className = "ai-msg ai-msg-error";
@@ -472,7 +547,9 @@
               state.activeConversationId = evObj.conversation_id || state.activeConversationId;
               bodyTarget.innerHTML = renderSafeMarkdown(m.content || streamedText, evLookup);
               metaRight.innerHTML = `${m.latency_ms != null ? `<span class="mono">${UI.esc(m.latency_ms)}ms</span>` : ""} <button type="button" class="btn btn-ghost btn-sm" data-copy-msg="${UI.esc(m.content || streamedText)}">Sao chép</button>`;
-              if (canProposePlan && m.message_id) {
+              if (m.write_request || m.write_error) {
+                bodyTarget.insertAdjacentHTML("beforeend", m.write_request ? writeRequestHtml(m.write_request, writes.can_write) : `<div class="inline-error">${UI.esc(m.write_error)}</div>`);
+              } else if (canProposePlan && m.message_id) {
                 const btnWrap = document.createElement("div");
                 btnWrap.className = "row-wrap";
                 btnWrap.innerHTML = `<button type="button" class="btn btn-sm" data-plan-from-msg="${UI.esc(m.message_id)}" data-plan-source-kind="personal_ai">Tạo phương án từ câu trả lời này</button>`;
@@ -487,7 +564,7 @@
         }
       } catch (err) {
         if (err && err.name === "AbortError") {
-          bodyTarget.innerHTML = renderSafeMarkdown((streamedText || "") + "\n\n_(Đã dừng sinh phản hồi theo yêu cầu người dùng)_", evLookup);
+          bodyTarget.innerHTML = renderSafeMarkdown(visibleReply(streamedText) + "\n\n_(Đã dừng sinh phản hồi theo yêu cầu người dùng)_", evLookup);
         } else {
           assistantArt.className = "ai-msg ai-msg-error";
           bodyTarget.textContent = "Lỗi kết nối stream AI: " + (err ? err.message : "Không xác định");

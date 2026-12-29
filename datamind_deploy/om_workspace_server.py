@@ -380,6 +380,11 @@ def _v2_provenance_summary(svc, _m, _body, headers, query):
 
 
 # ---------------- SP-07 Configuration Center, Multi-DB, OM Sync & Scheduler handlers ----------------
+def _v2_sync_status(svc, _m, _body, headers, query):
+    res = svc.get_sync_status(_extract_session_id(headers, query))
+    return res["status_code"], res
+
+
 def _v2_config_center_get(svc, _m, _body, headers, query):
     r = svc.get_config_center(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -429,6 +434,17 @@ def _v2_om_sync(svc, _m, body, headers, query):
 
 def _v2_db_upsert(svc, _m, body, headers, query):
     r = svc.upsert_db_connection(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_db_probe(svc, m, body, headers, query):
+    sid, conn_id = _extract_session_id(headers, query), m.groupdict().get("id")
+    r = svc.probe_saved_db_connection(sid, conn_id) if conn_id else svc.probe_db_connection(sid, body)
+    return r.get("status_code", 200), r
+
+
+def _v2_db_state(svc, m, body, headers, query):
+    r = svc.set_db_connection_state(_extract_session_id(headers, query), m.group("id"), str(body.get("action") or ""))
     return r.get("status_code", 200), r
 
 
@@ -515,6 +531,11 @@ def _v2_monitor_run(svc, m, body, headers, query):
 
 def _v2_ai_gateway_test(svc, _m, _body, headers, query):
     r = svc.test_ai_gateway(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_notification_test(svc, _m, body, headers, query):
+    r = svc.send_test_notification(_extract_session_id(headers, query), body)
     return r.get("status_code", 200), r
 
 
@@ -648,7 +669,18 @@ def _v2_incident_ai_chat(svc, m, body, headers, query):
         connection_id=body.get("connection_id"),
         model_id=body.get("model_id"),
         conversation_id=body.get("conversation_id"),
+        agent_id=body.get("agent_id"),
     )
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_write_requests(svc, m, _body, headers, query):
+    r = svc.ai_writes.list_for_incident(_extract_session_id(headers, query), m.group("id"))
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_write_decide(svc, m, body, headers, query):
+    r = svc.ai_writes.decide(_extract_session_id(headers, query), m.group("id"), body)
     return r.get("status_code", 200), r
 
 
@@ -739,12 +771,16 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/outbox/(?P<id>[A-Za-z0-9_-]+)/replay$"), _v2_outbox_replay),
     ("GET", re.compile(r"^/api/v2/provenance-summary$"), _v2_provenance_summary),
     ("GET", re.compile(r"^/api/v2/config/center$"), _v2_config_center_get),
+    ("GET", re.compile(r"^/api/v2/openmetadata/sync-status$"), _v2_sync_status),
     ("POST", re.compile(r"^/api/v2/config/sections/(?P<section>[a-z_]+)$"), _v2_config_section_update),
     ("POST", re.compile(r"^/api/v2/config/history/(?P<id>[0-9]+)/rollback$"), _v2_config_history_rollback),
     ("POST", re.compile(r"^/api/v2/config/openmetadata/preflight$"), _om_check("preflight")),
     ("POST", re.compile(r"^/api/v2/config/openmetadata/preview$"), _om_check("preview")),
     ("POST", re.compile(r"^/api/v2/config/openmetadata/test$"), _v2_om_test),
     ("POST", re.compile(r"^/api/v2/openmetadata/sync$"), _v2_om_sync),
+    ("POST", re.compile(r"^/api/v2/config/databases/probe$"), _v2_db_probe),
+    ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/probe$"), _v2_db_probe),
+    ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/state$"), _v2_db_state),
     ("POST", re.compile(r"^/api/v2/config/databases$"), _v2_db_upsert),
     ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/test$"), _v2_db_test),
     ("POST", re.compile(r"^/api/v2/config/databases/(?P<id>[A-Za-z0-9_-]+)/discover$"), _v2_db_discover),
@@ -756,6 +792,7 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/scheduler/status$"), _v2_scheduler_status),
     ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
     ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),
+    ("POST", re.compile(r"^/api/v2/config/notifications/test$"), _v2_notification_test),
     ("GET", re.compile(r"^/api/v2/operations/status$"), _v2_ops_status),
     ("POST", re.compile(r"^/api/v2/operations/sla-check$"), _v2_ops_sla_check),
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
@@ -778,6 +815,8 @@ ROUTES_V2 = (
     ("DELETE", re.compile(r"^/api/v2/ai-conversations/(?P<id>[A-Za-z0-9_-]+)$"), _v2_ai_conv_clear),
     ("POST", re.compile(r"^/api/v2/ai-conversations/(?P<id>[A-Za-z0-9_-]+)/clear$"), _v2_ai_conv_clear),
     ("POST", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-chat$"), _v2_incident_ai_chat),
+    ("GET", re.compile(r"^/api/v2/incidents/(?P<id>[A-Za-z0-9_-]+)/ai-write-requests$"), _v2_ai_write_requests),
+    ("POST", re.compile(r"^/api/v2/ai/write-requests/(?P<id>[A-Za-z0-9_-]+)/decision$"), _v2_ai_write_decide),
 )
 
 
@@ -947,6 +986,7 @@ def create_server(host="127.0.0.1", port=0, service=None, *, ui_mode=None, spm05
                     connection_id=body.get("connection_id"),
                     model_id=body.get("model_id"),
                     conversation_id=body.get("conversation_id"),
+                    agent_id=body.get("agent_id"),
                     cancel_check=lambda: cancelled["flag"],
                 ):
                     ev_name = str(ev.get("event") or "message")
@@ -1052,6 +1092,7 @@ def main(argv=None):
         )
         if rest_cat is not None and rest_cat.last_synced_at is not None:
             v2_svc._refresh_fixture_from_rest_catalog()
+        v2_svc.start_om_refresh()
         if args.enable_scheduler:
             v2_svc.scheduler.start_background()
     else:

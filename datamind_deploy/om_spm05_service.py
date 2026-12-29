@@ -17,6 +17,7 @@ Bảo đảm:
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 import pathlib
 import random
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -47,11 +49,16 @@ import sp08_runtime_core as sp08_core
 import sp11_om_preflight as om_preflight
 import sp19_om_pilot as pilot
 import sp12_dq_collectors as sp12_col
+from sp12_migration_runner import PG_MIGRATION_ADVISORY_LOCK_KEY
 import sp12a_personal_ai_service as sp12a_ai
 import sp17_om_source_import as sp17_mod
+import sp22_ai_writes as sp22_ai
+import sp22_connections as sp22_conn
 import sp18_ai_plans_and_executor as sp18_mod
 import sp21_om_governance as sp21_mod
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
+
+logger = logging.getLogger("om_spm05_service")
 
 _SQLITE_BACKED_ASSETS = frozenset({
     "dwh.banking.raw_banking_t01",
@@ -73,8 +80,8 @@ def _resolve_system_info(production_mode: bool) -> dict:
                 capture_output=True, text=True, timeout=3, check=False,
             )
             return proc.stdout.strip() if proc.returncode == 0 else ""
-        except Exception:
-            return ""
+        except (OSError, subprocess.SubprocessError):
+            return ""  # ảnh container không có git: dùng EW_GIT_SHA ghi lúc build
 
     branch = (os.environ.get("EW_GIT_BRANCH") or "").strip() or _git_out(["rev-parse", "--abbrev-ref", "HEAD"]) or "unknown"
     sha = (os.environ.get("EW_GIT_SHA") or "").strip() or _git_out(["rev-parse", "HEAD"]) or "unknown"
@@ -373,6 +380,9 @@ class SPM05OperatorService:
         self.clock = clock or sp08_core.InjectableClock()
         self.worker_id = str(worker_id or "sp08-web-worker")
         self._lock = threading.RLock()
+        self._om_sync_lock = threading.RLock()  # một lần đọc OpenMetadata tại một thời điểm; luôn lấy TRƯỚC _lock
+        self._om_refresh_stop = threading.Event()
+        self._om_refresh_thread = None
         self._source_tmpdir = None
 
         # F-78: Tầng lưu trữ OperationalStore — cấm âm thầm fallback SQLite khi production_mode=True
@@ -422,6 +432,10 @@ class SPM05OperatorService:
         }
         self.lineage = el.EnterpriseLineageAnalyzer(self.fixture)
         self.con = self.store.connect()
+        if self.store.backend_type == "postgresql":
+            # scheduler và outbox khởi động cùng lúc sẽ khóa chéo nhau khi nâng cấp schema, nên khởi tạo lần lượt.
+            # Khóa theo phiên kết nối: khởi tạo lỗi thì tiến trình thoát và PostgreSQL tự nhả.
+            self.con.execute(f"SELECT pg_advisory_lock({PG_MIGRATION_ADVISORY_LOCK_KEY})")
         self.store.execute_ddl(SCHEMA_SQL)
         # SP-11 (F-89/F-90): Migration idempotent thêm cột last_delivery_id, escalation_history_json, occurrences_json cho DB cũ
         if self.store.backend_type != "postgresql":
@@ -475,8 +489,13 @@ class SPM05OperatorService:
             self, state_dir=ai_state_dir, production_mode=self.production_mode,
             allow_ephemeral_key_in_prod=(allow_local_sqlite_in_prod or self.store.backend_type == "sqlite"),
         )
+        self.config_store.vault = self.personal_ai.vault  # DEC-63: một khóa chủ cho khóa AI và mật khẩu CSDL
         self.sp17_sources = sp17_mod.SP17OpenMetadataSourceManager(self)
         self.sp18_plans = sp18_mod.SP18PlanAndExecutorService(self)
+        self.ai_writes = sp22_ai.AIWriteRequests(self)
+        if self.store.backend_type == "postgresql":
+            self.con.execute(f"SELECT pg_advisory_unlock({PG_MIGRATION_ADVISORY_LOCK_KEY})")
+            self.con.commit()
         self._login_failures: dict[str, list[float]] = {}
 
     def _apply_live_config_to_runtime(self):
@@ -500,6 +519,20 @@ class SPM05OperatorService:
             if rmap:
                 self.iam.role_map.update(rmap)
 
+    def _revoked(self):
+        return getattr(self.iam, "revoked_user_ids", ())
+
+    def _team_for_asset(self, owners, domain):
+        """ISSUE-31: nhóm phụ trách phải có thật: nhóm là owner, rồi nhóm duy nhất được giao miền đó."""
+        teams = self.iam.teams_by_id
+        _people, groups, _gone = el.split_owners(owners, self.iam.users_by_id, teams)
+        if groups:
+            return groups[0]
+        if f"team_{domain}" in teams:
+            return f"team_{domain}"
+        of_domain = [tid for tid, t in teams.items() if domain and domain in (t.get("domains") or [])]
+        return of_domain[0] if len(of_domain) == 1 else None
+
     def _refresh_fixture_from_rest_catalog(self):
         """Agent 1: Làm mới danh mục tài sản, pipeline, dashboard và lineage từ OpenMetadata REST Catalog."""
         if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
@@ -516,7 +549,7 @@ class SPM05OperatorService:
                 "tier": t.get("tier", 3),
                 "owners": owner_names,
                 "owner_status": t.get("owner_status", "ACTIVE_OWNER"),
-                "team_id": f"team_{t['domain']}" if t.get("domain") else None,
+                "team_id": self._team_for_asset(owner_names, t.get("domain")),
                 "columns": t.get("columns", []),
                 "source": "OPENMETADATA_REST",
             }
@@ -570,6 +603,9 @@ class SPM05OperatorService:
                 a["team_id"] = f"team_{a['domain']}"
 
     def close(self):
+        self._om_refresh_stop.set()
+        if self._om_refresh_thread is not None:
+            self._om_refresh_thread.join(timeout=2.0)  # ngoài khóa: luồng này cần khóa để kết thúc lần ghi
         with self._lock:
             if hasattr(self, "scheduler") and self.scheduler is not None:
                 try:
@@ -678,15 +714,14 @@ class SPM05OperatorService:
     def get_provenance_summary(self, user=None):
         """F-74: Sinh thống kê nguồn sự cố hoàn toàn động từ bảng spm05_incident (đồng bộ API, UI và báo cáo)."""
         with self._lock:
-            rows = self.con.execute("SELECT provenance, domain, incident_status FROM spm05_incident").fetchall()
+            # ISSUE-33: cùng bộ lọc quyền theo bảng với danh sách sự cố, nếu không tổng sẽ lộ số sự cố bị chặn
+            rows = self._scoped_incidents(user) if user is not None else self.con.execute("SELECT provenance, incident_status FROM spm05_incident").fetchall()
             counts = {}
             open_counts = {}
             resolved_counts = {}
             total = 0
             open_total = 0
             for r in rows:
-                if user is not None and not self.iam.domain_in_scope(user, r["domain"]):
-                    continue
                 p = str(r["provenance"])
                 counts[p] = counts.get(p, 0) + 1
                 total += 1
@@ -1089,6 +1124,26 @@ class SPM05OperatorService:
             if changed:
                 self.con.commit()
 
+    def _plan_authors(self, plan_row) -> set[str]:
+        """Mọi người từng viết một phiên bản của phương án: người tạo và người sửa đều không được tự duyệt."""
+        rows = self.con.execute("SELECT DISTINCT proposer_id FROM sp18_plan_revision WHERE plan_id=?", (plan_row["plan_id"],)).fetchall()
+        return {plan_row["proposer_id"], *(r["proposer_id"] for r in rows)}
+
+    def _tables_in_scope(self, user, conn_id, schema) -> set[str]:
+        """Tên bảng đã gắn với kết nối và người dùng được cấu hình, dùng khi quy tắc đọc thêm bảng thứ hai."""
+        now = self.fixture["assets"]  # miền hiện tại trên OpenMetadata, có thể đã khác lúc gắn
+        return {m["physical_table"] for m in self.sp17_sources.list_mappings_for_user(user)
+                if m["status"] != "ROLLED_BACK" and m["conn_id"] == conn_id and m["physical_table"]
+                and str(m["physical_schema"] or schema).lower() == schema
+                and self.iam.domain_in_scope(user, now[m["fqn"]]["domain"] if m["fqn"] in now else m["domain"])}
+
+    def _mapping_missing(self, user, asset_fqn, conn_id) -> bool:
+        """DEC-69: kỹ sư chỉ được động vào giám sát của bảng đang gắn với đúng kết nối."""
+        if not conn_id or "manage_governance" in user["permissions"]:
+            return False
+        m = self.sp17_sources.get_mapping_by_fqn(asset_fqn)
+        return not m or m["conn_id"] != conn_id
+
     def _resolve_asset_strict(self, asset_key, *, om_instance=None):
         """SP-21.2 (F-112): Phân giải tài sản ưu tiên canonical asset_id; trả (None, 409_error) nếu bare FQN mơ hồ giữa >=2 OM instance."""
         key = str(asset_key or "").strip()
@@ -1279,7 +1334,7 @@ class SPM05OperatorService:
         matched_uid = self.iam.users_by_lookup.get(email_l)
         if not matched_uid:
             try:
-                with self._lock:
+                with self._om_sync_lock, self._lock:
                     self.iam.sync_if_stale(force=True, include_lineage=False)
                     self._refresh_fixture_from_rest_catalog()
             except Exception:
@@ -1308,6 +1363,7 @@ class SPM05OperatorService:
             "iat": iat,
             "exp": iat + ttl,
             "jti": str(uuid.uuid4()),
+            "ew_om_view": self.iam.adapter.fetch_own_table_view_access(str(om_resp["accessToken"])),
         }
         if self.iam.oidc_verifier.issuer:
             claims["iss"] = self.iam.oidc_verifier.issuer
@@ -1347,9 +1403,23 @@ class SPM05OperatorService:
                     self.iam.revoke_token(jti)
             except Exception:
                 pass
-        elif hasattr(self.iam, "revoke_session") and sid:
-            self.iam.revoke_session(sid)
+        # Phiên thử nghiệm là mã cố định dùng chung: thu hồi sẽ khóa tài khoản đó với mọi người tới khi khởi động lại.
         return {"status_code": 200, "ok": True}
+
+    def _access_notice(self, user):
+        """ISSUE-01: nói rõ vì sao danh sách trống thay vì hiện như không có dữ liệu."""
+        if not self.production_mode or user.get("om_permissions_verified"):
+            return None
+        why = {
+            "conditional": "OpenMetadata cấp quyền xem bảng kèm điều kiện, hệ thống chưa kiểm được điều kiện đó.",
+            "deny": "OpenMetadata không cấp quyền xem bảng cho tài khoản này.",
+            "unavailable": "OpenMetadata chưa trả lời khi hệ thống hỏi quyền xem bảng.",
+        }.get(user.get("om_view_access"), "Phiên này chưa được xác minh quyền xem bảng với OpenMetadata.")
+        return {
+            "reason_code": "UNVERIFIED_OM_USER_PERMISSIONS",
+            "message": f"Danh sách bảng, giám sát và sự cố đang bị ẩn. {why}",
+            "next_step": "Đăng xuất rồi đăng nhập lại bằng email và mật khẩu OpenMetadata. Nếu vẫn bị ẩn, nhờ quản trị OpenMetadata kiểm tra quyền ViewAll trên bảng.",
+        }
 
     def get_bootstrap(self, session_id):
         ident = self.iam.list_demo_identities()
@@ -1359,6 +1429,7 @@ class SPM05OperatorService:
         nav = self.iam.get_navigation_for_user(user)
         return {
             "status_code": 200,
+            "access_notice": self._access_notice(user),
             "user": user,
             "navigation": nav,
             "demo": ident,
@@ -1382,7 +1453,7 @@ class SPM05OperatorService:
             team_inc = [i for i in open_inc if i["team_id"] in set(user["teams"]) or "*" in user["domains"]]
             pending_plans = [
                 dict(r) for r in self.con.execute("SELECT * FROM spm05_plan WHERE state='PENDING_APPROVAL'").fetchall()
-                if ("approve_plan" in user["permissions"] and r["proposer_id"] != user["user_id"])
+                if ("approve_plan" in user["permissions"] and user["user_id"] not in self._plan_authors(r))
                 and self._pdp_allow(
                     user,
                     asset_id=(dict(r).get("asset_id") or (self.fixture["assets"].get(r["asset_fqn"]) or {}).get("asset_id")),
@@ -1459,6 +1530,8 @@ class SPM05OperatorService:
             days = [(today - timedelta(days=i)).isoformat() for i in reversed(range(1, 15))]
             assets = []
             history = self._observed_asset_history(days[0])
+            monitored = {str(r["asset_id"] or r["asset_fqn"]) for r in self.con.execute(
+                "SELECT asset_id, asset_fqn FROM spm05_monitor WHERE mode IN ('ACTIVE','SHADOW')").fetchall()}
             for fqn, a in sorted(self.fixture["assets"].items()):
                 a_doms = sp21_mod.extract_domain_set(domains=a.get("domains"), domain=a.get("domain"))
                 if domain_filter and domain_filter not in a_doms:
@@ -1470,7 +1543,7 @@ class SPM05OperatorService:
                 cells = [self._health_cell(a_key, d, history, asset_fqn=fqn) for d in days]
                 # Daily status is a measured run result, independent of incident closure.
                 st = cells[-1]["status"]
-                assets.append({**a, "status": st,
+                assets.append({**a, "status": st, "monitored": bool({a_key, fqn} & monitored),
                     "open_incident_count": len(a_incs),
                     "p1_count": sum(1 for x in a_incs if x["priority"] == "P1"),
                     "data_product": self.iam.domains_by_id.get(a["domain"], {}).get("data_product", ""),
@@ -1489,7 +1562,9 @@ class SPM05OperatorService:
                 passing = [a for a in evaluated if a["status"] == "PASS"]
                 domains_summary.append({
                     **d_obj,
+                    "health_state": self._domain_health_state(d_assets, d_open),
                     "asset_count": len(d_assets),
+                    "monitored_count": sum(1 for a in d_assets if a["monitored"]),
                     "evaluated_count": len(evaluated),
                     "pass_count": len(passing),
                     "fail_count": sum(1 for a in d_assets if a["status"] == "FAIL"),
@@ -1528,6 +1603,81 @@ class SPM05OperatorService:
                 ],
                 "grid": {"dates": grid_dates, "rows": grid_rows},
             }
+
+    def _domain_health_state(self, assets, open_incidents):
+        """ISSUE-35: "Ổn định" chỉ khi mọi bảng đã đo và đều đạt; thiếu dữ liệu thì nói rõ thiếu ở bước nào."""
+        has = {a["status"] for a in assets}
+        if any(i["priority"] == "P1" for i in open_incidents):
+            return "URGENT"
+        if "FAIL" in has:
+            return "FAILING"
+        if "WARN" in has or open_incidents:
+            return "ATTENTION"
+        if not assets:
+            return "NOT_SYNCED" if getattr(self.iam, "last_synced_at", True) is None else "NO_ASSETS"
+        if not any(a["monitored"] for a in assets):
+            return "NOT_MONITORED"
+        if "PASS" not in has:
+            return ("LEARNING" if "INSUFFICIENT_DATA" in has else "CANNOT_CHECK" if "UNKNOWN" in has
+                    else "TRIAL" if "SHADOW" in has else "NOT_EVALUATED")
+        return "STABLE" if has == {"PASS"} else "PARTIAL"
+
+    def get_sync_status(self, session_id):
+        auth = self.iam.authorize(session_id, "view_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            return {"status_code": 200, **self._sync_status(auth["user"])}
+
+    def _sync_status(self, user):
+        """ISSUE-36: ba lớp cùng đọc OpenMetadata nhưng lưu riêng; nêu lớp nào thiếu và bảng rơi ở bước nào."""
+        iso = lambda ts: datetime.fromtimestamp(ts, TZ_VN).isoformat(timespec="seconds") if ts else None
+        live = isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog)
+        synced = getattr(self.iam, "last_synced_at", None)
+        run_state = "OK" if synced else "MISSING" if live else "DEMO"
+        assets = list(self.fixture["assets"].values())
+        snap = self.sp21.catalog.active_snapshot()
+        last = self.con.execute("SELECT status, error_detail, started_at FROM sp21_om_sync_snapshot ORDER BY started_at DESC LIMIT 1").fetchone()
+        failed = bool(last and last["status"] == "FAILED")
+        expired = bool(snap and snap["expires_at_ms"] and snap["expires_at_ms"] < self.clock.now_ms())
+        org = dict((snap or {}).get("counts") or {})
+        if snap:  # đồng bộ tăng dần chỉ đếm phần thay đổi, nên đếm lại bảng đang có
+            org["tables"] = int(self.con.execute(
+                "SELECT COUNT(*) FROM sp21_om_asset_catalog WHERE om_instance=? AND om_entity_type='table' AND catalog_status='ACTIVE'",
+                (snap["om_instance"],)).fetchone()[0])
+        layers = [
+            {"code": "identity", "state": run_state, "synced_at": iso(synced), "counts": {
+                "users": len(self.iam.users_by_id), "teams": len(self.iam.teams_by_id), "domains": len(self.iam.domains_by_id),
+                "roles": len({r for u in self.iam.users_by_id.values() for r in (u.get("om_roles") or [u.get("role")]) if r})}},
+            {"code": "catalog", "state": run_state, "synced_at": iso(synced), "counts": {
+                "tables": len(assets), "pipelines": len(self.fixture.get("pipelines") or []), "dashboards": len(self.fixture.get("dashboards") or [])}},
+            {"code": "org_snapshot", "state": "FAILED" if failed else "EXPIRED" if expired else "OK" if snap else "MISSING" if live else "DEMO",
+             "synced_at": (snap or {}).get("published_at"), "counts": org,
+             "error": last["error_detail"] if failed else ""},
+        ]
+        issues = [x["code"] for x in layers if x["state"] not in ("OK", "DEMO")]
+        if live and snap and any(org.get(k) != v for x in layers[:2] for k, v in x["counts"].items() if k in ("users", "teams", "tables")):
+            issues.append("count_mismatch")
+
+        mapped = {m["fqn"] for m in self.sp17_sources.list_mappings_for_user(user) if m["status"] != "ROLLED_BACK" and m.get("conn_id")}
+        mons = {str(r["asset_id"] or r["asset_fqn"]): None for r in self.con.execute("SELECT asset_id, asset_fqn FROM spm05_monitor WHERE mode IN ('ACTIVE','SHADOW')").fetchall()}
+        since = (self.clock.now().date() - timedelta(days=14)).isoformat()
+        measured = {k[0] for k, v in self._observed_asset_history(since).items() if v["measured"]}
+        hidden, seen = {}, []
+        for a in assets:
+            doms = sp21_mod.extract_domain_set(domains=a.get("domains"), domain=a.get("domain"))
+            d = self._pdp_allow(user, asset_id=a.get("asset_id"), domains=doms, action="view_data_health")
+            if d["allowed"]:
+                seen.append({str(a.get("asset_id")), a["fqn"]})
+            else:
+                why = d["reason_vi"] if doms else "Bảng chưa được gán miền trong OpenMetadata."
+                hidden[why] = hidden.get(why, 0) + 1
+        return {
+            "consistent": not issues, "issues": issues, "layers": layers,
+            "tables": {"received": len(assets), "visible": len(seen), "mapped": sum(1 for k in seen if k & mapped),
+                       "monitored": sum(1 for k in seen if k & mons.keys()), "measured": sum(1 for k in seen if k & measured)},
+            "hidden_reasons": [{"reason": k, "count": v} for k, v in sorted(hidden.items(), key=lambda x: -x[1])],
+        }
 
     @staticmethod
     def _aggregate_health_status(states):
@@ -1571,6 +1721,7 @@ class SPM05OperatorService:
                 status = "UNKNOWN"
             history[(asset_key, row["observed_for"], row["monitor_id"])] = {
                 "status":status, "observed_value": col.get("observed_value") if cfg.get("conn_id") and col.get("ok") else None,
+                "measured": bool(cfg.get("conn_id") and col.get("ok") and col.get("observed_value") is not None),
                 "metric":cfg.get("metric"), "dq_code":col.get("dq_code") or cfg.get("dq_code"),
                 "asset_fqn": row["asset_fqn"],
             }
@@ -1630,7 +1781,7 @@ class SPM05OperatorService:
             history_90d = [{"date": d, "value": cell["observed_value"], "status": cell["status"]}
                           for d in days for cell in [self._health_cell(hist_key, d, history, asset_fqn=eff_fqn)]
                           if cell["observed_value"] is not None] if len({mid for ak,_,mid in history if ak == hist_key}) == 1 else []
-            owner_info = self.lineage.resolve_owner(eff_fqn)
+            owner_info = self.lineage.resolve_owner(eff_fqn, self._revoked())
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=eff_fqn,
                 om_base_url=self.om_base_url,
@@ -2054,8 +2205,12 @@ class SPM05OperatorService:
                         if not self.production_mode and "active_upstream_incidents_override" in rs_m:
                             act_up = int(rs_m["active_upstream_incidents_override"])
                         lin_ctx = {"downstream_count": len(dn_fqns or []), "active_upstream_incidents": act_up}
+                    try:
+                        run_cfg = self.config_store.monitor_runtime_config(conn_rec, mon_dict["config"].get("schema_name") or "")
+                    except ValueError as exc:
+                        return {"status_code": 400, "error_code": "CONNECTION_SECRET_UNAVAILABLE", "error": str(exc)}
                     collected = self.config_store.connector.collect_metric_readonly(
-                        orig_ev["conn_id"], conn_rec["config"],
+                        orig_ev["conn_id"], run_cfg,
                         table=orig_ev["table_name"],
                         column=orig_ev.get("column_name", ""),
                         metric=inc["metric"],
@@ -2514,8 +2669,8 @@ class SPM05OperatorService:
                 return {"status_code": 409, "error_code": "PLAN_HASH_CONFLICT", "error": "Nội dung kế hoạch đã thay đổi so với bản băm đã xem."}
 
             # Nguyên tắc tách người lập và người duyệt (ngay cả Administrator cũng không tự duyệt kế hoạch của chính mình!)
-            if action in ("approve", "reject") and pl["proposer_id"] == user["user_id"]:
-                return {"status_code": 403, "error": "Chính sách tách người lập và người duyệt: không được tự phê duyệt/từ chối kế hoạch do chính bạn tạo"}
+            if action in ("approve", "reject") and user["user_id"] in self._plan_authors(pl):
+                return {"status_code": 403, "error": "Chính sách tách người lập và người duyệt: không được tự phê duyệt/từ chối kế hoạch do chính bạn tạo hoặc đã sửa"}
 
             cur = pl["state"]
             sim_json = pl["simulation_result_json"]
@@ -2742,7 +2897,7 @@ class SPM05OperatorService:
                         "fqn": mp["fqn"],
                         "name": mp["physical_table"] or mp["table_name"],
                         "type": "table",
-                        "domain": mp["domain"] or "banking",
+                        "domain": mp["domain"] or "unassigned",
                         "tier": 3,
                         "owners": mp["owners"],
                         "owner_status": "ACTIVE_OWNER" if mp["owners"] else "MISSING_OWNER",
@@ -2804,7 +2959,7 @@ class SPM05OperatorService:
                 "fqn": mapped_rec["fqn"],
                 "name": mapped_rec["physical_table"] or mapped_rec["table_name"],
                 "type": "table",
-                "domain": mapped_rec["domain"] or "banking",
+                "domain": mapped_rec["domain"] or "unassigned",
                 "tier": 3,
                 "owners": mapped_rec["owners"],
                 "owner_status": "ACTIVE_OWNER" if mapped_rec["owners"] else "MISSING_OWNER",
@@ -2822,15 +2977,33 @@ class SPM05OperatorService:
         req_tz = str(body.get("timezone") or "Asia/Ho_Chi_Minh").strip()
         if req_conn_id and not self.config_store.get_connection(req_conn_id):
             return {"status_code": 400, "error": f"Kết nối nguồn '{req_conn_id}' không tồn tại trong Connection Registry"}
-        if mapped_rec and mapping_id:
+        if mapped_rec:
+            mapping_id = mapping_id or mapped_rec["mapping_id"]
             if asset_fqn and mapped_rec["fqn"] != asset_fqn:
                 return {"status_code": 400, "error": f"Sai mapping: '{mapping_id}' thuộc '{mapped_rec['fqn']}', không khớp '{asset_fqn}'"}
             if req_conn_id and mapped_rec.get("conn_id") and req_conn_id != mapped_rec["conn_id"]:
                 return {"status_code": 400, "error": f"Sai mapping: '{mapping_id}' gắn kết nối '{mapped_rec['conn_id']}', không khớp '{req_conn_id}'"}
             if req_table and mapped_rec.get("physical_table") and req_table != mapped_rec["physical_table"]:
                 return {"status_code": 400, "error": f"Sai mapping: bảng vật lý của '{mapping_id}' là '{mapped_rec['physical_table']}', không khớp '{req_table}'"}
+            if req_schema and mapped_rec.get("physical_schema") and req_schema != mapped_rec["physical_schema"]:
+                return {"status_code": 400, "error": f"Sai mapping: schema của '{mapping_id}' là '{mapped_rec['physical_schema']}', không khớp '{req_schema}'"}
         if req_table and not sp17_mod.IDENT_RE.match(req_table):
             return {"status_code": 400, "error": f"Tên bảng vật lý không hợp lệ: '{req_table}'"}
+        if "manage_governance" not in auth["user"]["permissions"]:
+            # DEC-69: quyền xét theo miền của bảng đã chọn, nên kỹ sư chỉ đo được bảng quản trị viên đã gắn với kết nối
+            schema = ""
+            if req_conn_id:
+                if not mapped_rec or not mapped_rec.get("conn_id"):
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MAPPED", "field": "asset_fqn", "error": f"Bảng '{asset_fqn}' chưa được gắn với kết nối nào. Nhờ quản trị viên gắn bảng này trước."}
+                conn = self.config_store.get_connection(req_conn_id)
+                schema = sp22_conn.default_schema({**conn["config"], "db_type": conn["db_type"]}, req_schema).lower()
+                if req_table != (mapped_rec["physical_table"] or mapped_rec["table_name"]) or schema != str(mapped_rec["physical_schema"] or schema).lower():
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": "table_name", "error": f"Bảng '{(req_schema + '.') if req_schema else ''}{req_table}' khác bảng đã gắn với '{asset_fqn}'."}
+            second = {k: str((body.get("rule_spec") or {}).get(k) or "").strip() for k in ("target_table", "summary_table", "dim_table")}
+            allowed = self._tables_in_scope(auth["user"], req_conn_id, schema) if any(second.values()) else set()
+            for k, name in second.items():
+                if name and name not in allowed:
+                    return {"status_code": 403, "error_code": "TABLE_NOT_MATCHED", "field": k, "error": f"Bảng '{name}' chưa được gắn với kết nối này hoặc nằm ngoài miền bạn được phân công. Nhờ quản trị viên gắn bảng này trước."}
         if req_schema and not sp17_mod.IDENT_RE.match(req_schema):
             return {"status_code": 400, "error": f"Tên schema không hợp lệ: '{req_schema}'"}
         if req_tz not in ("Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore"):
@@ -2842,11 +3015,13 @@ class SPM05OperatorService:
         provided_metrics = set(body.get("available_metrics") or [])
         required_metrics = list(tpl["required_metrics"])
         missing_metrics = [m for m in required_metrics if m not in provided_metrics]
-        owner_info = self.lineage.resolve_owner(asset_fqn)
+        owner_info = self.lineage.resolve_owner(asset_fqn, self._revoked())
 
         warnings = []
-        if owner_info["owner_status"] != "ACTIVE_OWNER" and owner_info["owner_status"] != "MULTI_OWNER_ACTIVE":
-            warnings.append(f"Cảnh báo ownership: {owner_info['owner_status']} — thông báo sẽ chuyển về {owner_info['responsible_team']}")
+        if not owner_info["responsible_owners"] and not owner_info.get("responsible_teams"):
+            why = "Bảng chưa có người phụ trách" if owner_info["owner_status"] == "MISSING_OWNER" else "Người phụ trách bảng không còn hoạt động"
+            to = owner_info["responsible_team"] if owner_info["responsible_team"] in self.iam.teams_by_id else "hàng chờ quản trị viên giao"
+            warnings.append(f"{why}. Sự cố sẽ chuyển về {to}.")
         if "Chưa xác định" in str(tpl.get("threshold_source") or ""):
             warnings.append("Ngưỡng mặc định thuộc nhóm câu hỏi Q đang chờ phê duyệt chính thức — khuyến nghị lưu chế độ SHADOW trước")
 
@@ -2876,16 +3051,31 @@ class SPM05OperatorService:
         conn_rec = self.config_store.get_connection(conn_id) if conn_id else None
         db_type = (conn_rec["config"].get("db_type") if conn_rec else body.get("db_type")) or "sqlite"
         try:
-            rule_spec_clean = sp12_col.validate_structured_rule_spec(tpl["dq_dimension"], body.get("rule_spec"))
+            spec_in = dict(body.get("rule_spec") or {})
+            if body.get("watermark_col") and not spec_in.get("watermark_col"):
+                spec_in["watermark_col"] = str(body["watermark_col"]).strip()
+            rule_spec_clean = sp12_col.validate_structured_rule_spec(tpl["dq_dimension"], spec_in)
         except ValueError as exc:
-            return {"status_code": 400, "error": str(exc)}
+            return {"status_code": 400, "error": str(exc), "field": "rule_spec"}
+        field_errors, source_check = self._check_monitor_inputs(body, tpl, rule_spec_clean, conn_rec)
+        trial = None
+        if body.get("trial_run") and conn_rec and not field_errors:
+            trial = (self._trial_run(body, tpl, rule_spec_clean, conn_rec, source_check) if source_check["reachable"]
+                     else {"ok": False, "periods": [], "cause": source_check["cause"], "technical_detail": source_check["technical_detail"]})
+        if trial:
+            with self._lock:
+                self._audit(auth["user"]["user_id"], auth["user"]["role"], "monitor_trial_run", "db_connection", conn_id, asset["domain"], None, "OK" if trial.get("ok") else "FAILED", f"Chạy thử {alert_code} trên bảng {req_table or asset_fqn}")
+                self.con.commit()
         dialect_info = sp12_col.get_dialect_support_matrix().get(sp12_col.normalize_dialect(db_type))
         q_cost = sp12_col.estimate_query_cost(db_type=db_type, dq_code=tpl["dq_dimension"], rule_spec=rule_spec_clean)
         dn_fqns, _ = self.lineage.traverse_downstream(asset_fqn) if asset_fqn in self.fixture["assets"] else ([], [])
 
         return {
             "status_code": 200,
-            "valid": len(missing_metrics) == 0,
+            "valid": len(missing_metrics) == 0 and not field_errors,
+            "field_errors": field_errors,
+            "source_check": source_check,
+            "trial": trial,
             "missing_metrics": missing_metrics,
             "required_metrics": required_metrics,
             "asset": asset,
@@ -2902,14 +3092,133 @@ class SPM05OperatorService:
             "warnings": warnings,
         }
 
+    def _check_monitor_inputs(self, body, tpl, spec, conn_rec):
+        """ACT-03: kiểm tra ở máy chủ. Trả (lỗi theo ô, kết quả đọc cấu trúc bảng). Giao diện chỉ là lớp tiện dụng."""
+        errs = {}
+        dq = tpl["dq_dimension"]
+        text = {k: str(body.get(k) or "").strip() for k in ("table_name", "column_name", "partition_col", "watermark_col")}
+        for key, label in (("table_name", "Tên bảng"), ("column_name", "Tên cột"), ("partition_col", "Cột kỳ dữ liệu"), ("watermark_col", "Cột thời điểm cập nhật")):
+            if text[key] and not sp17_mod.IDENT_RE.match(text[key]):
+                errs[key] = f"{label} chỉ gồm chữ không dấu, số và dấu gạch dưới, không bắt đầu bằng số."
+        try:
+            n = sp12_col.finite_number(1 if body.get("consecutive_n") in (None, "") else body.get("consecutive_n"), "Số kỳ liên tiếp")
+            if n != int(n) or not 1 <= n <= 10:  # cùng khoảng với consecutive_n_default trong validate_config_section
+                raise ValueError("Số kỳ liên tiếp phải là số nguyên từ 1 đến 10.")
+        except ValueError as exc:
+            errs["consecutive_n"] = str(exc)
+        if not conn_rec:
+            if self.production_mode:
+                errs["conn_id"] = "Chưa chọn kết nối dữ liệu nên giám sát không đọc được bảng."
+            return errs, None
+        col_key = sp12_col.COLUMN_REQUIRED_DQ.get(dq)
+        needs_col = bool(col_key) and not (dq == "DQ-05" and str(spec.get("rule_type") or "range") in ("business_rule", "conditional_required"))
+        column = text["column_name"] or str(spec.get(col_key or "") or "")
+        if needs_col and not column:
+            errs["column_name"] = "Chọn cột cần giám sát."
+        # Bỏ trống thì bộ sinh SQL dùng tên bảng mẫu, tức đo nhầm một bảng người dùng không chọn
+        second = {"DQ-07": "dim_table", "DQ-11": "target_table"}.get(dq) or {
+            "cross_table_compare": "target_table", "detail_vs_summary_sum": "summary_table"}.get(str(spec.get("consistency_type") or "") if dq == "DQ-06" else "")
+        if second and not spec.get(second):
+            errs[second] = "Chọn bảng cần đối chiếu."
+        if errs:
+            return errs, None
+        partition = text["partition_col"] or "observed_for"
+        table = text["table_name"] or str(body.get("asset_fqn") or "").split(".")[-1]
+        try:
+            info = sp22_conn.describe_table(self.config_store.connector, self.config_store.runtime_config(conn_rec), table,
+                                            schema=str(body.get("schema_name") or ""), partition_col="" if dq == "DQ-09" else partition)
+        except ValueError as exc:
+            info = {"reachable": False, "exists": False, "columns": [], "cause": str(exc), "technical_detail": ""}
+        if not info["reachable"]:
+            return errs, info
+        if not info["exists"]:
+            errs["table_name"] = f"Không có bảng '{table}' trong schema '{info['schema']}', hoặc tài khoản không được đọc bảng này."
+            return errs, info
+        names = {c["name"] for c in info["columns"]}
+        if column and dq != "DQ-09" and column not in names:
+            errs["column_name"] = f"Bảng '{table}' không có cột '{column}'."
+        if dq != "DQ-09":
+            wm = str(spec.get("watermark_col") or "updated_at")
+            if partition not in names:
+                errs["partition_col"] = f"Bảng '{table}' không có cột kỳ dữ liệu '{partition}'."
+            if wm not in names and dq != "DQ-10":
+                errs["watermark_col"] = f"Bảng '{table}' không có cột thời điểm cập nhật '{wm}'."
+        for k, v in spec.items():
+            own = k in ("fk_col", "segment_col", "left_col", "right_col", "when_col", "require_col", "start_date_col", "end_date_col", "source_amount_col")
+            if own and v and str(v) not in names and not (k == "right_col" and spec.get("consistency_type") == "cross_table_compare"):
+                errs[k] = f"Bảng '{table}' không có cột '{v}'."
+        return errs, info
+
+    def _trial_run(self, body, tpl, spec, conn_rec, info):
+        """ACT-07: đọc dữ liệu thật của các kỳ gần nhất rồi đánh giá đúng như khi chạy lập lịch. Không ghi gì."""
+        latest = str((info or {}).get("latest_period") or "")
+        end = self.clock.now().date() - timedelta(days=1)
+        try:
+            end = min(end, datetime.strptime(latest, "%Y-%m-%d").date())
+        except ValueError:
+            pass  # cột kỳ không phải ngày YYYY-MM-DD: thử theo kỳ hôm qua, kết quả sẽ báo 0 dòng
+        dq = tpl["dq_dimension"]
+        cfg = {"metric": body.get("metric") or (tpl["required_metrics"] or ["null_rate"])[0], "rule_spec": spec}
+        if body.get("max_allowed") is not None:
+            cfg["max_allowed"] = body["max_allowed"]
+        mon = {"monitor_id": "TRIAL", "asset_fqn": str(body.get("asset_fqn") or body.get("table_name")), "alert_code": tpl["alert_code"],
+               "dq_code": dq, "tier": int(body.get("tier") or 3), "detector": tpl["detector"], "config": cfg}
+        det = self.config_store.get_section("detector_parameters")["value"]
+        run_cfg = self.config_store.monitor_runtime_config(conn_rec, str(body.get("schema_name") or ""))
+        # 14 kỳ: bằng cửa sổ của trang Sức khỏe dữ liệu, đủ vượt mốc 10 điểm lịch sử của engine
+        n_periods = 1 if dq == "DQ-09" else 14
+        deadline = time.monotonic() + 20
+        n_confirm = int(float(body.get("consecutive_n") or 1))
+        periods, history, breaches, cut = [], [], [], False
+        for back in reversed(range(n_periods)):
+            if time.monotonic() > deadline:
+                cut = True
+                break
+            day = (end - timedelta(days=back)).isoformat()
+            got = self.config_store.connector.collect_metric_readonly(
+                conn_rec["conn_id"], run_cfg, table=str(body.get("table_name") or ""), column=str(body.get("column_name") or ""),
+                metric=cfg["metric"], observed_for=day, partition_col=str(body.get("partition_col") or "observed_for"),
+                dq_code=dq, rule_spec=spec, now_dt=self.clock.now())
+            if got.get("status") in ("UNAVAILABLE", "TIMEOUT", "UNVERIFIED"):
+                return {"ok": False, "cause": sp22_conn.explain_failure(got.get("detail") or "")[1],
+                        "technical_detail": sp22_conn.safe_technical_detail(got.get("detail") or ""), "periods": periods}
+            got["observed_for"] = day
+            got["verified_history"] = list(history)
+            ev = sp12_col.evaluate_dq_via_real_engine(monitor=mon, collected=got, det_params=det)
+            val, rows = got.get("observed_value"), got.get("denominator")
+            # ISSUE-32: quyết định báo động và chọn điểm lịch sử bằng đúng hàm của bộ lập lịch
+            breach = sp07_mod.is_breach(ev)
+            outcome = ""
+            if breach:
+                outcome = "UNCONFIRMED" if not sp07_mod.breach_confirmed(breaches[::-1], n_confirm) else "OPEN"
+                if outcome == "OPEN" and any(p["outcome"] == "OPEN" for p in periods):
+                    outcome = "MERGED"  # sự cố của giám sát này đang mở thì kỳ sau ghi thêm vào đó
+            if breach is not None:
+                breaches.append(breach)
+            periods.append({"period": day, "value": val, "rows": rows, "status": ev["status"], "outcome": outcome, "threshold": ev.get("threshold_text"), "detail": ev.get("detail")})
+            if sp07_mod.usable_as_history(dq, ev, val, rows, det):
+                history.append({"observed_for": day, "value": val, "denominator": rows, "measured_at": got.get("measured_at")})
+        read = [p for p in periods if (p["rows"] or 0) > 0]
+        return {"ok": bool(read), "periods": periods, "periods_with_data": len(read), "latest_period": periods[-1] if periods else None,
+                "over_threshold": sum(1 for p in periods if p["outcome"]), "unconfirmed": sum(1 for p in periods if p["outcome"] == "UNCONFIRMED"),
+                "would_alert": sum(1 for p in periods if p["outcome"] in ("OPEN", "MERGED")),
+                "would_open_incidents": sum(1 for p in periods if p["outcome"] == "OPEN"), "consecutive_n": n_confirm, "stopped_early": cut,
+                "cause": "" if read else "Đọc được bảng nhưng không có dòng nào trong các kỳ vừa thử. Kiểm tra lại cột kỳ dữ liệu."}
+
     def save_monitor(self, session_id, body):
         """Bước 6 Wizard: Lưu nháp / Lưu SHADOW (mặc định an toàn) / Yêu cầu duyệt / Kích hoạt khi đủ quyền."""
         auth = self.iam.authorize(session_id, "configure_monitor")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
-        preview = self.preview_monitor_wizard(session_id, body)
+        preview = self.preview_monitor_wizard(session_id, {**body, "trial_run": False})
         if preview.get("status_code") != 200:
             return preview
+        if preview["field_errors"] and str(body.get("mode") or "SHADOW").upper() != "DRAFT":
+            return {"status_code": 400, "error": next(iter(preview["field_errors"].values())), "field_errors": preview["field_errors"]}
+        chk = preview["source_check"]
+        if self.production_mode and chk and not chk["reachable"] and str(body.get("mode") or "SHADOW").upper() != "DRAFT":
+            return {"status_code": 409, "error_code": "SOURCE_UNREADABLE", "error": f"Chưa lưu vì không đọc được bảng nguồn. {chk['cause']}",
+                    "technical_detail": chk["technical_detail"]}
         if not preview["valid"] and body.get("mode") == "ACTIVE":
             return {"status_code": 400, "error": f"Không thể kích hoạt vì thiếu metric bắt buộc: {preview['missing_metrics']}"}
 
@@ -2918,13 +3227,15 @@ class SPM05OperatorService:
             return {"status_code": 400, "error": f"Trạng thái monitor không hợp lệ: {desired_mode}"}
         if desired_mode == "ACTIVE" and "activate_monitor" not in auth["user"]["permissions"]:
             return {"status_code": 403, "error": "Vai trò hiện tại không có quyền kích hoạt trực tiếp ACTIVE — vui lòng lưu SHADOW hoặc Gửi duyệt"}
+        if desired_mode == "ACTIVE" and not self._connection_is_verified(body.get("conn_id")):
+            return {"status_code": 409, "error_code": "CONNECTION_NOT_VERIFIED", "error": "Kết nối dữ liệu chưa kiểm tra đạt nên chưa bật được giám sát chính thức. Hãy bấm “Kiểm tra lại” ở trang Kết nối dữ liệu."}
 
         asset = preview["asset"]
         tpl = preview["template"]
         mid = str(body.get("monitor_id") or f"MON-{uuid.uuid4().hex[:6].upper()}")
         cfg = {
             "threshold": body.get("threshold") or tpl["threshold_source"],
-            "consecutive_n": int(body.get("consecutive_n") or 1),
+            "consecutive_n": int(float(body.get("consecutive_n") or 1)),
             "schedule": body.get("schedule") or tpl["evaluation_frequency"],
             "grace_period_min": body.get("grace_period_min") or 0,
             "available_metrics": body.get("available_metrics") or tpl["required_metrics"],
@@ -2943,12 +3254,17 @@ class SPM05OperatorService:
         with self._lock:
             existing = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (mid,)).fetchone()
             if existing:
+                # Sửa chỉ đổi cách đo; đổi bảng hoặc dấu hiệu là một giám sát khác nên phải tạo mới
+                if not self.iam.domain_in_scope(auth["user"], existing["domain"]):
+                    return {"status_code": 403, "error": "Giám sát nằm ngoài phạm vi miền dữ liệu của bạn."}
+                if existing["asset_fqn"] != asset["fqn"] or existing["alert_code"] != tpl["alert_code"]:
+                    return {"status_code": 409, "error_code": "MONITOR_IDENTITY_CHANGED", "error": "Không đổi được bảng hoặc dấu hiệu của giám sát đã có. Hãy tạo giám sát mới."}
                 hist = json.loads(existing["history_json"] or "[]")
-                hist.append({"version": existing["version"], "mode": existing["mode"], "config": json.loads(existing["config_json"]), "saved_at": existing["updated_at"]})
+                hist.append({"version": existing["version"], "mode": existing["mode"], "config": json.loads(existing["config_json"]), "column_name": existing["column_name"], "saved_at": existing["updated_at"]})
                 new_ver = int(existing["version"]) + 1
                 self.con.execute(
-                    "UPDATE spm05_monitor SET mode=?, config_json=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
-                    (desired_mode, json.dumps(cfg, ensure_ascii=False), new_ver, json.dumps(hist, ensure_ascii=False), _now_iso(), mid),
+                    "UPDATE spm05_monitor SET mode=?, config_json=?, column_name=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
+                    (desired_mode, json.dumps(cfg, ensure_ascii=False), str(body.get("column_name") or existing["column_name"] or ""), new_ver, json.dumps(hist, ensure_ascii=False), _now_iso(), mid),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "update_monitor", "monitor", mid, asset["domain"],
                             f"v{existing['version']}/{existing['mode']}", f"v{new_ver}/{desired_mode}", f"Cập nhật monitor {mid}")
@@ -2969,6 +3285,13 @@ class SPM05OperatorService:
             self.con.commit()
             return {"status_code": 201 if not existing else 200, "monitor_id": mid, "mode": desired_mode, "version": new_ver}
 
+    def _connection_is_verified(self, conn_id):
+        """REQ-05: kết quả kiểm tra truy cập còn hiệu lực với đúng cấu hình và mật khẩu hiện tại."""
+        rec = self.config_store.get_connection(conn_id) if conn_id else None
+        if not rec:
+            return not conn_id  # giám sát demo không gắn kết nối vẫn theo luật cũ
+        return str(rec["verification_status"]).startswith("VERIFIED") or str(self._public_connection(conn_id)["access_status"]).startswith("VERIFIED")
+
     def mutate_monitor_state(self, session_id, monitor_id, action):
         """Hỗ trợ Pause / Resume / Shadow / Clone / Rollback cho monitor."""
         auth = self.iam.authorize(session_id, "configure_monitor")
@@ -2981,6 +3304,9 @@ class SPM05OperatorService:
             if not self.iam.domain_in_scope(auth["user"], row["domain"]):
                 return {"status_code": 403, "error": "Monitor nằm ngoài phạm vi domain"}
             hist = json.loads(row["history_json"] or "[]")
+            src_cfg = hist[-1]["config"] if action == "rollback" and hist else json.loads(row["config_json"] or "{}")
+            if action in ("clone", "rollback") and self._mapping_missing(auth["user"], row["asset_fqn"], src_cfg.get("conn_id")):
+                return {"status_code": 403, "error_code": "TABLE_NOT_MAPPED", "error": f"Bảng '{row['asset_fqn']}' chưa được gắn với kết nối này. Nhờ quản trị viên gắn bảng trước."}
             if action == "clone":
                 new_id = f"MON-{uuid.uuid4().hex[:6].upper()}"
                 self.con.execute(
@@ -3001,9 +3327,12 @@ class SPM05OperatorService:
                 if not hist:
                     return {"status_code": 400, "error": "Monitor chưa có phiên bản trước để rollback"}
                 prev = hist.pop()
+                may_activate = "activate_monitor" in auth["user"]["permissions"] and self._connection_is_verified(prev["config"].get("conn_id"))
+                if prev["mode"] == "ACTIVE" and not may_activate:
+                    prev["mode"] = "SHADOW"  # khôi phục nội dung, không đi vòng qua quyền và điều kiện bật chính thức
                 self.con.execute(
-                    "UPDATE spm05_monitor SET mode=?, config_json=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
-                    (prev["mode"], json.dumps(prev["config"], ensure_ascii=False), prev["version"], json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id),
+                    "UPDATE spm05_monitor SET mode=?, config_json=?, column_name=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
+                    (prev["mode"], json.dumps(prev["config"], ensure_ascii=False), prev.get("column_name", row["column_name"]), prev["version"], json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "rollback_monitor", "monitor", monitor_id, row["domain"],
                             f"v{row['version']}", f"v{prev['version']}", "Rollback phiên bản monitor có xác nhận")
@@ -3015,6 +3344,8 @@ class SPM05OperatorService:
                 return {"status_code": 400, "error": f"Hành động monitor không hợp lệ: {action}"}
             if action == "activate" and "activate_monitor" not in auth["user"]["permissions"]:
                 return {"status_code": 403, "error": "Chỉ Administrator được phép kích hoạt monitor lên ACTIVE"}
+            if action == "activate" and not self._connection_is_verified(json.loads(row["config_json"] or "{}").get("conn_id")):
+                return {"status_code": 409, "error_code": "CONNECTION_NOT_VERIFIED", "error": "Kết nối dữ liệu chưa kiểm tra đạt nên chưa bật được giám sát chính thức. Hãy bấm “Kiểm tra lại” ở trang Kết nối dữ liệu."}
             nxt = mode_map[action]
             hist.append({"version": row["version"], "mode": row["mode"], "config": json.loads(row["config_json"]), "saved_at": row["updated_at"]})
             self.con.execute("UPDATE spm05_monitor SET mode=?, version=version+1, history_json=?, updated_at=? WHERE monitor_id=?",
@@ -3033,7 +3364,7 @@ class SPM05OperatorService:
             ownerless = [a for a in self.fixture["assets"].values() if not a["owners"] and self.iam.domain_in_scope(user, a["domain"])]
             inactive_owned = [
                 a for a in self.fixture["assets"].values()
-                if a["owners"] and all(not self.iam.users_by_id.get(o, {}).get("active") for o in a["owners"])
+                if a["owners"] and not any(el.split_owners(a["owners"], self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2])
                 and self.iam.domain_in_scope(user, a["domain"])
             ]
             gov_items = [dict(r) for r in self.con.execute("SELECT * FROM spm05_governance_item ORDER BY item_id").fetchall()]
@@ -3376,10 +3707,11 @@ class SPM05OperatorService:
         ad = om_adapter.OpenMetadataAdapter(base_url=resolved["base_url"], jwt_token=resolved["token"])
         mode = str(b.get("mode") or "full")
         om_inst = str(b.get("om_instance") or "default")
-        res = self.sp21.catalog.sync_from_adapter(
-            ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms(),
-            created_by=auth["user"]["user_id"],
-        )
+        with self._om_sync_lock:
+            res = self.sp21.catalog.sync_from_adapter(
+                ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms(),
+                created_by=auth["user"]["user_id"],
+            )
         return {"status_code": 200 if res.get("status") == "PUBLISHED" else 502, **res}
 
     def replay_outbox_delivery(self, session_id, delivery_id, *, extra_attempts=2):
@@ -3434,7 +3766,7 @@ class SPM05OperatorService:
                 if not self.iam.domain_in_scope(user, a.get("domain")):
                     continue
                 owners = a.get("owners") or []
-                active_owners = [o for o in owners if self.iam.users_by_id.get(o, {}).get("active")]
+                active_owners = sum(el.split_owners(owners, self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2], [])
                 ost = "MISSING_OWNER" if not owners else ("INACTIVE_OWNER_ONLY" if not active_owners else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
                 assets_owner.append({
                     "fqn": a.get("fqn"), "name": a.get("name"), "domain": a.get("domain"),
@@ -3447,6 +3779,11 @@ class SPM05OperatorService:
                 "db_connections": conns,
                 "assets_ownership": assets_owner,
                 "templates_count": len(self.catalog_doc.get("templates") or []),
+                "agent_options": {
+                    "tools": [{"code": k, "label": v["label_vi"]} for k, v in sp18_mod.ALLOWED_PLAN_TOOLS.items()],
+                    "writes": [{"code": k, "label": v} for k, v in sp22_ai.WRITE_ACTIONS.items()],
+                },
+                "notification_runtime": self._notification_runtime(),
                 "scheduler": sched_st,
                 "history": history,
                 "om_runtime": {
@@ -3519,14 +3856,14 @@ class SPM05OperatorService:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog):
             return {"status_code": 400, "error": "Dịch vụ đang chạy chế độ Demo Offline — cần cấu hình OpenMetadataRestIamCatalog để đồng bộ REST"}
-        with self._lock:
+        with self._om_sync_lock, self._lock:
             res = self.iam.sync_if_stale(force=bool(force), incremental=bool(incremental))
             self._refresh_fixture_from_rest_catalog()
             sp21_sync = None
             if getattr(self.iam, "adapter", None) is not None and not res.get("cached"):
                 sp21_sync = self.sp21.catalog.sync_from_adapter(
                     self.iam.adapter,
-                    om_instance=str(getattr(self.iam, "om_instance", None) or "default"),
+                    om_instance=self._om_instance(),
                     mode="incremental" if incremental else "full",
                     now_ms=self.clock.now_ms(),
                     created_by=auth["user"]["user_id"],
@@ -3537,21 +3874,147 @@ class SPM05OperatorService:
             out = {"status_code": 200, "sync": res}
             if sp21_sync is not None:
                 out["sp21_sync"] = sp21_sync
+                if sp21_sync["status"] != "PUBLISHED":
+                    out["warning"] = f"Đã cập nhật người dùng và bảng, nhưng cây tổ chức chưa đồng bộ được: {sp21_sync.get('error', '')}"
             return out
+
+    def _om_instance(self):
+        return str(getattr(self.iam, "om_instance", None) or "default")
+
+    def refresh_openmetadata(self, *, publish_org=True):
+        """DEC-68: một lần làm mới tự động. Gọi mạng ngoài khóa để không chặn người dùng."""
+        with self._om_sync_lock:
+            self.iam.sync_all(include_lineage=not self.iam.lineage_by_fqn)
+            with self._lock:
+                self._refresh_fixture_from_rest_catalog()
+            if not publish_org:
+                return None
+            res = self.sp21.catalog.sync_from_adapter(
+                self.iam.adapter, om_instance=self._om_instance(), now_ms=self.clock.now_ms(), created_by="system", skip_unchanged=True)
+        if res["status"] != "PUBLISHED":
+            raise RuntimeError(f"Cây tổ chức chưa đồng bộ được: {res['error']}")
+        return res
+
+    def start_om_refresh(self, *, publish_org=True):
+        """Chỉ tiến trình web ghi cây tổ chức; scheduler và outbox chỉ làm mới người dùng, bảng trong bộ nhớ của mình."""
+        if not isinstance(self.iam, rest_iam_mod.OpenMetadataRestIamCatalog) or self.iam.adapter is None:
+            return
+        snap = self.sp21.catalog.active_snapshot(self._om_instance())
+        if snap:  # khởi động lại không làm bản đã hết hạn dùng được trở lại
+            self.sp21.pdp.set_policy_snapshot_expiry(snap["expires_at_ms"], om_instance=self._om_instance())
+
+        def _loop():
+            while not self._om_refresh_stop.is_set():
+                wait_s = sp21_mod.SNAPSHOT_TTL_S / 3  # lỗi hai lần liên tiếp vẫn còn lần thứ ba trước khi hết hạn
+                try:
+                    self.refresh_openmetadata(publish_org=publish_org)
+                    wait_s = min(wait_s, float(self.config_store.get_section("openmetadata_connection")["value"].get("sync_interval_s") or wait_s))
+                except Exception:
+                    logger.exception("Chưa làm mới được dữ liệu OpenMetadata, sẽ thử lại")
+                self._om_refresh_stop.wait(wait_s)
+
+        self._om_refresh_thread = threading.Thread(target=_loop, name="om-refresh", daemon=True)
+        self._om_refresh_thread.start()
+
+    def _public_connection(self, conn_id, *, can_manage=True):
+        rec = self.config_store.get_connection(conn_id)
+        return sp17_mod.sanitize_connection_for_role(
+            {**rec, **self.config_store.secret_info().get(conn_id, {})}, can_manage=can_manage,
+            ver_log=self.sp17_sources._latest_verifications_by_conn().get(conn_id),
+            last_meas=self.sp17_sources._latest_measurement_by_conn().get(conn_id),
+        )
 
     def upsert_db_connection(self, session_id, body):
         auth = self.iam.authorize(session_id, "manage_governance")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        body = dict(body or {})
+        verify = bool(body.pop("verify", False))
         try:
             rec = self.config_store.upsert_connection(body, actor_id=auth["user"]["user_id"])
         except ValueError as exc:
-            return {"status_code": 400, "error": str(exc)}
+            return {"status_code": 400, "error": str(exc), "field": getattr(exc, "field", "")}
+        pw_note = ", đã đổi mật khẩu" if body.get("password") else ""
         with self._lock:
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "upsert_db_connection", "db_connection", rec["conn_id"], "all",
-                        None, rec["db_type"], f"Lưu kết nối CSDL {rec['name']} ({rec['db_type']}, {rec['verification_status']})")
+                        None, rec["db_type"], f"Lưu kết nối CSDL {rec['name']} ({rec['db_type']}, {rec['verification_status']}{pw_note})")
             self.con.commit()
-        return {"status_code": 201, "connection": rec}
+        out = {"status_code": 201}
+        if verify:
+            out["probe"] = self.probe_saved_db_connection(session_id, rec["conn_id"])
+        # giữ khóa verification_status của bản ghi như hợp đồng cũ; config trả ra không có tham chiếu bí mật
+        return {**out, "connection": {**self._public_connection(rec["conn_id"]), "verification_status": self.config_store.get_connection(rec["conn_id"])["verification_status"]}}
+
+    def probe_db_connection(self, session_id, body):
+        """REQ-02: kiểm tra biểu mẫu CHƯA lưu; không ghi cấu hình, không ghi mật khẩu."""
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            cfg, prev, password = self.config_store.prepare_connection({**(body or {}), "name": (body or {}).get("name") or "Kiểm tra kết nối"})
+            if password:
+                cfg[sp22_conn.RUNTIME_SECRET_KEY] = sp22_conn.RuntimeSecret(password)
+            elif cfg.get("secret_version"):
+                cfg = self.config_store.runtime_config({**prev, "config": cfg}, allow_disabled=True)
+        except ValueError as exc:
+            return {"status_code": 400, "error": str(exc), "field": getattr(exc, "field", "")}
+        res = sp22_conn.probe_connection(self.config_store.connector, cfg)
+        with self._lock:
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "probe_db_connection", "db_connection", str((body or {}).get("conn_id") or "(chưa lưu)"), "all",
+                        None, res["verification_status"], f"Kiểm tra kết nối {cfg['db_type']} tới {cfg.get('host') or cfg.get('path')}:{cfg.get('port') or ''} trước khi lưu: {'đạt' if res['ok'] else res['cause']}")
+            self.con.commit()
+        return {"status_code": 200, **res}
+
+    def probe_saved_db_connection(self, session_id, conn_id):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        try:
+            res = self.config_store.probe_saved_connection(conn_id)
+        except KeyError as exc:
+            return {"status_code": 404, "error": str(exc.args[0])}
+        self.sp17_sources.record_verification(
+            conn_id=conn_id, conn_cfg=self.config_store.get_connection(conn_id)["config"],
+            result={k: v for k, v in res.items() if k not in ("tables", "steps")}, actor_id=auth["user"]["user_id"], mode="live_access")
+        with self._lock:
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "test_db_live_access", "db_connection", conn_id, "all",
+                        None, res["verification_status"], f"Kiểm tra lại kết nối {conn_id}: {'đạt' if res['ok'] else res['cause']}")
+            self.con.commit()
+        return {"status_code": 200, **res}
+
+    def _monitors_using_connection(self, conn_id):
+        out = []
+        for r in self.con.execute("SELECT monitor_id, name_vi, mode, config_json FROM spm05_monitor").fetchall():
+            if json.loads(r["config_json"] or "{}").get("conn_id") == conn_id:
+                out.append({"monitor_id": r["monitor_id"], "name": r["name_vi"], "mode": r["mode"]})
+        return out
+
+    def set_db_connection_state(self, session_id, conn_id, action):
+        """Tắt, bật hoặc xóa kết nối. Xóa bị chặn khi còn giám sát hoặc bảng OpenMetadata đang dùng."""
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        if action not in ("enable", "disable", "delete"):
+            return {"status_code": 400, "error": f"Thao tác kết nối không hợp lệ: {action}"}
+        with self._lock:
+            rec = self.config_store.get_connection(conn_id)
+            if not rec:
+                return {"status_code": 404, "error": f"Không tìm thấy kết nối '{conn_id}'"}
+            used = self._monitors_using_connection(conn_id)
+            if action == "delete":
+                mapped = self.con.execute("SELECT COUNT(*) AS c FROM sp17_om_source_mapping WHERE conn_id=? AND status != 'ROLLED_BACK'", (conn_id,)).fetchone()["c"]
+                live = [m for m in used if m["mode"] != "DISABLED"]
+                if live or mapped:
+                    return {"status_code": 409, "error_code": "CONNECTION_IN_USE", "monitors": live, "mapping_count": int(mapped),
+                            "error": f"Chưa xóa được: {len(live)} giám sát và {int(mapped)} bảng OpenMetadata đang dùng kết nối này. Hãy tắt giám sát hoặc gỡ liên kết trước."}
+                self.config_store.delete_connection(conn_id)
+            else:
+                self.config_store.set_connection_enabled(conn_id, action == "enable")
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], f"{action}_db_connection", "db_connection", conn_id, "all",
+                        rec["status"], {"enable": "CONFIGURED", "disable": "DISABLED", "delete": None}[action],
+                        f"{ {'enable': 'Bật', 'disable': 'Tắt', 'delete': 'Xóa'}[action] } kết nối {rec['name']}")
+            self.con.commit()
+        return {"status_code": 200, "conn_id": conn_id, "action": action, "affected_monitors": used}
 
     def test_db_connection(self, session_id, conn_id, *, live_access=False):
         auth = self.iam.authorize(session_id, "view_governance")
@@ -3561,6 +4024,8 @@ class SPM05OperatorService:
             res = self.config_store.test_saved_connection(conn_id, live_access=bool(live_access))
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}
+        except ValueError as exc:
+            return {"status_code": 400, "error": str(exc), "field": "password"}
         conn = self.config_store.get_connection(conn_id)
         if conn:
             vid = self.sp17_sources.record_verification(
@@ -3596,9 +4061,12 @@ class SPM05OperatorService:
                 limit=limit,
                 offset=offset,
                 live_access=bool(live_access),
+                allow_disabled="manage_governance" in (a_gov if a_gov["allowed"] else a_mon)["user"]["permissions"],
             )
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}
+        except ValueError as exc:
+            return {"status_code": 400, "error": str(exc), "field": "password"}
         return {"status_code": 200, **res}
 
     # SP-17 APIs: OpenMetadata-First Source Import & Mapping
@@ -3654,6 +4122,40 @@ class SPM05OperatorService:
             return {"status_code": 200, **res}
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}
+
+    @staticmethod
+    def _notification_runtime():
+        """Kênh nào máy chủ đã khai báo địa chỉ. Địa chỉ webhook là bí mật nên chỉ trả có/không."""
+        return {"oncall_chat": bool(os.environ.get("DQ_WEBHOOK_URL")), "email": bool(os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO")), "kafka": bool(os.environ.get("DQ_KAFKA_BROKERS"))}
+
+    def send_test_notification(self, session_id, body):
+        """Gửi một tin thử qua đúng kênh đang cấu hình; người bấm thấy ngay kết quả thật (R-23)."""
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        channel = str(body.get("channel") or "")
+        if channel not in self._notification_runtime():
+            return {"status_code": 400, "field": "channel", "error": "Kênh thông báo không hợp lệ."}
+        actor = auth["user"]
+        if not self.production_mode:
+            res = {"sent": False, "cause": "Bản thử nghiệm không gửi thông báo ra ngoài."}
+        elif not self._notification_runtime()[channel]:
+            res = {"sent": False, "cause": "Máy chủ chưa khai báo địa chỉ của kênh này."}
+        else:
+            # Tin thử không đi qua chế độ mô phỏng: người bấm cần biết kênh có gửi được thật không
+            tr = sp08_core.ProductionNotificationTransport(
+                dry_run=False, webhook_url=os.environ.get("DQ_WEBHOOK_URL") or None, smtp_host=os.environ.get("DQ_SMTP_HOST") or None,
+                kafka_brokers=os.environ.get("DQ_KAFKA_BROKERS") or None, kafka_topic=os.environ.get("DQ_KAFKA_TOPIC", "dq.alerts.out"),
+            )
+            try:
+                r = tr.send(channel=channel, idempotency_key=f"test-{uuid.uuid4().hex}", priority="P3", recipient=actor["user_id"], message="Tin thử từ hệ thống cảnh báo sớm chất lượng dữ liệu.")
+                res = {"sent": bool(r.ok), "cause": "" if r.ok else "Kênh không nhận tin. Xem chi tiết kỹ thuật.", "technical_detail": str(r.error or "")[:500]}
+            except Exception as exc:  # lỗi mạng/thư viện của từng kênh: trả nguyên nhân cho người bấm, không làm hỏng trang
+                res = {"sent": False, "cause": "Không gửi được qua kênh này.", "technical_detail": f"{type(exc).__name__}: {exc}"[:500]}
+        with self._lock:
+            self._audit(actor["user_id"], actor["role"], "notification_test", "config", channel, "all", None, "SENT" if res["sent"] else "FAILED", res.get("cause") or "Đã gửi tin thử")
+            self.con.commit()
+        return {"status_code": 200, "channel": channel, **res}
 
     def test_ai_gateway(self, session_id):
         """SP-12A (Agent 7): KHÔNG trả ok=True khi chưa cấu hình AI Gateway; tách rõ CONFIG_VALID vs kiểm chứng sống."""
@@ -3719,16 +4221,16 @@ class SPM05OperatorService:
     def clear_ai_conversation(self, session_id, conversation_id):
         return self.personal_ai.clear_conversation(session_id, conversation_id)
 
-    def send_incident_ai_chat(self, session_id, incident_id, *, prompt_text="", connection_id=None, model_id=None, conversation_id=None):
+    def send_incident_ai_chat(self, session_id, incident_id, *, prompt_text="", connection_id=None, model_id=None, conversation_id=None, agent_id=None):
         return self.personal_ai.send_chat_message(
             session_id, incident_id, prompt_text=prompt_text,
-            connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+            connection_id=connection_id, model_id=model_id, conversation_id=conversation_id, agent_id=agent_id,
         )
 
-    def stream_incident_ai_chat(self, session_id, incident_id, *, prompt_text="", connection_id=None, model_id=None, conversation_id=None, cancel_check=None):
+    def stream_incident_ai_chat(self, session_id, incident_id, *, prompt_text="", connection_id=None, model_id=None, conversation_id=None, agent_id=None, cancel_check=None):
         return self.personal_ai.stream_chat_message(
             session_id, incident_id, prompt_text=prompt_text,
-            connection_id=connection_id, model_id=model_id, conversation_id=conversation_id,
+            connection_id=connection_id, model_id=model_id, conversation_id=conversation_id, agent_id=agent_id,
             cancel_check=cancel_check,
         )
 
@@ -3836,6 +4338,10 @@ class SPM05OperatorService:
         auth = self.iam.authorize(session_id, "configure_monitor")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            row = self.con.execute("SELECT domain FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+        if row and not self.iam.domain_in_scope(auth["user"], row["domain"]):
+            return {"status_code": 403, "error": "Giám sát nằm ngoài phạm vi miền dữ liệu của bạn"}
         try:
             res = self.scheduler.run_backfill(monitor_id, start_date, end_date, cadence=cadence, actor_id=auth["user"]["user_id"])
             return {"status_code": 200, **res}
@@ -3855,14 +4361,16 @@ class SPM05OperatorService:
                     u = self.iam.users_by_id.get(aid)
                     revoked = aid in getattr(self.iam, "revoked_user_ids", set())
                     if (u is None) or (not u.get("active")) or revoked:
-                        team_q = r["team_id"] or f"team_{r['domain']}"
+                        # DEC-67: chỉ chuyển cho nhóm có thật, nếu không thì để trống cho quản trị viên giao
+                        team_q = next((t for t in (r["team_id"], f"team_{r['domain']}") if t in self.iam.teams_by_id), None)
                         self.con.execute(
-                            "UPDATE spm05_incident SET assignee_id=?, assignee_type='team', assignment_status='TEAM_QUEUE', version=version+1 WHERE incident_id=?",
-                            (team_q, r["incident_id"]),
+                            "UPDATE spm05_incident SET assignee_id=?, assignee_type=?, assignment_status=?, version=version+1 WHERE incident_id=?",
+                            (team_q, "team" if team_q else None, "TEAM_QUEUE" if team_q else "UNASSIGNED", r["incident_id"]),
                         )
                         self._audit(
                             actor_id, "IAMReconciler", "owner_inactive_rerouted", "incident", r["incident_id"], r["domain"],
-                            f"user:{aid}", f"team:{team_q}", f"Người xử lý {aid} đã ngừng hoạt động/thu hồi quyền — tự động chuyển về hàng đợi đội {team_q}",
+                            f"user:{aid}", f"team:{team_q}" if team_q else "UNASSIGNED",
+                            f"Người xử lý {aid} đã ngừng hoạt động/thu hồi quyền — " + (f"tự động chuyển về hàng đợi đội {team_q}" if team_q else "chưa có nhóm nhận, cần quản trị viên giao"),
                         )
                         reassigned.append({"incident_id": r["incident_id"], "old_assignee": aid, "new_team": team_q})
             self.con.commit()
@@ -3900,7 +4408,7 @@ class SPM05OperatorService:
                     "monitor_id": m["monitor_id"],
                     "asset_fqn": m["asset_fqn"],
                     "owner_status": rt["owner_status"],
-                    "assignee": f"{rt['assignee_type']}:{rt['assignee_id']}",
+                    "assignee": f"{rt['assignee_type']}:{rt['assignee_id']}" if rt["assignee_id"] else "UNASSIGNED",
                 })
             missing_owners = [o for o in owner_audit if o["owner_status"] != "ACTIVE_OWNER" and o["owner_status"] != "MULTI_OWNER_ACTIVE"]
             rdy = self.check_readiness()

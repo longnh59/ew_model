@@ -425,7 +425,11 @@ class CredentialVault:
         if not hmac.compare_digest(hashlib.sha256(aad_bytes).hexdigest(), str(record["aad_hash"])):
             raise VaultCryptoError("AAD hash không khớp — nghi ngờ giả mạo bản ghi credential")
         if self.backend_name == "cryptography_aes256_gcm":
-            pt = self._encryptor(mk).decrypt(nonce, ct + tag, aad_bytes)
+            from cryptography.exceptions import InvalidTag
+            try:
+                pt = self._encryptor(mk).decrypt(nonce, ct + tag, aad_bytes)
+            except InvalidTag as exc:
+                raise VaultCryptoError("Không giải mã được: khóa chủ khác khóa lúc lưu, hoặc bản ghi đã bị sửa") from exc
         else:
             pt = self._encryptor.decrypt(mk, nonce, ct, tag, aad_bytes)
         return pt.decode("utf-8")
@@ -813,6 +817,10 @@ def _is_ip_blocked_metadata(ip_str: str) -> bool:
         return bool(ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified)
     except ValueError:
         return False
+
+
+# Mô hình có suy luận thường tiêu hết giới hạn token trước khi viết câu trả lời, nên nói rõ chỗ cần tăng.
+EMPTY_REPLY_VI = "Mô hình không trả lời nội dung nào. Nếu là mô hình có suy luận, hãy tăng số token tối đa trong phần Cấu hình AI rồi hỏi lại."
 
 
 def endpoint_routes(base, protocol, model_id="", stream=False):
@@ -1229,7 +1237,7 @@ def call_provider_chat(
 
     content = content.strip()
     if not content:
-        raise LLMProviderError("INVALID_RESPONSE", "Model trả nội dung rỗng — không chấp nhận phản hồi trống", http_status=502, request_id=req_id, latency_ms=lat)
+        raise LLMProviderError("INVALID_RESPONSE", EMPTY_REPLY_VI, http_status=502, request_id=req_id, latency_ms=lat)
 
     return {
         "ok": True,
@@ -1346,7 +1354,7 @@ def stream_provider_chat(
     full_text = "".join(full_chunks).strip()
     lat = round((time.monotonic() - t0) * 1000.0, 1)
     if not full_text:
-        raise LLMProviderError("INVALID_RESPONSE", "Stream kết thúc nhưng model trả nội dung rỗng", http_status=502, request_id=req_id, latency_ms=lat)
+        raise LLMProviderError("INVALID_RESPONSE", EMPTY_REPLY_VI, http_status=502, request_id=req_id, latency_ms=lat)
     yield {
         "event": "done",
         "content": full_text,

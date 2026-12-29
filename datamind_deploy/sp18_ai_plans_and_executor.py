@@ -657,7 +657,8 @@ class SP18PlanAndExecutorService:
 
         return True, rev, inc, actor_user, "OK"
 
-    def create_draft_from_ai_response(self, session_id: str, incident_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    def create_draft_from_ai_response(self, session_id: str, incident_id: str, body: dict[str, Any], *, ai_fields: dict[str, Any] | None = None) -> dict[str, Any]:
+        """`ai_fields`: các trường AI soạn mà người dùng đã cho phép ghi (sp22_ai_writes); chỉ truyền từ phía máy chủ."""
         idem_key = str(body.get("idempotency_key") or "").strip() or None
         source_kind = str(body.get("source_kind") or "personal_ai").strip().lower()
         msg_id = str(body.get("message_id") or "").strip()
@@ -750,6 +751,7 @@ class SP18PlanAndExecutorService:
                 "approved_version": None, "approved_hash": None, "approved_at": None, "verified_evidence_id": None,
                 "decision_reason": None, "idempotency_key": idem_key, "created_at": now, "updated_at": now,
             }
+            rev.update(ai_fields or {})
             rev["canonical_hash"] = canonical_plan_hash(rev)
             self._insert_revision(rev)
             self._sync_legacy_plan_table(rev)
@@ -759,7 +761,7 @@ class SP18PlanAndExecutorService:
                 "status_code": 201, "plan_id": pid, "state": "DRAFT", "version": 1,
                 "canonical_hash": rev["canonical_hash"], "plan": rev,
                 "observed_facts": real_ctx.get("observed_facts") or [],
-                "missing_fields": ["rollback_plan", "stop_conditions"],
+                "missing_fields": [k for k in ("rollback_plan", "stop_conditions") if not rev[k]],
                 "notice_vi": "Bản nháp đang ở trạng thái DRAFT. Vui lòng bổ sung Điều kiện dừng và Phương án Rollback trước khi gửi duyệt.",
             }
 
@@ -786,6 +788,7 @@ class SP18PlanAndExecutorService:
             next_ver = int(cur["version"]) + 1
             nxt = {
                 **cur,
+                "proposer_id": auth["user"]["user_id"],  # người viết bản mới nhất là người lập: không được tự duyệt nội dung mình vừa sửa
                 "version": next_ver,
                 "title": str(body.get("title") if "title" in body else cur["title"]).strip(),
                 "summary": str(body.get("summary") if "summary" in body else cur["summary"]).strip(),

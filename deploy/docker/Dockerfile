@@ -26,6 +26,11 @@ COPY deploy /opt/ew_model/deploy
 RUN mkdir -p /var/lib/ew_model /var/log/ew_model /var/backups/ew_model \
     && chown -R ewops:ewops /opt/ew_model /var/lib/ew_model /var/log/ew_model /var/backups/ew_model
 
+# Mã phiên bản hiển thị trên giao diện; truyền lúc build vì ảnh không chứa .git
+ARG EW_GIT_SHA=""
+ARG EW_GIT_BRANCH=""
+ENV EW_GIT_SHA=$EW_GIT_SHA EW_GIT_BRANCH=$EW_GIT_BRANCH
+
 USER ewops
 EXPOSE 8766
 

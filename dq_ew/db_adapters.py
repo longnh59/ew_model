@@ -32,9 +32,17 @@ class BaseAdapter:
     supports_approx = False
     supports_percentile = False
     param_token = "%s"
+    text_type = ""  # kiểu chữ dùng trong CAST; rỗng là không cần ép kiểu
 
     def qid(self, name):
         return f'"{name}"'
+
+    def as_text(self, cq):
+        return f"CAST({cq} AS {self.text_type})" if self.text_type else cq
+
+    def blank_expr(self, cq):
+        """Ô trống = NULL hoặc chuỗi rỗng. Ép về chữ trước khi so: PostgreSQL báo lỗi khi so cột số với '', MySQL/SingleStore coi số 0 bằng ''."""
+        return f"({cq} IS NULL OR {self.as_text(cq)} = '')"
 
     def qualified_table(self, schema, table):
         if schema:
@@ -48,7 +56,7 @@ class BaseAdapter:
         return f"MAX({self.qid(col)})"
 
     def regex_fail_expr(self, col, pattern):
-        return f"({self.qid(col)} IS NULL OR {self.qid(col)} = '')"
+        return self.blank_expr(self.qid(col))
 
     def statement_timeout_sql(self, timeout_s):
         """POL-07 (UC-17.O4): Câu lệnh giới hạn thời gian chạy truy vấn theo dialect (None nếu áp qua driver/callback)."""
@@ -64,7 +72,7 @@ class BaseAdapter:
         sel = ["COUNT(*) AS n"]
         for c in spec.get("null_columns", []):
             cq = self.qid(c)
-            sel.append(f"SUM(CASE WHEN {cq} IS NULL OR {cq} = '' THEN 1 ELSE 0 END) AS null__{c}")
+            sel.append(f"SUM(CASE WHEN {self.blank_expr(cq)} THEN 1 ELSE 0 END) AS null__{c}")
         for c in spec.get("distinct_columns", []):
             sel.append(f"{self.distinct_expr(c)} AS distinct__{c}")
         for c in spec.get("numeric_columns", []):
@@ -108,7 +116,7 @@ class BaseAdapter:
         ts_chk = self.regex_fail_expr(ts_col, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
         return (
             f"SELECT COUNT(*) AS total, "
-            f"SUM(CASE WHEN {id_c} IS NULL OR {id_c} = '' THEN 1 ELSE 0 END) AS fail_id, "
+            f"SUM(CASE WHEN {self.blank_expr(id_c)} THEN 1 ELSE 0 END) AS fail_id, "
             f"SUM(CASE WHEN {ev_c} NOT IN ('NEW','UPDATE','CANCEL') OR {ev_c} IS NULL THEN 1 ELSE 0 END) AS fail_event, "
             f"SUM(CASE WHEN {ver_c} IS NULL OR {ver_c} <= 0 THEN 1 ELSE 0 END) AS fail_ver, "
             f"SUM(CASE WHEN {ts_c} IS NULL OR {ts_chk} THEN 1 ELSE 0 END) AS fail_ts, "
@@ -215,6 +223,7 @@ class SQLiteAdapter(BaseAdapter):
 
 class DuckDBAdapter(BaseAdapter):
     db_type = "duckdb"
+    text_type = "VARCHAR"
     label = "DuckDB"
     driver_modules = ("duckdb",)
     default_port = 0
@@ -248,6 +257,7 @@ class DuckDBAdapter(BaseAdapter):
 
 class PostgresAdapter(BaseAdapter):
     db_type = "postgresql"
+    text_type = "TEXT"
     label = "PostgreSQL"
     driver_modules = ("psycopg", "psycopg2")
     default_port = 5432
@@ -294,6 +304,7 @@ class PostgresAdapter(BaseAdapter):
 
 class MySQLSingleStoreAdapter(BaseAdapter):
     db_type = "mysql_singlestore"
+    text_type = "CHAR"
     label = "MySQL / SingleStore"
     driver_modules = ("singlestoredb", "pymysql", "mysql.connector")
     default_port = 3306
@@ -352,6 +363,7 @@ class MySQLSingleStoreAdapter(BaseAdapter):
 
 class SQLServerAdapter(BaseAdapter):
     db_type = "sqlserver"
+    text_type = "NVARCHAR(4000)"
     label = "SQL Server"
     driver_modules = ("pyodbc", "pymssql")
     default_port = 1433
@@ -413,6 +425,7 @@ class SQLServerAdapter(BaseAdapter):
 
 class OracleAdapter(BaseAdapter):
     db_type = "oracle"
+    text_type = "VARCHAR2(4000)"
     label = "Oracle Database"
     driver_modules = ("oracledb", "cx_Oracle")
     default_port = 1521
@@ -463,6 +476,7 @@ class OracleAdapter(BaseAdapter):
 
 class ClickHouseAdapter(BaseAdapter):
     db_type = "clickhouse"
+    text_type = "Nullable(String)"
     label = "ClickHouse"
     driver_modules = ("clickhouse_connect", "clickhouse_driver")
     default_port = 8123

@@ -37,14 +37,17 @@
     }
 
     const promise = (async function () {
-      const resp = await fetch(path, fetchOpts);
+      let resp;
+      try { resp = await fetch(path, fetchOpts); }
+      catch (_e) { throw Object.assign(new Error("Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại."), { status: 0, unavailable: true }); }
       const text = await resp.text();
       if (generation !== epoch) throw new Error("Phiên đã thay đổi");
       let data = {};
-      try { data = text ? JSON.parse(text) : {}; } catch (_e) { data = { error: text }; }
+      try { data = text ? JSON.parse(text) : {}; } catch (_e) { data = { error: [502, 503, 504].includes(resp.status) ? "Máy chủ đang tạm ngừng hoặc khởi động lại. Thử lại sau ít phút." : "Máy chủ trả lời không đúng định dạng (mã " + resp.status + ")." }; }
       if (!resp.ok) {
         const err = new Error(data.error || ("Lỗi HTTP " + resp.status));
         err.status = resp.status;
+        err.unavailable = [502, 503, 504].includes(resp.status) && !data.error_code;
         err.payload = data;
         throw err;
       }

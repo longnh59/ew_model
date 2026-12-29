@@ -7,9 +7,9 @@
 ## 1. Quy Tắc An Toàn Chung Cho Mọi Cấu Hình
 
 1. **Phân quyền backend bắt buộc:** Chỉ vai trò có quyền `manage_governance` (`Administrator`) được ghi thay đổi cấu hình hoặc Rollback; `Manager` và các vai trò chỉ xem nhận `403 Forbidden` khi gọi API ghi.
-2. **Cấm lưu mật khẩu/token dạng rõ (R-24):** Hàm `reject_plaintext_secrets()` chặn cứng mọi trường `password`, `secret`, `token`, `api_key`, `jwt` nếu không kết thúc bằng `_env`. Mọi kết nối chỉ lưu **tên biến môi trường** (ví dụ `OM_JWT_TOKEN`, `DQ_SRC_DB_PASSWORD`).
+2. **Cấm lưu mật khẩu/token dạng rõ (R-24):** Hàm `reject_plaintext_secrets()` chặn cứng mọi trường `password`, `secret`, `token`, `api_key`, `jwt` nếu không kết thúc bằng `_env`. Ngoại lệ duy nhất là trường `password` của kết nối CSDL: hệ thống mã hóa ngay khi nhận và chỉ lưu bản mã (DEC-63, `docs/SP22_THAO_TAC_VA_AI_GHI.md`). Các bí mật khác chỉ lưu **tên biến môi trường** (ví dụ `OM_JWT_TOKEN`).
 3. **Không tạo tài khoản cục bộ trùng OpenMetadata:** Mục `iam_mapping` khóa cứng `allow_local_user_creation=False` và `default_deny=True`.
-4. **Kiểm tra hợp lệ (Validation), xác nhận thao tác (R-13) & Rollback:** Mọi cập nhật đều kiểm tra khoảng hợp lệ trước khi ghi, yêu cầu hộp thoại xác nhận + lý do thay đổi, lưu snapshot trước/sau vào `sp07_config_history` và cho phép khôi phục 1 chạm kèm kiểm toán.
+4. **Kiểm tra hợp lệ (Validation), xác nhận thao tác (R-13) & Rollback:** Mọi cập nhật đều kiểm tra khoảng hợp lệ trước khi ghi, lưu snapshot trước/sau vào `sp07_config_history` và cho phép khôi phục 1 chạm kèm kiểm toán. Hộp xác nhận chỉ dùng cho xóa, tắt, bật chính thức, khôi phục, phê duyệt và bật gửi thông báo thật (RULE-02, RULE-03).
 
 ---
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import re
 import threading
@@ -898,6 +899,9 @@ class SP21OrgIdentityGraph:
         return list(grouped.values())
 
 
+SNAPSHOT_TTL_S = 300  # DEC-68: quá hạn này mà chưa làm mới được thì từ chối quyền theo cây tổ chức
+
+
 class SP21CatalogStore:
     """SP-21.2: Lưu trữ catalog chuẩn hóa OM 1.5.0 & 2.1.0 với atomic snapshot, rename-safe asset_id & soft-delete."""
 
@@ -906,6 +910,7 @@ class SP21CatalogStore:
         self.con = runtime.con
         self._lock = runtime._lock
         self._is_pg = runtime._is_pg
+        self._published: dict[str, tuple[str, str]] = {}  # om_instance -> (snapshot_id, mã băm nội dung)
 
     def _b(self, val: bool):
         return bool(val) if self._is_pg else (1 if val else 0)
@@ -950,9 +955,10 @@ class SP21CatalogStore:
         om_instance: str = "default",
         mode: str = "full",
         page_size: int = 100,
-        ttl_s: int = 300,
+        ttl_s: int = SNAPSHOT_TTL_S,
         now_ms: int | None = None,
         created_by: str = "system",
+        skip_unchanged: bool = False,
     ) -> dict[str, Any]:
         eff_now_ms = int(now_ms if now_ms is not None else _now_ms())
         now_iso = _now_iso()
@@ -1080,6 +1086,27 @@ class SP21CatalogStore:
                 "deleted_in_om": sum(1 for x in staged if x["catalog_status"] == "DELETED_IN_OM"),
             }
             exp_ms = eff_now_ms + max(1, int(ttl_s)) * 1000
+            user_keys = ("id", "name", "email", "displayName", "deleted", "isActive", "isAdmin", "roles", "teams", "domain", "domains")
+            digest = hashlib.sha256(json.dumps([
+                om_version, [{k: u.get(k) for k in user_keys} for u in raw_users], raw_teams,
+                [{k: v for k, v in a.items() if k != "deleted_at"} for a in staged],
+            ], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+            if skip_unchanged and mode == "full":
+                # Làm mới định kỳ: OpenMetadata không đổi thì chỉ gia hạn, không ghi lại cả danh mục trong khi giữ khóa
+                with self._lock:
+                    cur = self.active_snapshot(om_instance)
+                    if cur and self._published.get(om_instance) == (cur["snapshot_id"], digest):
+                        self.con.execute(
+                            "UPDATE sp21_om_sync_snapshot SET started_at=?, published_at=?, sync_cursor_ms=?, expires_at_ms=? WHERE snapshot_id=?",
+                            (now_iso, now_iso, eff_now_ms, exp_ms, cur["snapshot_id"]),
+                        )
+                        self.con.commit()
+                        self.rt.pdp.set_policy_snapshot_expiry(exp_ms, om_instance=om_instance)
+                        return {
+                            "status": "PUBLISHED", "unchanged": True, "snapshot_id": cur["snapshot_id"], "om_instance": om_instance,
+                            "om_version": om_version, "contract_profile": profile, "sync_mode": mode, "counts": counts,
+                            "unsupported_capabilities": sorted(set(unsupported)), "pages_fetched": total_pages, "expires_at_ms": exp_ms,
+                        }
             # Atomic publish of org tree (teams, users, memberships, roles) + catalog + snapshot in a SINGLE DB transaction (F-84 / F-107)
             with self._lock:
                 self.rt.org.ingest_teams(
@@ -1153,6 +1180,8 @@ class SP21CatalogStore:
                     ),
                 )
                 self.con.commit()
+                # đồng bộ tăng dần không xóa thực thể đã biến mất, nên không được coi là bản đầy đủ để so
+                self._published[om_instance] = (snap_id, digest if mode == "full" else "")
             self.rt.pdp.set_policy_snapshot_expiry(exp_ms, om_instance=om_instance)
             self.rt.bump_policy_version(f"catalog_published:{snap_id}")
             return {

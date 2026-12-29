@@ -67,6 +67,12 @@ def _make_om_login_handler():
 
         def do_GET(self):
             parts = urllib.parse.urlsplit(self.path)
+            if parts.path == "/api/v1/permissions/table":  # chỉ trả lời bằng token của người dùng, không phải token bot
+                if self.headers.get("Authorization") != "Bearer om-tok-de.bank@datamind.local":
+                    return self._send_json(401, {"code": 401})
+                if self.server.view_access is None:
+                    return self._send_json(503, {"code": 503})
+                return self._send_json(200, {"resource": "table", "permissions": [{"operation": "ViewAll", "access": self.server.view_access}]})
             if self.headers.get("Authorization") != f"Bearer {BOT_TOKEN}":
                 return self._send_json(401, {"code": 401})
             if parts.path == "/api/v1/system/version":
@@ -125,6 +131,7 @@ def _make_om_login_handler():
 class TestOMAccountLogin(unittest.TestCase):
     def setUp(self):
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_om_login_handler())
+        self.httpd.view_access = "allow"
         self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
         self.root = f"http://127.0.0.1:{self.httpd.server_port}"
@@ -188,6 +195,17 @@ class TestOMAccountLogin(unittest.TestCase):
         out = self.svc.logout_session(tok)
         self.assertEqual(out["status_code"], 200)
         self.assertEqual(self.svc.get_bootstrap(tok)["status_code"], 401)
+
+    def test_06_table_permission_is_asked_with_the_users_own_token(self):
+        for access, verified, notice in (("allow", True, None), ("conditionalAllow", None, "kèm điều kiện"), ("deny", None, "không cấp quyền"), (None, None, "chưa trả lời")):
+            self.httpd.view_access = access
+            tok = self.svc.login_with_om_account({"email": "de.bank@datamind.local", "password": "BankPass!123"})["token"]
+            boot = self.svc.get_bootstrap(tok)
+            self.assertEqual(boot["user"].get("om_permissions_verified"), verified, access)
+            if notice is None:
+                self.assertIsNone(boot["access_notice"])
+            else:
+                self.assertIn(notice, boot["access_notice"]["message"])
 
     def test_05_provision_om_accounts_dry_run_and_reset_script_exist(self):
         buf = io.StringIO()
