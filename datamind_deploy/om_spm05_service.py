@@ -3084,12 +3084,17 @@ class SPM05OperatorService:
         with self._lock:
             existing = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (mid,)).fetchone()
             if existing:
+                # Sửa chỉ đổi cách đo; đổi bảng hoặc dấu hiệu là một giám sát khác nên phải tạo mới
+                if not self.iam.domain_in_scope(auth["user"], existing["domain"]):
+                    return {"status_code": 403, "error": "Giám sát nằm ngoài phạm vi miền dữ liệu của bạn."}
+                if existing["asset_fqn"] != asset["fqn"] or existing["alert_code"] != tpl["alert_code"]:
+                    return {"status_code": 409, "error_code": "MONITOR_IDENTITY_CHANGED", "error": "Không đổi được bảng hoặc dấu hiệu của giám sát đã có. Hãy tạo giám sát mới."}
                 hist = json.loads(existing["history_json"] or "[]")
-                hist.append({"version": existing["version"], "mode": existing["mode"], "config": json.loads(existing["config_json"]), "saved_at": existing["updated_at"]})
+                hist.append({"version": existing["version"], "mode": existing["mode"], "config": json.loads(existing["config_json"]), "column_name": existing["column_name"], "saved_at": existing["updated_at"]})
                 new_ver = int(existing["version"]) + 1
                 self.con.execute(
-                    "UPDATE spm05_monitor SET mode=?, config_json=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
-                    (desired_mode, json.dumps(cfg, ensure_ascii=False), new_ver, json.dumps(hist, ensure_ascii=False), _now_iso(), mid),
+                    "UPDATE spm05_monitor SET mode=?, config_json=?, column_name=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
+                    (desired_mode, json.dumps(cfg, ensure_ascii=False), str(body.get("column_name") or existing["column_name"] or ""), new_ver, json.dumps(hist, ensure_ascii=False), _now_iso(), mid),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "update_monitor", "monitor", mid, asset["domain"],
                             f"v{existing['version']}/{existing['mode']}", f"v{new_ver}/{desired_mode}", f"Cập nhật monitor {mid}")
@@ -3150,8 +3155,8 @@ class SPM05OperatorService:
                     return {"status_code": 400, "error": "Monitor chưa có phiên bản trước để rollback"}
                 prev = hist.pop()
                 self.con.execute(
-                    "UPDATE spm05_monitor SET mode=?, config_json=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
-                    (prev["mode"], json.dumps(prev["config"], ensure_ascii=False), prev["version"], json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id),
+                    "UPDATE spm05_monitor SET mode=?, config_json=?, column_name=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
+                    (prev["mode"], json.dumps(prev["config"], ensure_ascii=False), prev.get("column_name", row["column_name"]), prev["version"], json.dumps(hist, ensure_ascii=False), _now_iso(), monitor_id),
                 )
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "rollback_monitor", "monitor", monitor_id, row["domain"],
                             f"v{row['version']}", f"v{prev['version']}", "Rollback phiên bản monitor có xác nhận")

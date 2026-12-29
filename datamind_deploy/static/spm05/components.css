@@ -1356,3 +1356,19 @@ table.data-table tr:focus-within { background: var(--primary-subtle); }
   .grid-4 { grid-template-columns: minmax(0, 1fr); }
   .tabs .tab-btn { font-size: 13px; padding: 8px 10px; }
 }
+
+/* SP-22: hộp thoại kiểm tra kết nối, menu thao tác, biểu mẫu một trang */
+.probe-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.probe-steps li { display: flex; gap: 10px; align-items: flex-start; }
+.probe-steps .badge { min-width: 92px; justify-content: center; }
+.probe-tables { max-height: 260px; overflow: auto; }
+.probe-detail { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+.plain-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+[aria-invalid="true"] { border-color: var(--critical); }
+.inline-error:empty { display: none; }
+.menu > summary { list-style: none; cursor: pointer; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu-list { position: fixed; z-index: 60; min-width: 180px; padding: 4px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 18%); }
+.menu-list button { display: block; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 4px; background: none; color: var(--text-primary); text-align: left; font: inherit; cursor: pointer; }
+.menu-list button:hover, .menu-list button:focus-visible { background: var(--surface-subtle); }
+.menu-list .menu-danger { color: var(--critical); }

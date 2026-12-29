@@ -4,10 +4,8 @@
 
   function newWizard() {
     return {
-      step: 1, conn_id: "", db_type: "sqlite", mapping_id: "", schema_name: "", asset_fqn: "", table_name: "", discovered_tables: [],
-      dq_code: "DQ-03", alert_code: "", name_vi: "", column_name: "", partition_col: "observed_for",
-      watermark_col: "updated_at", timezone: "Asia/Ho_Chi_Minh", batch_type: "D-1", baseline_days: 30, threshold: "", consecutive_n: 1,
-      min_sample_size: 30, rule_spec: {}, metrics_csv: null, preview: null,
+      monitor_id: "", conn_id: "", mapping_id: "", schema_name: "", table_name: "", asset_fqn: "", asset_id: "", alert_code: "", name_vi: "", column_name: "",
+      partition_col: "observed_for", watermark_col: "updated_at", consecutive_n: 1, rule_spec: {},
     };
   }
 
@@ -228,15 +226,14 @@
       renderBreadcrumb(["Cài đặt cá nhân", "Kết nối AI"]);
       PersonalAiView.render(main, state, navigate, params);
     } else if (view === "sources") {
-      renderBreadcrumb(["Nguồn dữ liệu"]);
-      ConfigCenterView.renderSources(main, state, navigate);
+      renderBreadcrumb(["Kết nối dữ liệu"]);
+      ConnectionsView.render(main, state, navigate);
     } else if (view === "monitor_config") {
-      renderBreadcrumb(["Cấu hình giám sát"]);
+      renderBreadcrumb(["Giám sát"]);
       MonitorGovView.renderMonitors(main, state, navigate, params);
     } else if (view === "governance") {
       renderBreadcrumb(["Quản trị hệ thống"]);
-      if (window.ConfigCenterView) ConfigCenterView.render(main, state, navigate, params);
-      else MonitorGovView.renderGovernance(main, state, navigate, params);
+      ConfigCenterView.render(main, state, navigate, params);
     } else {
       navigate("my_workspace");
     }

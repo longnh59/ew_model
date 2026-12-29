@@ -315,7 +315,54 @@
     return out + "</div>";
   }
 
+  // RULE-04: lỗi nằm ngay dưới ô nhập ([data-err="tên ô"]); lỗi không thuộc ô nào hiện ở [data-err="_"]
+  function fieldErrors(root, errs) {
+    root.querySelectorAll("[data-err]").forEach(function (el) { el.textContent = ""; });
+    root.querySelectorAll("[aria-invalid]").forEach(function (el) { el.removeAttribute("aria-invalid"); });
+    let first = null;
+    Object.entries(errs || {}).forEach(function ([name, msg]) {
+      const key = CSS.escape(name);
+      const input = root.querySelector(`[name="${key}"]`);
+      const slot = root.querySelector(`[data-err="${key}"]`) || root.querySelector('[data-err="_"]');
+      if (slot) slot.textContent = (slot.textContent ? slot.textContent + " " : "") + msg;
+      if (!input) return;
+      input.setAttribute("aria-invalid", "true");
+      const box = input.closest("details");
+      if (box) box.open = true;
+      first = first || input;
+    });
+    if (first) first.focus();
+  }
+
+  // Nút mở danh sách thao tác phụ. Dùng <details> sẵn có của trình duyệt.
+  function menu(label, itemsHtml, ariaLabel) {
+    return `<details class="menu"><summary class="btn btn-sm" aria-label="${esc(ariaLabel || label)}">${esc(label)} ▾</summary><div class="menu-list">${itemsHtml}</div></details>`;
+  }
+  document.addEventListener("toggle", function (ev) {
+    const m = ev.target;
+    if (!m.classList || !m.classList.contains("menu") || !m.open) return;
+    document.querySelectorAll("details.menu[open]").forEach(function (o) { if (o !== m) o.open = false; });
+    // vị trí cố định theo màn hình để không bị khung cuộn của bảng cắt mất
+    const r = m.getBoundingClientRect(), list = m.querySelector(".menu-list");
+    list.style.top = Math.min(r.bottom + 4, window.innerHeight - list.offsetHeight - 8) + "px";
+    list.style.left = Math.max(8, r.right - list.offsetWidth) + "px";
+  }, true);
+  const closeMenus = function (ev) {
+    document.querySelectorAll("details.menu[open]").forEach(function (o) { if (ev.type !== "click" || !o.contains(ev.target) || ev.target.closest(".menu-list")) o.open = false; });
+  };
+  document.addEventListener("click", closeMenus);
+  document.addEventListener("scroll", closeMenus, true);
+
+  // Mốc thời gian (ISO hoặc epoch giây) theo giờ Việt Nam; giá trị không phải thời gian thì giữ nguyên.
+  function time(v) {
+    if (v == null || v === "") return "—";
+    const d = typeof v === "number" ? new Date(v * 1000) : (/^\d{4}-\d\d-\d\dT/.test(v) ? new Date(v) : null);
+    if (!d || isNaN(d)) return String(v);
+    return d.toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" });
+  }
+
   global.UI = {
+    fieldErrors, menu, time,
     originVi: key => ({ENGINE_GENERATED:"Hệ thống phát hiện",MOCK_DELIVERY:"Mô phỏng gửi tin",WORKFLOW_FIXTURE:"Tình huống thử nghiệm",SYNTHETIC:"Dữ liệu mô phỏng",LIVE:"Nguồn thực"})[key] || key,
     roleVi: value => String(value || "").replace("Data Engineer","Kỹ sư dữ liệu").replace("Data Owner","Chủ sở hữu dữ liệu").replace("Data Steward","Quản lý chất lượng dữ liệu").replace("Data Platform Ops","Vận hành nền tảng").replace("Administrator","Quản trị viên").replace("Manager","Quản lý").replace("NoAccess","Chưa cấp quyền"),
     unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",central:"Toàn hệ thống"})[key] || key,

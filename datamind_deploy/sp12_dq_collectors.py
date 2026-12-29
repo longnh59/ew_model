@@ -459,7 +459,7 @@ def build_pushdown_sql_preview(
         return f"SELECT COUNT(*) AS n, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
     if dq_code == "DQ-03":
         qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
-        return f"SELECT COUNT(*) AS n, SUM(CASE WHEN {qc} IS NULL OR {qc} = '' THEN 1 ELSE 0 END) AS bad, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
+        return f"SELECT COUNT(*) AS n, SUM(CASE WHEN {adapter.blank_expr(qc)} THEN 1 ELSE 0 END) AS bad, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
     if dq_code == "DQ-04":
         qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
         return f"SELECT COUNT(*) AS n, COUNT(DISTINCT {qc}) AS uniq_n, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
@@ -497,7 +497,7 @@ def build_pushdown_sql_preview(
                 fail_cond = f"({qc} IS NULL OR match(toString({qc}), {p}) = 0)"
                 params.append(pat)
             else:
-                fail_cond = f"({qc} IS NULL OR {qc} = '')"
+                fail_cond = adapter.blank_expr(qc)
         elif rtype == "business_rule":
             lc = qid_checked(str(spec.get("left_col") or column or "amount"), adapter, "left_col")
             op = str(spec.get("op") or ">=")
@@ -510,7 +510,7 @@ def build_pushdown_sql_preview(
         else:  # conditional_required
             wc = qid_checked(str(spec.get("when_col") or "status"), adapter, "when_col")
             req_c = qid_checked(str(spec.get("require_col") or column or "approved_by"), adapter, "require_col")
-            fail_cond = f"({wc} = {p} AND ({req_c} IS NULL OR {req_c} = ''))"
+            fail_cond = f"({wc} = {p} AND {adapter.blank_expr(req_c)})"
             params.append(spec.get("when_value", "APPROVED"))
         params.append(observed_for)
         return f"SELECT COUNT(*) AS n, SUM(CASE WHEN {fail_cond} THEN 1 ELSE 0 END) AS bad, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", tuple(params)
@@ -576,7 +576,7 @@ def build_pushdown_sql_preview(
             bin_expr = f"CASE {' '.join(cases)} ELSE 'bin_{len(edges)}' END"
             params_b.append(observed_for)
             return f"SELECT {bin_expr} AS bucket, COUNT(*) AS cnt, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p} AND {qc} IS NOT NULL GROUP BY bucket", tuple(params_b)
-        return f"SELECT COALESCE(CAST({qc} AS TEXT), '__NULL__') AS bucket, COUNT(*) AS cnt, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p} GROUP BY bucket", (observed_for,)
+        return f"SELECT COALESCE({adapter.as_text(qc) if adapter.text_type else f'CAST({qc} AS TEXT)'}, '__NULL__') AS bucket, COUNT(*) AS cnt, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p} GROUP BY bucket", (observed_for,)
 
     if dq_code == "DQ-09":
         return adapter.build_schema_sql(schema or "public", table), ()
@@ -625,7 +625,7 @@ def build_pushdown_sql_preview(
         fail_v = str(spec.get("fail_status_value") or "FAILED")
         return (
             f"SELECT {qp} AS bdate, COUNT(*) AS vol, "
-            f"SUM(CASE WHEN {null_c} IS NULL OR {null_c} = '' THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS nr, "
+            f"SUM(CASE WHEN {adapter.blank_expr(null_c)} THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS nr, "
             f"COALESCE(SUM({amt_c}), 0.0) AS rev, "
             f"SUM(CASE WHEN {st_c} = {p} THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS fr, "
             f"MAX({wm_col}) AS wm "

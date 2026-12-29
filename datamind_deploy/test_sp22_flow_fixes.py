@@ -293,5 +293,13 @@ class TestAIWrites(_Base):
         self.assertNotIn("ew-write", call.call_args.kwargs["messages"][0]["content"])
 
 
+class BlankValueSqlTests(unittest.TestCase):
+    def test_blank_check_casts_to_text_outside_sqlite(self):
+        """Cột số: PostgreSQL báo lỗi khi so với '', MySQL/SingleStore coi 0 = ''. Đã chạy thật trên PostgreSQL 16."""
+        for db, cast in (("postgresql", 'CAST("amount" AS TEXT) = \'\''), ("mysql_singlestore", "CAST(`amount` AS CHAR) = ''"), ("sqlite", "\"amount\" = ''")):
+            sql, _ = col.build_pushdown_sql_preview(db_type=db, dq_code="DQ-03", table="t", column="amount")
+            self.assertIn(cast, sql, db)
+
+
 if __name__ == "__main__":
     unittest.main()
