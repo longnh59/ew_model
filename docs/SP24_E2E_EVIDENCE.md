@@ -39,7 +39,7 @@ Cột "Kiểm bộ nghiệm thu" là kết quả trên môi trường thử cụ
 | E2E-09, 11 | `ops.digital` | Thực thi khi chưa duyệt; khi khác miền | 403 | BLOCKED (Q-72) | PASS |
 | E2E-10 | `owner.exec` | Duyệt phương án | Được duyệt | BLOCKED (Q-72) | PASS |
 | E2E-12, 13 | `ops.digital` | Được cấp miền khi đang mở phiên; thực thi | Nhận quyền mới, các bước hoàn tất | BLOCKED (Q-72) | PASS |
-| E2E-14 | `steward.fin` | Xác minh phục hồi | Được xác minh | BLOCKED (Q-72) | FAIL (Q-73) |
+| E2E-14 | `steward.fin` | Xác minh phục hồi | Được xác minh | BLOCKED (Q-72) | PASS (chạy lại sau SP-25) |
 | E2E-15, 16, 17 | `de.bank`, quản trị | Đo lại; đóng; đọc nhật ký | Đạt; đóng được; đủ người tham gia | BLOCKED (Q-72) | PASS |
 | OWN-USER | Quản trị | Bảng thuộc sở hữu một người | Sự cố giao đúng người | BLOCKED (Q-72) | PASS |
 | ORG-01..04 | `de.ecom`, quản trị | Rút, trả thành viên đội; đổi chủ sở hữu; đổi miền bảng | Phiên đang mở đổi quyền sau lần làm mới kế tiếp; khôi phục được | BLOCKED (Q-72) | PASS, quyền đổi sau 91 đến 100 giây |
@@ -56,7 +56,7 @@ Mỗi tình huống gồm: chạy thử, bật chính thức, kỳ tốt không 
 | DATA-02 | Trùng khóa | `qa_transaction` | BLOCKED (Q-72) | PASS |
 | DATA-03 | Sụt 50% số dòng | `qa_transaction` | BLOCKED (Q-72) | PASS |
 | DATA-04 | Không có dữ liệu trong ngày | `qa_daily_balance` | BLOCKED (Q-72) | PASS |
-| DATA-05 | Dữ liệu đến muộn | `qa_transaction` | BLOCKED (Q-72) | FAIL ở bước đóng (SP24-F10, Q-75); các bước khác PASS |
+| DATA-05 | Dữ liệu đến muộn | `qa_transaction` | BLOCKED (Q-72) | PASS (chạy lại sau SP-25) |
 | DATA-06 | Sai lệch đối soát | `qa_transaction` | BLOCKED (Q-72) | PASS |
 | DATA-07 | Thay đổi cấu trúc bảng | `qa_daily_balance` | BLOCKED (Q-72) | PASS |
 | DATA-08 | Phân phối thay đổi | `qa_transaction` | BLOCKED (Q-72) | PASS |

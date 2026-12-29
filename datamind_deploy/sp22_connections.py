@@ -75,7 +75,7 @@ _CAUSES: tuple[tuple[str, str, str], ...] = (
     (r"connection refused|refused", "port", "Máy chủ từ chối kết nối ở cổng này. Kiểm tra cổng và dịch vụ CSDL."),
     (r"timed? ?out|timeout|quá thời gian", "host", "Máy chủ không phản hồi trong thời gian chờ. Kiểm tra địa chỉ, cổng và tường lửa."),
     (r"ssl|certificate|tls", "host", "Không thiết lập được kết nối mã hóa với máy chủ."),
-    (r"permission denied|not authorized|insufficient privilege", "username", "Tài khoản chưa được cấp quyền đọc."),
+    (r"permission denied|command denied to user|not authorized|insufficient privilege", "username", "Tài khoản chưa được cấp đủ quyền cho thao tác này."),
 )
 
 

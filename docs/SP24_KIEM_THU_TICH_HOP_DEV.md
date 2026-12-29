@@ -43,7 +43,7 @@ Lỗi SP24-F06 đến F16 được phát hiện khi đọc mã và chạy bộ n
 | SP24-F15 | Trung bình | Sự cố do bộ lập lịch mở luôn ghi mức sai lệch 0% | Giá trị 0 được ghi cứng | Để trống khi chưa tính |
 | SP24-F16 | Cao | Tệp mật khẩu tài khoản kiểm thử `.demo_accounts.txt` có thể nằm trong ảnh Docker dựng trên máy chủ và không được Git bỏ qua | Tệp nằm trong thư mục được sao chép vào ảnh, thiếu trong `.dockerignore` và `.gitignore` | Thêm vào hai tệp trên; tập lệnh nâng bản dừng nếu thiếu. Ảnh cũ trên DEV cần kiểm tra |
 
-Lỗi SP24-F10 chưa xử lý: sự cố dữ liệu đến muộn không đóng được theo lý do "đã sửa". Mốc phục hồi lấy theo thời điểm nạp, nạp lại đúng hạn làm mốc này sớm hơn mốc lúc phát hiện, nên hệ thống kết luận bằng chứng cũ (Q-75).
+Lỗi SP24-F10 đã xử lý trong SP-25 (DEC-74), chưa kiểm lại trên DEV. Hiện tượng: sự cố dữ liệu đến muộn không đóng được theo lý do "đã sửa". Mốc phục hồi lấy theo thời điểm nạp, nạp lại đúng hạn làm mốc này sớm hơn mốc lúc phát hiện, nên hệ thống kết luận bằng chứng cũ (Q-75).
 
 Các xử lý trên đã được kiểm bằng test tự động và môi trường thử cục bộ, chưa kiểm lại trên DEV.
 
@@ -54,10 +54,10 @@ Các xử lý trên đã được kiểm bằng test tự động và môi trư�
 | Q-69 | Tài khoản kỹ sư, người phụ trách và người duyệt thứ hai trên DEV | SP24-01, 02, 05, 06 | Chờ xác nhận |
 | Q-70 | Người thao tác trên OpenMetadata và khung giờ được dừng OpenMetadata | SP24-02, 03, 04 | Chờ xác nhận |
 | Q-71 | Kết nối AI dùng cho DEV | SP24-07 | Chờ xác nhận |
-| Q-72 | Bảng được phép chứa dữ liệu lỗi để kiểm vòng sửa lỗi | SP24-06 | Chờ xác nhận |
-| Q-73 | Data Steward có quyền "xác minh phục hồi" nhưng chưa có thao tác nào dùng quyền này; đo lại trả 403. Cần xác định Data Steward được đo lại, được xác nhận kết quả, hay bỏ quyền | E2E-14 | Chờ xác nhận |
-| Q-74 | Cách xử lý mặc định khi kỳ không có dòng nào và giám sát không đặt số dòng tối thiểu; hiện ghi "thiếu dữ liệu", không mở sự cố | DATA-04 | Chờ xác nhận |
-| Q-75 | Mốc dùng để xác minh phục hồi cho dữ liệu đến muộn | DATA-05 | Chờ xác nhận |
+| Q-72 | Bảng được phép chứa dữ liệu lỗi để kiểm vòng sửa lỗi | SP24-06 | Đã đồng ý tạo schema `ew_qa_sp24` |
+| Q-73 | Data Steward có quyền "xác minh phục hồi" nhưng chưa có thao tác nào dùng quyền này; đo lại trả 403. Cần xác định Data Steward được đo lại, được xác nhận kết quả, hay bỏ quyền | E2E-14 | Người phụ trách sản phẩm giao chọn cách xử lý; Data Steward được đo lại (DEC-73) |
+| Q-74 | Cách xử lý mặc định khi kỳ không có dòng nào và giám sát không đặt số dòng tối thiểu; hiện ghi "thiếu dữ liệu", không mở sự cố | DATA-04 | Người phụ trách sản phẩm giao chọn cách xử lý; giám sát mới điền sẵn số dòng tối thiểu bằng 1 (DEC-74) |
+| Q-75 | Mốc dùng để xác minh phục hồi cho dữ liệu đến muộn | DATA-05 | Người phụ trách sản phẩm giao chọn cách xử lý; xem DEC-74 |
 
 ## 4. Cách chạy nghiệm thu trên DEV
 

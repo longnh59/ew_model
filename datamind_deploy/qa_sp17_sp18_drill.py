@@ -329,7 +329,7 @@ def run_drill(write_reports: bool = True) -> dict:
                 "title": "QA F-97 Manual Gate", "steps": [{"label": "Chờ xác nhận thủ công"}],
                 "rollback_plan": "Giữ nguyên", "submit_for_approval": True,
             })
-            http_json(base, "POST", f"/api/v2/plans/{b_pm['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            http_json(base, "POST", f"/api/v2/plans/{b_pm['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "expected_version": 1, "reason": "OK"})
             _, b_exm, _ = http_json(base, "POST", f"/api/v2/plans/{b_pm['plan_id']}/execute", token="sess-ops-core", body={"confirm_execution": True})
             m_run = b_exm["run"]
             m_step = m_run["steps_result"][0]["step_id"]
@@ -348,7 +348,7 @@ def run_drill(write_reports: bool = True) -> dict:
                 ],
                 "rollback_plan": "Giữ nguyên", "submit_for_approval": True,
             })
-            http_json(base, "POST", f"/api/v2/plans/{b_p99['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            http_json(base, "POST", f"/api/v2/plans/{b_p99['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "expected_version": 1, "reason": "OK"})
             _, b_ex99, _ = http_json(base, "POST", f"/api/v2/plans/{b_p99['plan_id']}/execute", token="sess-ops-core", body={"confirm_execution": True})
             r99 = b_ex99["run"]
             c_cm99, b_cm99, _ = http_json(base, "POST", f"/api/v2/plan-runs/{r99['run_id']}/confirm-manual", token="sess-ops-core",
@@ -375,7 +375,7 @@ def run_drill(write_reports: bool = True) -> dict:
                 "steps": [{"tool_code": "remeasure_monitor_period", "params": {"observed_for": "2099-01-01"}, "label": "Wrong period"}],
                 "rollback_plan": "Giữ nguyên", "submit_for_approval": True,
             })
-            http_json(base, "POST", f"/api/v2/plans/{b_p100['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            http_json(base, "POST", f"/api/v2/plans/{b_p100['plan_id']}/transition", token="sess-own-bank", body={"action": "approve", "expected_version": 1, "reason": "OK"})
             _, b_ex100, _ = http_json(base, "POST", f"/api/v2/plans/{b_p100['plan_id']}/execute", token="sess-ops-core", body={"confirm_execution": True})
             r100 = b_ex100["run"]
             f100_ok = (r100["status"] == "BLOCKED" and r100["steps_result"][0].get("error_code") == "CROSS_PERIOD_REMEASURE_REJECTED")
@@ -394,7 +394,7 @@ def run_drill(write_reports: bool = True) -> dict:
                 "rollback_plan": "Restore snapshot", "submit_for_approval": True,
             })
             pid97 = b_pj["plan_id"]
-            http_json(base, "POST", f"/api/v2/plans/{pid97}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            http_json(base, "POST", f"/api/v2/plans/{pid97}/transition", token="sess-own-bank", body={"action": "approve", "expected_version": 1, "reason": "OK"})
             _, b_exj, _ = http_json(base, "POST", f"/api/v2/plans/{pid97}/execute", token="sess-ops-core", body={"confirm_execution": True})
             with closing(sqlite3.connect(src_db)) as con:
                 after_nulls = con.execute(f"SELECT COUNT(*) FROM {target_tbl} WHERE observed_for=? AND customer_email IS NULL", (fault_date,)).fetchone()[0]
@@ -419,7 +419,7 @@ def run_drill(write_reports: bool = True) -> dict:
                 "rollback_plan": "Rollback", "submit_for_approval": True,
             })
             pid98 = b_p98["plan_id"]
-            http_json(base, "POST", f"/api/v2/plans/{pid98}/transition", token="sess-own-bank", body={"action": "approve", "reason": "OK"})
+            http_json(base, "POST", f"/api/v2/plans/{pid98}/transition", token="sess-own-bank", body={"action": "approve", "expected_version": 1, "reason": "OK"})
             http_json(base, "POST", f"/api/v2/plans/{pid98}/transition", token="sess-ops-core", body={"action": "simulate"})
             c_vs, b_vs, _ = http_json(base, "POST", f"/api/v2/plans/{pid98}/transition", token="sess-ops-core", body={"action": "verify"})
             time.sleep(0.03)

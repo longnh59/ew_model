@@ -18,19 +18,19 @@ Kết quả chung: 15 trang trên DEV không có lỗi JavaScript, không có y�
 | Mã | Mức | Vai trò | Trang | Hiện tượng | Đề xuất |
 |---|---|---|---|---|---|
 | UX-01 | Cao | Mọi vai trò | Chi tiết sự cố | Mức sai lệch luôn 0% với sự cố do bộ lập lịch mở, kể cả khi giá trị đo vượt xa ngưỡng | Đã sửa trong nhánh này: để trống khi chưa tính (SP24-F15) |
-| UX-02 | Cao | Kỹ sư | Chi tiết sự cố | Đo lại xong chỉ thấy mã `STILL_FAILING`, `STALE_WATERMARK_NOT_NEWER`; người dùng không biết phải làm gì tiếp | Diễn giải bằng câu nghiệp vụ kèm việc cần làm |
-| UX-03 | Cao | Kỹ sư | Chi tiết sự cố | Dữ liệu đến muộn: đã sửa và đo lại nhưng không đóng được sự cố | Phụ thuộc Q-75 |
-| UX-04 | Trung bình | Data Steward | Chi tiết sự cố | Không có thao tác xác minh phục hồi | Phụ thuộc Q-73 |
-| UX-05 | Trung bình | Quản lý, Chủ sở hữu | Chi tiết sự cố | "Việc tiếp theo: đề xuất phương án" hiện cho người không có quyền lập phương án | Đổi câu theo vai trò: đang chờ ai làm gì |
-| UX-06 | Trung bình | Mọi vai trò | Chi tiết sự cố | Mô tả sự cố là chuỗi kỹ thuật: `dq_ew.Engine (DQ-13/RULE): FAIL (obs=0.300752, n=399, ...)`; tỷ lệ hiện dạng thập phân | Viết lại theo mẫu "30% dòng đến muộn, ngưỡng 10%"; đưa chuỗi gốc vào tab Bằng chứng |
-| UX-07 | Trung bình | Mọi vai trò | Chi tiết sự cố | Trạng thái gửi thông báo hiện `DRY_RUN` | Ghi "Chưa gửi, đang ở chế độ thử" |
-| UX-08 | Trung bình | Quản trị, Vận hành, Quản lý | Bảng và chủ sở hữu | Danh sách dừng ở 60 dòng, không báo còn thiếu; không có ô lọc; dòng đầu là bảng hệ thống `information_schema` | Đã sửa trong nhánh này phần lọc phạm vi và hiện tổng số (SP24-F14). Còn lại: ô lọc, ẩn schema hệ thống |
+| UX-02 | Cao | Kỹ sư | Chi tiết sự cố | Đo lại xong chỉ thấy mã `STILL_FAILING`, `STALE_WATERMARK_NOT_NEWER`; người dùng không biết phải làm gì tiếp | Đã sửa trong SP-25 |
+| UX-03 | Cao | Kỹ sư | Chi tiết sự cố | Dữ liệu đến muộn: đã sửa và đo lại nhưng không đóng được sự cố | Đã sửa trong SP-25 (DEC-74) |
+| UX-04 | Trung bình | Data Steward | Chi tiết sự cố | Không có thao tác xác minh phục hồi | Đã sửa trong SP-25 (DEC-73) |
+| UX-05 | Trung bình | Quản lý, Chủ sở hữu | Chi tiết sự cố | "Việc tiếp theo: đề xuất phương án" hiện cho người không có quyền lập phương án | Đã sửa trong SP-25 |
+| UX-06 | Trung bình | Mọi vai trò | Chi tiết sự cố | Mô tả sự cố là chuỗi kỹ thuật: `dq_ew.Engine (DQ-13/RULE): FAIL (obs=0.300752, n=399, ...)`; tỷ lệ hiện dạng thập phân | Đã sửa trong SP-25 |
+| UX-07 | Trung bình | Mọi vai trò | Chi tiết sự cố | Trạng thái gửi thông báo hiện `DRY_RUN` | Đã sửa trong SP-25: "Chưa gửi ra ngoài (đang tắt gửi thật)" |
+| UX-08 | Trung bình | Quản trị, Vận hành, Quản lý | Bảng và chủ sở hữu | Danh sách dừng ở 60 dòng, không báo còn thiếu; không có ô lọc; dòng đầu là bảng hệ thống `information_schema` | Đã sửa phần lọc phạm vi, tổng số và ô lọc |
 | UX-09 | Trung bình | Quản trị | Giám sát, Kết nối dữ liệu | Nút trong menu "Khác" không có nhãn đọc được khi menu đang đóng: 44 nút ở trang Giám sát, 16 nút ở trang Kết nối | Chờ kiểm bằng trình đọc màn hình trước khi sửa |
-| UX-10 | Trung bình | Quản trị, Vận hành, Quản lý | Menu trái | Ở chiều cao 768, các mục quản trị cuối bị khuất, không có dấu hiệu còn cuộn được | Thu gọn chân menu hoặc hiện bóng mờ báo còn nội dung |
-| UX-11 | Thấp | Mọi vai trò | Công việc của tôi, Nhật ký | Tên thao tác hiện mã nội bộ như `shadow_monitor_run`, `create_action_plan` | Dùng tên tiếng Việt; mã đặt trong chú thích |
-| UX-12 | Thấp | Mọi vai trò | Sự cố, Nhật ký | Đội và miền hiện mã: `team_banking_ops`, `banking` ở trang Sự cố, trong khi trang Công việc của tôi ghi "Ngân hàng" | Dùng một cách hiện tên cho mọi trang |
-| UX-13 | Thấp | Quản lý | Quản trị | Quản lý thấy đủ 10 trang quản trị kỹ thuật ở chế độ chỉ xem | Chưa xác định nhu cầu; cần xác nhận vai trò Quản lý cần xem trang nào |
-| UX-14 | Thấp | Mọi vai trò | Chân menu | Hiện mã phiên bản, tên nhánh và mã commit | Chuyển vào trang Tình trạng hệ thống |
+| UX-10 | Trung bình | Quản trị, Vận hành, Quản lý | Menu trái | Ở chiều cao 768, các mục quản trị cuối bị khuất, không có dấu hiệu còn cuộn được | Đã sửa trong SP-25: bóng mờ báo còn mục |
+| UX-11 | Thấp | Mọi vai trò | Công việc của tôi, Nhật ký | Tên thao tác hiện mã nội bộ như `shadow_monitor_run`, `create_action_plan` | Đã sửa trong SP-25 |
+| UX-12 | Thấp | Mọi vai trò | Sự cố, Nhật ký | Đội và miền hiện mã: `team_banking_ops`, `banking` ở trang Sự cố, trong khi trang Công việc của tôi ghi "Ngân hàng" | Đã sửa trong SP-25 |
+| UX-13 | Thấp | Quản lý | Quản trị | Quản lý thấy đủ 10 trang quản trị kỹ thuật ở chế độ chỉ xem | Đã rút gọn trong SP-25: chỉ còn Bảng và chủ sở hữu, Tham số phát hiện, Nhật ký |
+| UX-14 | Thấp | Mọi vai trò | Chân menu | Hiện mã phiên bản, tên nhánh và mã commit | Đã rút gọn trong SP-25: chỉ còn phiên bản, chế độ và mã commit ngắn |
 
 ## 3. Nút hiện theo vai trò ở trang chi tiết sự cố
 

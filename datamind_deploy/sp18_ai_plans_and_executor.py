@@ -451,7 +451,7 @@ class SP18PlanAndExecutorService:
             job = self.svc.repair_jobs.resolve(jcode, inc["incident_id"], period, plan.get("approved_at"))
         except ValueError as exc:
             return None, None, f"BLOCKED: {exc}"
-        return (lambda c: self.svc.repair_jobs.execute(job, period, dedup_key=c["job_dedup_key"], incident_id=inc["incident_id"], run_id=c["run_id"]),
+        return (lambda c: self.svc.repair_jobs.execute(job, period, dedup_key=f"{c['job_dedup_key']}:{c['run_id']}", incident_id=inc["incident_id"], run_id=c["run_id"]),
                 lambda: self.svc.repair_jobs.preview(job, period), "")
 
     def _row_to_rev(self, row: Any) -> dict[str, Any]:
@@ -1109,6 +1109,10 @@ class SP18PlanAndExecutorService:
                     break
                 inc = inc_fresh or inc
                 orig_ev = inc.get("original_evidence") or {}
+                # Mỗi bước có trọn 60 giây: bước trước chậm không được làm bước sau mất chỗ sau khi dữ liệu đã đổi
+                self.con.execute("UPDATE sp18_execution_run SET lease_expires_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                                 ((datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat(timespec="microseconds"), run_id, worker_id, int(fencing_token)))
+                self.con.commit()
 
             step_ext_job_id: str | None = None
             t_code = str(step.get("tool_code") or "manual_review")

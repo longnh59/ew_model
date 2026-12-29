@@ -169,7 +169,7 @@ class TestSP18AiActionPlans(unittest.TestCase):
             "submit_for_approval": True,
         })
         pid = p_iso["plan_id"]
-        self.svc.transition_action_plan("sess-own-bank", pid, "approve", reason="OK cho chạy thử cô lập")
+        self.svc.transition_action_plan("sess-own-bank", pid, "approve", expected_version=1, reason="OK cho chạy thử cô lập")
         # Thiếu confirm_execution=True -> chặn 400
         self.assertEqual(self.svc.execute_action_plan("sess-ops-core", pid, {"confirm_execution": False})["status_code"], 400)
         # Job tắt mặc định -> BLOCKED

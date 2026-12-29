@@ -30,9 +30,9 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-22 và các quyết đị
 | Sửa phương án | Phương án ở trạng thái Nháp, Chờ phê duyệt hoặc Đã từ chối và chưa bị người khác sửa |
 | Gửi phương án để duyệt | Phương án ở trạng thái Nháp và chưa bị người khác sửa |
 
-AI không phê duyệt, không chạy phương án và không ghi vào CSDL nguồn. Người đã tạo hoặc đã sửa bất kỳ phiên bản nào của phương án không được tự duyệt phương án đó. Phương án có email, số điện thoại hoặc dữ liệu nhạy cảm khác không được gửi nội dung ra mô hình AI. Tắt quyền ghi của một tác tử làm mất hiệu lực các đề nghị đang chờ của tác tử đó.
+AI không phê duyệt, không chạy phương án và không ghi vào CSDL nguồn. Từ SP-25, phương án chọn được job sửa dữ liệu đã khai báo trước (DEC-71, [SP-25](SP25_SUA_DU_LIEU_VA_TRAI_NGHIEM.md)). Người đã tạo hoặc đã sửa bất kỳ phiên bản nào của phương án không được tự duyệt phương án đó. Phương án có email, số điện thoại hoặc dữ liệu nhạy cảm khác không được gửi nội dung ra mô hình AI. Tắt quyền ghi của một tác tử làm mất hiệu lực các đề nghị đang chờ của tác tử đó.
 
-Mô hình có suy luận cần giới hạn token cao hơn mức mặc định 1.200. Khi thử với một mô hình 27 tỷ tham số, một lượt lập phương án dùng khoảng 6.400 token.
+Giới hạn mặc định là 4.000 token (DEC-76). Mô hình có suy luận cần giới hạn cao hơn. Khi thử với một mô hình 27 tỷ tham số, một lượt lập phương án dùng khoảng 6.400 token.
 
 ## 3. Kết nối CSDL
 

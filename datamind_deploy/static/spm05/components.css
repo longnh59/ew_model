@@ -1384,7 +1384,15 @@ table.data-table tr:focus-within { background: var(--primary-subtle); }
 .inc-progress .done > span:first-child { border-color: var(--success); color: var(--success); }
 .inc-progress .now > span:first-child { border-color: var(--primary); background: var(--primary); color: #fff; }
 .form-group > .btn { align-self: flex-start; }
-.sidebar-nav { overflow-y: auto; }
+/* bóng mờ ở mép trên và dưới khi menu còn mục chưa thấy */
+.sidebar-nav {
+  overflow-y: auto;
+  background:
+    linear-gradient(var(--rail) 40%, transparent) top / 100% 36px no-repeat local,
+    linear-gradient(transparent, var(--rail) 60%) bottom / 100% 36px no-repeat local,
+    linear-gradient(rgba(255, 255, 255, .28), transparent) top / 100% 10px no-repeat scroll,
+    linear-gradient(transparent, rgba(255, 255, 255, .28)) bottom / 100% 10px no-repeat scroll;
+}
 .access-notice { margin: 12px 24px 0; }
 .search-hit { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-primary); text-align: left; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
 .search-hit:hover, .search-hit:focus-visible { border-color: var(--primary); }

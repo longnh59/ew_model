@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import re
 import sqlite3
@@ -28,7 +29,9 @@ OPERATIONS: dict[str, str] = {
 WRITE_DIALECTS = ("postgresql", "mysql_singlestore", "sqlite")
 # Lượt chạy phương án giữ chỗ 60 giây (sp18 claim_next_run): quá mốc này thì hủy giao dịch thay vì commit khi đã mất chỗ
 _MAX_SECONDS = 45
-_RUN_STALE = timedelta(minutes=15)  # tiến trình chết giữa chừng: CSDL tự hủy giao dịch, dòng RUNNING cũ không được chặn mãi
+_RUN_STALE = timedelta(minutes=15)  # tiến trình chết giữa chừng: quá mốc này thì coi là chưa rõ kết quả và cho kiểm tra lại
+# RUNNING -> DONE | FAILED | UNKNOWN; DONE -> UNDOING -> ROLLED_BACK | DONE (bị từ chối) | UNDO_UNKNOWN
+_OPEN_STATES = ("RUNNING", "UNKNOWN", "UNDOING", "UNDO_UNKNOWN")
 
 SP25_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS sp25_repair_job (
@@ -56,6 +59,7 @@ CREATE TABLE IF NOT EXISTS sp25_repair_run (
     rows_before INTEGER,
     rows_after INTEGER,
     backup_table TEXT NOT NULL,
+    after_digest TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL,
     finished_at TEXT
@@ -88,6 +92,40 @@ def _run(con: Any, sql: str, params: tuple[Any, ...] = ()) -> int:
 
 def _count(con: Any, sql: str, params: tuple[Any, ...]) -> int:
     return int(col._exec_fetch(con, sql, params, row_limit=1)[0][0])
+
+
+def _endpoint(cfg: dict[str, Any]) -> str:
+    """Dấu vân tay nơi kết nối trỏ tới. Đổi máy chủ hay database thì job phải được khai báo lại, không ghi nhầm chỗ."""
+    return hashlib.sha256(json.dumps([str(cfg.get(k) or "") for k in ("db_type", "host", "port", "database", "path", "dsn", "dsn_env")]).encode()).hexdigest()
+
+
+def _digest(con: Any, ad: Any, table: str, where: str, params: tuple[Any, ...]) -> str:
+    """Số dòng và tổng băm nội dung, không phụ thuộc thứ tự. Tính trong CSDL nên dữ liệu dòng không rời nguồn."""
+    q = lambda c: "x." + col.qid_checked(c, ad, "column")
+    if ad.db_type == "postgresql":
+        h = "hashtextextended(x::text, 0)"
+    elif ad.db_type == "sqlite":
+        con.create_function("ew_h", -1, lambda *v: int.from_bytes(hashlib.sha256(repr(v).encode()).digest()[:4], "big"), deterministic=True)
+        h = f"ew_h({', '.join(map(q, _columns(con, table)))})"
+    else:
+        cols = ", ".join(f"COALESCE(CAST({q(c)} AS CHAR), '(null)')" for c in _columns(con, table))
+        h = f"CAST(CONV(LEFT(MD5(CONCAT_WS('|', {cols})), 15), 16, 10) AS UNSIGNED)"
+    r = col._exec_fetch(con, f"SELECT COUNT(*), COALESCE(SUM({h}), 0) FROM {table} x{where}", params, row_limit=1)[0]
+    return f"{int(r[0])}:{int(r[1])}"
+
+
+def _write_error(exc: Exception) -> str:
+    """Lỗi lúc ghi: chỉ giữ loại lỗi, mã và tên ràng buộc. Lời báo gốc của CSDL có thể chứa giá trị thật của dòng (R-25)."""
+    diag = getattr(exc, "diag", None)
+    code = getattr(exc, "sqlstate", None) or (exc.args[0] if exc.args and isinstance(exc.args[0], int) else "")
+    name = getattr(diag, "constraint_name", None) or ""
+    why = f"Dữ liệu mới vi phạm ràng buộc {name} của bảng nên không ghi được.".replace("  ", " ") if str(code) in ("23505", "23502", "23503", "23514", "1062", "1048", "1452") or isinstance(exc, sqlite3.IntegrityError) \
+        else sp22_conn.explain_failure(exc)[1].replace("Xem chi tiết kỹ thuật.", "Kiểm tra quyền của tài khoản ghi và nhật ký của CSDL.")
+    return f"{why} Dữ liệu giữ nguyên. (Mã lỗi: {' '.join(str(x) for x in (type(exc).__name__, code) if x)})"
+
+
+def _missing_table(exc: Exception) -> bool:
+    return getattr(exc, "sqlstate", None) == "42P01" or (exc.args and exc.args[0] == 1146) or "no such table" in str(exc)
 
 
 def _columns(con: Any, table_sql: str) -> list[str]:
@@ -131,7 +169,7 @@ class RepairJobs:
     def public(self, job: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             sec = self.con.execute("SELECT updated_at FROM sp22_db_connection_secret WHERE conn_id=?", (_secret_ref(job["job_code"]),)).fetchone()
-        cfg = {k: v for k, v in job["config"].items() if k != "secret_version"}
+        cfg = {k: v for k, v in job["config"].items() if k not in ("secret_version", "endpoint")}
         return {**{k: job[k] for k in ("job_code", "name_vi", "conn_id", "schema_name", "table_name", "operation", "enabled", "definition_at", "updated_at")},
                 "config": cfg, "operation_label": OPERATIONS[job["operation"]], "description": self.describe(job), "password_saved": sec is not None}
 
@@ -195,12 +233,13 @@ class RepairJobs:
         if not 1 <= cfg["max_rows"] <= 10_000_000:
             raise fail("max_rows", "Nhập số dòng tối đa được thay trong một lần, từ 1 đến 10.000.000. Vượt số này thì job tự dừng.")
         password = str(body.get("password") or "")
+        cfg["endpoint"] = _endpoint(conn["config"])
         if conn["db_type"] != "sqlite":
             if not cfg["username"]:
                 raise fail("username", "Nhập tài khoản được ghi vào bảng này.")
             if cfg["username"] == conn["config"].get("username"):
                 raise fail("username", "Dùng tài khoản riêng cho việc sửa, khác tài khoản chỉ đọc của kết nối giám sát.")
-            moved = prev and (prev["conn_id"], prev["config"].get("username")) != (conn["conn_id"], cfg["username"])
+            moved = prev and (prev["conn_id"], prev["config"].get("username")) != (conn["conn_id"], cfg["username"]) or (prev and prev["config"].get("endpoint") != cfg["endpoint"])
             if not password and (not prev or moved or not prev["config"].get("secret_version")):
                 raise fail("password", "Nhập mật khẩu của tài khoản ghi.")
             if not password:
@@ -214,6 +253,10 @@ class RepairJobs:
         conn = self.svc.config_store.get_connection(job["conn_id"])
         if not conn or conn["status"] == "DISABLED":
             raise RepairRefused("Kết nối của job đã tắt hoặc không còn.")
+        # Tài khoản ghi luôn lấy bản hiện hành: mật khẩu có thể đã đổi sau lần sửa đang cần hoàn tác hoặc đối soát
+        cur = job if password or conn["db_type"] == "sqlite" else (self._row(job["job_code"]) or job)
+        if len({job["config"]["endpoint"], cur["config"]["endpoint"], _endpoint(conn["config"])}) != 1:
+            raise RepairRefused("Kết nối đã trỏ sang máy chủ hoặc database khác sau khi khai báo job nên chưa làm gì. Quản trị viên mở job, kiểm tra và lưu lại.")
         adapter = db_adapters.get_adapter(conn["db_type"])
         cfg = dict(conn["config"])
         timeout_s = max(1.0, min(30.0, float(cfg.get("query_timeout_s", 5.0))))
@@ -224,8 +267,8 @@ class RepairJobs:
         if password:
             cfg[sp22_conn.RUNTIME_SECRET_KEY] = sp22_conn.RuntimeSecret(password)
         else:
-            cfg = self.svc.config_store.runtime_config({"conn_id": _secret_ref(job["job_code"]), "config": {**cfg, "secret_version": job["config"]["secret_version"]}})
-        cfg.update(username=job["config"]["username"], password_env="", dsn="", dsn_env="")
+            cfg = self.svc.config_store.runtime_config({"conn_id": _secret_ref(job["job_code"]), "config": {**cfg, "secret_version": cur["config"]["secret_version"]}})
+        cfg.update(username=cur["config"]["username"], password_env="", dsn="", dsn_env="")
         # ponytail: dùng lại đường mở kết nối chỉ đọc (kiểm địa chỉ cấm, hạn chờ) rồi mới mở quyền ghi cho phiên này
         con = self.svc.config_store.connector._open_remote_readonly_connection(conn["db_type"], cfg, timeout_s)
         try:
@@ -278,19 +321,25 @@ class RepairJobs:
         q = lambda c: col.qid_checked(c, ad, "column")
         lst, keys = ", ".join(map(q, cols)), [q(k) for k in job["config"]["key_cols"]]
         # khóa trống không phải là trùng: giữ nguyên các dòng đó
-        return (f"SELECT {lst} FROM (SELECT {lst}, ROW_NUMBER() OVER (PARTITION BY {', '.join(keys)} ORDER BY {q(job['config']['order_col'])} DESC) AS ew_rn "
+        return (f"SELECT {lst} FROM (SELECT {lst}, ROW_NUMBER() OVER (PARTITION BY {', '.join(keys)} "
+                f"ORDER BY CASE WHEN {q(job['config']['order_col'])} IS NULL THEN 1 ELSE 0 END, {q(job['config']['order_col'])} DESC) AS ew_rn "  # PostgreSQL xếp giá trị trống lên đầu
+                
                 f"FROM {frm} WHERE {n['p']} = {n['ph']}) ew_x WHERE ew_rn = 1 OR {' OR '.join(k + ' IS NULL' for k in keys)}")
 
-    @staticmethod
-    def _refuse_cascade(con: Any, ad: Any, job: dict[str, Any]) -> None:
+    def _refuse_cascade(self, con: Any, ad: Any, job: dict[str, Any]) -> None:
         """Bảng khác khai báo xóa theo (ON DELETE CASCADE/SET NULL) sẽ mất dữ liệu ngoài phạm vi job: từ chối."""
         t, s = job["table_name"], job["schema_name"]
         if ad.db_type == "postgresql":
             hit = col._exec_fetch(con, "SELECT conrelid::regclass::text FROM pg_constraint WHERE contype='f' AND confdeltype IN ('c','n','d') AND confrelid = to_regclass(%s)",
                                   (RepairJobs._names(job, ad)["t"],), row_limit=1)
         elif ad.db_type == "mysql_singlestore":
-            hit = col._exec_fetch(con, "SELECT TABLE_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE REFERENCED_TABLE_NAME=%s "
-                                  "AND UNIQUE_CONSTRAINT_SCHEMA=COALESCE(NULLIF(%s,''), DATABASE()) AND DELETE_RULE IN ('CASCADE','SET NULL')", (t, s), row_limit=1)
+            sql = ("SELECT TABLE_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE REFERENCED_TABLE_NAME=%s "
+                   "AND UNIQUE_CONSTRAINT_SCHEMA=COALESCE(NULLIF(%s,''), DATABASE()) AND DELETE_RULE IN ('CASCADE','SET NULL')")
+            hit = col._exec_fetch(con, sql, (t, s), row_limit=1)
+            if not hit:  # MySQL chỉ cho mỗi tài khoản thấy bảng mình có quyền: hỏi thêm bằng tài khoản giám sát
+                conn = self.svc.config_store.get_connection(job["conn_id"])
+                with closing(self.svc.config_store.connector._open_remote_readonly_connection(ad.db_type, self.svc.config_store.runtime_config(conn), 5.0)) as ro:
+                    hit = col._exec_fetch(ro, sql, (t, s), row_limit=1)
         else:
             hit = [r for r in con.execute("SELECT m.name FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f ON f.\"table\"=? AND f.on_delete IN ('CASCADE','SET NULL') WHERE m.type='table'", (t,))]
         if hit:
@@ -340,16 +389,18 @@ class RepairJobs:
     def execute(self, job: dict[str, Any], period: str, *, dedup_key: str, incident_id: str, run_id: str) -> dict[str, Any]:
         rid = f"SDL-{uuid.uuid4().hex[:10].upper()}"
         bs, bt = self._backup_name(job, rid)
-        target = {k: job[k] for k in ("job_code", "conn_id", "schema_name", "table_name", "operation", "config")}
+        target = {k: job[k] for k in ("job_code", "conn_id", "schema_name", "table_name", "operation")}
+        target["config"] = {k: v for k, v in job["config"].items() if k != "secret_version"}
         with self._lock:
             done = self.con.execute("SELECT * FROM sp25_repair_run WHERE dedup_key=? AND state='DONE'", (dedup_key,)).fetchone()
             if done:
                 return self._result(dict(done))
-            busy = [r for r in self.con.execute("SELECT * FROM sp25_repair_run WHERE state IN ('RUNNING','UNKNOWN') AND partition_date=?", (period,)).fetchall()
+            busy = [r for r in self.con.execute(f"SELECT * FROM sp25_repair_run WHERE state IN ({','.join('?' * len(_OPEN_STATES))}) AND partition_date=?", (*_OPEN_STATES, period)).fetchall()
                     if (json.loads(r["target_json"])["conn_id"], json.loads(r["target_json"])["table_name"]) == (job["conn_id"], job["table_name"])
-                    and (r["state"] == "UNKNOWN" or sp18_mod.parse_iso_ts(r["started_at"]) > datetime.now(timezone.utc) - _RUN_STALE)]
-            if busy:
-                raise RepairRefused("Một lần sửa khác trên cùng bảng và kỳ chưa kết thúc.")
+                    and not (self._state(r) == "UNKNOWN" and not r["after_digest"])]  # chưa từng tới bước ghi thì không cản ai
+            if busy:  # chưa đụng gì nên là thất bại rõ ràng, không phải "chưa rõ kết quả"
+                return {"ok": False, "status": "FAILED", "external_job_id": None, "evidence": {},
+                        "detail": f"Lần sửa {busy[0]['repair_id']} trên cùng bảng và kỳ chưa kết thúc nên chưa làm gì. Mở sự cố {busy[0]['incident_id']} để xem hoặc kiểm tra lại lần sửa đó."}
             self.con.execute(
                 "INSERT INTO sp25_repair_run(repair_id, dedup_key, job_code, incident_id, run_id, partition_date, target_json, state, backup_table, started_at) VALUES(?,?,?,?,?,?,?,'RUNNING',?,?)",
                 (rid, dedup_key, job["job_code"], incident_id, run_id, period, json.dumps(target, ensure_ascii=False), ".".join(x for x in (bs, bt) if x), _now()))
@@ -375,6 +426,10 @@ class RepairJobs:
                     self._replace(con, ad, job, period, sql, m["cols"], (period,), m["rows_after"], m["rows_before"])
                     if time.monotonic() - t0 > _MAX_SECONDS:
                         raise RepairRefused(f"Sửa quá {_MAX_SECONDS} giây nên đã hủy, dữ liệu giữ nguyên. Bảng này cần nạp lại bằng quy trình riêng.")
+                    after = _digest(con, ad, n["t"], f" WHERE {n['p']} = {n['ph']}", (period,))
+                    with self._lock:  # ghi trước khi commit nguồn: mất phản hồi hay chết tiến trình vẫn biết phải đối chiếu với gì
+                        self.con.execute("UPDATE sp25_repair_run SET rows_before=?, rows_after=?, after_digest=? WHERE repair_id=?", (m["rows_before"], m["rows_after"], after, rid))
+                        self.con.commit()
                     committing = True
                     con.commit()
                 except Exception:
@@ -383,7 +438,7 @@ class RepairJobs:
                     raise
         except Exception as exc:
             state = "UNKNOWN" if committing else "FAILED"
-            why = str(exc) if isinstance(exc, ValueError) else f"{sp22_conn.explain_failure(exc)[1]} {sp22_conn.safe_technical_detail(exc)}"
+            why = str(exc) if isinstance(exc, ValueError) else _write_error(exc)
             detail = "Mất phản hồi đúng lúc ghi nên chưa biết đã sửa xong chưa. Bấm Đối soát." if committing else why
             return self._finish(rid, state, m, detail)
         return self._finish(rid, "DONE", m, f"Kỳ {period}: từ {m['rows_before']} còn {m['rows_after']} dòng. Bản sao lưu: {bt}." if m["rows_after"] < m["rows_before"]
@@ -411,24 +466,51 @@ class RepairJobs:
         r = self._run_row(repair_id)
         if not r:
             return {"detail": f"Không tìm thấy lần sửa {repair_id}."}
-        if r["state"] == "UNKNOWN":
-            job = json.loads(r["target_json"])
-            con, ad = self._open(job)
-            with closing(con):
-                n = self._names(job, ad)
-                now = _count(con, f"SELECT COUNT(*) FROM {n['t']} WHERE {n['p']} = {n['ph']}", (r["partition_date"],))
-                con.rollback()
-            if r["rows_before"] == r["rows_after"] or now not in (r["rows_before"], r["rows_after"]):
-                return {"detail": f"Bảng đang có {now} dòng, chưa đủ để kết luận. Cần người vận hành kiểm tra trực tiếp."}
-            self._finish(repair_id, "DONE" if now == r["rows_after"] else "FAILED", {}, f"Đối soát: bảng đang có {now} dòng.")
+        if self._state(r) == "UNKNOWN":
+            if not r["after_digest"]:
+                self._finish(repair_id, "FAILED", {}, "Lần sửa dừng trước khi ghi, dữ liệu giữ nguyên.")
+            else:
+                done = self._was_committed(r)
+                self._finish(repair_id, "DONE" if done else "FAILED", {}, f"Đã kiểm tra lại: kỳ {r['partition_date']} từ {r['rows_before']} thành {r['rows_after']} dòng." if done
+                             else "Đã kiểm tra lại: lần sửa chưa vào bảng, dữ liệu giữ nguyên.")
             r = self._run_row(repair_id)
         return {"completed": r["state"] == "DONE", "failed": r["state"] == "FAILED", "detail": r["detail"], "evidence": self._result(r)["evidence"]}
+
+    def _was_committed(self, r: dict[str, Any]) -> bool:
+        """Bảng sao lưu được ghi trong cùng giao dịch với dữ liệu mới: có đủ dòng sao lưu nghĩa là giao dịch đã vào."""
+        job = json.loads(r["target_json"])
+        con, ad = self._open(job)
+        with closing(con):
+            n = self._names(job, ad)
+            bs, bt = self._backup_name(job, r["repair_id"])
+            b = self._names({**job, "schema_name": bs, "table_name": bt}, ad)["t"]
+            try:
+                if ad.db_type == "postgresql":  # chờ giao dịch cũ (nếu máy chủ còn đang xử lý) kết thúc hẳn
+                    _run(con, f"LOCK TABLE {n['t']} IN SHARE ROW EXCLUSIVE MODE")
+                kept = _count(con, f"SELECT COUNT(*) FROM {b}", ())
+                if r["rows_before"] or ad.db_type != "mysql_singlestore":
+                    return kept == r["rows_before"]
+                # MySQL tạo bảng ngoài giao dịch, và kỳ trước khi sửa không có dòng nào: chỉ còn cách nhìn bảng chính
+                return _count(con, f"SELECT COUNT(*) FROM {n['t']} WHERE {n['p']} = {n['ph']}", (r["partition_date"],)) == r["rows_after"]
+            except Exception as exc:
+                if _missing_table(exc):
+                    return False
+                raise
+            finally:
+                con.rollback()
+
+    @staticmethod
+    def _state(r: Any) -> str:
+        """Trạng thái để hiện và xử lý: đang chạy quá lâu nghĩa là tiến trình đã chết, coi như chưa rõ kết quả."""
+        if r["state"] in ("RUNNING", "UNDOING") and sp18_mod.parse_iso_ts(r["started_at"]) < datetime.now(timezone.utc) - _RUN_STALE:
+            return "UNKNOWN" if r["state"] == "RUNNING" else "UNDO_UNKNOWN"
+        return r["state"]
 
     # ---- Cho trang sự cố và xác minh phục hồi
     def runs_for_incident(self, incident_id: str) -> list[dict[str, Any]]:
         with self._lock:
             rows = self.con.execute("SELECT * FROM sp25_repair_run WHERE incident_id=? ORDER BY started_at DESC", (incident_id,)).fetchall()
-        return [{k: r[k] for k in ("repair_id", "run_id", "job_code", "partition_date", "state", "rows_before", "rows_after", "backup_table", "detail", "started_at", "finished_at")} for r in rows]
+        return [{**{k: r[k] for k in ("repair_id", "run_id", "job_code", "partition_date", "rows_before", "rows_after", "backup_table", "detail", "started_at", "finished_at")}, "state": self._state(r)} for r in rows]
 
     def repaired_at(self, incident_id: str) -> str | None:
         return next((r["finished_at"] for r in self.runs_for_incident(incident_id) if r["state"] == "DONE"), None)
@@ -517,7 +599,7 @@ class RepairJobs:
             return {"status_code": 400, "error": f"Thao tác không hợp lệ: {action}"}
         with self._lock:
             if action == "delete":
-                if self.con.execute("SELECT 1 FROM sp25_repair_run WHERE job_code=? AND state='DONE' LIMIT 1", (job_code,)).fetchone():
+                if self.con.execute("SELECT 1 FROM sp25_repair_run WHERE job_code=? AND state NOT IN ('FAILED','ROLLED_BACK') LIMIT 1", (job_code,)).fetchone():
                     return {"status_code": 409, "error": "Job đã từng sửa dữ liệu nên cần giữ lại để hoàn tác được. Hãy tắt job thay vì xóa."}
                 self.con.execute("DELETE FROM sp25_repair_job WHERE job_code=?", (job_code,))
                 self.con.execute("DELETE FROM sp22_db_connection_secret WHERE conn_id=?", (_secret_ref(job_code),))
@@ -527,8 +609,8 @@ class RepairJobs:
             self.con.commit()
         return {"status_code": 200, "job_code": job_code, "action": action}
 
-    def rollback(self, session_id: str, repair_id: str) -> dict[str, Any]:
-        """Đưa kỳ đã sửa về đúng bản sao lưu. Từ chối khi dữ liệu đã đổi thêm sau lần sửa."""
+    def rollback(self, session_id: str, repair_id: str, *, check_only: bool = False) -> dict[str, Any]:
+        """Đưa kỳ đã sửa về đúng bản sao lưu. Từ chối khi dữ liệu đã đổi thêm sau lần sửa. `check_only`: chỉ xác định lần sửa chưa rõ kết quả đã vào hay chưa."""
         r = self._run_row(repair_id)
         if not r:
             return {"status_code": 404, "error": f"Không tìm thấy lần sửa '{repair_id}'."}
@@ -543,8 +625,19 @@ class RepairJobs:
         pdp = self.svc._pdp_allow(user, asset_id=inc.get("asset_id"), domain=inc["domain"], action="execute_plan")
         if not pdp["allowed"]:
             return {"status_code": pdp["http_status"], "error_code": pdp["reason_code"], "error": pdp["reason_vi"]}
+        one = lambda: next(x for x in self.runs_for_incident(r["incident_id"]) if x["repair_id"] == repair_id)
+        if check_only:
+            try:
+                self.reconcile(repair_id)
+            except Exception as exc:
+                return {"status_code": 409, "error": f"Chưa kiểm tra được: {exc if isinstance(exc, ValueError) else sp22_conn.explain_failure(exc)[1]}"}
+            self.svc._audit(user["user_id"], user["role"], "repair_checked", "incident", r["incident_id"], inc["domain"], r["state"], one()["state"], f"Kiểm tra lại lần sửa {repair_id}")
+            self.con.commit()
+            return {"status_code": 200, "repair": one()}
+        was = self._state(r)
         with self._lock:
-            claimed = self.con.execute("UPDATE sp25_repair_run SET state='RUNNING', started_at=? WHERE repair_id=? AND state='DONE'", (_now(), repair_id)).rowcount
+            claimed = was in ("DONE", "UNDO_UNKNOWN") and self.con.execute("UPDATE sp25_repair_run SET state='UNDOING', started_at=? WHERE repair_id=? AND state=? AND started_at=?",
+                                                                          (_now(), repair_id, r["state"], r["started_at"])).rowcount
             self.con.commit()
         if not claimed:
             return {"status_code": 409, "error": "Lần sửa này không ở trạng thái hoàn tác được."}
@@ -559,13 +652,13 @@ class RepairJobs:
                     b = self._names({**job, "schema_name": bs, "table_name": bt}, ad)["t"]
                     if ad.db_type == "postgresql":
                         _run(con, f"LOCK TABLE {n['t']} IN SHARE ROW EXCLUSIVE MODE")
-                    # ponytail: nhận biết "đã đổi thêm" bằng số dòng; cần chính xác hơn thì so mã băm nội dung kỳ
-                    now = _count(con, f"SELECT COUNT(*) FROM {n['t']} WHERE {n['p']} = {n['ph']}", (period,))
-                    if now != r["rows_after"]:
-                        raise RepairRefused(f"Kỳ {period} đang có {now} dòng, khác {r['rows_after']} dòng lúc sửa xong. Đã có người hoặc job khác ghi thêm nên không hoàn tác tự động.")
-                    cols = _columns(con, n["t"])
-                    lst = ", ".join(col.qid_checked(c, ad, "column") for c in cols)
-                    self._replace(con, ad, job, period, f"SELECT {lst} FROM {b}", cols, (), r["rows_before"], now)
+                    now = _digest(con, ad, n["t"], f" WHERE {n['p']} = {n['ph']}", (period,))
+                    if was == "DONE" or now != _digest(con, ad, b, "", ()):  # hoàn tác lần trước mất phản hồi nhưng đã vào thì không làm lại
+                        if now != r["after_digest"]:
+                            raise RepairRefused(f"Dữ liệu kỳ {period} đã được ghi thêm hoặc sửa sau lần sửa này nên không hoàn tác tự động. Bản sao lưu vẫn ở {r['backup_table']}.")
+                        cols = _columns(con, n["t"])
+                        lst = ", ".join(col.qid_checked(c, ad, "column") for c in cols)
+                        self._replace(con, ad, job, period, f"SELECT {lst} FROM {b}", cols, (), r["rows_before"], int(now.split(":")[0]))
                     committing = True
                     con.commit()
                 except Exception:
@@ -573,14 +666,23 @@ class RepairJobs:
                         con.rollback()
                     raise
         except Exception as exc:
-            why = str(exc) if isinstance(exc, ValueError) else sp22_conn.explain_failure(exc)[1]
-            self._finish(repair_id, "DONE", {}, f"{r['detail']} Hoàn tác {'chưa rõ kết quả' if committing else 'không thành công'}: {why}")
+            if committing:
+                self._finish(repair_id, "UNDO_UNKNOWN", {}, "Mất phản hồi đúng lúc trả lại dữ liệu nên chưa biết đã xong chưa. Bấm Hoàn tác lần nữa để kiểm tra và làm tiếp.")
+                self._reopen(user, inc, repair_id, "UNDO_UNKNOWN", period)
+                return {"status_code": 409, "error": "Chưa rõ đã trả lại dữ liệu xong chưa. Bấm Hoàn tác lần nữa để kiểm tra và làm tiếp."}
+            why = str(exc) if isinstance(exc, ValueError) else _write_error(exc)
+            with self._lock:  # giữ nguyên thời điểm sửa xong: bằng chứng phục hồi dựa vào mốc này
+                self.con.execute("UPDATE sp25_repair_run SET state=?, started_at=? WHERE repair_id=?", (was, r["started_at"], repair_id))
+                self.con.commit()
             return {"status_code": 409, "error": f"Chưa hoàn tác được: {why}"}
         self._finish(repair_id, "ROLLED_BACK", {}, f"Đã trả kỳ {period} về {r['rows_before']} dòng như trước khi sửa.")
+        self._reopen(user, inc, repair_id, "ROLLED_BACK", period)
+        return {"status_code": 200, "repair": one()}
+
+    def _reopen(self, user: dict[str, Any], inc: dict[str, Any], repair_id: str, state: str, period: str) -> None:
+        """Kết quả đo lại đã đạt là của dữ liệu vừa bị trả về: bỏ đi để không ai đóng nhầm; sự cố đã đóng thì mở lại."""
         with self._lock:
-            # Kết quả đo lại đã đạt là của dữ liệu vừa bị trả về: bỏ đi để không ai đóng nhầm; sự cố đã đóng thì mở lại
             self.con.execute("UPDATE spm05_incident SET incident_status='IN_PROGRESS', recovery_status='UNVERIFIED', remeasure_evidence_json=NULL, close_reason=NULL, close_note=NULL, closed_at=NULL, "
-                             "version=version+1 WHERE incident_id=?", (r["incident_id"],))
-            self.svc._audit(user["user_id"], user["role"], "repair_rolled_back", "incident", r["incident_id"], inc["domain"], "DONE", "ROLLED_BACK", f"Hoàn tác lần sửa {repair_id}, kỳ {period}")
+                             "version=version+1 WHERE incident_id=?", (inc["incident_id"],))
+            self.svc._audit(user["user_id"], user["role"], "repair_rolled_back", "incident", inc["incident_id"], inc["domain"], "DONE", state, f"Hoàn tác lần sửa {repair_id}, kỳ {period}")
             self.con.commit()
-        return {"status_code": 200, "repair": next(x for x in self.runs_for_incident(r["incident_id"]) if x["repair_id"] == repair_id)}

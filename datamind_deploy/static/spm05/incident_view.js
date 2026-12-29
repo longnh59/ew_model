@@ -105,7 +105,8 @@
     const fixed = runs.find(x => x.state === "DONE");
     if (inc.incident_status === "RESOLVED") return { text: "Sự cố đã đóng." };
     if (["UNASSIGNED", "OWNERLESS_QUEUE", "TEAM_QUEUE"].includes(inc.assignment_status)) return act.claim ? { text: "Tiếp nhận sự cố để bắt đầu xử lý.", btn: "claim" } : { text: "Đang chờ đội phụ trách tiếp nhận." };
-    if (runs.some(x => x.state === "UNKNOWN")) return { text: "Chưa biết chắc lần sửa vừa rồi đã xong chưa. Mở phương án và bấm Đối soát.", btn: "plans" };
+    if (runs.some(x => x.state === "UNKNOWN")) return { text: "Chưa biết chắc lần sửa vừa rồi đã xong chưa. Mở phương án và bấm Đối soát, hoặc bấm Kiểm tra lại ở bảng bên dưới.", btn: "plans" };
+    if (runs.some(x => x.state === "UNDO_UNKNOWN")) return { text: "Chưa biết chắc dữ liệu đã trả lại xong chưa. Bấm Hoàn tác lần nữa ở bảng bên dưới để kiểm tra và làm tiếp." };
     if (inc.recovery_status === "REMEASURED_PASS") return act.close ? { text: "Đo lại đã đạt. Kiểm tra các bảng phía sau rồi đóng sự cố.", btn: "close" } : { text: "Đo lại đã đạt. Đang chờ người có quyền đóng sự cố." };
     if (fixed && Date.parse(fixed.finished_at) > (Date.parse(measuredAt) || 0)) return act.remeasure ? { text: "Dữ liệu đã được sửa. Đo lại để xác nhận.", btn: "remeasure" } : { text: "Dữ liệu đã được sửa. Đang chờ đo lại." };
     const pending = plans.find(p => p.state === "PENDING_APPROVAL");
@@ -124,11 +125,11 @@
     const runs = data.repair_runs || [];
     if (!runs.length) return "";
     return `<section class="card stack-sm" id="repairRuns"><h2 class="card-title">Dữ liệu đã được sửa (${runs.length} lần)</h2>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Lúc</th><th scope="col">Kỳ</th><th scope="col">Số dòng trước và sau</th><th scope="col">Kết quả</th><th scope="col">Thao tác</th></tr></thead>
-      <tbody>${runs.map(r => `<tr data-repair-run="${UI.esc(r.repair_id)}"><td>${UI.esc(UI.time(r.finished_at || r.started_at))}</td><td class="tabular">${UI.esc(r.partition_date)}</td>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Lúc</th><th scope="col">Trước và sau</th><th scope="col">Kết quả</th></tr></thead>
+      <tbody>${runs.map(r => `<tr data-repair-run="${UI.esc(r.repair_id)}"><td>${UI.esc(UI.time(r.finished_at || r.started_at))}</td>
         <td class="tabular">${r.rows_before == null ? "—" : `${UI.metricVi("DQ-02", r.rows_before)} &rarr; ${UI.metricVi("DQ-02", r.rows_after)}`}</td>
-        <td>${UI.statusBadge(r.state)}<div class="small">${UI.esc(r.detail)}</div></td>
-        <td>${act.rollback_repair && r.state === "DONE" ? `<button type="button" class="btn btn-sm" data-repair-undo="${UI.esc(r.repair_id)}">Hoàn tác</button>` : "—"}</td></tr>`).join("")}</tbody></table></div></section>`;
+        <td>${UI.statusBadge(r.state)}<div class="small">${UI.esc(r.detail)}</div>
+          ${act.rollback_repair && ["DONE", "UNDO_UNKNOWN"].includes(r.state) ? `<button type="button" class="btn btn-sm" data-repair-undo="${UI.esc(r.repair_id)}">Hoàn tác</button>` : act.rollback_repair && r.state === "UNKNOWN" ? `<button type="button" class="btn btn-sm" data-repair-check="${UI.esc(r.repair_id)}">Kiểm tra lại</button>` : ""}</td></tr>`).join("")}</tbody></table></div></section>`;
   }
 
   function progressHtml(inc, plans) {
@@ -423,13 +424,18 @@
 
       container.querySelector("#btnAskAiPlan")?.addEventListener("click", () => { state.aiAskPlan = true; state.aiPanelOpen = true; refresh(); });
       container.querySelectorAll("[data-repair-undo]").forEach(b => b.addEventListener("click", () =>
-        UI.confirmDialog("Trả lại dữ liệu như trước khi sửa?", "Kỳ dữ liệu này sẽ được thay bằng bản sao lưu đã giữ lại. Nếu có ai ghi thêm sau lần sửa thì hệ thống dừng lại và không thay gì.", async () => {
+        UI.confirmDialog("Trả lại dữ liệu như trước khi sửa?", "Kỳ dữ liệu này sẽ được thay bằng bản sao lưu đã giữ lại. Nếu dữ liệu đã được ghi thêm hoặc sửa sau đó thì hệ thống dừng lại và không thay gì.", async () => {
           try {
             const r = await API.post(`/api/v2/repair-runs/${encodeURIComponent(b.dataset.repairUndo)}/rollback`, {});
             UI.showToast(r.repair.detail, "success");
           } catch (err) { UI.showToast(err.message, "error"); }
           refresh();
         }, "Hoàn tác")));
+
+      container.querySelectorAll("[data-repair-check]").forEach(b => b.addEventListener("click", async () => {
+        try { UI.showToast((await API.post(`/api/v2/repair-runs/${encodeURIComponent(b.dataset.repairCheck)}/rollback`, { check_only: true })).repair.detail, "info"); } catch (err) { UI.showToast(err.message, "error"); }
+        refresh();
+      }));
 
       // Action: Remeasure & Source State
       const doRemeasure = async function () {

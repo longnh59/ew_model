@@ -96,6 +96,8 @@
     DOWNSTREAM_UNRESOLVED: { cls: "badge-warn", glyph: "!", label: "Bảng phía sau chưa ổn" },
     SOURCE_UNAVAILABLE: { cls: "badge-warn", glyph: "?", label: "Không đọc được nguồn" },
     DONE: { cls: "badge-pass", glyph: "✓", label: "Đã sửa" },
+    UNDOING: { cls: "badge-info", glyph: "↺", label: "Đang hoàn tác" },
+    UNDO_UNKNOWN: { cls: "badge-unknown", glyph: "?", label: "Chưa rõ đã hoàn tác xong" },
     ROLLED_BACK: { cls: "badge-info", glyph: "↺", label: "Đã hoàn tác" },
     NEEDS_RECONCILE: { cls: "badge-warn", glyph: "↻", label: "Cần đối soát" },
   };

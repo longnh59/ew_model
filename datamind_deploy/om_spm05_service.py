@@ -2716,9 +2716,12 @@ class SPM05OperatorService:
 
             # Kiểm tra xung đột phiên bản / hash đồng thời (HTTP 409)
             if rev and expected_version is not None and int(expected_version) != int(rev["version"]):
-                return {"status_code": 409, "error_code": "PLAN_VERSION_CONFLICT", "error": f"Xung đột phiên bản: kế hoạch hiện ở v{rev['version']}, bạn đang xem v{expected_version}."}
+                return {"status_code": 409, "error_code": "PLAN_VERSION_CONFLICT", "error": f"Phương án vừa được sửa, hãy đọc lại trước khi quyết định: đang ở v{rev['version']}, bạn đang xem v{expected_version}."}
             if rev and expected_hash and str(expected_hash) != str(rev["canonical_hash"]):
                 return {"status_code": 409, "error_code": "PLAN_HASH_CONFLICT", "error": "Nội dung kế hoạch đã thay đổi so với bản băm đã xem."}
+
+            if action == "approve" and expected_version is None and any(s.get("tool_code") == sp18_mod.REPAIR_TOOL for s in (rev or {}).get("steps") or []):
+                return {"status_code": 400, "error_code": "PLAN_VERSION_REQUIRED", "error": "Phương án này thay dữ liệu thật nên khi duyệt phải nêu rõ phiên bản đã đọc (expected_version)."}
 
             # Nguyên tắc tách người lập và người duyệt (ngay cả Administrator cũng không tự duyệt kế hoạch của chính mình!)
             if action in ("approve", "reject") and user["user_id"] in self._plan_authors(pl):

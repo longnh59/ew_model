@@ -338,7 +338,7 @@
     if (sysInfoEl && boot.system_info) {
       const si = boot.system_info;
       state.systemInfo = si;
-      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${(si.git_sha || "unknown") === "unknown" ? "chưa ghi nhận mã phiên bản" : (si.git_branch === "unknown" ? "" : si.git_branch + "@") + si.git_short_sha}`;
+      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${(si.git_sha || "unknown") === "unknown" ? "chưa ghi nhận mã phiên bản" : si.git_short_sha}`;
       sysInfoEl.title = `Branch: ${si.git_branch || "unknown"} | Commit: ${si.git_sha || "unknown"} | Mode: ${si.runtime_mode || "DEMO"}`;
     }
 

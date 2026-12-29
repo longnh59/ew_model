@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS sp25_repair_run (
     rows_before INTEGER,
     rows_after INTEGER,
     backup_table TEXT NOT NULL,
+    after_digest TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT '',
     started_at TEXT NOT NULL,
     finished_at TEXT

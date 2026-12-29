@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 import os
+import shutil
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -49,7 +51,7 @@ class _Flow(base._Base):
             *({"label": t, "tool_code": t, "params": {}} for t in before),
             {"label": "Sửa", "tool_code": "rerun_isolated_registered_job", "params": {"job_code": code}}, {"label": "Đo lại", "tool_code": "remeasure_monitor_period", "params": {}}]})
         self.assertEqual(p["status_code"], 201, p)
-        a = self.svc.transition_action_plan(OWNER, p["plan_id"], "approve")
+        a = self.svc.transition_action_plan(OWNER, p["plan_id"], "approve", expected_version=1)
         self.assertEqual(a["status_code"], 200, a)
         return p["plan_id"]
 
@@ -78,7 +80,9 @@ class TestRepairFlow(_Flow):
         before, other = self.rows(), self.rows(day="2026-12-19")
         self.assertEqual(self.execute(pid)["status_code"], 400)  # chưa ai duyệt
         self.assertEqual(self.svc.transition_action_plan(DE, pid, "approve")["status_code"], 403)
-        self.assertEqual(self.svc.transition_action_plan(OWNER, pid, "approve")["status_code"], 200)
+        self.assertEqual(self.svc.transition_action_plan(OWNER, pid, "approve")["error_code"], "PLAN_VERSION_REQUIRED")
+        self.assertEqual(self.svc.transition_action_plan(OWNER, pid, "approve", expected_version=9)["status_code"], 409)
+        self.assertEqual(self.svc.transition_action_plan(OWNER, pid, "approve", expected_version=1)["status_code"], 200)
         self.assertEqual(self.execute(pid, DE)["status_code"], 403)
         sim = self.svc.transition_action_plan(OPS, pid, "simulate")
         self.assertIn("sau khi sửa còn 100 dòng", sim["run"]["steps_result"][0]["detail"])
@@ -94,6 +98,8 @@ class TestRepairFlow(_Flow):
 
         self.assertEqual(self.svc.close_incident(OWNER, inc, close_reason="đã sửa", verification_note="đủ dòng", verified_downstreams=[x["fqn"] for x in d["incident"]["downstreams"]])["status_code"], 200)
         rid = d["repair_runs"][0]["repair_id"]
+        facts = self.svc.personal_ai.build_real_investigation_context(self.svc.iam.users_by_id["usr_admin_sys"], d["incident"])["observed_facts"]
+        self.assertIn("đã sửa xong, trước 40 dòng, sau 100 dòng", next(x["text"] for x in facts if x["category"] == "data_repair"))  # AI phải biết EW đã sửa, không đoán là nguồn tự khỏi
         self.assertEqual(self.svc.repair_jobs.rollback(DE, rid)["status_code"], 403)
         self.assertEqual(self.svc.repair_jobs.rollback(OPS, rid)["repair"]["state"], "ROLLED_BACK")
         self.assertEqual(self.rows(), before)
@@ -163,9 +169,73 @@ class TestRepairFlow(_Flow):
         other = self.job(table_name="don_hang_goc", source_table="don_hang")
         self.assertIn("không dành cho bảng", self.execute(self.approved_plan(inc, other))["run"]["steps_result"][0]["detail"])
 
-    def test_lost_commit_is_reconciled_not_repeated(self):
+    def repaired(self):
         inc = self.incident()
-        pid = self.approved_plan(inc, self.job())
+        code = self.job()
+        run = self.execute(self.approved_plan(inc, code))["run"]
+        self.assertEqual(run["status"], "COMPLETED", run)
+        return inc, code, self.svc.repair_jobs.runs_for_incident(inc)[0]["repair_id"]
+
+    def sql(self, stmt, *a):
+        with closing(sqlite3.connect(self.src)) as c, c:
+            return c.execute(stmt, a).fetchall()
+
+    def test_undo_refuses_when_values_changed_even_if_row_count_is_the_same(self):
+        _inc, _code, rid = self.repaired()
+        self.sql("UPDATE don_hang SET updated_at='2026-12-20T23:59:00+07:00' WHERE observed_for=?", DAY)
+        after = self.rows()
+        r = self.svc.repair_jobs.rollback(OPS, rid)
+        self.assertEqual(r["status_code"], 409)
+        self.assertIn("ghi thêm hoặc sửa", r["error"])
+        self.assertEqual((self.rows(), self.svc.repair_jobs._run_row(rid)["state"]), (after, "DONE"))
+
+    def test_undo_that_lost_its_reply_never_looks_repaired(self):
+        inc, _code, rid = self.repaired()
+        with self.lossy():
+            self.assertEqual(self.svc.repair_jobs.rollback(OPS, rid)["status_code"], 409)
+        d = self.svc.get_incident_detail(OPS, inc)
+        self.assertEqual((d["repair_runs"][0]["state"], d["incident"]["recovery_status"], len(self.rows())), ("UNDO_UNKNOWN", "UNVERIFIED", 40))
+        self.assertEqual(self.svc.repair_jobs.rollback(OPS, rid)["repair"]["state"], "ROLLED_BACK")  # bấm lại: nhận ra đã trả xong
+        self.assertEqual(len(self.rows()), 40)
+
+    def test_connection_moved_to_another_database_stops_everything(self):
+        inc, code, rid = self.repaired()
+        pid = self.approved_plan(inc, code)
+        other = str(self.src) + ".khac"
+        shutil.copy(self.src, other)
+        self.addCleanup(os.remove, other)
+        row = self.svc.con.execute("SELECT config_json FROM sp07_db_connection WHERE conn_id='CONN-T'").fetchone()
+        self.svc.con.execute("UPDATE sp07_db_connection SET config_json=? WHERE conn_id='CONN-T'", (json.dumps({**json.loads(row["config_json"]), "path": other}),))
+        self.svc.con.commit()
+        self.assertIn("máy chủ hoặc database khác", self.execute(pid)["run"]["steps_result"][0]["detail"])
+        self.assertIn("máy chủ hoặc database khác", self.svc.repair_jobs.rollback(OPS, rid)["error"])
+
+    def test_crash_or_busy_never_locks_the_table_for_good(self):
+        inc, code, rid = self.repaired()
+        rj, con = self.svc.repair_jobs, self.svc.con
+        con.execute("UPDATE sp25_repair_run SET state='RUNNING', rows_after=rows_before WHERE repair_id=?", (rid,))
+        con.commit()
+        job = rj._row(code)
+        go = lambda k: rj.execute(job, DAY, dedup_key=k, incident_id=inc, run_id="R")
+        r = go("k1")
+        self.assertEqual((r["ok"], r["status"]), (False, "FAILED"))  # chưa đụng gì nên không phải "chưa rõ kết quả"
+        con.execute("UPDATE sp25_repair_run SET started_at='2026-01-01T00:00:00+07:00' WHERE repair_id=?", (rid,))
+        con.commit()
+        self.assertEqual(rj.set_state(ADMIN, code, "delete")["status_code"], 409)
+        self.assertEqual(rj.rollback(DE, rid, check_only=True)["status_code"], 403)
+        self.assertEqual(rj.rollback(OPS, rid, check_only=True)["repair"]["state"], "DONE")  # số dòng trước và sau bằng nhau vẫn kết luận được
+        self.assertTrue(go("k2")["ok"])
+
+    def test_write_errors_do_not_leak_row_values(self):
+        inc, code = self.incident(), self.job()
+        self.sql(f"CREATE UNIQUE INDEX u ON don_hang(ma) WHERE observed_for='{DAY}'")
+        self.sql("INSERT INTO don_hang_goc SELECT * FROM don_hang_goc WHERE observed_for=? LIMIT 1", DAY)
+        st = self.execute(self.approved_plan(inc, code))["run"]["steps_result"][0]
+        self.assertIn("vi phạm ràng buộc", st["detail"])
+        self.assertNotIn("don_hang.", st["detail"])
+        self.assertEqual(len(self.rows()), 40)
+
+    def lossy(self):
         real = self.svc.repair_jobs._open
 
         class Lossy:
@@ -174,7 +244,12 @@ class TestRepairFlow(_Flow):
             def commit(self):
                 self.con.commit()
                 raise OSError("mất kết nối")
-        with patch.object(self.svc.repair_jobs, "_open", lambda *a: (lambda c, ad: (Lossy(c), ad))(*real(*a))):
+        return patch.object(self.svc.repair_jobs, "_open", lambda *a: (lambda c, ad: (Lossy(c), ad))(*real(*a)))
+
+    def test_lost_commit_is_reconciled_not_repeated(self):
+        inc = self.incident()
+        pid = self.approved_plan(inc, self.job())
+        with self.lossy():
             run = self.execute(pid)["run"]
         self.assertEqual(run["status"], "NEEDS_RECONCILE", run)
         r = self.svc.reconcile_plan_run(OPS, run["run_id"])
@@ -251,6 +326,17 @@ class TestRepairPostgres(base._Base):
             c.execute(f"INSERT INTO {sch}.don SELECT * FROM {sch}.goc WHERE ma='1'")
             self.assertEqual(rj.rollback(ADMIN, res["external_job_id"])["status_code"], 200)
             self.assertEqual(count(), 20)
+            c.execute(f"ALTER TABLE {sch}.don DROP CONSTRAINT u")
+            c.execute(f"INSERT INTO {sch}.don VALUES('1','{DAY}',NULL)")
+            dup = rj._row(rj.save(ADMIN, {**body, "operation": "remove_duplicates", "key_cols": "ma", "order_col": "updated_at"})["job"]["job_code"])
+            res = rj.execute(dup, DAY, dedup_key="d", incident_id="INC-001", run_id="R")
+            self.assertEqual((res["ok"], count()), (True, 20), res)
+            self.assertIsNotNone(c.execute(f"SELECT updated_at FROM {sch}.don WHERE ma='1'").fetchone()[0])  # PostgreSQL xếp NULL lên đầu khi DESC
+            new_pw = uuid.uuid4().hex  # đổi mật khẩu tài khoản ghi rồi vẫn hoàn tác được
+            c.execute(f"ALTER ROLE {rw} PASSWORD '{new_pw}'")
+            rj.save(ADMIN, {**body, "operation": "remove_duplicates", "key_cols": "ma", "order_col": "updated_at", "job_code": dup["job_code"], "password": new_pw})
+            self.assertEqual(rj.rollback(ADMIN, res["external_job_id"])["status_code"], 200)
+            self.assertEqual(count(), 21)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ Trên DEV, cả 169 bảng chưa có miền trong trang sức khỏe dữ liệu
 | Lập phương án | Có | Có | Không | Có | Không | Có |
 | Duyệt phương án | Không | Không | Có | Không | Không | Có |
 | Thực thi phương án đã duyệt | Không | Không | Không | Có | Không | Có |
-| Đo lại | Có | Không (Q-73) | Không | Có | Không | Có |
+| Đo lại | Có | Có (DEC-73) | Không | Có | Không | Có |
 | Đóng sự cố | Có | Không | Có | Có | Không | Có |
 | Tạo, sửa giám sát | Có | Có | Không | Không | Không | Có |
 | Bật giám sát chính thức | Không | Không | Không | Không | Không | Có |
@@ -48,5 +48,5 @@ Kiểm trên môi trường thử cục bộ, chưa kiểm trên DEV.
 | Quản lý | Không có mục Giám sát | Đọc danh sách giám sát trả 403 | Khớp |
 | Chủ sở hữu | Không có mục Giám sát | Đọc danh sách giám sát trả 403 | Khớp |
 | Kỹ sư, Steward, Chủ sở hữu | Không có mục Quản trị | Đọc trung tâm cấu hình trả 403 | Khớp |
-| Steward | Không có nút đo lại | Đo lại trả 403, dù vai trò có quyền "xác minh phục hồi" | Chưa thống nhất (Q-73) |
-| Quản lý | Dòng "Việc tiếp theo" yêu cầu đề xuất phương án | Quản lý không có quyền lập phương án | Lệch (UX-05) |
+| Steward | Có nút đo lại | Đo lại được chấp nhận | Khớp (DEC-73) |
+| Quản lý | Dòng "Việc tiếp theo" yêu cầu đề xuất phương án | Quản lý không có quyền lập phương án | Đã sửa trong SP-25: ghi đang chờ người phụ trách |

@@ -956,6 +956,15 @@ class PersonalAIService:
                 ),
             })
 
+        done_vi = {"DONE": "đã sửa xong", "ROLLED_BACK": "đã hoàn tác, dữ liệu trở lại như trước khi sửa", "FAILED": "không thành công, dữ liệu giữ nguyên"}
+        for r in self.svc.repair_jobs.runs_for_incident(inc["incident_id"])[:5]:
+            observed_facts.append({
+                "evidence_id": f"EV-{inc['incident_id']}-{r['repair_id']}",
+                "category": "data_repair",
+                "text": f"EW sửa dữ liệu theo phương án được duyệt lúc {r['finished_at'] or r['started_at']}: job {r['job_code']}, kỳ {r['partition_date']}, "
+                        f"{done_vi.get(r['state'], 'chưa có kết luận')}, trước {r['rows_before']} dòng, sau {r['rows_after']} dòng.",
+            })
+
         # AI Integrity: Khử trùng lặp bằng chứng giữ nguyên thứ tự phát sinh
         _seen_ev: set[tuple[str, str]] = set()
         _dedup_facts: list[dict[str, Any]] = []
@@ -1280,6 +1289,7 @@ class PersonalAIService:
         system_prompt = (
             "Bạn là Trợ lý điều tra chất lượng dữ liệu (chỉ đọc dữ liệu nguồn) của hệ thống EW Data Quality. "
             "Trả lời bằng tiếng Việt rõ ràng, chính xác, chỉ dựa trên ngữ cảnh JSON thực tế dưới đây.\n"
+            "Người đọc không đọc JSON: viết tỷ lệ theo phần trăm (0.091 thành 9,1%), không chép tên trường hay mã trạng thái nội bộ, viết \"người duyệt\" thay cho HITL.\n"
             "QUY TẮC BẮT BUỘC:\n"
             "1. Phân tách rõ 5 phần khi phân tích: **Sự kiện đã quan sát (Observed facts)**, **Giả thuyết (Hypotheses)**, "
             "**Thông tin còn thiếu (Missing information)**, **Kiểm tra chỉ đọc đề xuất (Recommended checks)**, và **Đề xuất xử lý HITL (Remediation proposal)**.\n"

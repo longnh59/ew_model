@@ -744,8 +744,8 @@ def _v2_repair_state(svc, m, body, headers, query):
     return r["status_code"], r
 
 
-def _v2_repair_rollback(svc, m, _body, headers, query):
-    r = svc.repair_jobs.rollback(_extract_session_id(headers, query), m.group("id"))
+def _v2_repair_rollback(svc, m, body, headers, query):
+    r = svc.repair_jobs.rollback(_extract_session_id(headers, query), m.group("id"), check_only=bool((body or {}).get("check_only")))
     return r["status_code"], r
 
 

@@ -794,7 +794,8 @@ Sau khi tạo xong mỗi monitor, bấm **Chạy kiểm tra** với `observed_fo
 1. **Sự cố (Incidents):** Kiểm tra các cảnh báo mới phát sinh (volume drop, NULL spike, duplicate, negative amount, segment drop, lỗi đối soát).
 2. **Lineage & Tác động:** Mở chi tiết sự cố để xem ảnh hưởng ngược/xuôi tới bảng đích `mart.rpt_executive_revenue_daily` và `mart.rpt_sbv_regulatory_summary`.
 3. **Chẩn đoán AI:** Vào **Cài đặt AI cá nhân** để cấu hình kết nối LLM riêng của bạn (nếu muốn dùng AI thật; khi chưa cấu hình, hệ thống không gọi mạng ngoài).
-4. **Phương án xử lý & Phê duyệt:** Tạo phương án -> duyệt revision -> thực thi -> chạy **Đo lại (Remeasure)** -> xác nhận đạt bằng chứng trước khi đóng sự cố.
+4. **Phương án xử lý & Phê duyệt:** Bấm **Đề xuất cách sửa** để AI lập phương án, đọc lại rồi bấm **Đồng ý và gửi duyệt**. Người khác duyệt, người có quyền thực thi bấm chạy. Đo lại đạt thì đóng sự cố.
+5. **Sửa dữ liệu thật:** Quản trị viên khai báo job trước tại **Quản trị > Job sửa dữ liệu**. Job cần một tài khoản ghi riêng, khác tài khoản chỉ đọc của kết nối. Trên PostgreSQL, tài khoản này cần `SELECT, INSERT, DELETE` trên bảng cần sửa, `SELECT` trên bảng nguồn và `CREATE` trên schema chứa bảng sao lưu. Chi tiết: [SP-25](../docs/SP25_SUA_DU_LIEU_VA_TRAI_NGHIEM.md).
 
 ---
 

@@ -16,7 +16,7 @@ Tài liệu trình Chief Architect xem xét kết quả SP-24 và điều kiện
 - Trên DEV, bản `20cb4af`: bốn trong sáu tài khoản sai vai trò, `manager.biz` thừa quyền, bảng không có miền.
 - Lỗi SP24-F11 làm mọi lượt thực thi phương án ở chế độ production bị chặn. Bản đang chạy trên DEV có lỗi này theo mã nguồn; chưa chạy lại trên DEV.
 - Bản sửa đã qua test tự động và lượt chạy đầu cuối trên môi trường thử cục bộ. OpenMetadata của môi trường này là giả lập nên không thay cho nghiệm thu DEV.
-- Còn hai bước không đạt đã biết: Data Steward xác minh phục hồi (Q-73) và đóng sự cố dữ liệu đến muộn (Q-75).
+- Hai bước không đạt đã biết, Data Steward xác minh phục hồi (Q-73) và đóng sự cố dữ liệu đến muộn (Q-75), đã được sửa trong [SP-25](SP25_SUA_DU_LIEU_VA_TRAI_NGHIEM.md). Chưa kiểm lại trên DEV.
 
 Chi tiết: [kết quả và lỗi](SP24_KIEM_THU_TICH_HOP_DEV.md), [vai trò](SP24_ROLE_MATRIX.md), [bằng chứng](SP24_E2E_EVIDENCE.md), [trải nghiệm](SP24_UX_FINDINGS.md).
 
@@ -26,10 +26,6 @@ Chi tiết: [kết quả và lỗi](SP24_KIEM_THU_TICH_HOP_DEV.md), [vai trò](S
 |---|---|---|
 | Q-70 | Khung giờ dừng OpenMetadata trên DEV | Kiểm hết hạn đồng bộ và tự phục hồi |
 | Q-71 | Kết nối AI thật, cấu hình trong giao diện EW bằng tài khoản `de.bank` | Kịch bản AI |
-| Q-72 | Cho phép tạo và ghi schema `ew_qa_sp24` trên PostgreSQL DEV | Luồng đầu cuối, mười tình huống dữ liệu |
-| Q-73 | Quyền xác minh phục hồi của Data Steward | E2E-14 |
-| Q-74 | Cách xử lý mặc định khi kỳ không có dòng nào | Quy tắc mặc định của giám sát |
-| Q-75 | Mốc xác minh phục hồi của dữ liệu đến muộn | DATA-05 |
 
 ## 4. Nâng bản trên DEV
 
@@ -84,6 +80,6 @@ Dừng thử nghiệm và chạy lại `openmetadata_server` ngay nếu có ngư
 ## 7. Điều kiện hợp nhất
 
 1. Các kịch bản không phụ thuộc AI đạt trên DEV với mã commit của bản được đề nghị hợp nhất.
-2. Q-73, Q-74, Q-75 có quyết định, hoặc được chấp nhận là hạn chế đã biết.
+2. E2E-14, DATA-04, DATA-05 đạt trên DEV theo DEC-73 và DEC-74.
 3. Kịch bản AI đạt, hoặc phạm vi phát hành loại trừ AI.
 4. Chief Architect phê duyệt.
