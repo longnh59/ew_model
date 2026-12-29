@@ -51,6 +51,35 @@ def validate_options(payload):
                 credential_rotation_max_days=rotation)
 
 
+def resolve_approved_om_client_config(cfg, trusted_root, production):
+    """SP-21.1 (F-108): Giải quyết cấu hình & token bot OM theo đúng hợp đồng SP-19 đã phê duyệt.
+
+    Không chấp nhận tên biến bí mật ngoài TOKEN_NAMES (OM_BOT_TOKEN, OM_JWT_TOKEN).
+    Khóa nội bộ 'token' chỉ dùng trong tiến trình gọi REST, TUYỆT ĐỐI không serialize/log.
+    """
+    def fail(code, message, http_status=400):
+        return dict(ok=False, verification_status=code, error=message, http_status=http_status,
+                    base_url="", token_env="", token="")
+
+    try:
+        opts = validate_options(cfg or {})
+        root = root_url(opts["base_url"], production=production)
+        pinned = root_url(trusted_root, production=production)
+    except (TypeError, ValueError):
+        return fail("INVALID_CONFIG", "Cần kiểm tra lại URL và tham chiếu thông tin xác thực (chỉ nhận OM_BOT_TOKEN hoặc OM_JWT_TOKEN).", 400)
+    if not root:
+        return fail("UNCONFIGURED", "Chưa cấu hình địa chỉ OpenMetadata.", 412)
+    if not pinned or pinned != root:
+        return fail("UNAPPROVED_SERVER", "Địa chỉ OpenMetadata chưa khớp máy chủ OM_BASE_URL được phê duyệt.", 403)
+    ref = opts["token_env"]
+    token = os.getenv(ref, "").strip()
+    if not token:
+        return fail("NO_CREDENTIAL", f"Máy chủ chưa nạp biến môi trường được duyệt ({ref}) cho bot.", 412)
+    return dict(ok=True, verification_status="OK", http_status=200, error="",
+                base_url=root, token_env=ref, token=token, auth_provider=opts["auth_provider"],
+                pilot_schema=opts["pilot_schema"])
+
+
 def inspect_catalog(cfg, mode, trusted_root, production):
     """Only saved settings. Never change role maps, active cursor, or source mappings."""
     def fail(code, message):

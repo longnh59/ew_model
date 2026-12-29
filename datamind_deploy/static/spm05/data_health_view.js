@@ -71,7 +71,7 @@
                     <summary>${UI.esc(sc.name)} <span class="xs muted">(${sc.assets.length})</span></summary>
                     <ul class="explore-tree-list">
                       ${sc.assets.map(function (t) {
-                        return `<li><button type="button" class="ws-link xs" data-open-asset="${UI.esc(t.fqn)}">${UI.esc(t.name)}${t.p1_count > 0 ? " [P1]" : ""}</button></li>`;
+                        return `<li><button type="button" class="ws-link xs" data-open-asset="${UI.esc(t.fqn)}" data-open-asset-id="${UI.esc(t.asset_id)}">${UI.esc(t.name)}${t.p1_count > 0 ? " [P1]" : ""}</button></li>`;
                       }).join("")}
                     </ul>
                   </details>`;
@@ -130,7 +130,7 @@
                       <td>${UI.esc(domLabel)}${it.data_product ? `<div class="xs muted">${UI.esc(it.data_product)}</div>` : ""}</td>
                       <td>${ownBadge}</td>
                       <td class="tabular">${it.open_incident_count}${it.p1_count > 0 ? " " + UI.priorityBadge("P1") : ""}</td>
-                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(it.fqn)}">Chi tiết</button></td>
+                      <td><button type="button" class="btn btn-sm" data-open-asset="${UI.esc(it.fqn)}" data-open-asset-id="${UI.esc(it.asset_id)}">Chi tiết</button></td>
                     </tr>`;
                   }).join("")}</tbody>
                 </table></div>`}
@@ -299,7 +299,7 @@
         btn.addEventListener("click", function () { renderDataHealth(container, state, navigate, { mode: "grid", domain: btn.dataset.gridDomain }); });
       });
       container.querySelectorAll("[data-open-asset]").forEach(function (btn) {
-        btn.addEventListener("click", function () { navigate("asset_detail", { fqn: btn.dataset.openAsset }); });
+        btn.addEventListener("click", function () { navigate("asset_detail", { fqn: btn.dataset.openAssetId || btn.dataset.openAsset }); });
       });
       container.querySelectorAll("[data-grid-cell]").forEach(function (btn) {
         btn.addEventListener("click", function () {

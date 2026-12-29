@@ -159,6 +159,7 @@ class BackendPG(unittest.TestCase):
             ("005_sp17_om_source_mapping_up.sql", "005_sp17_om_source_mapping_down.sql"),
             ("006_sp18_ai_plans_and_runs_up.sql", "006_sp18_ai_plans_and_runs_down.sql"),
             ("007_sp21_om_governance_up.sql", "007_sp21_om_governance_down.sql"),
+            ("008_sp21_1_canonical_asset_id_up.sql", "008_sp21_1_canonical_asset_id_down.sql"),
         ]
         for up_f, dn_f in expected_pairs:
             self.assertTrue((up_dir / up_f).is_file(), up_f)
@@ -172,8 +173,8 @@ class BackendPG(unittest.TestCase):
         with closing(pg_drv.connect(dsn)) as raw_pg:
             raw_pg.autocommit = False
             with closing(raw_pg.cursor()) as cur:
-                # 1. Migrations 005, 006 & 007 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql"):
+                # 1. Migrations 005..008 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -181,11 +182,11 @@ class BackendPG(unittest.TestCase):
                                 continue
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
+                for fname in ("008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
                     for stmt in sp08_core._split_sql_statements((down_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -552,5 +553,79 @@ class BackendPG(unittest.TestCase):
                 self.assertEqual(dec_pg["reason_code"], "EXPLICIT_DENY")
                 svc2.sp21.pdp.remove_policy_rule("PG-A02-DENY")
                 svc2.sp21.pdp.remove_policy_rule("PG-A02-ALLOW")
+
+                # SP-21.1 PG16 checks: F-105 (permuted domains + DENY wins), F-106 (2 instances same UUID), F-107 (atomic org+catalog)
+                from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+                import json as _json
+                import urllib.parse as _up
+                import openmetadata_adapter as _om
+
+                def _make_om_mock(payload_state):
+                    class _OMH(BaseHTTPRequestHandler):
+                        def log_message(self, *_a):
+                            pass
+                        def do_GET(self):
+                            p = _up.urlparse(self.path).path
+                            if p == "/api/v1/system/version":
+                                b = {"version": "2.1.0"}
+                            elif p == "/api/v1/teams":
+                                b = {"data": payload_state.get("teams", []), "paging": {}}
+                            elif p == "/api/v1/users":
+                                b = {"data": payload_state.get("users", []), "paging": {}}
+                            elif p == "/api/v1/tables":
+                                b = {"data": payload_state.get("tables", []), "paging": {}}
+                            else:
+                                b = {"data": [], "paging": {}}
+                            raw_b = _json.dumps(b).encode("utf-8")
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(raw_b)))
+                            self.end_headers()
+                            self.wfile.write(raw_b)
+                    s = ThreadingHTTPServer(("127.0.0.1", 0), _OMH)
+                    t = threading.Thread(target=s.serve_forever, daemon=True)
+                    t.start()
+                    return s, t
+
+                s_a, t_a = _make_om_mock({
+                    "teams": [{"id": "pg-t1", "name": "pg_t1", "teamType": "Group", "parents": []}],
+                    "users": [{"id": "pg-u1", "name": "pg_u1", "email": "pg.u1@corp.local", "isActive": True, "teams": [{"id": "pg-t1"}], "roles": [{"name": "DataEngineer"}]}],
+                    "tables": [
+                        {"id": "pg-shared-uuid", "name": "orders", "fullyQualifiedName": "svc_a.d.sc.orders", "domains": [{"name": "banking"}, {"name": "finance"}], "owners": []},
+                    ],
+                })
+                s_b, t_b = _make_om_mock({
+                    "teams": [], "users": [],
+                    "tables": [
+                        {"id": "pg-shared-uuid", "name": "orders", "fullyQualifiedName": "svc_b.d.sc.orders", "domains": [{"name": "finance"}, {"name": "banking"}], "owners": []},
+                    ],
+                })
+                try:
+                    ada = _om.OpenMetadataAdapter(base_url=f"http://127.0.0.1:{s_a.server_port}", jwt_token="pg-loop-a")
+                    adb = _om.OpenMetadataAdapter(base_url=f"http://127.0.0.1:{s_b.server_port}", jwt_token="pg-loop-b")
+                    ra = svc2.sp21.catalog.sync_from_adapter(ada, om_instance="pg-inst-a", mode="full")
+                    rb = svc2.sp21.catalog.sync_from_adapter(adb, om_instance="pg-inst-b", mode="full")
+                    self.assertEqual(ra["status"], "PUBLISHED")
+                    self.assertEqual(rb["status"], "PUBLISHED")
+                    self.assertIsNotNone(svc2.sp21.catalog.get_asset_by_id("pg-inst-a:table:pg-shared-uuid"))
+                    self.assertIsNotNone(svc2.sp21.catalog.get_asset_by_id("pg-inst-b:table:pg-shared-uuid"))
+                    self.assertIsNone(svc2.sp21.catalog.get_asset_by_id("table:pg-shared-uuid"))
+                    self.assertIn("pg-t1", svc2.sp21.org.get_user_effective_teams("pg-u1", om_instance="pg-inst-a"))
+                    svc2.sp21.pdp.add_policy_rule(
+                        policy_id="PG-F105-DENY-FIN", policy_name="Deny finance",
+                        subject_type="USER", subject_id="de_bank_om",
+                        resource_scope_type="domain", resource_scope_id="finance",
+                        ew_actions=["view_asset"], effect="DENY",
+                    )
+                    u_de_pg = cat.resolve_session(tok_de)
+                    d1 = svc2.sp21.pdp.evaluate(u_de_pg, asset_id="pg-inst-a:table:pg-shared-uuid", action="view_asset")
+                    d2 = svc2.sp21.pdp.evaluate(u_de_pg, asset_id="pg-inst-b:table:pg-shared-uuid", action="view_asset")
+                    self.assertFalse(d1["allowed"])
+                    self.assertFalse(d2["allowed"])
+                    self.assertEqual((d1["reason_code"], d2["reason_code"]), ("EXPLICIT_DENY", "EXPLICIT_DENY"))
+                    svc2.sp21.pdp.remove_policy_rule("PG-F105-DENY-FIN")
+                finally:
+                    s_a.shutdown(); s_a.server_close(); t_a.join(timeout=5)
+                    s_b.shutdown(); s_b.server_close(); t_b.join(timeout=5)
             finally:
                 svc2.close()

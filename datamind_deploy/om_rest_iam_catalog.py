@@ -737,7 +737,9 @@ class OpenMetadataRestIamCatalog:
                 "user": user,
             }
 
-        eff_domain = domain
+        eff_domains: list[str] = []
+        if domain is not None and str(domain).strip():
+            eff_domains.append(str(domain).strip().lower())
         if asset_fqn:
             tbl = self.tables_by_fqn.get(asset_fqn)
             if tbl is None:
@@ -747,8 +749,16 @@ class OpenMetadataRestIamCatalog:
                     "reason": f"Tài sản '{asset_fqn}' chưa có trong catalog OpenMetadata — từ chối truy cập",
                     "user": user,
                 }
-            eff_domain = eff_domain or tbl.get("domain") or ""
-            if not eff_domain and "*" not in (user.get("domains") or []):
+            if not eff_domains:
+                raw_doms = tbl.get("domains") if isinstance(tbl.get("domains"), list) else []
+                for item in raw_doms:
+                    d_name = str(item.get("name") or item.get("id") or "" if isinstance(item, dict) else item or "").strip().lower()
+                    if d_name and d_name not in eff_domains:
+                        eff_domains.append(d_name)
+                if not eff_domains and tbl.get("domain"):
+                    eff_domains.append(str(tbl.get("domain")).strip().lower())
+                eff_domains = sorted(set(eff_domains))
+            if not eff_domains and "*" not in (user.get("domains") or []):
                 return {
                     "allowed": False,
                     "status_code": 403,
@@ -756,11 +766,11 @@ class OpenMetadataRestIamCatalog:
                     "user": user,
                 }
 
-        if eff_domain is not None and not self.domain_in_scope(user, eff_domain):
+        if eff_domains and not any(self.domain_in_scope(user, d) for d in eff_domains):
             return {
                 "allowed": False,
                 "status_code": 403,
-                "reason": f"Người dùng {user['user_id']} không thuộc phạm vi domain '{eff_domain}'",
+                "reason": f"Người dùng {user['user_id']} không thuộc phạm vi các domain {eff_domains}",
                 "user": user,
             }
 

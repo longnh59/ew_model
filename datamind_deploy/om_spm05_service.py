@@ -1094,35 +1094,41 @@ class SPM05OperatorService:
             return None
         cat_a = self.sp21.catalog.get_asset_by_id(key)
         if cat_a:
+            doms = sp21_mod.extract_domain_set(domains=cat_a.get("domains"), domain=cat_a.get("primary_domain") or cat_a.get("domain"))
             return {
                 **cat_a,
-                "domain": cat_a.get("primary_domain") or cat_a.get("domain") or "",
+                "domain": doms[0] if doms else "",
+                "domains": doms,
                 "owners": [o.get("name") or o.get("id") for o in (cat_a.get("owners") or []) if isinstance(o, dict)],
                 "team_id": None,
             }
+        # F-104: When matching by FQN, prefer ACTIVE catalog assets so a deleted table A cannot shadow new table B reusing A's old FQN.
+        for cand in self.sp21.catalog.list_assets(include_deleted=False):
+            if cand.get("fqn") == key:
+                doms = sp21_mod.extract_domain_set(domains=cand.get("domains"), domain=cand.get("primary_domain") or cand.get("domain"))
+                return {
+                    **cand,
+                    "domain": doms[0] if doms else "",
+                    "domains": doms,
+                    "owners": [o.get("name") or o.get("id") for o in (cand.get("owners") or []) if isinstance(o, dict)],
+                    "team_id": None,
+                }
         a = self.fixture.get("assets", {}).get(key)
         if a:
             return a
         a = self.fixture.get("assets_by_id", {}).get(key)
         if a:
             return a
-        for cand in self.sp21.catalog.list_assets():
-            if cand.get("fqn") == key:
-                return {
-                    **cand,
-                    "domain": cand.get("primary_domain") or cand.get("domain") or "",
-                    "owners": [o.get("name") or o.get("id") for o in (cand.get("owners") or []) if isinstance(o, dict)],
-                    "team_id": None,
-                }
         return None
 
-    def _pdp_allow(self, user, *, asset_id, domain, action, asset_type="table"):
+    def _pdp_allow(self, user, *, asset_id, domain=None, domains=None, action, asset_type="table"):
         return self.sp21.pdp.evaluate(
             user,
             asset_id=str(asset_id) if asset_id else None,
             asset_type=asset_type,
             action=action,
             domain=domain,
+            domains=domains,
         )
 
     def _row_to_incident(self, row):
@@ -1312,26 +1318,29 @@ class SPM05OperatorService:
             open_by_asset = {}
             for i in incs:
                 if i["incident_status"] != "RESOLVED":
-                    open_by_asset.setdefault(i["asset_fqn"], []).append(i)
+                    akey = str(i.get("asset_id") or i["asset_fqn"])
+                    open_by_asset.setdefault(akey, []).append(i)
 
             today = self.clock.now().date()
             days = [(today - timedelta(days=i)).isoformat() for i in reversed(range(1, 15))]
             assets = []
             history = self._observed_asset_history(days[0])
             for fqn, a in sorted(self.fixture["assets"].items()):
-                if domain_filter and a["domain"] != domain_filter:
+                a_doms = sp21_mod.extract_domain_set(domains=a.get("domains"), domain=a.get("domain"))
+                if domain_filter and domain_filter not in a_doms:
                     continue
-                if not self._pdp_allow(user, asset_id=a.get("asset_id"), domain=a["domain"], action="view_data_health")["allowed"]:
+                if not self._pdp_allow(user, asset_id=a.get("asset_id"), domains=a_doms, action="view_data_health")["allowed"]:
                     continue
-                a_incs = open_by_asset.get(fqn, [])
-                cells = [self._health_cell(fqn, d, history) for d in days]
+                a_key = str(a.get("asset_id") or fqn)
+                a_incs = open_by_asset.get(a_key, [])
+                cells = [self._health_cell(a_key, d, history, asset_fqn=fqn) for d in days]
                 # Daily status is a measured run result, independent of incident closure.
                 st = cells[-1]["status"]
                 assets.append({**a, "status": st,
                     "open_incident_count": len(a_incs),
                     "p1_count": sum(1 for x in a_incs if x["priority"] == "P1"),
                     "data_product": self.iam.domains_by_id.get(a["domain"], {}).get("data_product", ""),
-                    "sparkline": [c["observed_value"] for c in cells if c["observed_value"] is not None] if len({mid for f,_,mid in history if f == fqn}) == 1 else [],
+                    "sparkline": [c["observed_value"] for c in cells if c["observed_value"] is not None] if len({mid for ak,_,mid in history if ak == a_key}) == 1 else [],
                 })
 
             # Tổng hợp theo Domain (tỷ lệ thành phần rõ tử/mẫu — không tạo điểm số không công thức!)
@@ -1361,18 +1370,18 @@ class SPM05OperatorService:
 
             # Incident counts and actual measurement status have different semantics.
             dim_summary = []
-            scoped_fqns = {a["fqn"] for a in assets}
+            scoped_keys = {str(a.get("asset_id") or a["fqn"]) for a in assets}
             for code in op_sum.ALL_16_DQ_DIMENSIONS:
                 d_incs = [i for i in incs if i["dq_code"] == code and i["incident_status"] != "RESOLVED"]
-                states = [v["status"] for (fqn, period, _), v in history.items()
-                          if fqn in scoped_fqns and period == days[-1] and v["dq_code"] == code]
+                states = [v["status"] for (akey, period, _), v in history.items()
+                          if akey in scoped_keys and period == days[-1] and v["dq_code"] == code]
                 dim_summary.append({"dq_code":code, "open_count":len(d_incs),
                     "p1_count":sum(1 for i in d_incs if i["priority"]=="P1"),
                     "status":self._aggregate_health_status(states)})
 
             grid_dates = days
-            grid_rows = [{"asset_fqn": a["fqn"], "name": a["name"], "domain": a["domain"], "tier": a["tier"],
-                          "cells": [self._health_cell(a["fqn"], d, history) for d in days]} for a in assets[:16]]
+            grid_rows = [{"asset_id": a.get("asset_id"), "asset_fqn": a["fqn"], "name": a["name"], "domain": a["domain"], "tier": a["tier"],
+                          "cells": [self._health_cell(str(a.get("asset_id") or a["fqn"]), d, history, asset_fqn=a["fqn"]) for d in days]} for a in assets[:16]]
 
             return {
                 "status_code": 200,
@@ -1397,7 +1406,7 @@ class SPM05OperatorService:
     def _observed_asset_history(self, start_date):
         history = {}
         rows = self.con.execute(
-            "SELECT m.asset_fqn, m.monitor_id, m.config_json, r.observed_for, r.status, r.details_json "
+            "SELECT m.asset_id, m.asset_fqn, m.monitor_id, m.config_json, r.observed_for, r.status, r.details_json "
             "FROM sp07_scheduler_run r JOIN spm05_monitor m ON r.monitor_id=m.monitor_id "
             "WHERE r.observed_for>=? AND r.finished_at IS NOT NULL ORDER BY r.finished_at, r.run_id",
             (start_date,))
@@ -1406,6 +1415,8 @@ class SPM05OperatorService:
             details = json.loads(row["details_json"] or "{}")
             col = details.get("collected") or {}
             ev = details.get("evaluated") or {}
+            # F-104: Key measurement history strictly by stable asset_id (fallback to asset_fqn ONLY for legacy monitors without asset_id).
+            asset_key = str(row["asset_id"] or row["asset_fqn"])
             status = str(row["status"])
             if status.startswith("ALERT_"):
                 status = status[6:]
@@ -1415,7 +1426,7 @@ class SPM05OperatorService:
                 status = "MAINTENANCE"
             elif status.startswith("SKIPPED") or status == "WAITING_SETTLE":
                 # A scheduling/idempotency skip cannot replace an existing measurement.
-                key = (row["asset_fqn"], row["observed_for"], row["monitor_id"])
+                key = (asset_key, row["observed_for"], row["monitor_id"])
                 if key in history:
                     continue
                 status = "SKIP"
@@ -1424,28 +1435,33 @@ class SPM05OperatorService:
             # Do not show synthetic lab observations as verified live metrics.
             if not cfg.get("conn_id") and status in ("PASS", "WARN", "FAIL"):
                 status = "UNKNOWN"
-            history[(row["asset_fqn"], row["observed_for"], row["monitor_id"])] = {
+            history[(asset_key, row["observed_for"], row["monitor_id"])] = {
                 "status":status, "observed_value": col.get("observed_value") if cfg.get("conn_id") and col.get("ok") else None,
                 "metric":cfg.get("metric"), "dq_code":col.get("dq_code") or cfg.get("dq_code"),
+                "asset_fqn": row["asset_fqn"],
             }
         return history
 
-    def _health_cell(self, fqn, period, history):
-        vals = [v for (asset, day, _), v in history.items() if asset == fqn and day == period]
+    def _health_cell(self, asset_key, period, history, *, asset_fqn=None):
+        vals = [v for (asset, day, _), v in history.items() if asset == asset_key and day == period]
         status = self._aggregate_health_status([v["status"] for v in vals])
-        return {"date":period, "asset_fqn":fqn, "status":status,
+        label_fqn = asset_fqn or asset_key
+        return {"date":period, "asset_fqn":label_fqn, "asset_id":asset_key, "status":status,
                 "observed_value": vals[0]["observed_value"] if len(vals) == 1 else None,
-                "detail":f"{fqn} kỳ {period}: {status} ({len(vals)} monitor đã ghi nhận)"}
+                "detail":f"{label_fqn} kỳ {period}: {status} ({len(vals)} monitor đã ghi nhận)"}
 
     def get_asset_detail(self, session_id, fqn):
         asset = self._resolve_asset(fqn)
         if not asset:
             return {"status_code": 404, "error": f"Không tìm thấy tài sản {fqn}"}
         eff_fqn = str(asset.get("fqn") or fqn)
-        auth = self.iam.authorize(session_id, "view_asset", domain=asset["domain"])
+        eff_aid = asset.get("asset_id")
+        eff_doms = sp21_mod.extract_domain_set(domains=asset.get("domains"), domain=asset.get("primary_domain") or asset.get("domain"))
+        # F-105: Authorize action without truncating to primary_domain; enforce ALL domains in PDP.
+        auth = self.iam.authorize(session_id, "view_asset")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
-        pdp_dec = self._pdp_allow(auth["user"], asset_id=asset.get("asset_id"), domain=asset["domain"], action="view_asset", asset_type=asset.get("asset_type", "table"))
+        pdp_dec = self._pdp_allow(auth["user"], asset_id=eff_aid, domains=eff_doms, action="view_asset", asset_type=asset.get("asset_type", "table"))
         if not pdp_dec["allowed"]:
             return {"status_code": pdp_dec["http_status"], "error_code": pdp_dec["reason_code"], "error": pdp_dec["reason_vi"]}
         with self._lock:
@@ -1454,21 +1470,29 @@ class SPM05OperatorService:
             ups, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], ups_raw, [])
             dns, _ = self.sp21.pdp.filter_lineage_graph(auth["user"], dns_raw, [])
             dashboards = [d for d in dns if self.fixture["assets"].get(d, {}).get("asset_type") == "dashboard"]
+            # F-104: Bind incidents and monitors STRICTLY by stable asset_id (NEVER OR asset_fqn!).
+            if eff_aid:
+                inc_rows = self.con.execute("SELECT * FROM spm05_incident WHERE asset_id=? ORDER BY detected_at DESC", (str(eff_aid),)).fetchall()
+                mon_rows = self.con.execute("SELECT * FROM spm05_monitor WHERE asset_id=?", (str(eff_aid),)).fetchall()
+            else:
+                inc_rows = self.con.execute("SELECT * FROM spm05_incident WHERE asset_id IS NULL AND asset_fqn=? ORDER BY detected_at DESC", (eff_fqn,)).fetchall()
+                mon_rows = self.con.execute("SELECT * FROM spm05_monitor WHERE asset_id IS NULL AND asset_fqn=?", (eff_fqn,)).fetchall()
             incs = [
-                inc_i for r in self.con.execute("SELECT * FROM spm05_incident WHERE asset_id=? OR asset_fqn=? ORDER BY detected_at DESC", (asset.get("asset_id"), eff_fqn)).fetchall()
+                inc_i for r in inc_rows
                 for inc_i in [self._row_to_incident(r)]
-                if self._pdp_allow(auth["user"], asset_id=inc_i.get("asset_id"), domain=inc_i["domain"], action="view_incidents")["allowed"]
+                if self._pdp_allow(auth["user"], asset_id=inc_i.get("asset_id"), domains=eff_doms or [inc_i["domain"]], action="view_incidents")["allowed"]
             ]
             mons = [
-                dict(r) for r in self.con.execute("SELECT * FROM spm05_monitor WHERE asset_id=? OR asset_fqn=?", (asset.get("asset_id"), eff_fqn)).fetchall()
-                if self._pdp_allow(auth["user"], asset_id=(r["asset_id"] or asset.get("asset_id")), domain=r["domain"], action="view_monitors")["allowed"]
+                dict(r) for r in mon_rows
+                if self._pdp_allow(auth["user"], asset_id=(r["asset_id"] or eff_aid), domains=eff_doms or [r["domain"]], action="view_monitors")["allowed"]
             ]
             today = self.clock.now().date()
             days = [(today-timedelta(days=i)).isoformat() for i in reversed(range(90))]
             history = self._observed_asset_history(days[0])
+            hist_key = str(eff_aid or eff_fqn)
             history_90d = [{"date": d, "value": cell["observed_value"], "status": cell["status"]}
-                          for d in days for cell in [self._health_cell(eff_fqn, d, history)]
-                          if cell["observed_value"] is not None] if len({mid for f,_,mid in history if f == eff_fqn}) == 1 else []
+                          for d in days for cell in [self._health_cell(hist_key, d, history, asset_fqn=eff_fqn)]
+                          if cell["observed_value"] is not None] if len({mid for ak,_,mid in history if ak == hist_key}) == 1 else []
             owner_info = self.lineage.resolve_owner(eff_fqn)
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=eff_fqn,
@@ -1719,6 +1743,7 @@ class SPM05OperatorService:
         """SP-06 (Vai trò 4): Kiểm tra quyền phía server trước khi mở deep link từ OpenMetadata -> EW."""
         with self._lock:
             target_domain = None
+            target_domains = []
             target_view = "my_workspace"
             resolved_fqn = str(asset_fqn or "").strip()
             resolved_inc = str(incident_id or "").strip()
@@ -1737,19 +1762,21 @@ class SPM05OperatorService:
                 asset = self._resolve_asset(resolved_fqn)
                 if not asset:
                     return {"status_code": 404, "error": f"Không tìm thấy tài sản {resolved_fqn}"}
-                target_domain = asset["domain"]
+                target_domains = sp21_mod.extract_domain_set(domains=asset.get("domains"), domain=asset.get("primary_domain") or asset.get("domain"))
+                target_domain = target_domains[0] if target_domains else ""
                 target_asset_id = asset.get("asset_id")
                 resolved_fqn = asset.get("fqn") or resolved_fqn
                 target_view = "asset_detail"
                 req_action = "view_asset"
             else:
+                target_domains = []
                 req_action = "view_workspace"
 
-            auth = self.iam.authorize(session_id, req_action, domain=target_domain)
+            auth = self.iam.authorize(session_id, req_action, domain=(target_domain if not resolved_fqn else None))
             if not auth["allowed"]:
                 return {"status_code": auth["status_code"], "error": auth["reason"]}
             if target_asset_id or target_domain:
-                pdp_dl = self._pdp_allow(auth["user"], asset_id=target_asset_id, domain=target_domain, action=req_action)
+                pdp_dl = self._pdp_allow(auth["user"], asset_id=target_asset_id, domain=(target_domain if not resolved_fqn else None), domains=(target_domains if resolved_fqn else None), action=req_action)
                 if not pdp_dl["allowed"]:
                     return {"status_code": pdp_dl["http_status"], "error_code": pdp_dl["reason_code"], "error": pdp_dl["reason_vi"]}
 
@@ -2977,13 +3004,13 @@ class SPM05OperatorService:
                     "source": ca.get("source") or "OPENMETADATA_REST",
                 }
 
-            # Filter EVERY candidate strictly through PDP BEFORE computing facets/counts/tree!
+            # Filter EVERY candidate strictly through PDP across ALL domains BEFORE computing facets/counts/tree!
             permitted = [
                 item for item in combined.values()
                 if self._pdp_allow(
                     user,
                     asset_id=item["asset_id"],
-                    domain=item["domain"] or None,
+                    domains=item["domains"] or ([item["domain"]] if item["domain"] else []),
                     action="view_asset",
                     asset_type=item["asset_type"],
                 )["allowed"]
@@ -3036,8 +3063,9 @@ class SPM05OperatorService:
                     continue
                 items.append({
                     **it,
-                    "open_incident_count": open_incs_by_asset.get(it["asset_id"], open_incs_by_asset.get(it["fqn"], 0)),
-                    "p1_count": p1_by_asset.get(it["asset_id"], p1_by_asset.get(it["fqn"], 0)),
+                    # F-104: Count incidents strictly by stable asset_id (never fallback to FQN).
+                    "open_incident_count": open_incs_by_asset.get(it["asset_id"], 0),
+                    "p1_count": p1_by_asset.get(it["asset_id"], 0),
                 })
 
             # Build nested tree Service -> Database -> Schema -> Table (plus pipelines & dashboards)
@@ -3169,12 +3197,33 @@ class SPM05OperatorService:
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "sp21_load_demo_contract", "openmetadata_org", "demo-sp21", "all", None, "LOADED", f"Nạp {res.get('teams_count')} team và {res.get('users_count')} user mẫu hợp đồng")
                 self.con.commit()
             return res
-        if not self.om_base_url:
-            return {"status_code": 412, "error_code": "OM_NOT_CONFIGURED", "error": "Chưa cấu hình OpenMetadata base_url để đồng bộ hợp đồng thực."}
-        ad = om_adapter.OpenMetadataAdapter(base_url=self.om_base_url, jwt_token=os.environ.get("OPENMETADATA_BOT_JWT", ""))
+        # F-108: Unify OpenMetadata bot token reference and approved server check with SP-19.
+        with self._lock:
+            section = self.config_store.get_section("openmetadata_connection")
+        cfg_val = dict(section.get("value") or {})
+        if not cfg_val.get("base_url") and self.om_base_url:
+            cfg_val["base_url"] = self.om_base_url
+        resolved = pilot.resolve_approved_om_client_config(cfg_val, self.om_trusted_root, self.production_mode)
+        if not resolved["ok"]:
+            with self._lock:
+                self._audit(
+                    auth["user"]["user_id"], auth["user"]["role"], "sp21_om_sync_blocked",
+                    "openmetadata", str(cfg_val.get("base_url") or "unconfigured"), "all",
+                    None, resolved["verification_status"], resolved["error"],
+                )
+                self.con.commit()
+            return {
+                "status_code": resolved["http_status"],
+                "error_code": resolved["verification_status"],
+                "error": resolved["error"],
+            }
+        ad = om_adapter.OpenMetadataAdapter(base_url=resolved["base_url"], jwt_token=resolved["token"])
         mode = str(b.get("mode") or "full")
         om_inst = str(b.get("om_instance") or "default")
-        res = self.sp21.catalog.sync_from_adapter(ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms())
+        res = self.sp21.catalog.sync_from_adapter(
+            ad, om_instance=om_inst, mode=mode, now_ms=self.clock.now_ms(),
+            created_by=auth["user"]["user_id"],
+        )
         return {"status_code": 200 if res.get("status") == "PUBLISHED" else 502, **res}
 
     def replay_outbox_delivery(self, session_id, delivery_id, *, extra_attempts=2):
@@ -3317,10 +3366,22 @@ class SPM05OperatorService:
         with self._lock:
             res = self.iam.sync_if_stale(force=bool(force), incremental=bool(incremental))
             self._refresh_fixture_from_rest_catalog()
+            sp21_sync = None
+            if getattr(self.iam, "adapter", None) is not None and not res.get("cached"):
+                sp21_sync = self.sp21.catalog.sync_from_adapter(
+                    self.iam.adapter,
+                    om_instance=str(getattr(self.iam, "om_instance", None) or "default"),
+                    mode="incremental" if incremental else "full",
+                    now_ms=self.clock.now_ms(),
+                    created_by=auth["user"]["user_id"],
+                )
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "sync_openmetadata", "openmetadata", self.om_base_url or "om", "all",
                         None, res.get("sync_mode", "full"), f"Đồng bộ OM: {res.get('tables', 0)} bảng, {res.get('users', 0)} user, {res.get('pipelines', 0)} pipeline, {res.get('dashboards', 0)} dashboard")
             self.con.commit()
-            return {"status_code": 200, "sync": res}
+            out = {"status_code": 200, "sync": res}
+            if sp21_sync is not None:
+                out["sp21_sync"] = sp21_sync
+            return out
 
     def upsert_db_connection(self, session_id, body):
         auth = self.iam.authorize(session_id, "manage_governance")

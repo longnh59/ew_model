@@ -565,6 +565,109 @@ def check_sp21_playwright(browser, base, svc):
         p_sw.close()
     print("SP21 Playwright PASS: Explore + 5 OM Governance Tabs + Why Access + 4 Viewports + A03 + A09")
 
+    # 6. SP-21.1 multi-role checks: non-admin 403 inspecting others + reused-FQN B shows 0 incidents/monitors
+    p_non = browser.new_page(viewport={"width": 1366, "height": 768})
+    try:
+        p_non.goto(base + "/")
+        p_non.locator("#loginUser").select_option("sess-de-bank")
+        p_non.locator("#loginDemo").click()
+        p_non.locator("#systemBuildInfo").wait_for()
+        other_res = p_non.evaluate("""async () => {
+            const r = await fetch('/api/v2/governance/permission-check', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer sess-de-bank'},
+                body: JSON.stringify({target_user_id: 'usr_admin_sys', asset_id: 'dwh.banking.raw_banking_t02', action: 'view_asset'})
+            });
+            return {status: r.status, body: await r.json()};
+        }""")
+        assert other_res["status"] == 403, other_res
+        assert other_res["body"].get("error_code") == "FORBIDDEN_INSPECT_OTHER_SUBJECT", other_res
+    finally:
+        p_non.close()
+
+    # Reused-FQN UI check (F-104): create table A (with monitor + incident) -> rename A & create B reusing old FQN -> delete A
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json as _json
+    import urllib.parse as _up
+    import openmetadata_adapter as _om
+    reused_fqn = "pw_f104.db.sch.orders"
+    om_st = {"tables": [{"id": "pw-a", "name": "orders", "fullyQualifiedName": reused_fqn, "domains": [{"name": "banking"}], "owners": []}]}
+    class _OMH(BaseHTTPRequestHandler):
+        def log_message(self, *_a): pass
+        def do_GET(self):
+            p = _up.urlparse(self.path).path
+            if p == "/api/v1/system/version":
+                b = {"version": "2.1.0"}
+            elif p == "/api/v1/tables":
+                b = {"data": om_st["tables"], "paging": {}}
+            else:
+                b = {"data": [], "paging": {}}
+            raw = _json.dumps(b).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+    om_srv = ThreadingHTTPServer(("127.0.0.1", 0), _OMH)
+    om_th = threading.Thread(target=om_srv.serve_forever, daemon=True)
+    om_th.start()
+    try:
+        ad_pw = _om.OpenMetadataAdapter(base_url=f"http://127.0.0.1:{om_srv.server_port}", jwt_token="pw-loop")
+        svc.sp21.catalog.sync_from_adapter(ad_pw, om_instance="pw-f104", mode="full")
+        a_aid = "pw-f104:table:pw-a"
+        with svc._lock:
+            now_s = svc.clock.now().isoformat()
+            svc.con.execute(
+                "INSERT INTO spm05_monitor("
+                "monitor_id,alert_code,dq_code,name_vi,asset_fqn,asset_id,domain,detector,mode,tier,"
+                "config_json,version,history_json,created_by,updated_at"
+                ") VALUES('MON-PW-F104','LW01','LW01','PW F104 Monitor',?,?,'banking','rule_based','ACTIVE',1,'{}',1,'[]','usr_admin_sys',?)",
+                (reused_fqn, a_aid, now_s),
+            )
+            svc.con.execute(
+                "INSERT INTO spm05_incident("
+                "incident_id,title,description_vi,asset_fqn,asset_name,asset_id,domain,dq_code,dq_dimension,"
+                "monitor_id,metric,priority,severity,tier,incident_status,assignment_status,approval_status,"
+                "notification_status,recovery_status,om_sync_status,is_root,detection_method,detection_type,"
+                "confidence,provenance,detected_at,sla_deadline_at,sla_minutes_left,overdue,"
+                "original_evidence_json,downstream_json,verified_downstreams_json,root_causes_json,"
+                "version,escalation_history_json,occurrences_json"
+                ") VALUES("
+                "'INC-PW-F104','PW F104 Leak Check','Kiểm thử cô lập asset_id',?,'orders',?,'banking','LW01','completeness',"
+                "'MON-PW-F104','row_count','P1','HIGH',1,'NEW','UNASSIGNED','NONE','QUEUED','STILL_FAILING','PENDING',1,"
+                "'rule_based','anomaly','HIGH','TEST',?,?,30,0,'{}','[]','[]','[]',1,'[]','[]'"
+                ")",
+                (reused_fqn, a_aid, now_s, now_s),
+            )
+            svc.con.commit()
+        om_st["tables"] = [
+            {"id": "pw-b", "name": "orders", "fullyQualifiedName": reused_fqn, "domains": [{"name": "banking"}], "owners": []},
+        ]
+        svc.sp21.catalog.sync_from_adapter(ad_pw, om_instance="pw-f104", mode="full")
+        b_aid = "pw-f104:table:pw-b"
+        p_f104 = browser.new_page(viewport={"width": 1366, "height": 768})
+        try:
+            p_f104.goto(base + "/#/data_health")
+            p_f104.locator("#loginUser").select_option("sess-admin-sys")
+            p_f104.locator("#loginDemo").click()
+            p_f104.locator('[data-health-mode="explore"]').click()
+            p_f104.locator("[data-sp21-explore]").wait_for()
+            p_f104.locator(f'.explore-results [data-open-asset-id="{b_aid}"]').wait_for()
+            p_f104.locator(f'.explore-results [data-open-asset-id="{b_aid}"]').click()
+            p_f104.locator("[data-asset-detail-tabs]").wait_for()
+            inc_tab_txt = p_f104.locator('[data-asset-tab="incidents"]').inner_text()
+            assert "(0)" in inc_tab_txt, f"Reused FQN table B leaked incidents: {inc_tab_txt}"
+            p_f104.locator('[data-asset-tab="quality"]').click()
+            q_txt = p_f104.locator("main").inner_text()
+            assert "0" in q_txt and "Số monitor đang gắn trên tài sản" in q_txt, q_txt
+            p_f104.locator('[data-asset-tab="incidents"]').click()
+            assert "Chưa có sự cố nào" in p_f104.locator("main").inner_text()
+            print("SP21.1 Playwright PASS: non-admin 403 explain + reused-FQN table B isolated (0 incidents, 0 monitors)")
+        finally:
+            p_f104.close()
+    finally:
+        om_srv.shutdown(); om_srv.server_close(); om_th.join(timeout=5)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
