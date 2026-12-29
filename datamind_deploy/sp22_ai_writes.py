@@ -125,7 +125,7 @@ class AIWriteRequests:
             "\nQUYỀN GHI (có người dùng cho phép): bạn được đề nghị ghi phương án. Hệ thống hỏi người dùng rồi mới ghi, nên không nói là đã ghi xong.\n"
             "Khi người dùng muốn tạo, sửa hoặc gửi duyệt phương án, bỏ quy tắc 5 phần: viết tối đa 5 câu nêu nguyên nhân có khả năng nhất và cách sửa, "
             "rồi kết thúc bằng ĐÚNG MỘT khối sau, nội dung là JSON hợp lệ, mỗi trường tối đa 2 câu, "
-            "gọi job bằng name_vi, không ghi mã job hay mã bằng chứng trong câu chữ của khối:\n"
+            "trong câu chữ gọi job bằng name_vi, không ghi mã job hay mã bằng chứng; riêng params.job_code phải là đúng mã job:\n"
             "```ew-write\n"
             '{"action": "create_plan", "title": "...", "summary": "...", "hypothesis": "...", "steps": [{"label": "...", "tool_code": "...", "params": {}, "expected_output": "..."}], '
             '"success_criteria": "...", "stop_conditions": "...", "rollback_plan": "..."}\n'
@@ -214,7 +214,10 @@ class AIWriteRequests:
                     s["params"] = {"observed_for": str(ev.get("observed_for") or ev.get("partition_date") or "")}
                 elif s["tool_code"] == "rerun_isolated_registered_job":
                     code = str(s["params"].get("job_code") or "")
-                    if code not in {j["job_code"] for j in self.svc.repair_jobs.for_incident(inc)}:
+                    jobs = self.svc.repair_jobs.for_incident(inc)
+                    named = [j["job_code"] for j in jobs if j["name_vi"] == code]  # mô hình hay ghi tên thay cho mã; khớp đúng một job thì ý định đã rõ, người dùng vẫn đọc lại trước khi gửi
+                    code = named[0] if len(named) == 1 else code
+                    if code not in {j["job_code"] for j in jobs}:
                         raise ValueError(f"job sửa dữ liệu '{code}' không có hoặc không dành cho bảng này")
                     s["params"] = {"job_code": code, "partition_date": str(ev.get("observed_for") or ev.get("partition_date") or "")}
             payload["steps"] = steps

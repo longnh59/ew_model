@@ -70,7 +70,7 @@ class TestRepairFlow(_Flow):
             {"label": "Đo lại", "tool_code": "remeasure_monitor_period", "params": {}}]}
         bad = {**plan, "steps": [{**plan["steps"][0], "params": {"job_code": "SUA-LA"}}]}
         self.assertIn("không dành cho bảng này", helper.ask(self, bad)["write_error"])
-        req = helper.ask(self, plan)["write_request"]
+        req = helper.ask(self, {**plan, "steps": [{**plan["steps"][0], "params": {"job_code": "Nạp lại đơn hàng"}}, plan["steps"][1]]})["write_request"]  # ghi tên job thay cho mã
         self.assertIn(code, self.system_prompt)
         done = helper.decide(self, req, submit=True)
         self.assertEqual((done["status_code"], done["submitted"]), (200, True), done)
