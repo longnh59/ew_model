@@ -656,6 +656,14 @@ class OpenMetadataRestIamCatalog:
             return True, "OK"
         return False, "Loại người nhận phải là 'user' hoặc 'team'"
 
+    def can_user_receive_assignment(self, assignee_id: str, assignee_type: str, domain: str) -> tuple[bool, str]:
+        """Tương thích hợp đồng SPM05IamDirectory.can_user_receive_assignment cho om_spm05_service."""
+        return self.validate_assignee(assignee_id, assignee_type, domain)
+
+    def permission_matrix(self) -> dict[str, list[str]]:
+        """Tương thích hợp đồng SPM05IamDirectory.permission_matrix cho GET /api/v2/governance."""
+        return {role: sorted(perms) for role, perms in spm05_iam.ROLE_PERMISSIONS.items()}
+
     def list_demo_identities(self) -> dict[str, Any]:
         """Ngoài chế độ demo luôn tắt chuyển danh tính và trả danh sách rỗng."""
         return {

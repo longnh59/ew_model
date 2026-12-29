@@ -47,6 +47,8 @@ OM_VERSION_COMPATIBILITY = {
     (1, 4): ("SUPPORTED", "OpenMetadata 1.4.x: Hỗ trợ đầy đủ REST v1, domains, multi-owner owners[], lineage & incremental updatedAt."),
     (1, 5): ("SUPPORTED", "OpenMetadata 1.5.x: Phiên bản khuyến nghị — tương thích đầy đủ REST v1, OIDC, multi-owner, lineage & domains."),
     (1, 6): ("SUPPORTED", "OpenMetadata 1.6.x: Tương thích đầy đủ REST v1, kiểm tra thêm trường mới không phá vỡ hợp đồng."),
+    (2, 0): ("SUPPORTED", "OpenMetadata 2.0.x: Tương thích REST v1, multi-owner owners[] và đa miền domains[] (bỏ trường số ít domain)."),
+    (2, 1): ("SUPPORTED", "OpenMetadata 2.1.x: Tương thích REST v1, multi-owner owners[] và đa miền domains[] (bỏ trường số ít domain)."),
 }
 
 
@@ -74,7 +76,7 @@ def check_om_version_compatibility(version_str: str) -> dict[str, Any]:
             "compatible": True,
             "detail": note,
         }
-    if major == 1 and minor > 6:
+    if (major == 1 and minor > 6) or (major == 2 and minor > 1):
         return {
             "version": f"{major}.{minor}.{patch}",
             "major": major,
@@ -82,7 +84,7 @@ def check_om_version_compatibility(version_str: str) -> dict[str, Any]:
             "patch": patch,
             "status": "SUPPORTED_WITH_WARNINGS",
             "compatible": True,
-            "detail": f"OpenMetadata {major}.{minor}.{patch} mới hơn ngưỡng kiểm thử 1.6.x — cần chạy lại hợp đồng REST trước khi kích hoạt.",
+            "detail": f"OpenMetadata {major}.{minor}.{patch} mới hơn ngưỡng kiểm thử 2.1.x — cần chạy lại hợp đồng REST trước khi kích hoạt.",
         }
     return {
         "version": f"{major}.{minor}.{patch}",
@@ -271,6 +273,7 @@ def run_om_preflight(
     if dry_run:
         # Chế độ dry-run tuyệt đối KHÔNG mở socket hay gửi HTTP ra ngoài!
         ver_check = check_om_version_compatibility(str(cfg.get("expected_om_version") or "1.5.0"))
+        dom_field = "domains" if (ver_check.get("major", 1), ver_check.get("minor", 5)) >= (1, 6) else "domain"
         planned_endpoints = {
             "version_and_health": f"{api_prefix}/system/version",
             "oidc_jwks": norm["oidc_jwks_uri"] or "(chưa cấu hình)",
@@ -278,9 +281,9 @@ def run_om_preflight(
             "teams_sync": f"{api_prefix}/teams?limit=100",
             "roles_sync": f"{api_prefix}/roles?limit=100",
             "domains_sync": f"{api_prefix}/domains?limit=100",
-            "tables_sync": f"{api_prefix}/tables?fields=owners,domain,columns&limit=100",
+            "tables_sync": f"{api_prefix}/tables?fields=owners,{dom_field},columns&limit=100",
             "lineage_sync": f"{api_prefix}/lineage/table/name/<fqn>?upstreamDepth=3&downstreamDepth=3",
-            "incremental_sync_probe": f"{api_prefix}/tables?fields=owners,domain&updatedAfter=<epoch_ms>",
+            "incremental_sync_probe": f"{api_prefix}/tables?fields=owners,{dom_field}&updatedAfter=<epoch_ms>",
         }
         audit_events.append({
             "step": "dry_run_plan",
@@ -350,12 +353,13 @@ def run_om_preflight(
         checks["oidc_jwks"] = {"ok": True, "status": "NOT_CONFIGURED_WARN"}
 
     # 3. User, Team, Role, Domain, Asset sync
+    dom_field = "domains" if (ver_compat.get("major", 1), ver_compat.get("minor", 5)) >= (1, 6) else "domain"
     endpoint_specs = [
         ("users", f"{api_prefix}/users?limit=50"),
         ("teams", f"{api_prefix}/teams?limit=50"),
         ("roles", f"{api_prefix}/roles?limit=50"),
         ("domains", f"{api_prefix}/domains?limit=50"),
-        ("tables", f"{api_prefix}/tables?fields=owners,domain,columns&limit=50"),
+        ("tables", f"{api_prefix}/tables?fields=owners,{dom_field},columns&limit=50"),
     ]
     first_table_fqn = None
     sync_counts: dict[str, int] = {}
@@ -388,7 +392,7 @@ def run_om_preflight(
 
     # 5. Incremental sync probe
     if norm["incremental_sync_enabled"]:
-        inc_url = f"{api_prefix}/tables?fields=owners,domain&updatedAfter=1700000000000&limit=20"
+        inc_url = f"{api_prefix}/tables?fields=owners,{dom_field}&updatedAfter=1700000000000&limit=20"
         ok_i, code_i, data_i, log_i = _http_get_json_with_retry(inc_url, headers=headers, timeout_s=timeout_s, max_attempts=max_att)
         inc_items = (data_i.get("data") if isinstance(data_i, dict) else None) or []
         if not isinstance(data_i, dict) or not isinstance(data_i.get("data"), list):

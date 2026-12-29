@@ -18,6 +18,7 @@ import json
 import os
 import re
 from typing import Any
+import urllib.error
 import urllib.parse
 import uuid
 
@@ -437,10 +438,18 @@ class SP17OpenMetadataSourceManager:
 
         if ad is not None:
             try:
-                raw_list = ad.fetch_tables_raw(
-                    page_size=100,
-                    fields="owners,domain,domains,tags,columns,database,databaseSchema,service",
-                )
+                try:
+                    raw_list = ad.fetch_tables_raw(
+                        page_size=100,
+                        fields="owners,domains,tags,columns,database,service",
+                    )
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 400:
+                        raise
+                    raw_list = ad.fetch_tables_raw(
+                        page_size=100,
+                        fields="owners,tags,columns,database,service",
+                    )
                 for raw in raw_list:
                     clean = _strip_secret_fields(raw)
                     fqn = str(clean.get("fullyQualifiedName") or clean.get("name") or "").strip()

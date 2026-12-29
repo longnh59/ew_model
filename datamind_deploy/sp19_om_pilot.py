@@ -163,7 +163,7 @@ def inspect_catalog(cfg, mode, trusted_root, production):
             total = (page.get("paging") or {}).get("total")
             counts[key] = total if type(total) is int and total >= 0 else None
         seen, cursors = set(), set()
-        params = dict(databaseSchema=schema, fields="owners,columns" if version["minor"] >= 4 else "owner,columns", limit=50)
+        params = dict(databaseSchema=schema, fields="owners,columns" if (version.get("major", 1), version.get("minor", 0)) >= (1, 4) else "owner,columns", limit=50)
         columns = unowned = 0
         for _ in range(20):
             page = get("tables_list", **params)
