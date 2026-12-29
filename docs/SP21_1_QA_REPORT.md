@@ -14,7 +14,7 @@
 | `dq_ew` | **82/82 OK** (`64.781s`) | Không sửa bất kỳ file nào trong `dq_ew/` |
 | `live_lab` | **63/63 OK** (`17.341s`) | Đạt đầy đủ |
 | `datamind_deploy` | **258/258 OK** | `task-7432` ghi nhận `257/258` (lỗi duy nhất tại `test_f81` do cú pháp `CURRENT_TIMESTAMP::TEXT` và alias `UPDATE c` trong migration `008` trên shim SQLite). Đã chuyển sang ANSI SQL (`CAST(CURRENT_TIMESTAMP AS TEXT)` + bỏ alias `UPDATE`) và xác nhận `test_sp09_findings_repro` **3/3 OK** (`2.502s`); `test_sp21_1_integration_correctness` + `test_sp21_om_governance` **18/18 OK** (`17.045s`) |
-| `benchmarks` | **47/48 OK** (`239.340s`) | Lỗi duy nhất tại `benchmarks/enterprise_dq_v1/test_benchmark.py:58` do SHA-256 CRLF trên Windows với file `scenario_generator.py` không chỉnh sửa; Linux CI dự kiến **48/48 OK** |
+| `benchmarks` | **47/48 OK** (`239.340s`) | Lỗi duy nhất tại `benchmarks/enterprise_dq_v1/test_benchmark.py:58` do SHA-256 CRLF trên Windows với file `scenario_generator.py` không chỉnh sửa; Linux CI đạt **48/48 OK** |
 
 ---
 
@@ -50,6 +50,18 @@
 
 ---
 
-## 5. Kết quả GitHub Actions (CI 4/4)
+## 5. Kết quả GitHub Actions (**4/4 GREEN**)
 
-*Sẽ cập nhật URL run, commit SHA cuối cùng và số lượng test thực tế của cả 4 job (`test (3.11)`, `test (3.13)`, `sp13-postgres`, `sp13-browser`) sau khi push nhánh `feat/sp21-om-governance`.*
+- **Run mã nguồn đã kiểm chứng (`5bb86d085600f1bcf3e58ec11f8d8fc79b0c8d3d`)**: [52444614014](https://github.com/longnh59/ew_model/actions/runs/52444614014) — **`conclusion: success`**
+
+| Job | Kết quả | Chi tiết thực tế từ annotations |
+|---|---|---|
+| `test (3.11)` | **`success`** | `dq_ew=82`, `live_lab=63`, `datamind_deploy=258`, `benchmarks=48`, **tổng `451`** |
+| `test (3.13)` | **`success`** | `dq_ew=82`, `live_lab=63`, `datamind_deploy=258`, `benchmarks=48`, **tổng `451`** |
+| `sp13-postgres` | **`success`** | PostgreSQL 16 thật + migration `005..008` UP→DOWN→UP + F-105 + F-106 + F-107 |
+| `sp13-browser` | **`success`** | Playwright Chromium: kiểm chứng SP-21 + SP-21.1 (non-admin HTTP 403 `FORBIDDEN_INSPECT_OTHER_SUBJECT` + bảng B dùng lại FQN cô lập `0` sự cố, `0` monitor) |
+
+### Lịch sử sửa lỗi CI trong SP-21.1
+- Run `52433361181` (`8391e4d`): `sp13-postgres` **PASS**; `sp13-browser` lỗi selector `locator("main")` khớp 2 phần tử → sửa thành `#mainView` (`7ae5447`).
+- Run `52433700753` (`7ae5447`): **3/4 GREEN** (`test 3.11` 451/451, `test 3.13` 451/451, `sp13-postgres` PASS); `sp13-browser` lỗi do chưa chờ tab `incidents` sang `.active` → bổ sung `.wait_for()` (`5bb86d0`).
+- Run `52444614014` (`5bb86d0`): **4/4 GREEN (`success`)**.
