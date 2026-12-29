@@ -50,4 +50,15 @@
 
 ## 4. Kết quả GitHub Actions (**4/4 GREEN**)
 
-*Sẽ cập nhật URL run, commit SHA cuối cùng và số lượng test thực tế của cả 4 job (`test (3.11)`, `test (3.13)`, `sp13-postgres`, `sp13-browser`) ngay sau khi CI hoàn tất trên nhánh `feat/sp21-om-governance`.*
+- **Run mã nguồn đã kiểm chứng (`f54c584d214e26e703ca85fee48dac4f993944bf`)**: [52449366223](https://github.com/longnh59/ew_model/actions/runs/52449366223) — **`conclusion: success`**
+
+| Job | Kết quả | Chi tiết thực tế từ annotations |
+|---|---|---|
+| `test (3.11)` | **`success`** | `dq_ew=82`, `live_lab=63`, `datamind_deploy=262`, `benchmarks=48`, **tổng `455`** |
+| `test (3.13)` | **`success`** | `dq_ew=82`, `live_lab=63`, `datamind_deploy=262`, `benchmarks=48`, **tổng `455`** |
+| `sp13-postgres` | **`success`** | PostgreSQL 16 thật + Compose + migration `005..009` UP→DOWN→UP + F-109 + F-110 (SQL `008` UP x2 → DOWN → UP) + F-111 + F-112 |
+| `sp13-browser` | **`success`** | Playwright Chromium: kiểm chứng SP-21 + SP-21.1 + SP-21.2 (2 instance trùng FQN & UUID → HTTP 409 `AMBIGUOUS_ASSET_FQN` + mở đúng chi tiết tài sản qua `data-open-asset-id`) |
+
+### Lịch sử sửa lỗi CI trong SP-21.2
+- Run `52448084362` (`423f14d`): **3/4 GREEN** (`test 3.11` 455/455, `test 3.13` 455/455, `sp13-browser` PASS); `sp13-postgres` lỗi do các dòng `PG-LEG` chưa được dọn trước lượt chạy `sp14_pg_backend` thứ hai trong Docker trên cùng DB `ew-pg` (`ci.yml:124`) → bổ sung cleanup trước và trong `finally:` (`f54c584`).
+- Run `52449366223` (`f54c584`): **4/4 GREEN (`success`)**.
