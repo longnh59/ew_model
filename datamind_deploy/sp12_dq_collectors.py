@@ -85,6 +85,87 @@ def qid_checked(name: str, adapter: Any, label: str = "identifier") -> str:
     return adapter.qid(val)
 
 
+# Cặp ngưỡng (cảnh báo, sự cố) mà evaluate_dq_via_real_engine thực sự đọc cho từng nhóm DQ
+THRESHOLD_KEYS: dict[str, tuple[str, str]] = {
+    "DQ-01": ("warn_lag_min", "fail_lag_min"),
+    "DQ-08": ("warn_psi", "fail_psi"),
+    "DQ-10": ("warn_eta_min", "fail_eta_min"),
+    "DQ-12": ("warn_impact", "fail_impact"),
+    "DQ-14": ("warn_score", "fail_score"),
+    "DQ-15": ("warn_drift", "fail_drift"),
+    **{f"DQ-{i:02d}": ("warn_threshold", "fail_threshold") for i in (3, 4, 5, 6, 7, 11, 13)},
+}
+RATE_DQ_CODES = frozenset({"DQ-03", "DQ-04", "DQ-05", "DQ-06", "DQ-07", "DQ-13"})
+# Nhóm DQ đọc trực tiếp một cột do người dùng chọn: thiếu cột thì không có gì để đo
+COLUMN_REQUIRED_DQ = {
+    "DQ-03": "column", "DQ-04": "column", "DQ-05": "column",
+    "DQ-07": "fk_col", "DQ-08": "column", "DQ-14": "segment_col",
+}
+
+
+def finite_number(value: Any, label: str) -> float:
+    """Ép số hữu hạn; bool, NaN, vô cực hoặc chữ đều bị từ chối bằng lỗi đọc được."""
+    if isinstance(value, bool):
+        raise ValueError(f"{label} phải là số")
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} phải là số") from None
+    if not math.isfinite(x):
+        raise ValueError(f"{label} phải là số hữu hạn")
+    return x
+
+
+def _validate_threshold_pairs(dq_code: str, spec: dict[str, Any]) -> None:
+    """Ngưỡng phải là số, đúng thứ tự (cảnh báo <= sự cố) và đúng đơn vị; ô để trống nghĩa là dùng mặc định."""
+    w_key, f_key = THRESHOLD_KEYS.get(dq_code, ("", ""))
+    for key, label in ((w_key, "Ngưỡng cảnh báo"), (f_key, "Ngưỡng sự cố")):
+        if not key:
+            continue
+        if spec.get(key) in (None, ""):
+            spec.pop(key, None)
+            continue
+        spec[key] = finite_number(spec[key], label)
+        if spec[key] < 0:
+            raise ValueError(f"{label} không được âm")
+        if dq_code in RATE_DQ_CODES and spec[key] > 1:
+            raise ValueError(f"{label} là tỷ lệ, phải trong khoảng 0..1 (ví dụ 5% = 0.05)")
+    if w_key in spec and f_key in spec and spec[w_key] > spec[f_key]:
+        raise ValueError("Ngưỡng cảnh báo phải nhỏ hơn hoặc bằng ngưỡng sự cố")
+    if dq_code == "DQ-02" and spec.get("min_rows") not in (None, ""):
+        spec["min_rows"] = finite_number(spec["min_rows"], "Số dòng tối thiểu")
+        if spec["min_rows"] < 0:
+            raise ValueError("Số dòng tối thiểu không được âm")
+    if dq_code == "DQ-05" and str(spec.get("rule_type") or "range").lower() == "range":
+        lo, hi = spec.get("min_val"), spec.get("max_val")
+        if lo not in (None, ""):
+            spec["min_val"] = lo = finite_number(lo, "Giá trị nhỏ nhất")
+        if hi not in (None, ""):
+            spec["max_val"] = hi = finite_number(hi, "Giá trị lớn nhất")
+        if isinstance(lo, float) and isinstance(hi, float) and lo > hi:
+            raise ValueError("Giá trị nhỏ nhất phải nhỏ hơn hoặc bằng giá trị lớn nhất")
+
+
+def _same_day_type_history(points: list[dict[str, Any]], observed_for: str) -> tuple[list[dict[str, Any]], str, list[float]]:
+    """DEC-61: so kỳ ngày với ngày cùng loại để cuối tuần không bị báo động giả.
+
+    Trả (điểm dùng làm lịch sử, seasonality cho engine, giá trị các ngày cùng loại):
+    - đủ 5 điểm cùng thứ (min_points của dq_ew): giao engine so theo thứ;
+    - đủ 10 điểm cùng loại ngày (ngày làm việc / cuối tuần): chỉ so trong nhóm đó;
+    - chưa đủ: vẫn so với toàn bộ lịch sử để không bỏ sót, kèm giá trị cùng loại để lọc báo động giả.
+    """
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", observed_for or ""):
+        return points, "none", []
+    wd = lambda d: datetime.strptime(d[:10], "%Y-%m-%d").weekday()
+    target = wd(observed_for)
+    if sum(1 for p in points if wd(p["observed_for"]) == target) >= 5:
+        return points, "dow", []
+    same = [p for p in points if (wd(p["observed_for"]) >= 5) == (target >= 5)]
+    if len(same) >= 10:
+        return same, "none", []
+    return points, "none", [float(p["value"]) for p in same]
+
+
 def validate_structured_rule_spec(dq_code: str, rule_spec: dict[str, Any] | None) -> dict[str, Any]:
     """Xác thực rule_spec có cấu trúc cho từng nhóm DQ — CHẶN tuyệt đối SQL tự do từ UI!"""
     spec = dict(rule_spec or {})
@@ -96,6 +177,7 @@ def validate_structured_rule_spec(dq_code: str, rule_spec: dict[str, Any] | None
         if k.endswith("_col") or k.endswith("_table") or k in ("column", "table", "dim_table", "target_table", "summary_table", "source_table"):
             if v and not IDENT_RE.match(str(v).strip()):
                 raise ValueError(f"Tên định danh '{k}={v}' không hợp lệ theo R-05")
+    _validate_threshold_pairs(dq_code, spec)
     if dq_code == "DQ-05":
         rtype = str(spec.get("rule_type") or "range").lower()
         if rtype not in ("range", "enum", "format", "regex", "business_rule", "conditional_required"):
@@ -275,7 +357,7 @@ def _table_schema_snapshot(con: Any, dialect: str, adapter: Any, table: str, sch
             (schema or "PUBLIC", table),
         )
     else:
-        p = adapter.param_token
+        p = _positional_token(dialect, adapter)
         rows = _exec_fetch(
             con,
             f"SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = {p} AND table_name = {p} ORDER BY ordinal_position",
@@ -292,6 +374,11 @@ def _table_schema_snapshot(con: Any, dialect: str, adapter: Any, table: str, sch
     return snap
 
 
+def _positional_token(dialect: str, adapter: Any) -> str:
+    """Ký hiệu tham số theo vị trí; token của ClickHouse trong dq_ew là tham số có tên nên không dùng được với tuple."""
+    return {"sqlite": "?", "duckdb": "?", "clickhouse": "%s"}.get(dialect) or adapter.param_token
+
+
 def _exec_fetch(con: Any, sql: str, params: tuple[Any, ...] = (), *, row_limit: int | None = None) -> list[Any]:
     """Thực thi truy vấn tương thích sqlite3/duckdb và DB-API 2.0 thuần (psycopg3/psycopg2/pymysql/oracledb/pyodbc), đóng cursor chắc chắn."""
     if not isinstance(con, sqlite3.Connection) and hasattr(con, "cursor"):
@@ -302,6 +389,9 @@ def _exec_fetch(con: Any, sql: str, params: tuple[Any, ...] = (), *, row_limit: 
         finally:
             if hasattr(cur, "close"):
                 cur.close()
+    if not hasattr(con, "execute") and hasattr(con, "query"):  # clickhouse_connect Client không có cursor/execute
+        rows = list(getattr(con.query(sql, parameters=list(params) or None), "result_rows", None) or [])
+        return rows[:row_limit] if row_limit is not None else rows
     cur = con.execute(sql, params)
     try:
         return list(cur.fetchmany(row_limit) if row_limit is not None else cur.fetchall())
@@ -357,7 +447,7 @@ def build_pushdown_sql_preview(
     """Sinh truy vấn SQL push-down có parameter binding cho mọi dialect & mọi DQ-01..DQ-16 (phục vụ cả dry-run lẫn thực thi)."""
     d = normalize_dialect(db_type)
     adapter = db_adapters.get_adapter(d)
-    p = "?" if d in ("sqlite", "duckdb") else adapter.param_token
+    p = _positional_token(d, adapter)
     spec = validate_structured_rule_spec(dq_code, rule_spec)
     qt = adapter.qualified_table(schema if d != "sqlite" else "", table) if (schema and d != "sqlite") else qid_checked(table, adapter, "table")
     qp = qid_checked(partition_col, adapter, "partition_col")
@@ -368,14 +458,14 @@ def build_pushdown_sql_preview(
     if dq_code == "DQ-02":
         return f"SELECT COUNT(*) AS n, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
     if dq_code == "DQ-03":
-        qc = qid_checked(column or str(spec.get("column") or "so_dinh_danh"), adapter, "column")
+        qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
         return f"SELECT COUNT(*) AS n, SUM(CASE WHEN {qc} IS NULL OR {qc} = '' THEN 1 ELSE 0 END) AS bad, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
     if dq_code == "DQ-04":
-        qc = qid_checked(column or str(spec.get("column") or "order_id"), adapter, "column")
+        qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
         return f"SELECT COUNT(*) AS n, COUNT(DISTINCT {qc}) AS uniq_n, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
 
     if dq_code == "DQ-05":
-        qc = qid_checked(column or str(spec.get("column") or "amount"), adapter, "column")
+        qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
         rtype = str(spec.get("rule_type") or "range").lower()
         params: list[Any] = []
         if rtype == "range":
@@ -1069,6 +1159,20 @@ def resolve_dq_code(monitor: dict[str, Any], explicit_dq_code: str = "") -> str:
     return "DQ-03"
 
 
+def _static_threshold_status(dq_code: str, spec: dict[str, Any], val: float) -> tuple[str, str]:
+    """Kết luận theo ngưỡng người dùng nhập cho DQ-02/DQ-03; không nhập thì trả ('', '')."""
+    if dq_code == "DQ-02" and spec.get("min_rows") is not None:
+        m = float(spec["min_rows"])
+        return ("FAIL" if val < m else "PASS"), f"số dòng tối thiểu {m:g}"
+    warn, fail = spec.get("warn_threshold"), spec.get("fail_threshold")
+    if dq_code != "DQ-03" or (warn is None and fail is None):
+        return "", ""
+    txt = "ngưỡng nhập" + (f" cảnh báo>{float(warn):g}" if warn is not None else "") + (f" sự cố>{float(fail):g}" if fail is not None else "")
+    if fail is not None and val > float(fail):
+        return "FAIL", txt
+    return ("WARN" if warn is not None and val > float(warn) else "PASS"), txt
+
+
 def evaluate_dq_via_real_engine(
     *,
     monitor: dict[str, Any],
@@ -1159,7 +1263,7 @@ def evaluate_dq_via_real_engine(
             "DQ-05": (float(spec.get("warn_threshold", 0.01)), float(spec.get("fail_threshold", 0.05))),
             "DQ-06": (float(spec.get("warn_threshold", 0.01)), float(spec.get("fail_threshold", 0.05))),
             "DQ-07": (float(spec.get("warn_threshold", 0.005)), float(spec.get("fail_threshold", 0.02))),
-            "DQ-08": (float(spec.get("warn_psi", 0.10)), float(spec.get("fail_psi", 0.25))),
+            "DQ-08": (float(spec.get("warn_psi", det_params.get("psi_warn", 0.10))), float(spec.get("fail_psi", det_params.get("psi_fail", 0.25)))),
             "DQ-10": (float(spec.get("warn_eta_min", 230.0)), float(spec.get("fail_eta_min", 240.0))),
             "DQ-11": (float(spec.get("warn_threshold", 0.005)), float(spec.get("fail_threshold", 0.02))),
             "DQ-12": (float(spec.get("warn_impact", 1.0)), float(spec.get("fail_impact", 3.0))),
@@ -1172,25 +1276,30 @@ def evaluate_dq_via_real_engine(
             method = "MAD"
             # Chỉ scheduler cấp các điểm đã thu thực tế, có kỳ và denominator.
             max_points = int(eng.d["max_points"])
-            history_points = (collected.get("verified_history") or [])[-max_points * 7:]
+            all_points = (collected.get("verified_history") or [])[-max_points * 7:]
+            history_points, season, same_day_vals = _same_day_type_history(all_points, str(collected.get("observed_for") or ""))
             used = history_points[-max_points:]
             baseline = {"source": "scheduler_run", "count": len(used),
                         "periods": [p["observed_for"] for p in used],
-                        "training_count": len(history_points)}
-            if len(history_points) < 10:
-                return {"status": "INSUFFICIENT_DATA", "observed_value": float(val),
-                        "denominator": n, "threshold_text": "Chưa đủ 10 điểm lịch sử thực",
-                        "expected_range": None, "detail": f"Cold-start: {len(history_points)}/10",
+                        "training_count": len(all_points), "compare_with": season}
+            static_st, static_txt = _static_threshold_status(dq_code, spec, float(val))
+            if len(all_points) < 10:
+                return {"status": static_st or "INSUFFICIENT_DATA", "observed_value": float(val),
+                        "denominator": n, "threshold_text": static_txt or "Chưa đủ 10 điểm lịch sử thực",
+                        "expected_range": None, "detail": f"Cold-start: {len(all_points)}/10" + (f"; {static_txt}: {static_st}" if static_st else ""),
                         "baseline": baseline, "cold_start": True,
-                        "detector_version": "dq_ew-engine-sp12-v1", "method": "MAD"}
+                        "detector_version": "dq_ew-engine-sp12-v1", "method": "RULE" if static_st else "MAD"}
             history = [float(p["value"]) for p in history_points]
             direction = "high" if dq_code == "DQ-03" else "both"
+            # DEC-62: để mặc định 3.5 thì độ nhạy theo Tier của dq_ew (defaults.json k_fail); quản trị viên đổi thì áp dụng cho mọi Tier
+            z_cfg = float(det_params.get("mad_z_thresh", 3.5))
+            k_fail_override = {} if z_cfg == 3.5 else {"k_fail": z_cfg}
             mon_def = {
                 "monitor_id": monitor["monitor_id"], "met_id": "MET-09" if dq_code == "DQ-03" else "MET-01",
                 "alert_codes": monitor.get("alert_code", dq_code), "table_name": tbl_short, "column_name": "",
-                "metric": metric, "segment_key": "", "method": method, "seasonality": "none",
+                "metric": metric, "segment_key": "", "method": method, "seasonality": season,
                 "severity": "Cao", "tiers": "1|2|3", "consecutive_n": "1",
-                "params": {"z_thresh": float(det_params.get("mad_z_thresh", 3.5)), "direction": direction, "min_n": 10, "min_denominator": 30},
+                "params": {**k_fail_override, "direction": direction, "min_n": 10, "min_denominator": 30},
             }
             exp_rng = [round(min(p["value"] for p in used), 4), round(max(p["value"] for p in used), 4)]
             th_txt = f"MAD ({dq_code}) lịch sử {exp_rng[0]}–{exp_rng[1]}"
@@ -1236,6 +1345,18 @@ def evaluate_dq_via_real_engine(
         evals = eng.evaluate(pt)
         res = evals[0] if evals else {"status": "INSUFFICIENT_DATA", "detail": "no_eval"}
         st_final = "INSUFFICIENT_DATA" if res["status"] == "SKIP" else res["status"]
+        # 0.145 là sàn sai lệch tương đối dq_ew dùng cho lịch sử gộp mọi thứ (engine._eval, used_cold_pooled)
+        # Chỉ áp dụng cho số dòng: nhịp cuối tuần nằm ở khối lượng, còn tỷ lệ trống phải giữ độ nhạy
+        if dq_code == "DQ-02" and st_final in ("WARN", "FAIL") and same_day_vals and (
+            min(same_day_vals) * (1 - 0.145) <= float(val) <= max(same_day_vals) * (1 + 0.145)
+        ):
+            st_final = "PASS"
+            th_txt += "; nằm trong mức của các ngày cùng loại"
+        if method == "MAD" and static_st:
+            # Ngưỡng người dùng nhập luôn được áp dụng cùng dải lịch sử; lấy kết luận nặng hơn
+            th_txt = f"{th_txt}; {static_txt}"
+            rank = {"INSUFFICIENT_DATA": 0, "PASS": 1, "WARN": 2, "FAIL": 3}
+            st_final = max(st_final, static_st, key=lambda x: rank.get(x, 0))
     finally:
         eng.con.close()
 

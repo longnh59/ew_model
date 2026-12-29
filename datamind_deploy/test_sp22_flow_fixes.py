@@ -1,0 +1,297 @@
+"""SP-22: lập lịch chịu lỗi, nhịp cuối tuần, ngưỡng người dùng nhập, kết nối có mật khẩu mã hóa, kiểm tra giám sát, AI ghi có cho phép."""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+for _p in (str(HERE.parent / "dq_ew"), str(HERE)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import om_ai_advisor as ai_adv
+import om_spm05_service as svc_mod
+import sp08_runtime_core as sp08_core
+import sp12_dq_collectors as col
+import sp12a_llm_vault_and_providers as llm_mod
+import sp22_connections as sp22_conn
+
+VN = timezone(timedelta(hours=7))
+ADMIN, DE = "sess-admin-sys", "sess-de-bank"
+FQN = "dwh.banking.raw_banking_t02"
+SECRET = "Mật khẩu ' rất\\ dài 9x"
+DET = {"mad_z_thresh": 3.5, "min_sample_size": 30}
+
+
+def _volume_status(values: dict[str, int], day: str, spec: dict | None = None) -> str:
+    hist = [{"observed_for": d, "value": float(v), "denominator": v, "measured_at": d + "T23:00:00+07:00"} for d, v in sorted(values.items()) if d < day]
+    return col.evaluate_dq_via_real_engine(
+        monitor={"monitor_id": "M", "asset_fqn": "a.b.c", "alert_code": "DQ02-T01", "dq_code": "DQ-02", "tier": 3, "detector": "MAD",
+                 "config": {"metric": "row_count", "rule_spec": spec or {}}},
+        collected={"ok": True, "status": "OK", "observed_value": float(values[day]), "denominator": values[day], "observed_for": day,
+                   "measured_at": day + "T23:00:00+07:00", "verified_history": hist},
+        det_params=DET)["status"]
+
+
+class TestDetection(unittest.TestCase):
+    def setUp(self):
+        # 31 ngày: ngày làm việc ~1000 dòng, cuối tuần ~400 dòng, ngày cuối cùng mất nửa dữ liệu
+        self.days = {}
+        for i in range(31):
+            d = date(2026, 11, 28) + timedelta(days=i)
+            self.days[d.isoformat()] = (400 if d.weekday() >= 5 else 1000) + (i * 7) % 23
+        self.days["2026-12-28"] = 480
+
+    def test_weekend_rhythm_is_not_an_incident_but_real_drop_is(self):
+        alerts = [d for d in list(self.days)[10:] if _volume_status(self.days, d) in ("WARN", "FAIL")]
+        self.assertEqual(alerts, ["2026-12-28"])
+
+    def test_user_threshold_applies_before_history_is_long_enough(self):
+        self.assertEqual(_volume_status({"2026-12-01": 5}, "2026-12-01", {"min_rows": 100}), "FAIL")
+        self.assertEqual(_volume_status({"2026-12-01": 500}, "2026-12-01", {"min_rows": 100}), "PASS")
+        self.assertEqual(_volume_status({"2026-12-01": 5}, "2026-12-01"), "INSUFFICIENT_DATA")
+
+    def test_threshold_input_is_checked(self):
+        for spec in ({"warn_threshold": 0.5, "fail_threshold": 0.1}, {"warn_threshold": 5}, {"fail_threshold": -1}, {"fail_threshold": "abc"}, {"fail_threshold": float("nan")}):
+            with self.assertRaises(ValueError, msg=spec):
+                col.validate_structured_rule_spec("DQ-03", spec)
+
+    def test_cccd_is_caught_and_large_amount_is_not(self):
+        with self.assertRaises(ai_adv.SensitiveDataError):
+            ai_adv.scan_for_sensitive_data({"note": "001202000123"})
+        ai_adv.scan_for_sensitive_data({"note": "tổng tiền 185400000000"})
+
+
+class _Base(unittest.TestCase):
+    production = False
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.src = Path(self._tmp.name) / "src.db"
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("CREATE TABLE don_hang (observed_for TEXT, ma TEXT, updated_at TEXT)")
+            for i in range(20):
+                d = (date(2026, 12, 2) + timedelta(days=i)).isoformat()
+                c.executemany("INSERT INTO don_hang VALUES(?,?,?)", [(d, None if j < 2 else f"M{j}", d + "T20:00:00+07:00") for j in range(100)])
+        self.svc = svc_mod.SPM05OperatorService(
+            db_path=str(Path(self._tmp.name) / "ws.db"), clock=sp08_core.InjectableClock(datetime(2026, 12, 22, 7, 0, tzinfo=VN)))
+        self.addCleanup(self.svc.close)
+        self.svc.upsert_db_connection(ADMIN, {"conn_id": "CONN-T", "name": "Nguồn thử", "db_type": "sqlite", "path": str(self.src)})
+
+    def tpl(self, dq):
+        return next(t for t in self.svc.catalog_doc["templates"] if t["dq_dimension"] == dq)
+
+    def monitor(self, dq="DQ-03", **kw):
+        t = self.tpl(dq)
+        return {"monitor_id": "MON-T", "asset_fqn": FQN, "alert_code": t["alert_code"], "available_metrics": t["required_metrics"], "metric": t["required_metrics"][0],
+                "name_vi": "Thử", "conn_id": "CONN-T", "table_name": "don_hang", "column_name": "ma", "mode": "SHADOW", **kw}
+
+
+class TestScheduler(_Base):
+    def test_one_broken_monitor_does_not_stop_the_cycle(self):
+        for mid in ("MON-A", "MON-B"):
+            self.assertEqual(self.svc.save_monitor(ADMIN, self.monitor(monitor_id=mid))["status_code"], 201)
+        # Cấu hình hỏng nằm sẵn trong CSDL (lưu từ bản cũ), không đi qua kiểm tra đầu vào mới
+        cfg = json.loads(self.svc.con.execute("SELECT config_json FROM spm05_monitor WHERE monitor_id='MON-A'").fetchone()[0])
+        self.svc.con.execute("UPDATE spm05_monitor SET config_json=? WHERE monitor_id='MON-A'", (json.dumps({**cfg, "table_name": "sai tên;"}),))
+        self.svc.con.commit()
+        out = self.svc.scheduler.run_cycle()
+        by_id = {r["monitor_id"]: r["status"] for r in out["results"]}
+        self.assertEqual(by_id["MON-A"], "SHADOW_UNAVAILABLE")
+        self.assertEqual(by_id["MON-B"], "SHADOW_INSUFFICIENT_DATA")
+
+    def test_consecutive_n_holds_the_alert_until_confirmed(self):
+        self.svc.save_monitor(ADMIN, self.monitor(consecutive_n=2, mode="ACTIVE", rule_spec={"fail_threshold": 0.01}))
+        first = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")
+        second = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-21")
+        self.assertEqual((first["status"], second["status"]), ("BREACH_UNCONFIRMED", "ALERT_FAIL"))
+
+    def test_disabled_connection_skips_its_monitors(self):
+        self.svc.save_monitor(ADMIN, self.monitor())
+        self.assertEqual(self.svc.set_db_connection_state(ADMIN, "CONN-T", "disable")["status_code"], 200)
+        self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")["status"], "SKIPPED_DISABLED")
+
+
+class TestMonitorInput(_Base):
+    def test_errors_point_to_the_field(self):
+        for change, field in (
+            ({"table_name": "khong_co"}, "table_name"), ({"column_name": "khong_co"}, "column_name"), ({"column_name": ""}, "column_name"),
+            ({"column_name": "ma; DROP"}, "column_name"), ({"partition_col": "ngay"}, "partition_col"), ({"watermark_col": "luc"}, "watermark_col"),
+            ({"consecutive_n": 0}, "consecutive_n"), ({"consecutive_n": 99}, "consecutive_n"),
+        ):
+            r = self.svc.save_monitor(ADMIN, self.monitor(**change))
+            self.assertEqual(r["status_code"], 400, (change, r))
+            self.assertIn(field, r["field_errors"], change)
+
+    def test_trial_run_reads_real_rows_and_writes_nothing(self):
+        before = self.svc.con.total_changes
+        r = self.svc.preview_monitor_wizard(ADMIN, self.monitor(trial_run=True))
+        self.assertTrue(r["trial"]["ok"], r["trial"])
+        self.assertEqual((len(r["trial"]["periods"]), r["trial"]["latest_period"]["value"], r["trial"]["latest_period"]["rows"]), (14, 0.02, 100))
+        self.assertEqual(self.svc.con.total_changes, before)
+
+    def test_active_needs_a_verified_connection(self):
+        self.svc.upsert_db_connection(ADMIN, {"conn_id": "CONN-X", "name": "x", "db_type": "postgresql", "host": "127.0.0.1", "port": 1, "database": "d", "username": "u"})
+        r = self.svc.save_monitor(ADMIN, self.monitor(conn_id="CONN-X", mode="ACTIVE"))
+        self.assertEqual((r["status_code"], r["error_code"]), (409, "CONNECTION_NOT_VERIFIED"))
+
+
+class TestConnectionSecret(_Base):
+    PG = {"conn_id": "CONN-PG", "name": "Kho", "db_type": "postgresql", "host": "10.0.0.9", "port": 5432, "database": "dwh", "username": "ro"}
+
+    def _dump(self):
+        return "\n".join(self.svc.con.iterdump())
+
+    def test_password_is_encrypted_never_returned_and_bound_to_the_connection(self):
+        r = self.svc.upsert_db_connection(ADMIN, {**self.PG, "password": SECRET})
+        self.assertEqual(r["status_code"], 201)
+        views = json.dumps([r, self.svc.get_sources_overview(ADMIN), self.svc.get_config_center(ADMIN)], ensure_ascii=False, default=str)
+        self.assertTrue(r["connection"]["password_saved"])
+        for blob in (views, self._dump()):
+            self.assertNotIn(SECRET, blob)
+            self.assertNotIn(SECRET[-4:], blob)
+        store = self.svc.config_store
+        cfg = store.runtime_config(store.get_connection("CONN-PG"))
+        self.assertEqual(cfg[sp22_conn.RUNTIME_SECRET_KEY].reveal(), SECRET)
+        self.assertNotIn(SECRET, repr(cfg))
+        # Chép bản mã sang kết nối khác thì không giải mã được
+        self.svc.upsert_db_connection(ADMIN, {**self.PG, "conn_id": "CONN-PG2", "password": "khac"})
+        self.svc.con.execute("UPDATE sp22_db_connection_secret SET (nonce_b64,ciphertext_b64,tag_b64,aad_hash)=(SELECT nonce_b64,ciphertext_b64,tag_b64,aad_hash FROM sp22_db_connection_secret WHERE conn_id='CONN-PG') WHERE conn_id='CONN-PG2'")
+        with self.assertRaises(ValueError):
+            store.runtime_config(store.get_connection("CONN-PG2"))
+
+    def test_moving_the_target_needs_the_password_again_and_new_password_voids_old_test(self):
+        self.svc.upsert_db_connection(ADMIN, {**self.PG, "password": SECRET})
+        moved = self.svc.upsert_db_connection(ADMIN, {**self.PG, "host": "evil.example"})
+        self.assertEqual((moved["status_code"], moved["field"]), (400, "password"))
+        probe = self.svc.probe_db_connection(ADMIN, {**self.PG, "host": "evil.example"})
+        self.assertEqual((probe["status_code"], probe["field"]), (400, "password"))
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, {**self.PG, "name": "Đổi tên"})["status_code"], 201)
+        self.svc.con.execute("UPDATE sp07_db_connection SET verification_status='VERIFIED_REMOTE' WHERE conn_id='CONN-PG'")
+        self.svc.upsert_db_connection(ADMIN, {**self.PG, "password": "moi"})
+        self.assertEqual(self.svc.config_store.get_connection("CONN-PG")["verification_status"], "UNVERIFIED")
+
+    def test_without_master_key_nothing_is_saved(self):
+        with patch.dict(os.environ, {k: "" for k in ("EW_AI_VAULT_MASTER_KEY", "EW_AI_VAULT_KEY_FILE")}):
+            self.svc.config_store.vault = llm_mod.CredentialVault(state_dir=None, production_mode=True)
+            r = self.svc.upsert_db_connection(ADMIN, {**self.PG, "password": SECRET})
+        self.assertEqual((r["status_code"], r["field"]), (400, "password"))
+        self.assertIsNone(self.svc.config_store.get_connection("CONN-PG"))
+
+    def test_probe_before_save_reports_steps_and_hides_internal_ip(self):
+        ok = self.svc.probe_db_connection(ADMIN, {"db_type": "sqlite", "path": str(self.src)})
+        self.assertTrue(ok["ok"])
+        self.assertEqual([s["key"] for s in ok["steps"]], ["driver", "server", "login", "read_only", "tables"])
+        self.assertEqual(ok["tables"][0]["table"], "don_hang")
+        with patch("sp07_config_and_scheduler._is_driver_installed", return_value=True), \
+             patch("socket.create_connection", side_effect=OSError("connection to 10.0.0.9 port 5432 refused")):
+            bad = self.svc.probe_db_connection(ADMIN, {**self.PG, "password": SECRET})
+        self.assertEqual((bad["ok"], bad["field"]), (False, "port"))
+        self.assertNotIn("10.0.0.9", json.dumps(bad))
+        self.assertIsNone(self.svc.config_store.get_connection("CONN-PG"))
+        self.assertEqual(self.svc.probe_db_connection(DE, self.PG)["status_code"], 403)
+
+    def test_connection_in_use_cannot_be_deleted(self):
+        self.svc.save_monitor(ADMIN, self.monitor())
+        self.assertEqual(self.svc.set_db_connection_state(ADMIN, "CONN-T", "delete")["status_code"], 409)
+        self.svc.mutate_monitor_state(ADMIN, "MON-T", "disable")
+        self.assertEqual(self.svc.set_db_connection_state(ADMIN, "CONN-T", "delete")["status_code"], 200)
+        self.assertEqual(self.svc.set_db_connection_state(DE, "CONN-T", "delete")["status_code"], 403)
+
+    def test_config_check_does_not_hide_a_live_result(self):
+        self.svc.probe_saved_db_connection(ADMIN, "CONN-T")
+        self.svc.test_db_connection(ADMIN, "CONN-T", live_access=False)
+        con = next(c for c in self.svc.get_sources_overview(ADMIN)["connections"] if c["conn_id"] == "CONN-T")
+        self.assertEqual(con["access_status"], "VERIFIED_LOCAL")
+
+
+class TestAIWrites(_Base):
+    PLAN = {"action": "create_plan", "title": "Nạp lại dữ liệu ngày 20/12", "steps": [{"label": "Báo đội nguồn", "tool_code": "manual_review"}, {"label": "Đo lại", "tool_code": "remeasure_monitor_period", "params": {"observed_for": "1999-01-01"}}],
+            "stop_conditions": "Số dòng lệch", "rollback_plan": "Khôi phục phân vùng cũ"}
+
+    def setUp(self):
+        super().setUp()
+        self.inc = self.svc.con.execute("SELECT incident_id FROM spm05_incident WHERE domain='banking' AND incident_status NOT IN ('RESOLVED','CLOSED') LIMIT 1").fetchone()[0]
+        r = self.svc.create_my_ai_connection(DE, {"name": "LLM", "provider_id": "ollama", "endpoint_url": "http://127.0.0.1:11434", "model_id": "m", "is_default": True})
+        self.assertIn(r["status_code"], (200, 201), r)
+
+    def ask(self, payload, *, agent="lap-phuong-an", session=DE):
+        text = "Tôi đề nghị như sau." + (f"\n```ew-write\n{payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)}\n```" if payload else "")
+        with patch.object(llm_mod, "call_provider_chat", return_value={"content": text, "usage": {}, "latency_ms": 1.0, "request_id": "r"}) as call:
+            r = self.svc.send_incident_ai_chat(session, self.inc, prompt_text="Lập phương án", agent_id=agent)
+        self.assertEqual(r["status_code"], 200, r)
+        self.system_prompt = call.call_args.kwargs["messages"][0]["content"]
+        return r["message"]
+
+    def plans(self):
+        return self.svc.con.execute("SELECT COUNT(*) FROM sp18_plan_revision WHERE incident_id=?", (self.inc,)).fetchone()[0]
+
+    def decide(self, req, decision="approve", session=DE, **kw):
+        return self.svc.ai_writes.decide(session, req["request_id"], {"decision": decision, "payload_hash": req["payload_hash"], **kw})
+
+    def test_nothing_is_written_until_the_user_allows_it(self):
+        n = self.plans()
+        msg = self.ask(self.PLAN)
+        req = msg["write_request"]
+        self.assertNotIn("ew-write", msg["content"])
+        self.assertEqual((req["state"], self.plans()), ("PENDING", n))
+        self.assertEqual(self.decide(req, session=ADMIN)["status_code"], 403)
+        self.assertEqual(self.decide(req, payload_hash="x")["status_code"], 409)
+        done = self.decide(req)
+        self.assertEqual((done["status_code"], done["request"]["state"], self.plans()), (200, "APPROVED", n + 1))
+        plan = self.svc.sp18_plans.get_latest_revision(done["plan_id"])
+        self.assertEqual((plan["title"], plan["state"], plan["proposer_id"]), (self.PLAN["title"], "DRAFT", "usr_de_bank"))
+        self.assertNotEqual(plan["steps"][1]["params"]["observed_for"], "1999-01-01")
+        self.assertEqual(self.decide(req)["status_code"], 409)
+        self.assertEqual(self.plans(), n + 1)
+        acts = [r[0] for r in self.svc.con.execute("SELECT action FROM spm05_audit WHERE target_id=? ORDER BY rowid", (req["request_id"],))]
+        self.assertEqual(acts, ["ai_write_requested", "ai_write_approved"])
+
+    def test_update_submit_and_stale_version(self):
+        pid = self.decide(self.ask(self.PLAN)["write_request"])["plan_id"]
+        up = self.ask({"action": "update_plan", "plan_id": pid, "summary": "Bản sửa"})["write_request"]
+        old = self.ask({"action": "submit_plan", "plan_id": pid})["write_request"]
+        self.assertEqual(self.decide(up)["status_code"], 200)
+        self.assertEqual(self.decide(old)["status_code"], 409)
+        self.assertEqual(self.decide(self.ask({"action": "submit_plan", "plan_id": pid})["write_request"])["status_code"], 200)
+        plan = self.svc.sp18_plans.get_latest_revision(pid)
+        self.assertEqual((plan["state"], plan["summary"]), ("PENDING_APPROVAL", "Bản sửa"))
+        self.assertEqual(self.svc.transition_action_plan(DE, pid, "approve")["status_code"], 403)
+
+    def test_bad_proposals_are_refused_with_a_reason(self):
+        sql = {**self.PLAN, "steps": [{"label": "DELETE FROM don_hang", "tool_code": "manual_review"}]}
+        for bad in ("{hỏng", {"action": "approve_plan"}, sql, {"action": "update_plan", "plan_id": "PLAN-LA", "title": "x"}, {**self.PLAN, "summary": "CCCD 001202000123"}):
+            msg = self.ask(bad)
+            self.assertIsNone(msg["write_request"], bad)
+            self.assertTrue(msg["write_error"], bad)
+
+    def test_agent_config_limits_tools_and_writes(self):
+        self.assertIn("không được phép", self.ask(self.PLAN, agent="kiem-chung")["write_error"])
+        req = self.ask(self.PLAN)["write_request"]
+        agents = self.svc.config_store.get_section("remediation_agents")["value"]["agents"]
+        agents[1]["allowed_writes"] = []
+        self.assertEqual(self.svc.update_config_section(DE, "remediation_agents", {"agents": agents}, reason="x")["status_code"], 403)
+        self.assertEqual(self.svc.update_config_section(ADMIN, "remediation_agents", {"agents": agents}, reason="Tắt ghi")["status_code"], 200)
+        self.assertEqual(self.decide(req)["error_code"], "AGENT_WRITE_REVOKED")
+        self.assertIn("chưa dùng được", self.ask(self.PLAN)["write_error"])
+        self.assertNotIn("ew-write", self.system_prompt)
+        agents[0]["allowed_tools"] = ["xoa_bang"]
+        self.assertEqual(self.svc.update_config_section(ADMIN, "remediation_agents", {"agents": agents}, reason="x")["status_code"], 400)
+
+    def test_without_agent_the_assistant_stays_read_only(self):
+        with patch.object(llm_mod, "call_provider_chat", return_value={"content": "Trả lời", "usage": {}, "latency_ms": 1.0, "request_id": "r"}) as call:
+            self.svc.send_incident_ai_chat(DE, self.inc, prompt_text="Vì sao?")
+        self.assertNotIn("ew-write", call.call_args.kwargs["messages"][0]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

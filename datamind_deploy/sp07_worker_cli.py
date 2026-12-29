@@ -210,23 +210,29 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         while not stop_flag["stop"]:
-            if args.role == "scheduler":
-                svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="RUNNING")
-                res = svc.scheduler.run_cycle(trigger_type="scheduled", actor_id=eff_wid)
-                esc = svc.sla_engine.check_and_escalate(actor_id=eff_wid)
-                svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="IDLE")
-                log.info(
-                    "Hoàn tất chu kỳ scheduler: %s",
-                    json.dumps({"status": res.get("status"), "executed": res.get("executed_count", 0), "escalated": esc.get("escalated_count", 0)}, ensure_ascii=False),
-                )
-            else:
-                svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="outbox-worker", status="RUNNING")
-                res = svc.scheduler.drain_outbox_and_sync_incidents(max_batch=20)
-                svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="outbox-worker", status="IDLE", inc_processed=int(res.get("processed", 0)))
-                log.info(
-                    "Hoàn tất chu kỳ outbox-worker: %s",
-                    json.dumps({"status": res.get("status"), "processed": res.get("processed", 0)}, ensure_ascii=False),
-                )
+            try:
+                if args.role == "scheduler":
+                    svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="RUNNING")
+                    res = svc.scheduler.run_cycle(trigger_type="scheduled", actor_id=eff_wid)
+                    esc = svc.sla_engine.check_and_escalate(actor_id=eff_wid)
+                    svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="scheduler", status="IDLE")
+                    log.info(
+                        "Hoàn tất chu kỳ scheduler: %s",
+                        json.dumps({"status": res.get("status"), "executed": res.get("executed_count", 0), "escalated": esc.get("escalated_count", 0)}, ensure_ascii=False),
+                    )
+                else:
+                    svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="outbox-worker", status="RUNNING")
+                    res = svc.scheduler.drain_outbox_and_sync_incidents(max_batch=20)
+                    svc.scheduler.lease_mgr.record_worker_heartbeat(eff_wid, role="outbox-worker", status="IDLE", inc_processed=int(res.get("processed", 0)))
+                    log.info(
+                        "Hoàn tất chu kỳ outbox-worker: %s",
+                        json.dumps({"status": res.get("status"), "processed": res.get("processed", 0)}, ensure_ascii=False),
+                    )
+            except Exception:
+                # ISSUE-02: một chu kỳ lỗi không được làm tiến trình thoát rồi khởi động lại liên tục
+                log.exception("Chu kỳ %s lỗi — thử lại ở chu kỳ sau", args.role)
+                if args.once:
+                    raise
             if args.once:
                 break
             time.sleep(max(1.0, float(args.interval_s)))

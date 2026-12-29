@@ -46,7 +46,8 @@ BANNED_KEYS = {
 }
 
 SENSITIVE_PATTERNS = (
-    ("vietnam_cccd_12_digits", re.compile(r"(?<!\d)\d{12}(?!\d)")),
+    # Số CCCD 12 chữ số: 3 số đầu là mã tỉnh 001-096, nên luôn bắt đầu bằng 0. Số tiền 12 chữ số không bắt đầu bằng 0 (ISSUE-12).
+    ("vietnam_cccd_12_digits", re.compile(r"(?<!\d)0(?:0[1-9]|[1-8]\d|9[0-6])\d{9}(?!\d)")),
     ("email_address", re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
     ("vietnam_phone", re.compile(r"(?<!\d)(?:\+84|0)(?:3|5|7|8|9)\d{8}(?!\d)")),
     ("jwt_or_bearer", re.compile(r"\bBearer\s+[A-Za-z0-9._-]{10,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),

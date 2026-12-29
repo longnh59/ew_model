@@ -300,7 +300,7 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                     "conn_id": "CONN-MISSING", "name": "Missing SQLite", "db_type": "sqlite",
                     "path": str(td_path / "does_not_exist.db"), "max_concurrency": 2, "query_timeout_s": 1.0, "read_only": True,
                 })
-                col_miss = svc.config_store.connector.collect_metric_readonly("CONN-MISSING", svc.config_store.get_connection("CONN-MISSING")["config"], table="txn_core_banking")
+                col_miss = svc.config_store.connector.collect_metric_readonly("CONN-MISSING", svc.config_store.get_connection("CONN-MISSING")["config"], table="txn_core_banking", column="so_dinh_danh")
                 self.assertFalse(col_miss["ok"])
                 self.assertEqual(col_miss["status"], "UNAVAILABLE")
 
@@ -481,10 +481,17 @@ class TestSP07IntegratedOperations(unittest.TestCase):
                 self.assertEqual(dialects["sqlite"]["verification_status"], "VERIFIED_LOCAL")
                 self.assertEqual(dialects["postgresql"]["verification_status"], "UNVERIFIED")
 
-                # 2. Cấm lưu password dạng rõ (R-24)
+                # 2. DEC-63: nhận mật khẩu ở đúng trường `password` nhưng không lưu/trả dạng rõ; trường khác vẫn bị R-24 chặn
+                enc_db = svc.upsert_db_connection("sess-admin-sys", {
+                    "name": "PG mã hóa", "db_type": "postgresql", "host": "pg.internal",
+                    "database": "dwh", "password": "plaintext-secret-forbidden",
+                })
+                self.assertEqual(enc_db["status_code"], 201)
+                self.assertNotIn("plaintext-secret-forbidden", json.dumps(enc_db, ensure_ascii=False))
+                self.assertNotIn("plaintext-secret-forbidden", "\n".join(svc.con.iterdump()))
                 bad_db = svc.upsert_db_connection("sess-admin-sys", {
                     "name": "Bad PG", "db_type": "postgresql", "host": "pg.internal",
-                    "database": "dwh", "password": "plaintext-secret-forbidden",
+                    "database": "dwh", "token": "plaintext-secret-forbidden",
                 })
                 self.assertEqual(bad_db["status_code"], 400)
                 self.assertIn("R-24", bad_db["error"])

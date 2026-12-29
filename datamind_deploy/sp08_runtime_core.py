@@ -49,6 +49,8 @@ TERMINAL_BUSINESS_STATUSES = frozenset({
     "SHADOW_PASS",
     "SHADOW_WARN",
     "SHADOW_FAIL",
+    # Vi phạm nhưng chưa đủ số kỳ liên tiếp cấu hình (consecutive_n): kỳ đã đánh giá xong, chưa mở sự cố
+    "BREACH_UNCONFIRMED",
 })
 
 NON_TERMINAL_RETRYABLE_STATUSES = frozenset({

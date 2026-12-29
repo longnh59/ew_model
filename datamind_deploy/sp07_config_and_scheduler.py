@@ -17,6 +17,7 @@ import importlib.util
 import hashlib
 import math
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -42,7 +43,11 @@ import sp06_data_collector as col_mod
 import sp06_ops_worker as ops_worker
 import sp08_runtime_core as sp08_core
 import sp12_dq_collectors as sp12_col
+import sp12a_llm_vault_and_providers as llm_mod
+import sp22_ai_writes as sp22_ai
+import sp22_connections as sp22_conn
 
+log = logging.getLogger(__name__)
 TZ_VN = timezone(timedelta(hours=7))
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 FORBIDDEN_SECRET_KEYS = ("password", "passwd", "secret", "token", "api_key", "jwt", "access_key")
@@ -77,6 +82,19 @@ CREATE TABLE IF NOT EXISTS sp07_db_connection (
     last_tested_at TEXT,
     last_error TEXT,
     created_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sp22_db_connection_secret (
+    conn_id TEXT PRIMARY KEY,
+    secret_version TEXT NOT NULL,
+    crypto_backend TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce_b64 TEXT NOT NULL,
+    ciphertext_b64 TEXT NOT NULL,
+    tag_b64 TEXT NOT NULL,
+    aad_hash TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 
@@ -226,6 +244,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "read_only": True,
             "block_pii_and_raw_rows": True,
         },
+        "remediation_agents": sp22_ai.default_agents(),
     }
 
 
@@ -428,6 +447,9 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "block_pii_and_raw_rows": True,
         }
 
+    if section == "remediation_agents":
+        return sp22_ai.validate_agents(payload)
+
     raise ValueError(f"Phân hệ cấu hình không hỗ trợ: {section}")
 
 
@@ -549,7 +571,7 @@ class MultiDBConnector:
         - Chỉ khi người có quyền chủ động chọn `live_access=True`: mới mở kết nối chỉ đọc thực tế qua
           driver DB-API, chạy `SELECT 1` (Oracle: `SELECT 1 FROM DUAL`) và đóng tài nguyên trong `finally`.
         """
-        reject_plaintext_secrets(conn_cfg)
+        reject_plaintext_secrets({k: v for k, v in conn_cfg.items() if k != sp22_conn.RUNTIME_SECRET_KEY})
         db_type = str(conn_cfg.get("db_type") or "").lower()
         adapter = db_adapters.get_adapter(db_type)
         t0 = time.monotonic()
@@ -688,7 +710,7 @@ class MultiDBConnector:
                 "mode": "live_access_failed",
                 "driver_installed": True,
                 "read_only": True,
-                "error": f"Không truy cập được {db_type} ({type(exc).__name__}): {str(exc)[:220]}",
+                "error": f"Không truy cập được {db_type}: {sp22_conn.safe_technical_detail(exc, conn_cfg.get(sp22_conn.RUNTIME_SECRET_KEY))}",
                 "latency_ms": round((time.monotonic() - t0) * 1000, 2),
             }
 
@@ -952,7 +974,7 @@ class MultiDBConnector:
                     "limit": lim,
                     "offset": off,
                     "has_more": False,
-                    "error": f"Không khám phá được {db_type} ({type(exc).__name__}): {str(exc)[:220]}",
+                    "error": f"Không khám phá được {db_type}: {sp22_conn.safe_technical_detail(exc, conn_cfg.get(sp22_conn.RUNTIME_SECRET_KEY))}",
                 }
 
         return {
@@ -1001,11 +1023,12 @@ class MultiDBConnector:
     @staticmethod
     def _open_remote_readonly_connection(db_type: str, conn_cfg: dict[str, Any], timeout_s: float) -> Any:
         """SP-12 Agent 6: Mở kết nối CHỈ ĐỌC DB-API 2.0 cho dialect ngoài SQLite khi driver khả dụng.
-        KHÔNG lưu password dạng rõ; chỉ đọc từ biến môi trường `password_env` tại runtime.
+        KHÔNG lưu password dạng rõ: dùng mật khẩu giải mã tại runtime (DEC-63), không có thì đọc biến môi trường `password_env`.
         """
         dtype = sp12_col.normalize_dialect(db_type)
         pwd_env = str(conn_cfg.get("password_env") or "").strip()
-        password = os.environ.get(pwd_env, "") if pwd_env else ""
+        secret = conn_cfg.get(sp22_conn.RUNTIME_SECRET_KEY)
+        password = secret.reveal() if secret is not None else (os.environ.get(pwd_env, "") if pwd_env else "")
         host = str(conn_cfg.get("host") or "127.0.0.1")
         port = int(conn_cfg.get("port") or 0)
         database = str(conn_cfg.get("database") or "")
@@ -1020,19 +1043,14 @@ class MultiDBConnector:
             dsn = str(conn_cfg.get("dsn") or "").strip()
             if not dsn and conn_cfg.get("dsn_env"):
                 dsn = os.environ.get(str(conn_cfg["dsn_env"]), "")
+            # Truyền từng tham số riêng: ghép chuỗi DSN thì mật khẩu có dấu cách/nháy bị hiểu thành tùy chọn kết nối
+            target = {} if dsn else {"host": host, "port": port or 5432, "dbname": database, "user": username, "password": password}
             try:
                 import psycopg  # type: ignore[import-not-found]
-                con = psycopg.connect(
-                    dsn or f"host={host} port={port or 5432} dbname={database} user={username} password={password}",
-                    connect_timeout=timeout_int,
-                    autocommit=True,
-                )
+                con = psycopg.connect(dsn, connect_timeout=timeout_int, autocommit=True, **target)
             except ImportError:
                 import psycopg2  # type: ignore[import-not-found]
-                con = psycopg2.connect(
-                    dsn or f"host={host} port={port or 5432} dbname={database} user={username} password={password}",
-                    connect_timeout=timeout_int,
-                )
+                con = psycopg2.connect(dsn or None, connect_timeout=timeout_int, **target)
                 con.autocommit = True
             with closing(con.cursor()) as cur:
                 cur.execute("SET default_transaction_read_only = on")
@@ -1051,7 +1069,8 @@ class MultiDBConnector:
 
         if dtype == "sqlserver":
             import pyodbc  # type: ignore[import-not-found]
-            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={database};UID={username};PWD={password};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate=yes"
+            quote = lambda v: "{" + str(v).replace("}", "}}") + "}"  # chặn ';' trong giá trị chèn thêm tùy chọn ODBC
+            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={quote(database)};UID={quote(username)};PWD={quote(password)};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate=yes"
             con = pyodbc.connect(cs, timeout=timeout_int, readonly=True)
             con.timeout = timeout_int
             return con
@@ -1233,6 +1252,7 @@ class SP07ConfigCenterStore:
         self.store = store
         self._lock = lock
         self.connector = MultiDBConnector()
+        self.vault: Any = None  # CredentialVault dùng chung với khóa AI cá nhân; service gán sau khi khởi tạo
         with self._lock:
             if self.store is not None:
                 self.store.execute_ddl(SP07_SCHEMA_SQL)
@@ -1372,28 +1392,88 @@ class SP07ConfigCenterStore:
             d["config"] = json.loads(d.pop("config_json"))
             return d
 
-    def upsert_connection(self, body: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
+    # ---- DEC-63: mật khẩu CSDL do người dùng nhập, mã hóa AES-256-GCM, gắn với conn_id (REQ-07..REQ-13) ----
+    def _encrypt_password(self, conn_id: str, password: str) -> dict[str, Any]:
+        if self.vault is None:
+            raise ValueError("Chưa có kho mã hóa để lưu mật khẩu")
+        try:
+            return self.vault.encrypt_secret(owner_user_id="db_connection", credential_ref_id=conn_id, secret_value=password)
+        except llm_mod.VaultCryptoError as exc:
+            raise sp22_conn.FieldError(
+                "password",
+                "Máy chủ chưa có khóa chủ để mã hóa mật khẩu nên không lưu. Quản trị hệ thống cần đặt EW_AI_VAULT_MASTER_KEY "
+                "hoặc EW_AI_VAULT_KEY_FILE cho cả tiến trình web và bộ lập lịch.",
+            ) from exc
+
+    def secret_info(self) -> dict[str, dict[str, Any]]:
+        """Chỉ trả thời điểm và người cập nhật; không bao giờ trả giá trị, kể cả một phần (REQ-08)."""
+        with self._lock:
+            return {r["conn_id"]: {"password_updated_at": r["updated_at"], "password_updated_by": r["updated_by"]}
+                    for r in self.con.execute("SELECT conn_id, updated_at, updated_by FROM sp22_db_connection_secret").fetchall()}
+
+    def runtime_config(self, conn: dict[str, Any]) -> dict[str, Any]:
+        """Cấu hình để mở kết nối: kèm mật khẩu giải mã trong RuntimeSecret nếu có. KHÔNG trả ra API."""
+        cfg = dict(conn["config"])
+        if not cfg.get("secret_version"):
+            return cfg
+        with self._lock:
+            row = self.con.execute("SELECT * FROM sp22_db_connection_secret WHERE conn_id=?", (conn["conn_id"],)).fetchone()
+        if not row or row["secret_version"] != cfg["secret_version"] or self.vault is None:
+            raise ValueError(f"Không tìm thấy mật khẩu đã lưu của kết nối '{conn['conn_id']}'. Hãy nhập lại mật khẩu.")
+        rec = {**dict(row), "owner_user_id": "db_connection", "credential_ref_id": conn["conn_id"]}
+        try:
+            cfg[sp22_conn.RUNTIME_SECRET_KEY] = sp22_conn.RuntimeSecret(self.vault.decrypt_secret(rec, expected_owner_user_id="db_connection"))
+        except llm_mod.VaultCryptoError as exc:
+            raise ValueError("Không giải mã được mật khẩu kết nối: khóa chủ của tiến trình này thiếu hoặc khác khóa lúc lưu.") from exc
+        return cfg
+
+    def monitor_runtime_config(self, conn: dict[str, Any], schema_name: str = "") -> dict[str, Any]:
+        """Như runtime_config, nhưng dùng schema của giám sát khi bảng nằm ngoài schema mặc định của kết nối."""
+        cfg = self.runtime_config(conn)
+        if schema_name:
+            cfg["schema"] = schema_name
+        return cfg
+
+    def prepare_connection(self, body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, str]:
+        """Kiểm tra biểu mẫu. Trả (cấu hình đã chuẩn hóa, bản ghi hiện có, mật khẩu mới nhập hoặc '')."""
+        body = dict(body or {})
+        password = body.pop("password", None)
+        password = "" if password is None else str(password)
+        cid = str(body.get("conn_id") or "").strip()
+        existing = self.get_connection(cid) if cid else None
         cfg = self.connector.validate_connection_payload(body)
+        if cfg["db_type"] not in sp22_conn.FILE_DB_TYPES and existing:
+            old = existing["config"]
+            moved = [f for f in sp22_conn.ENDPOINT_FIELDS if str(old.get(f) or "") != str(cfg.get(f) or "")]
+            if old.get("secret_version") and not password and not cfg["password_env"]:
+                if moved:
+                    raise sp22_conn.FieldError("password", "Bạn đã đổi máy chủ, cổng, database hoặc tài khoản. Hãy nhập lại mật khẩu.")
+                cfg["secret_version"] = old["secret_version"]
+        return cfg, existing, password
+
+    def upsert_connection(self, body: dict[str, Any], *, actor_id: str) -> dict[str, Any]:
+        cfg, prev, password = self.prepare_connection(body)
         cid = str(body.get("conn_id") or f"CONN-{cfg['db_type'].upper()}-{uuid.uuid4().hex[:5].upper()}").strip()
         if not re.match(r"^[A-Za-z0-9_-]{3,64}$", cid):
             raise ValueError("conn_id chỉ được gồm chữ, số, '-' và '_' (3..64 ký tự)")
+        now = _now_iso()
+        enc = None
+        if password:
+            enc = self._encrypt_password(cid, password)
+            cfg["secret_version"] = uuid.uuid4().hex  # đổi mật khẩu -> đổi fingerprint -> kết quả kiểm tra cũ hết hiệu lực (REQ-12)
+            cfg["password_env"] = ""
         installed = _is_driver_installed(cfg["db_type"])
         ver_status = "VERIFIED_LOCAL" if (cfg["db_type"] == "sqlite" and installed) else "UNVERIFIED"
-        now = _now_iso()
         import sp17_om_source_import as sp17_mod
         new_fp = sp17_mod.compute_connection_fingerprint(cfg)
+        status_val, tested_at, last_err = "CONFIGURED", None, None
+        if prev:
+            if sp17_mod.compute_connection_fingerprint(prev["config"]) == new_fp:
+                status_val, ver_status = prev["status"], prev["verification_status"]
+                tested_at, last_err = prev["last_tested_at"], prev["last_error"]
+            elif prev["status"] == "DISABLED":
+                status_val = "DISABLED"
         with self._lock:
-            existing = self.con.execute("SELECT config_json, status, verification_status, last_tested_at, last_error FROM sp07_db_connection WHERE conn_id=?", (cid,)).fetchone()
-            status_val = "CONFIGURED"
-            tested_at = None
-            last_err = None
-            if existing:
-                old_cfg = json.loads(existing["config_json"] or "{}")
-                if sp17_mod.compute_connection_fingerprint(old_cfg) == new_fp:
-                    status_val = existing["status"]
-                    ver_status = existing["verification_status"]
-                    tested_at = existing["last_tested_at"]
-                    last_err = existing["last_error"]
             self.con.execute(
                 "INSERT INTO sp07_db_connection(conn_id, name, db_type, config_json, status, verification_status, last_tested_at, last_error, created_by, updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?) "
@@ -1402,23 +1482,63 @@ class SP07ConfigCenterStore:
                 "last_error=excluded.last_error, updated_at=excluded.updated_at",
                 (cid, cfg["name"], cfg["db_type"], json.dumps(cfg, ensure_ascii=False), status_val, ver_status, tested_at, last_err, actor_id, now),
             )
+            if enc:
+                self.con.execute(
+                    "INSERT INTO sp22_db_connection_secret(conn_id, secret_version, crypto_backend, key_version, nonce_b64, ciphertext_b64, tag_b64, aad_hash, updated_by, updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conn_id) DO UPDATE SET secret_version=excluded.secret_version, "
+                    "crypto_backend=excluded.crypto_backend, key_version=excluded.key_version, nonce_b64=excluded.nonce_b64, "
+                    "ciphertext_b64=excluded.ciphertext_b64, tag_b64=excluded.tag_b64, aad_hash=excluded.aad_hash, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                    (cid, cfg["secret_version"], enc["crypto_backend"], enc["key_version"], enc["nonce_b64"], enc["ciphertext_b64"], enc["tag_b64"], enc["aad_hash"], actor_id, now),
+                )
+            elif not cfg.get("secret_version"):
+                self.con.execute("DELETE FROM sp22_db_connection_secret WHERE conn_id=?", (cid,))
             self.con.commit()
             return self.get_connection(cid)
+
+    def set_connection_enabled(self, conn_id: str, enabled: bool) -> dict[str, Any]:
+        with self._lock:
+            if not self.get_connection(conn_id):
+                raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
+            self.con.execute("UPDATE sp07_db_connection SET status=?, updated_at=? WHERE conn_id=?",
+                             ("CONFIGURED" if enabled else "DISABLED", _now_iso(), conn_id))
+            self.con.commit()
+            return self.get_connection(conn_id)
+
+    def delete_connection(self, conn_id: str) -> None:
+        with self._lock:
+            self.con.execute("DELETE FROM sp22_db_connection_secret WHERE conn_id=?", (conn_id,))
+            self.con.execute("DELETE FROM sp07_db_connection WHERE conn_id=?", (conn_id,))
+            self.con.commit()
+
+    def _record_test_result(self, conn_id: str, res: dict[str, Any]) -> None:
+        with self._lock:
+            self.con.execute(
+                "UPDATE sp07_db_connection SET status=CASE WHEN status='DISABLED' THEN status ELSE ? END, verification_status=?, last_tested_at=?, last_error=? WHERE conn_id=?",
+                ("CONNECTED" if res["ok"] else "ERROR", res.get("verification_status", "UNVERIFIED"), _now_iso(), res.get("error"), conn_id),
+            )
+            self.con.commit()
+
+    def probe_saved_connection(self, conn_id: str) -> dict[str, Any]:
+        """Kiểm tra theo bước bằng truy cập thật và ghi kết quả."""
+        conn = self.get_connection(conn_id)
+        if not conn:
+            raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
+        try:
+            res = sp22_conn.probe_connection(self.connector, self.runtime_config(conn))
+        except ValueError as exc:
+            res = {"ok": False, "steps": [], "field": "password", "cause": str(exc), "error": str(exc), "technical_detail": "",
+                   "mode": "live_access_failed", "verification_status": "UNVERIFIED", "tables": [], "table_total": 0}
+        self._record_test_result(conn_id, res)
+        return {"conn_id": conn_id, **res}
 
     def test_saved_connection(self, conn_id: str, *, live_access: bool = False) -> dict[str, Any]:
         conn = self.get_connection(conn_id)
         if not conn:
             raise KeyError(f"Không tìm thấy kết nối CSDL '{conn_id}'")
-        res = self.connector.test_connection(conn["config"], live_access=bool(live_access))
+        res = self.connector.test_connection(self.runtime_config(conn) if live_access else conn["config"], live_access=bool(live_access))
         if res.get("mode") == "dry_run_ready":
             return {"conn_id": conn_id, **res}
-        now = _now_iso()
-        with self._lock:
-            self.con.execute(
-                "UPDATE sp07_db_connection SET status=?, verification_status=?, last_tested_at=?, last_error=? WHERE conn_id=?",
-                ("CONNECTED" if res["ok"] else "ERROR", res.get("verification_status", "UNVERIFIED"), now, res.get("error"), conn_id),
-            )
-            self.con.commit()
+        self._record_test_result(conn_id, res)
         return {"conn_id": conn_id, **res}
 
     def discover_saved_connection(
@@ -1437,7 +1557,7 @@ class SP07ConfigCenterStore:
         return {
             "conn_id": conn_id,
             **self.connector.discover_schemas_and_tables(
-                conn["config"],
+                self.runtime_config(conn) if live_access else conn["config"],
                 schema_filter=schema_filter,
                 search=search,
                 limit=limit,
@@ -1685,9 +1805,11 @@ class SP07MonitoringScheduler:
         if dq in ("DQ-02", "DQ-03") and cfg.get("conn_id") and observed_for:
             # Config/source identity is hashed, never expose connection credentials.
             conn = self.service.config_store.get_connection(cfg["conn_id"])
+            # Đổi mật khẩu không đổi nguồn dữ liệu nên không được xóa lịch sử nền
+            conn_identity = {k: v for k, v in conn["config"].items() if k != "secret_version"} if conn else None
             fingerprint = hashlib.sha256(json.dumps(
                 [monitor["asset_fqn"], monitor.get("column_name"), cfg,
-                 conn.get("config") if conn else None, det_params],
+                 conn_identity, det_params],
                 sort_keys=True, default=str).encode()).hexdigest()
             collected["baseline_fingerprint"] = fingerprint
             collected["baseline_eligible"] = eligible
@@ -1768,8 +1890,9 @@ class SP07MonitoringScheduler:
             run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
             started = exec_dt.isoformat(timespec="seconds")
 
-            if mode in ("DISABLED", "PAUSED", "DRAFT"):
-                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "time_context": time_ctx, "status": "SKIPPED_DISABLED", "incident_id": None, "detail": f"Monitor đang ở trạng thái {mode}"}
+            conn_off = bool(cfg.get("conn_id")) and (self.service.config_store.get_connection(cfg["conn_id"]) or {}).get("status") == "DISABLED"
+            if mode in ("DISABLED", "PAUSED", "DRAFT") or conn_off:
+                res = {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "time_context": time_ctx, "status": "SKIPPED_DISABLED", "incident_id": None, "detail": "Kết nối dữ liệu đang tắt" if conn_off else f"Monitor đang ở trạng thái {mode}"}
                 self._save_run(run_id, trigger_type, monitor_id, eff_obs, idem_key, "SKIPPED_DISABLED", None, res, started, started)
                 self.service.con.commit()
                 return res
@@ -1906,50 +2029,60 @@ class SP07MonitoringScheduler:
                     active_up = int(rule_spec["active_upstream_incidents_override"])
                 lineage_ctx = {"downstream_count": len(dn_list or []), "active_upstream_incidents": active_up}
             collected: dict[str, Any]
-            if conn_id:
-                conn_rec = self.service.config_store.get_connection(conn_id)
-                if not conn_rec:
-                    collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL '{conn_id}'", "source": conn_id, "measured_at": started}
+            try:
+                if conn_id:
+                    conn_rec = self.service.config_store.get_connection(conn_id)
+                    if not conn_rec:
+                        collected = {"ok": False, "status": "UNAVAILABLE", "detail": f"Không tìm thấy kết nối CSDL '{conn_id}'", "source": conn_id, "measured_at": started}
+                    else:
+                        run_cfg = self.service.config_store.monitor_runtime_config(conn_rec, cfg.get("schema_name") or "")
+                        collected = self.service.config_store.connector.collect_metric_readonly(
+                            conn_id, run_cfg,
+                            table=table_name,
+                            column=mon.get("column_name") or cfg.get("column_name") or "",
+                            metric=metric,
+                            observed_for=time_ctx["partition_date"],
+                            partition_col=cfg.get("partition_col") or "observed_for",
+                            timeout_override_s=timeout_override_s,
+                            dq_code=eff_dq,
+                            rule_spec=rule_spec,
+                            now_dt=exec_dt,
+                            lineage_context=lineage_ctx,
+                        )
+                    evaluated = self._evaluate_collected_metric(mon, collected, det_params, observed_for=eff_obs, eligible=not time_ctx["in_settle_window"])
+                elif self.service.collector is not None and not self.service.production_mode:
+                    ev = self.service.collector.collect_and_evaluate_asset(mon["asset_fqn"], metric=metric, observed_for=eff_obs)
+                    collected = {
+                        "ok": ev["status"] not in ("UNAVAILABLE", "TIMEOUT"),
+                        "status": ev["status"],
+                        "observed_value": ev.get("observed_value"),
+                        "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
+                        "watermark": ev.get("watermark", ""),
+                        "measured_at": ev.get("measured_at", started),
+                        "source": ev.get("source", "sqlite_readonly"),
+                        "dialect": "sqlite",
+                    }
+                    evaluated = {
+                        "status": ev["status"],
+                        "observed_value": ev.get("observed_value"),
+                        "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
+                        "threshold_text": ev.get("threshold_text") or "Engine threshold",
+                        "expected_range": ev.get("expected_range"),
+                        "detail": ev.get("detail", ""),
+                        "detector_version": ev.get("detector_version", col_mod.DETECTOR_VERSION),
+                        "method": mon.get("detector") or "ENGINE",
+                    }
                 else:
-                    collected = self.service.config_store.connector.collect_metric_readonly(
-                        conn_id, conn_rec["config"],
-                        table=table_name,
-                        column=mon.get("column_name") or cfg.get("column_name") or "",
-                        metric=metric,
-                        observed_for=time_ctx["partition_date"],
-                        partition_col=cfg.get("partition_col") or "observed_for",
-                        timeout_override_s=timeout_override_s,
-                        dq_code=eff_dq,
-                        rule_spec=rule_spec,
-                        now_dt=exec_dt,
-                        lineage_context=lineage_ctx,
-                    )
-                evaluated = self._evaluate_collected_metric(mon, collected, det_params, observed_for=eff_obs, eligible=not time_ctx["in_settle_window"])
-            elif self.service.collector is not None and not self.service.production_mode:
-                ev = self.service.collector.collect_and_evaluate_asset(mon["asset_fqn"], metric=metric, observed_for=eff_obs)
-                collected = {
-                    "ok": ev["status"] not in ("UNAVAILABLE", "TIMEOUT"),
-                    "status": ev["status"],
-                    "observed_value": ev.get("observed_value"),
-                    "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
-                    "watermark": ev.get("watermark", ""),
-                    "measured_at": ev.get("measured_at", started),
-                    "source": ev.get("source", "sqlite_readonly"),
-                    "dialect": "sqlite",
-                }
-                evaluated = {
-                    "status": ev["status"],
-                    "observed_value": ev.get("observed_value"),
-                    "denominator": ev.get("denominator") or ev.get("sample_size") or 0,
-                    "threshold_text": ev.get("threshold_text") or "Engine threshold",
-                    "expected_range": ev.get("expected_range"),
-                    "detail": ev.get("detail", ""),
-                    "detector_version": ev.get("detector_version", col_mod.DETECTOR_VERSION),
-                    "method": mon.get("detector") or "ENGINE",
-                }
-            else:
-                collected = {"ok": False, "status": "UNAVAILABLE", "detail": "Production mode yêu cầu cấu hình conn_id hợp lệ trong Connection Registry (F-77)", "source": "unconfigured_production_source", "measured_at": started}
-                evaluated = self._evaluate_collected_metric(mon, collected, det_params, observed_for=eff_obs, eligible=not time_ctx["in_settle_window"])
+                    collected = {"ok": False, "status": "UNAVAILABLE", "detail": "Production mode yêu cầu cấu hình conn_id hợp lệ trong Connection Registry (F-77)", "source": "unconfigured_production_source", "measured_at": started}
+                    evaluated = self._evaluate_collected_metric(mon, collected, det_params, observed_for=eff_obs, eligible=not time_ctx["in_settle_window"])
+            except Exception as exc:
+                # ISSUE-02: cấu hình hỏng của một giám sát chỉ làm hỏng lượt chạy của chính nó (vẫn theo retry/backoff)
+                log.exception("Giám sát %s kỳ %s lỗi khi thu thập hoặc đánh giá", monitor_id, eff_obs)
+                collected = {"ok": False, "status": "UNAVAILABLE", "observed_value": None, "denominator": 0,
+                             "measured_at": started, "source": conn_id or "", "dq_code": eff_dq,
+                             "error_code": "MONITOR_CONFIG_ERROR" if isinstance(exc, ValueError) else "MONITOR_RUNTIME_ERROR",
+                             "detail": f"Giám sát không chạy được: {type(exc).__name__}: {str(exc)[:300]}"}
+                evaluated = sp12_col.evaluate_dq_via_real_engine(monitor=mon, collected=collected, det_params=det_params)
 
             # F-83: Tính thời điểm ghi bằng exec_dt + độ trôi thực tế của clock trong lúc thu thập
             # (vừa giữ nguyên ngữ nghĩa khi truyền now_dt lịch sử, vừa bắt chính xác lease hết hạn khi worker chạy chậm!)
@@ -1959,6 +2092,10 @@ class SP07MonitoringScheduler:
                 return {"run_id": run_id, "monitor_id": monitor_id, "mode": mode, "observed_for": eff_obs, "status": "LEASE_LOST_ABORTED", "incident_id": None, "detail": "Worker đã mất lease hoặc lease hết hạn trước khi ghi kết quả (F-83)"}
 
             eval_status = evaluated["status"]
+            if eval_status in ("FAIL", "WARN") and mode != "SHADOW" and not self._breach_is_confirmed(monitor_id, eff_obs, int(cfg.get("consecutive_n") or 1)):
+                evaluated = {**evaluated, "raw_status": eval_status, "status": "BREACH_UNCONFIRMED",
+                             "detail": f"{evaluated.get('detail', '')} — chưa đủ {int(cfg['consecutive_n'])} kỳ vi phạm liên tiếp nên chưa mở sự cố"}
+                eval_status = "BREACH_UNCONFIRMED"
             incident_id = None
             notif_result = None
             lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(write_dt, collected.get("watermark"))
@@ -2123,6 +2260,28 @@ class SP07MonitoringScheduler:
                 self.lease_mgr.release_lease(lease_key, worker_id=eff_worker, fencing_token=fencing_token)
             except Exception:
                 pass
+
+    def _breach_is_confirmed(self, monitor_id: str, observed_for: str, consecutive_n: int) -> bool:
+        """Đủ N kỳ vi phạm liên tiếp? Kỳ hiện tại là 1; N-1 kỳ đã đánh giá gần nhất trước đó đều phải vi phạm."""
+        if consecutive_n <= 1:
+            return True
+        with self.service._lock:
+            rows = self.service.con.execute(
+                "SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND observed_for<? "
+                "AND finished_at IS NOT NULL ORDER BY observed_for DESC, finished_at DESC, run_id DESC",
+                (monitor_id, observed_for),
+            ).fetchall()
+        seen: dict[str, bool] = {}
+        for r in rows:
+            if r["observed_for"] in seen:
+                continue
+            ev = json.loads(r["details_json"] or "{}").get("evaluated") or {}
+            st_ev = ev.get("raw_status") or ev.get("status")
+            if st_ev in ("PASS", "WARN", "FAIL"):
+                seen[r["observed_for"]] = st_ev != "PASS"
+            if len(seen) == consecutive_n - 1:
+                break
+        return len(seen) == consecutive_n - 1 and all(seen.values())
 
     def _audit_in_tx(
         self,
@@ -2469,15 +2628,21 @@ class SP07MonitoringScheduler:
                     ]
             results = []
             for mid in targets:
-                results.append(
-                    self.run_single_monitor(mid, trigger_type=trigger_type, observed_for=observed_for, force_rerun=force_rerun, actor_id=actor_id, now_dt=now_dt)
-                )
+                try:
+                    results.append(
+                        self.run_single_monitor(mid, trigger_type=trigger_type, observed_for=observed_for, force_rerun=force_rerun, actor_id=actor_id, now_dt=now_dt)
+                    )
+                except Exception as exc:
+                    # ISSUE-02: lỗi ngoài dự kiến ở một giám sát không được dừng các giám sát còn lại
+                    log.exception("Chu kỳ %s: giám sát %s lỗi", trigger_type, mid)
+                    results.append({"monitor_id": mid, "status": "ERROR", "incident_id": None, "detail": f"{type(exc).__name__}: {str(exc)[:300]}"})
             drain = self.drain_outbox_and_sync_incidents(max_batch=20)
             return {
                 "status": "OK",
                 "status_code": 200,
                 "trigger_type": trigger_type,
                 "executed_count": len(results),
+                "error_count": sum(1 for r in results if r.get("status") == "ERROR"),
                 "results": results,
                 "outbox_drain": drain,
             }

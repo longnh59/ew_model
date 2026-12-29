@@ -119,6 +119,8 @@ def compute_connection_fingerprint(cfg: dict[str, Any]) -> str:
         "dsn_env": str(cfg.get("dsn_env") or "").strip(),
         "read_only": bool(cfg.get("read_only", True)),
     }
+    if cfg.get("secret_version"):  # đổi mật khẩu đã lưu cũng làm kết quả kiểm tra cũ hết hiệu lực
+        payload["secret_version"] = str(cfg["secret_version"])
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -237,6 +239,9 @@ def sanitize_connection_for_role(conn: dict[str, Any], *, can_manage: bool, ver_
         "linked_mappings_count": int(linked_count),
         "is_file_db": file_db,
         "read_only": True,
+        "enabled": conn.get("status") != "DISABLED",
+        "password_saved": bool(cfg.get("secret_version")),
+        "password_updated_at": conn.get("password_updated_at"),
     }
     if can_manage:
         out["config"] = {
@@ -399,6 +404,12 @@ class SP17OpenMetadataSourceManager:
                 d = dict(r)
                 d["ok"] = bool(d["ok"])
                 d["driver_installed"] = bool(d["driver_installed"])
+                d["detail"] = json.loads(d.pop("detail_json") or "{}")
+                out[cid] = d
+            elif out[cid]["mode"] == "config_check" and r["mode"] != "config_check" and r["config_fingerprint"] == out[cid]["config_fingerprint"]:
+                # ISSUE-13: kiểm cấu hình (không mở kết nối) không được che kết quả truy cập thật của cùng cấu hình
+                d = dict(r)
+                d["ok"], d["driver_installed"] = bool(d["ok"]), bool(d["driver_installed"])
                 d["detail"] = json.loads(d.pop("detail_json") or "{}")
                 out[cid] = d
         return out
@@ -575,7 +586,8 @@ class SP17OpenMetadataSourceManager:
         can_discover = can_manage or ("view_governance" in perms) or can_monitor
 
         with self._lock:
-            raw_conns = self.svc.config_store.list_connections()
+            secrets_by_conn = self.svc.config_store.secret_info()
+            raw_conns = [{**c, **secrets_by_conn.get(c["conn_id"], {})} for c in self.svc.config_store.list_connections()]
             ver_logs = self._latest_verifications_by_conn()
             last_meas = self._latest_measurement_by_conn()
             mappings = self.list_mappings_for_user(user)
@@ -593,6 +605,9 @@ class SP17OpenMetadataSourceManager:
                 )
                 for c in raw_conns
             ]
+            if can_manage or can_monitor:
+                for c in conns:
+                    c["monitor_count"] = len(self.svc._monitors_using_connection(c["conn_id"]))
             dialects = self.svc.config_store.connector.list_supported_dialects()
             import_audits = []
             if can_manage:

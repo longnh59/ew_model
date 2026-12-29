@@ -1,4 +1,5 @@
 """Run only against a disposable CI database. OM HTTP and OIDC issuer are test fixtures."""
+import json
 import os
 import secrets
 import threading
@@ -161,6 +162,7 @@ class BackendPG(unittest.TestCase):
             ("007_sp21_om_governance_up.sql", "007_sp21_om_governance_down.sql"),
             ("008_sp21_1_canonical_asset_id_up.sql", "008_sp21_1_canonical_asset_id_down.sql"),
             ("009_sp21_2_instance_isolation_up.sql", "009_sp21_2_instance_isolation_down.sql"),
+            ("010_sp22_connection_secret_ai_write_up.sql", "010_sp22_connection_secret_ai_write_down.sql"),
         ]
         for up_f, dn_f in expected_pairs:
             self.assertTrue((up_dir / up_f).is_file(), up_f)
@@ -175,7 +177,7 @@ class BackendPG(unittest.TestCase):
             raw_pg.autocommit = False
             with closing(raw_pg.cursor()) as cur:
                 # 1. Migrations 005..009 UP -> DOWN -> UP on REAL PostgreSQL 16 (compatible with psycopg3 & psycopg2)
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql", "010_sp22_connection_secret_ai_write_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -183,11 +185,11 @@ class BackendPG(unittest.TestCase):
                                 continue
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("009_sp21_2_instance_isolation_down.sql", "008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
+                for fname in ("010_sp22_connection_secret_ai_write_down.sql", "009_sp21_2_instance_isolation_down.sql", "008_sp21_1_canonical_asset_id_down.sql", "007_sp21_om_governance_down.sql", "006_sp18_ai_plans_and_runs_down.sql", "005_sp17_om_source_mapping_down.sql"):
                     for stmt in sp08_core._split_sql_statements((down_dir / fname).read_text(encoding="utf-8")):
                         cur.execute(stmt)
                 raw_pg.commit()
-                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql"):
+                for fname in ("005_sp17_om_source_mapping_up.sql", "006_sp18_ai_plans_and_runs_up.sql", "007_sp21_om_governance_up.sql", "008_sp21_1_canonical_asset_id_up.sql", "009_sp21_2_instance_isolation_up.sql", "010_sp22_connection_secret_ai_write_up.sql"):
                     for stmt in sp08_core._split_sql_statements((up_dir / fname).read_text(encoding="utf-8")):
                         if fname.startswith("007_") and (stmt.strip().upper().startswith("ALTER TABLE") or "ix_spm05_" in stmt):
                             cur.execute("SELECT to_regclass('spm05_incident')")
@@ -265,6 +267,29 @@ class BackendPG(unittest.TestCase):
                 })
                 self.assertEqual(reg.get("status_code"), 201, reg)
                 cid = reg["connection"]["conn_id"]
+
+                # DEC-63: mật khẩu nhập trên giao diện, có dấu cách/nháy/gạch chéo; kiểm tra trước khi lưu và sau khi mã hóa
+                odd_pw = "p w'd\\\" " + secrets.token_hex(8)
+                with closing(pg_drv.connect(dsn)) as adm, closing(adm.cursor()) as cur:
+                    cur.execute("SELECT 1 FROM pg_roles WHERE rolname='ew_ro_test'")
+                    if cur.fetchone():
+                        cur.execute("DROP OWNED BY ew_ro_test")
+                        cur.execute("DROP ROLE ew_ro_test")
+                    cur.execute("SELECT 'CREATE ROLE ew_ro_test LOGIN PASSWORD ' || quote_literal(%s)", (odd_pw,))
+                    cur.execute(cur.fetchone()[0])
+                    cur.execute("GRANT USAGE ON SCHEMA ew_pg16_src TO ew_ro_test")
+                    cur.execute("GRANT SELECT ON ew_pg16_src.orders_live TO ew_ro_test")
+                    adm.commit()
+                form = {"name": "PG16 mật khẩu nhập tay", "db_type": "postgresql", "host": parsed.hostname or "127.0.0.1", "port": parsed.port or 5432,
+                        "database": (parsed.path or "/postgres").lstrip("/") or "postgres", "schema": "ew_pg16_src", "username": "ew_ro_test"}
+                good = svc1.probe_db_connection(tok_admin, {**form, "password": odd_pw})
+                self.assertTrue(good["ok"], good)
+                self.assertEqual({s["status"] for s in good["steps"]}, {"PASS"}, good["steps"])
+                wrong = svc1.probe_db_connection(tok_admin, {**form, "password": "sai"})
+                self.assertEqual((wrong["ok"], wrong["field"]), (False, "password"), wrong)
+                saved = svc1.upsert_db_connection(tok_admin, {**form, "password": odd_pw, "verify": True})
+                self.assertTrue(saved["probe"]["ok"], saved)
+                self.assertNotIn(odd_pw, json.dumps(saved, ensure_ascii=False))
 
                 tst = svc1.test_db_connection(tok_admin, cid, live_access=True)
                 self.assertTrue(tst["ok"], tst)

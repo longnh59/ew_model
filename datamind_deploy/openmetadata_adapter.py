@@ -177,6 +177,30 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw else {}
 
+    def fetch_own_table_view_access(self, user_token: str) -> str:
+        """ISSUE-01: hỏi OpenMetadata quyền xem bảng của CHÍNH người vừa đăng nhập, bằng token của họ (không dùng token bot).
+
+        Trả allow | conditional | deny | unavailable. Chỉ `allow` được coi là đã xác minh.
+        """
+        req = urllib.request.Request(
+            f"{self.base_url}/api/v1/permissions/table",
+            headers={"Accept": "application/json", "Authorization": f"Bearer {user_token}"},
+        )
+        try:
+            with self._opener.open(req, timeout=min(10, self.timeout)) as resp:
+                data = json.loads(resp.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return "deny" if exc.code in (401, 403) else "unavailable"
+        except (OSError, ValueError):
+            return "unavailable"
+        access = {str(p.get("operation")): str(p.get("access") or "").lower()
+                  for p in ((data or {}).get("permissions") or []) if isinstance(p, dict)}
+        got = access.get("ViewAll") or access.get("All") or ""
+        if got == "allow":
+            return "allow"
+        return "conditional" if got.startswith("conditional") else ("deny" if got else "unavailable")
+
     def _paginate(self, path_base, query_params=None, page_size=100):
         """CON-08: Đọc toàn bộ các trang kết quả qua paging.after thay vì giới hạn cứng 200."""
         items = []
