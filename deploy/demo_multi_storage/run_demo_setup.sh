@@ -57,9 +57,10 @@ docker compose --env-file "${DEMO_ENV}" --profile tools run --rm \
   -e OM_BOT_TOKEN="${OM_BOT_TOKEN}" \
   demo_seeder python /app/ingest_and_enrich_om.py --register-pipelines
 
-echo "=== [5/6] Build DEV multi-DB overlay & restart EW Model ==="
-docker build -t ew-model-dev-multidb:local -f "${SCRIPT_DIR}/Dockerfile.ew-multidb" "${SCRIPT_DIR}"
+echo "=== [5/6] Build base EW image (OM 2.x fixes) + multi-DB overlay & restart EW Model ==="
 cd "${EW_DOCKER_DIR}"
+docker compose --env-file "${EW_DOCKER_DIR}/.env" -f compose.dev.yml -f compose.override.yml build web
+docker build -t ew-model-dev-multidb:local -f "${SCRIPT_DIR}/Dockerfile.ew-multidb" "${SCRIPT_DIR}"
 docker compose \
   --env-file "${EW_DOCKER_DIR}/.env" \
   --env-file "${DEMO_ENV}" \

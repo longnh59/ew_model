@@ -86,6 +86,7 @@ def _safe_sql_ident(name: str) -> str:
 # ---------------------------------------------------------------------------
 def seed_postgres(dates: list[date], rng: random.Random) -> dict[str, int]:
     import psycopg  # type: ignore[import-not-found]
+    from psycopg import sql  # type: ignore[import-not-found]
 
     host = os.environ.get("DEMO_PG_HOST", "127.0.0.1")
     port = int(os.environ.get("DEMO_PG_PORT", "5435"))
@@ -407,9 +408,9 @@ def seed_postgres(dates: list[date], rng: random.Random) -> dict[str, int]:
             # Create / rotate least-privilege read-only user dwh_ro
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (ro_user,))
             if cur.fetchone():
-                cur.execute(f"ALTER ROLE {ro_user} WITH LOGIN PASSWORD %s", (ro_pass,))
+                cur.execute(sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {}").format(sql.Identifier(ro_user), sql.Literal(ro_pass)))
             else:
-                cur.execute(f"CREATE ROLE {ro_user} WITH LOGIN PASSWORD %s", (ro_pass,))
+                cur.execute(sql.SQL("CREATE ROLE {} WITH LOGIN PASSWORD {}").format(sql.Identifier(ro_user), sql.Literal(ro_pass)))
             cur.execute(f"GRANT CONNECT ON DATABASE {dbname} TO {ro_user}")
             for schema in ("raw", "stg", "core", "mart"):
                 cur.execute(f"GRANT USAGE ON SCHEMA {schema} TO {ro_user}")
