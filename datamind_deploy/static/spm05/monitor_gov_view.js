@@ -564,6 +564,7 @@
             ${(r.evaluated || {}).detail ? `<details><summary class="small">Chi tiết kỹ thuật</summary><p class="mono xs">${UI.esc(r.evaluated.detail)}</p></details>` : ""}
             ${r.incident_id ? `<button type="button" class="btn btn-primary" id="runOpenInc">Mở sự cố ${UI.esc(r.incident_id)}</button>` : ""}</div>`;
           modal.querySelector("#runOpenInc")?.addEventListener("click", () => { UI.closeModal(); navigate("incident_detail", { incidentId: r.incident_id }); });
+          if (container.isConnected && state.currentView === "monitor_config") renderMonitorConfig(container, state, navigate, { tab: "list" });
         } catch (err) { if (modal.isConnected) modal.querySelector(".modal-body").innerHTML = `<div class="inline-error" role="alert">${UI.esc(err.message)}</div>`; }
       }));
       container.querySelectorAll("[data-mon-act]").forEach(b => b.addEventListener("click", () => {

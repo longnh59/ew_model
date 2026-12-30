@@ -53,11 +53,24 @@ Liên kết “Mở trong OpenMetadata” dùng địa chỉ kết nối nội b
 
 | ID | Nội dung cần xác nhận | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| Q-85 | Quyền của bot EW trên OpenMetadata DEV đối với test case, TestDefinition và EventSubscription | Mục 4 | Chờ xác nhận |
+| Q-85 | Quyền của bot EW trên OpenMetadata DEV đối với test case, TestDefinition và EventSubscription | Mục 4 | Đã xác nhận trên DEV ngày 30/12/2026: tạo được cảnh báo, ghi được Failed và Success |
 | Q-86 | OpenMetadata DEV đã khai báo máy chủ thư và địa chỉ kênh chat của các nhóm | Mục 4 | Chờ xác nhận |
 | Q-87 | Test case do EW tạo kế thừa chủ sở hữu và miền từ bảng trên OpenMetadata DEV | Mục 2 | Chờ xác nhận trên DEV |
 
-## 7. Căn cứ
+## 7. Kết quả thử trên DEV
+
+Lượt thử ngày 30/12/2026 dùng giám sát MON-216619 trên bảng `core.fct_daily_payment`, bản `7365a1e5`.
+
+| Bước | Kết quả |
+|---|---|
+| Tạo cảnh báo “[TEST] EW alert Banking” từ EW | Đạt |
+| Mở sự cố INC-SCH-6735BF, ghi `Failed` | OpenMetadata đã nhận ở lần gửi thứ nhất |
+| Đóng sự cố, ghi `Success` | OpenMetadata đã nhận ở lần gửi thứ nhất |
+| Thư tới chủ sở hữu bảng | Chưa xác định, phụ thuộc Q-86 và Q-87 |
+
+Sau lượt thử, kênh thông báo trở về cấu hình trước đó và giám sát thử đã tắt.
+
+## 8. Căn cứ
 
 - OpenMetadata v2.1.x, Alerts API: https://docs.open-metadata.org/v2.1.x/api-reference/alerts.md
 - OpenMetadata v2.1.x, Alert Behavior Reference: https://docs.open-metadata.org/v2.1.x/how-to-guides/data-quality-observability/alerts-notifications/alert-behavior-reference.md
