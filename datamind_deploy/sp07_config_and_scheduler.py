@@ -490,10 +490,13 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
         esc = int(payload.get("escalation_minutes", 30))
         if not (1 <= ma <= 10) or not (5 <= bo <= 3600) or not (5 <= esc <= 1440):
             raise ValueError("Tham số retry/escalation vượt giới hạn cho phép")
+        fb = str(payload["fallback_channel"] if "fallback_channel" in payload else "email").strip()
+        if fb == dr.OM_CHANNEL or (payload.get("primary_channel") == dr.OM_CHANNEL and not fb):
+            raise ValueError("Chọn kênh dự phòng khác OpenMetadata: dự báo, nhắc quá hạn và bảng chưa có trong OpenMetadata vẫn gửi qua kênh này.")
         return {
             "dry_run": bool(payload.get("dry_run", True)),
             "primary_channel": str(payload.get("primary_channel") or "oncall_chat").strip(),
-            "fallback_channel": str(payload["fallback_channel"] if "fallback_channel" in payload else "email").strip(),
+            "fallback_channel": fb,
             "webhook_url_env": str(payload.get("webhook_url_env") or "DQ_WEBHOOK_URL").strip(),
             "smtp_host": str(payload.get("smtp_host") or "").strip(),
             "max_attempts": ma,
@@ -1692,6 +1695,8 @@ class SP07MonitoringScheduler:
             if isinstance(self.service.transport, sp08_core.ProductionNotificationTransport)
             else sp08_core.ProductionNotificationTransport(dry_run=True)
         )
+        if getattr(self.service, "om_alerts", None):
+            outbox_transport.om_publish = self.service.om_alerts.publish
         self.outbox_worker = ops_worker.SP06SchedulerOutboxWorker(
             self.service.outbox,
             outbox_transport,
@@ -1751,6 +1756,9 @@ class SP07MonitoringScheduler:
 
     def drain_outbox_and_sync_incidents(self, *, max_batch: int = 20) -> dict[str, Any]:
         """F-89: Xả Outbox và đồng bộ trạng thái từng incident theo đúng delivery_id thực tế vừa xử lý."""
+        if hasattr(self.outbox_worker.transport, "dry_run"):  # tiến trình gửi nền khởi động ở chế độ mô phỏng; công tắc nằm ở cấu hình
+            with self.service._lock:
+                self.outbox_worker.transport.dry_run = bool(self.service.config_store.get_section("notification_escalation")["value"].get("dry_run", True))
         drain = self.outbox_worker.run_drain_cycle(max_batch=max_batch)
         synced: dict[str, str] = {}
         if drain.get("items"):
@@ -2267,8 +2275,7 @@ class SP07MonitoringScheduler:
                         "incident_id": f"OPS-RETRY-{monitor_id}",
                         "idempotency_key": f"retry-exhausted|{idem_key}",
                         "priority": "P2",
-                        "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
-                        "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+                        **dict(zip(("primary_channel", "fallback_channel"), dr.channels_for_other_messages(notif_cfg))),
                         "recipient": str(mon.get("team_id") or "team_ops"),
                         "message": f"[OPS-RETRY_EXHAUSTED] Monitor {monitor_id} ({mon['asset_fqn']}) kỳ {eff_obs} thất bại sau {retry_meta.get('attempt_count')} lần thử ({eval_status}).",
                         "max_attempts": int(notif_cfg.get("max_attempts", 3)),
@@ -2287,8 +2294,7 @@ class SP07MonitoringScheduler:
                         "incident_id": f"FORECAST-{monitor_id}",
                         "idempotency_key": f"forecast|{idem_key}",
                         "priority": "P3",
-                        "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
-                        "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+                        **dict(zip(("primary_channel", "fallback_channel"), dr.channels_for_other_messages(notif_cfg))),
                         "recipient": str(route["assignee_id"] or route["team_id"]),
                         "message": f"[DỰ BÁO] {mon['name_vi']} ({mon['asset_fqn']}): kỳ {eff_obs} vẫn đạt, theo xu hướng sẽ vượt ngưỡng {when}.",
                         "max_attempts": int(notif_cfg.get("max_attempts", 3)),

@@ -907,6 +907,7 @@ class ProductionNotificationTransport:
         self.kafka_topic = kafka_topic
         self._inner = ops_worker.NotifierOutboxTransport(dry_run=self.dry_run, webhook_url=webhook_url, smtp_host=smtp_host)
         self.sent_audit_log: list[dict[str, Any]] = []
+        self.om_publish: Any = None  # DEC-85: đẩy một sự cố thành kết quả test case
 
     def send(
         self,
@@ -916,10 +917,13 @@ class ProductionNotificationTransport:
         priority: str,
         recipient: str,
         message: str,
+        incident_id: str = "",
     ) -> dr.TransportResponse:
         # Bắt buộc lọc aggregate_only — không bao giờ truyền PII/raw row qua thông báo (R-25)
         safe_msg = dq_engine.sanitize_notification_message(str(message or ""), "aggregate_only")
         self._inner.dry_run = self.dry_run
+        if channel == dr.OM_CHANNEL and not self.dry_run and self.om_publish:
+            return self.om_publish(incident_id)
         if channel == "kafka":
             if self.dry_run:
                 ack = f"kafka-dryrun-{uuid.uuid4().hex[:10]}"
@@ -947,6 +951,7 @@ class SLAEscalationEngine:
         now_iso = cur_dt.isoformat(timespec="seconds")
         tier_sla = self.service.config_store.get_section("tier_sla")["value"]
         notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+        other_ch = dr.channels_for_other_messages(notif_cfg)
         esc_interval_min = max(5, int(notif_cfg.get("escalation_minutes", 30)))
         escalated: list[dict[str, Any]] = []
 
@@ -992,8 +997,8 @@ class SLAEscalationEngine:
                     incident_id=r["incident_id"],
                     idempotency_key=f"esc-{esc_key}",
                     priority=r["priority"],
-                    primary_channel=notif_cfg.get("primary_channel", "oncall_chat"),
-                    fallback_channel=notif_cfg.get("fallback_channel", "email"),
+                    primary_channel=other_ch[0],
+                    fallback_channel=other_ch[1],
                     recipient=target_team,
                     message=safe_msg,
                     max_attempts=int(notif_cfg.get("max_attempts", 3)),

@@ -15,6 +15,7 @@ import openmetadata_adapter as om_adapter
 
 log = logging.getLogger(__name__)
 TZ_VN = timezone(timedelta(hours=7))
+OWN_DEFINITION = "dqEarlyWarningMonitor"  # DEC-85: mô tả có thể bị sửa ở OpenMetadata, loại test thì không
 FIELDS = "testDefinition,testSuite,testCaseResult"
 
 # Tên test definition chuẩn của OpenMetadata -> nhóm chất lượng của EW; so theo thứ tự, mẫu cụ thể đứng trước
@@ -37,6 +38,8 @@ def normalize(tc: dict[str, Any]) -> dict[str, Any] | None:
     """Một test case ở dạng gọn; None khi không gắn với bảng hoặc do chính EW đẩy sang (tránh vòng lặp)."""
     link = str(tc.get("entityLink") or "")
     if "::table::" not in link or tc.get("deleted") or str(tc.get("description") or "").startswith("dq_ew "):
+        return None
+    if (tc.get("testDefinition") or {}).get("name") == OWN_DEFINITION:
         return None
     table, _, rest = link.split("::table::", 1)[1].rstrip(">").partition("::")
     tdef = tc.get("testDefinition") or {}
@@ -134,7 +137,7 @@ class OmTests:
         known = next((x for x in self.items if x["monitor_id"] == monitor_id), None)
         if not known or self._adapter() is None:
             return None
-        path = om_adapter.api_path("test_case_by_name", name=urllib.parse.quote(known["fqn"], safe=""))
+        path = om_adapter.api_path("test_case_by_name", name=known["fqn"])
         return normalize(self._adapter()._req("GET", f"{path}?fields={urllib.parse.quote(FIELDS)}"))
 
     def suggest(self, table_fqn: str, templates: list[dict[str, Any]]) -> dict[str, Any]:

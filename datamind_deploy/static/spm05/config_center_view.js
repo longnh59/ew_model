@@ -614,8 +614,8 @@
       } else if (subTab === "notify") {
         const nf = (secs.notification_escalation && secs.notification_escalation.value) || {};
         const ready = cc.notification_runtime || {};
-        const CH = [["oncall_chat", "Nhóm chat (webhook)"], ["email", "Email"], ["kafka", "Kafka"]];
-        const chOpts = v => CH.map(([k, t]) => `<option value="${k}" ${v === k ? "selected" : ""}>${t}${ready[k] ? "" : " · máy chủ chưa khai báo"}</option>`).join("");
+        const CH = [["oncall_chat", "Nhóm chat (webhook)"], ["email", "Email"], ["kafka", "Kafka"], ["openmetadata", "OpenMetadata"]];
+        const chOpts = (v, list = CH) => list.map(([k, t]) => `<option value="${k}" ${v === k ? "selected" : ""}>${t}${ready[k] ? "" : ` · ${k === "openmetadata" ? "chưa kết nối" : "máy chủ chưa khai báo"}`}</option>`).join("");
         body = `
           <div class="stack-md">
             <section class="card stack-sm">
@@ -623,24 +623,29 @@
               <form id="notifyForm" class="stack-sm" novalidate>
                 <div class="grid-3">
                   <div class="form-group"><label for="ntPrimary">Kênh chính</label><select class="select" id="ntPrimary">${chOpts(nf.primary_channel)}</select></div>
-                  <div class="form-group"><label for="ntFallback">Kênh dự phòng</label><select class="select" id="ntFallback"><option value="">Không dùng</option>${chOpts(nf.fallback_channel)}</select></div>
+                  <div class="form-group"><label for="ntFallback">Kênh dự phòng</label><select class="select" id="ntFallback"><option value="">Không dùng</option>${chOpts(nf.fallback_channel, CH.slice(0, 3))}</select></div>
                   ${field("ntEsc", "escalation_minutes", "Chuyển cấp nếu quá hạn thêm (phút)", nf.escalation_minutes, 'type="number" min="5" max="1440"', "Quá hạn xử lý thêm chừng này phút mà chưa xong thì báo lên đội chuyển cấp.")}
                   ${field("ntMax", "max_attempts", "Số lần thử gửi", nf.max_attempts, 'type="number" min="1" max="10"', "Gửi lỗi hết số lần này thì tin chuyển sang Gửi hỏng và phải bấm gửi lại.")}
                   ${field("ntBackoff", "backoff_seconds", "Chờ giữa hai lần thử (giây)", nf.backoff_seconds, 'type="number" min="5" max="3600"', "Đặt dài hơn nếu kênh nhận hay giới hạn tần suất.")}
                 </div>
                 <label class="small"><input type="checkbox" id="ntLive" ${nf.dry_run ? "" : "checked"}> Gửi thật ra ngoài hệ thống</label>
                 <p class="small muted">Địa chỉ webhook, máy chủ email và người nhận email khai báo trên máy chủ (DQ_WEBHOOK_URL, DQ_SMTP_HOST, DQ_SMTP_TO). Người phụ trách được ghi tên trong nội dung tin.</p>
+                <p class="small" id="ntOmNote">Mỗi sự cố được ghi thành kết quả test case Failed của bảng trong OpenMetadata, đóng sự cố thì ghi Success. Cảnh báo của OpenMetadata gửi tới người nhận. Dự báo, nhắc quá hạn và bảng chưa có trong OpenMetadata đi kênh dự phòng.</p>
                 <div class="inline-error" data-err="_" role="alert"></div>
                 ${canManage ? '<div class="row-wrap"><button type="submit" class="btn btn-primary">Lưu</button><button type="button" class="btn" id="btnNotifyTest">Gửi thử kênh chính</button></div>' : ""}
               </form>
             </section>
+            ${ready.openmetadata && canManage ? `<section class="card stack-sm" id="omAlerts">
+              <div class="card-header"><h2 class="card-title">Cảnh báo trong OpenMetadata</h2><button type="button" class="btn btn-sm" id="btnAddOmAlert" disabled>Thêm cảnh báo</button></div>
+              <div id="omAlertsBody"><p role="status" class="small muted">Đang đọc từ OpenMetadata…</p></div>
+            </section>` : ""}
             <section class="card stack-sm">
               <h2 class="card-title">Thông báo đã tạo</h2>
               <div class="table-wrap"><table class="data-table">
                 <thead><tr><th scope="col">Mã</th><th scope="col">Sự cố</th><th scope="col">Kênh</th><th scope="col">Số lần thử</th><th scope="col">Trạng thái</th><th scope="col">Lỗi gần nhất</th><th scope="col">Thao tác</th></tr></thead>
                 <tbody>${(gov.outbox_deliveries || []).map(function (o) {
                   const canReplay = (o.state === "DEAD_LETTER" || o.state === "FAILED");
-                  return `<tr><td class="mono">${UI.esc(o.delivery_id)}</td><td class="mono">${UI.esc(o.incident_id)}</td><td>${UI.esc((CH.find(c => c[0] === o.active_channel) || ["", o.active_channel])[1])}</td><td class="tabular">${o.attempt_count}/${o.max_attempts}</td><td>${UI.statusBadge(o.state)}</td><td class="xs muted">${UI.esc(o.last_error || "—")}</td><td>${canReplay ? `<button type="button" class="btn btn-sm" data-replay-dlq="${UI.esc(o.delivery_id)}">Gửi lại</button>` : "—"}</td></tr>`;
+                  return `<tr><td class="mono">${UI.esc(o.delivery_id)}</td><td class="mono">${UI.esc(o.incident_id)}</td><td>${UI.esc((CH.find(c => c[0] === o.active_channel) || ["", o.active_channel])[1])}</td><td class="tabular">${o.attempt_count}/${o.max_attempts}</td><td>${UI.statusBadge(o.state, o.active_channel === "openmetadata" && o.state === "DELIVERED" ? "OpenMetadata đã nhận" : undefined)}</td><td class="xs muted">${UI.esc(o.last_error || "—")}</td><td>${canReplay ? `<button type="button" class="btn btn-sm" data-replay-dlq="${UI.esc(o.delivery_id)}">Gửi lại</button>` : "—"}</td></tr>`;
                 }).join("")}</tbody>
               </table></div>
             </section>
@@ -990,9 +995,17 @@
         };
         notifyForm.addEventListener("submit", ev => {
           ev.preventDefault();
-          if (nq("#ntLive").checked && secs.notification_escalation.value.dry_run) UI.confirmDialog("Bắt đầu gửi thật?", "Từ lượt kế tiếp, cảnh báo sẽ được gửi ra ngoài hệ thống tới người nhận thật.", saveNotify, "Gửi thật");
+          const cur = secs.notification_escalation.value;
+          if (nq("#ntLive").checked && (cur.dry_run || (nq("#ntPrimary").value === "openmetadata" && cur.primary_channel !== "openmetadata"))) UI.confirmDialog("Bắt đầu gửi thật?", nq("#ntPrimary").value === "openmetadata" ? "Từ lượt kế tiếp, Early Warning ghi test case và kết quả vào OpenMetadata, cảnh báo ở đó gửi tới người nhận thật." : "Từ lượt kế tiếp, cảnh báo sẽ được gửi ra ngoài hệ thống tới người nhận thật.", saveNotify, "Gửi thật");
           else saveNotify();
         });
+        const syncOm = () => {
+          const om = nq("#ntPrimary").value === "openmetadata";
+          nq("#ntOmNote").classList.toggle("hidden", !om);
+          nq("#btnNotifyTest")?.classList.toggle("hidden", om); // gửi thử nằm trong màn hình cảnh báo của OpenMetadata
+        };
+        nq("#ntPrimary").addEventListener("change", syncOm);
+        syncOm();
         nq("#btnNotifyTest")?.addEventListener("click", async () => {
           const ch = nq("#ntPrimary");
           const modal = UI.openModal("Gửi thử: " + ch.selectedOptions[0].textContent.split(" · ")[0], '<p role="status">Đang gửi…</p>', '<button type="button" class="btn" data-close-modal>Đóng</button>');
@@ -1001,6 +1014,47 @@
             if (modal.isConnected) modal.querySelector(".modal-body").innerHTML = `<div class="stack-sm"><div>${UI.statusBadge(r.sent ? "PASS" : "FAIL", r.sent ? "Đã gửi" : "Chưa gửi được")}</div><p>${UI.esc(r.cause || "Kiểm tra kênh nhận để chắc chắn tin đã tới.")}</p>${r.technical_detail ? `<details><summary class="small">Chi tiết kỹ thuật</summary><pre class="mono xs probe-detail">${UI.esc(r.technical_detail)}</pre></details>` : ""}</div>`;
           } catch (err) { if (modal.isConnected) modal.querySelector(".modal-body").innerHTML = `<div class="inline-error" role="alert">${UI.esc(err.message)}</div>`; }
         });
+      }
+
+      const omBox = container.querySelector("#omAlertsBody");
+      if (omBox) {
+        const load = async () => {
+          let d;
+          try { d = await API.get("/api/v2/config/om-alerts"); } catch (err) { omBox.innerHTML = `<div class="inline-error" role="alert">${UI.esc(err.message)}</div>`; return; }
+          const live = d.alerts.filter(a => a.enabled && a.on_failed);
+          const link = d.manage_url ? `<a href="${UI.esc(d.manage_url)}" target="_blank" rel="noopener noreferrer">Mở trong OpenMetadata</a>` : "";
+          omBox.innerHTML = `<div class="stack-sm">
+            ${d.error ? `<div class="inline-error" role="alert">${UI.esc(d.error)}</div>` : ""}
+            ${d.missing.length ? `<div class="inline-error" role="alert">Tài khoản đồng bộ còn thiếu quyền: ${UI.esc(d.missing.join("; "))}.</div>` : ""}
+            ${!d.error && !live.length ? '<p class="small">Chưa có cảnh báo nào đang bật cho test case Failed, nên kết quả ghi sang sẽ không tới ai.</p>' : ""}
+            ${d.alerts.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Tên</th><th scope="col">Phạm vi</th><th scope="col">Người nhận</th><th scope="col">Trạng thái</th></tr></thead>
+              <tbody>${d.alerts.map(a => `<tr><td>${UI.esc(a.title)}</td><td>${UI.esc(a.scope.join(", ") || "Mọi bảng")}</td><td>${UI.esc(a.to.join("; ") || "Chưa có")}</td><td>${UI.statusBadge(!a.enabled ? "NONE" : a.on_failed ? "PASS" : "WARN", !a.enabled ? "Đang tắt" : a.on_failed ? "Đang bật" : "Không báo khi Failed")}</td></tr>`).join("")}</tbody></table></div>` : ""}
+            <p class="small muted">Cảnh báo áp dụng cho cả test case OpenMetadata tự chạy. Sửa, tắt, gửi thử và gửi tới địa chỉ riêng làm trong OpenMetadata. ${link}</p></div>`;
+          const btn = container.querySelector("#btnAddOmAlert");
+          btn.disabled = false;
+          btn.onclick = () => {
+            const opts = o => Object.entries(o).map(([k, t]) => `<option value="${UI.esc(k)}">${UI.esc(t)}</option>`).join("");
+            const modal = UI.openModal("Thêm cảnh báo", `<form id="omAlertForm" class="stack-sm" novalidate>
+              <div class="form-group"><label for="oaTitle">Tên</label><input class="input" id="oaTitle" maxlength="100" value="Lỗi chất lượng dữ liệu"><div class="inline-error" data-err="title" role="alert"></div></div>
+              <div class="form-group"><label for="oaDomain">Miền</label><select class="select" id="oaDomain"><option value="">Mọi miền</option>${d.domains.map(x => `<option>${UI.esc(x)}</option>`).join("")}</select><div class="inline-error" data-err="domain" role="alert"></div></div>
+              <div class="form-group"><label for="oaTo">Người nhận</label><select class="select" id="oaTo">${opts(d.recipients)}</select></div>
+              <div class="form-group"><label for="oaCh">Kênh</label><select class="select" id="oaCh">${opts(d.channels)}</select><p class="small muted">Email dùng máy chủ thư của OpenMetadata. Kênh chat dùng địa chỉ khai báo trong hồ sơ người dùng hoặc nhóm ở OpenMetadata.</p></div>
+              <div class="inline-error" data-err="_" role="alert"></div></form>`, '<button type="button" class="btn" data-close-modal>Hủy</button><button type="submit" form="omAlertForm" class="btn btn-primary">Tạo trong OpenMetadata</button>');
+            const form = modal.querySelector("form");
+            form.addEventListener("submit", async ev => {
+              ev.preventDefault();
+              const go = modal.querySelector('[type="submit"]');
+              go.disabled = true;
+              try {
+                await API.post("/api/v2/config/om-alerts", { title: form.oaTitle.value, domain: form.oaDomain.value, to: form.oaTo.value, channel: form.oaCh.value });
+                UI.closeModal();
+                UI.showToast("Đã tạo cảnh báo trong OpenMetadata", "success");
+                load();
+              } catch (err) { UI.fieldErrors(form, { [err.payload?.field || "_"]: err.message }); go.disabled = false; }
+            });
+          };
+        };
+        load();
       }
 
       if (subTab === "agents" && canManage) {

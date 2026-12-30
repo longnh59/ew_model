@@ -54,6 +54,15 @@ class DeliveryState:
     )
 
 
+OM_CHANNEL = "openmetadata"  # DEC-85
+
+
+def channels_for_other_messages(cfg: dict[str, Any]) -> tuple[str, str]:
+    """Kênh cho tin không phải kết quả đo (dự báo, quá hạn, cạn lần thử): OpenMetadata không nhận được nên đi kênh dự phòng."""
+    primary, fallback = str(cfg.get("primary_channel") or "oncall_chat"), str(cfg.get("fallback_channel", "email") or "")
+    return (fallback, "") if primary == OM_CHANNEL else (primary, fallback)
+
+
 def map_delivery_state_to_incident_status(rec: dict[str, Any] | None) -> str:
     """F-89: Ánh xạ chính xác trạng thái từ bản ghi notification_delivery thực tế sang incident.notification_status.
 
@@ -146,6 +155,7 @@ class TransportResponse:
     duplicate_suppressed: bool = False
     dry_run: bool = False
     suppressed: bool = False
+    use_fallback: bool = False  # kênh từ chối hẳn: chuyển ngay sang kênh dự phòng thay vì dừng
 
 
 class FakeDeliveryTransport:
@@ -407,6 +417,7 @@ class NotificationDeliveryOutbox:
             priority=item["priority"],
             recipient=item["recipient"],
             message=item["message"],
+            **({"incident_id": item["incident_id"]} if chan == OM_CHANNEL else {}),
         )
 
         # Simulate worker crash AFTER transport accepted, BEFORE persisting confirmation to SQLite!
@@ -479,7 +490,8 @@ class NotificationDeliveryOutbox:
         max_att = int(item["max_attempts"])
         has_fallback = bool(item["fallback_channel"]) and (chan == item["primary_channel"])
 
-        if not resp.retryable:
+        go_fallback = has_fallback and resp.use_fallback
+        if not resp.retryable and not go_fallback:
             # Non-retryable (e.g. HTTP 400) -> terminal FAILED (and DEAD_LETTER)
             next_state = DeliveryState.FAILED
             self.con.execute(
@@ -492,7 +504,7 @@ class NotificationDeliveryOutbox:
             self.con.commit()
             return self.get(did)
 
-        if attempt_no >= max_att:
+        if attempt_no >= max_att or go_fallback:
             if has_fallback:
                 # Escalate to configured fallback channel with fresh attempt budget on fallback!
                 fb_ch = item["fallback_channel"]

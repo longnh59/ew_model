@@ -224,7 +224,7 @@
               <details class="small"><summary>Thông tin thêm</summary>
                 <div class="kv-row"><span>Cách phát hiện</span><span class="mono xs">${UI.esc(inc.threshold_text)}</span></div>
                 <div class="kv-row"><span>Thông báo</span>${UI.statusBadge(inc.notification_status, NOTIFY_VI[inc.notification_status])}</div>
-                <div class="kv-row"><span>Đồng bộ OpenMetadata</span>${UI.statusBadge(inc.om_sync_status)}</div>
+                ${inc.om_sync_status === "SYNCED" ? `<div class="kv-row"><span>OpenMetadata</span><span>Đã ghi thành kết quả test case</span></div>` : ""}
                 <div class="kv-row"><span>Nguồn</span><span>${UI.esc(UI.originVi(inc.provenance))}</span></div>
               </details>
             </section>

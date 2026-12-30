@@ -339,7 +339,7 @@ class OpenMetadataRestIamCatalog:
                 "id": did,
                 "om_id": str(d.get("id") or did),
                 "name": str(d.get("displayName") or d.get("name") or did),
-                "fqn": str(d.get("fullyQualifiedName") or did),
+                "fqn": str(d.get("fullyQualifiedName") or d.get("name") or did),
                 "owners": _normalize_owners(d),
             }
 

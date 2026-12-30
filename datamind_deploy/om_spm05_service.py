@@ -60,6 +60,7 @@ import sp18_ai_plans_and_executor as sp18_mod
 import sp21_om_governance as sp21_mod
 import sp25_repair_jobs as sp25_repair
 import sp26_om_tests as sp26
+import sp28_om_alerts as sp28
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 logger = logging.getLogger("om_spm05_service")
@@ -389,6 +390,7 @@ class SPM05OperatorService:
         self.worker_id = str(worker_id or "sp08-web-worker")
         self._lock = threading.RLock()
         self.om_tests = sp26.OmTests(self)
+        self.om_alerts = sp28.OmAlerts(self)
         self._om_sync_lock = threading.RLock()  # một lần đọc OpenMetadata tại một thời điểm; luôn lấy TRƯỚC _lock
         self._om_refresh_stop = threading.Event()
         self._om_refresh_thread = None
@@ -2656,13 +2658,14 @@ class SPM05OperatorService:
                     }
 
             self.con.execute(
-                "UPDATE spm05_incident SET incident_status='RESOLVED', recovery_status='VERIFIED', om_sync_status='SYNCED', "
+                "UPDATE spm05_incident SET incident_status='RESOLVED', recovery_status='VERIFIED', "
                 "verified_downstreams_json=?, close_reason=?, close_note=?, closed_at=?, version=version+1 WHERE incident_id=?",
                 (json.dumps(list(verified_downstreams or [])), close_reason, verification_note, _now_iso(), incident_id),
             )
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "manual_close_incident", "incident", incident_id, inc["domain"],
                         inc["incident_status"], "RESOLVED", f"Đóng thủ công ({close_reason}): {verification_note}")
             self.con.commit()
+            self.om_alerts.on_close(inc, close_reason)
             return {"status_code": 200, "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone())}
 
     # ==========================================================
@@ -4541,10 +4544,27 @@ class SPM05OperatorService:
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}
 
-    @staticmethod
-    def _notification_runtime():
+    def _notification_runtime(self):
         """Kênh nào máy chủ đã khai báo địa chỉ. Địa chỉ webhook là bí mật nên chỉ trả có/không."""
-        return {"oncall_chat": bool(os.environ.get("DQ_WEBHOOK_URL")), "email": bool(os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO")), "kafka": bool(os.environ.get("DQ_KAFKA_BROKERS"))}
+        return {"oncall_chat": bool(os.environ.get("DQ_WEBHOOK_URL")), "email": bool(os.environ.get("DQ_SMTP_HOST") and os.environ.get("DQ_SMTP_TO")), "kafka": bool(os.environ.get("DQ_KAFKA_BROKERS")),
+                dr.OM_CHANNEL: self.om_alerts.adapter() is not None}
+
+    def om_alerts_overview(self, session_id):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        return {"status_code": 200, **self.om_alerts.overview()}
+
+    def create_om_alert(self, session_id, body):
+        auth = self.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        res = self.om_alerts.create(body or {})
+        with self._lock:
+            self._audit(auth["user"]["user_id"], auth["user"]["role"], "om_alert_create", "openmetadata", res.get("name") or "alert", str(body.get("domain") or "all"),
+                        None, "CREATED" if res["status_code"] == 200 else "FAILED", res.get("error") or f"Tạo cảnh báo “{body.get('title')}” trong OpenMetadata")
+            self.con.commit()
+        return res
 
     def send_test_notification(self, session_id, body):
         """Gửi một tin thử qua đúng kênh đang cấu hình; người bấm thấy ngay kết quả thật (R-23)."""
@@ -4552,7 +4572,7 @@ class SPM05OperatorService:
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         channel = str(body.get("channel") or "")
-        if channel not in self._notification_runtime():
+        if channel not in self._notification_runtime() or channel == dr.OM_CHANNEL:  # OpenMetadata gửi thử ngay trong màn hình cảnh báo của nó
             return {"status_code": 400, "field": "channel", "error": "Kênh thông báo không hợp lệ."}
         actor = auth["user"]
         if not self.production_mode:

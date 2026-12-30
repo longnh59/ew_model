@@ -559,6 +559,16 @@ def _v2_notification_test(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_om_alerts(svc, _m, _body, headers, query):
+    r = svc.om_alerts_overview(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_om_alert_create(svc, _m, body, headers, query):
+    r = svc.create_om_alert(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
 def _v2_ops_status(svc, _m, _body, headers, query):
     r = svc.get_operations_status(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -858,6 +868,8 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
     ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),
     ("POST", re.compile(r"^/api/v2/config/notifications/test$"), _v2_notification_test),
+    ("GET", re.compile(r"^/api/v2/config/om-alerts$"), _v2_om_alerts),
+    ("POST", re.compile(r"^/api/v2/config/om-alerts$"), _v2_om_alert_create),
     ("GET", re.compile(r"^/api/v2/operations/status$"), _v2_ops_status),
     ("POST", re.compile(r"^/api/v2/operations/sla-check$"), _v2_ops_sla_check),
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
