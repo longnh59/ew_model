@@ -3190,10 +3190,12 @@ class SPM05OperatorService:
                 "mappings": [m for m in mappings if m.get("status") != "ROLLED_BACK"],
                 "dialect_matrix": sp12_col.get_dialect_support_matrix(),
                 "register_options": {
-                    "domains": [{"id": i, "name": x.get("name_vi") or x.get("display_name") or x.get("name") or i} for i, x in self.iam.domains_by_id.items()],
+                    "domains": [{"id": i, "name": x.get("name_vi") or x.get("display_name") or x.get("name") or i} for i, x in self.iam.domains_by_id.items()
+                                if can_manage or self.iam.domain_in_scope(user, i)],
+                    "me": None if can_manage else user["user_id"],
                     "users": [{"id": u["user_id"], "name": u.get("display_name") or u["user_id"]} for u in self.iam.users_by_id.values() if u.get("active")],
                     "teams": [{"id": i, "name": x.get("name") or i} for i, x in self.iam.teams_by_id.items()],
-                } if can_manage else None,
+                } if "register_table" in user["permissions"] else None,
                 "can_configure": "configure_monitor" in user["permissions"],
                 "can_activate": "activate_monitor" in user["permissions"],
                 "default_consecutive_n": self.config_store.get_section("detector_parameters")["value"].get("consecutive_n_default", 1),

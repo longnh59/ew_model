@@ -21,7 +21,7 @@ ROLE_PERMISSIONS = {
         "view_workspace", "view_data_health", "view_asset", "view_incidents",
         "claim_incident", "assign_incident", "use_ai_advisor", "propose_plan",
         "simulate_plan", "remeasure_incident", "close_incident", "view_audit",
-        "view_monitors", "configure_monitor",
+        "view_monitors", "configure_monitor", "register_table",
     }),
     "Data Steward": frozenset({
         "view_workspace", "view_data_health", "view_asset", "view_incidents",
@@ -47,7 +47,7 @@ ROLE_PERMISSIONS = {
         "view_workspace", "view_data_health", "view_asset", "view_incidents",
         "claim_incident", "assign_incident", "transfer_team", "use_ai_advisor",
         "propose_plan", "approve_plan", "reject_plan", "simulate_plan", "execute_plan", "remeasure_incident",
-        "close_incident", "view_monitors", "configure_monitor", "activate_monitor",
+        "close_incident", "view_monitors", "configure_monitor", "activate_monitor", "register_table",
         "view_governance", "manage_governance", "view_audit", "manage_sync",
         "reset_demo",
     }),
@@ -95,7 +95,7 @@ DEMO_UNITS = {"banking": "Ngân hàng", "finance": "Tài chính", "ecommerce": "
 DEMO_GROUPS = {"DE": "Kỹ thuật dữ liệu", "DQ": "Chất lượng dữ liệu", "OPS": "Vận hành", "BIZ": "Nghiệp vụ"}
 LIMITS = {
     "view_data_health": {"view_asset"},
-    "view_monitors": {"configure_monitor", "activate_monitor"},
+    "view_monitors": {"configure_monitor", "activate_monitor", "register_table"},
     "view_governance": {"manage_sync", "manage_governance", "reset_demo"},
     "claim_incident": set(), "assign_incident": {"transfer_team"},
     "close_incident": set(), "remeasure_incident": set(),

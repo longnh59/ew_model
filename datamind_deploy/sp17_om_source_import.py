@@ -965,10 +965,12 @@ class SP17OpenMetadataSourceManager:
         return out
 
     def register_local_table(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
-        auth = self.svc.iam.authorize(session_id, "manage_governance")
+        auth = self.svc.iam.authorize(session_id, "register_table")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         user, iam = auth["user"], self.svc.iam
+        can_manage = "manage_governance" in user["permissions"]
+        mine = lambda dom: can_manage or iam.domain_in_scope(user, dom or "unassigned")
         text = lambda k: str(body.get(k) or "").strip()
         sch, tbl, domain, team, owner = text("schema_name"), text("table_name"), text("domain"), text("team_id"), text("owner_id")
         bad = lambda msg: {"status_code": 400, "error": msg}
@@ -979,6 +981,8 @@ class SP17OpenMetadataSourceManager:
             return bad("Tên schema hoặc bảng không hợp lệ.")
         if domain not in iam.domains_by_id:
             return bad("Chọn miền dữ liệu có trong OpenMetadata.")
+        if not mine(domain):
+            return {"status_code": 403, "error": "Bạn chỉ khai báo được bảng thuộc miền dữ liệu của mình."}
         if owner and not (iam.users_by_id.get(owner) or {}).get("active"):
             return bad("Người phụ trách không có hoặc đã ngừng hoạt động.")
         if team and team not in iam.teams_by_id:
@@ -996,12 +1000,17 @@ class SP17OpenMetadataSourceManager:
             return bad(f"Kết nối “{conn['name']}” không có bảng {info['schema']}.{tbl}, hoặc tài khoản không được đọc bảng này.")
         sch = info["schema"]
         with self._lock:
-            used = self.con.execute("SELECT fqn FROM sp17_om_source_mapping WHERE conn_id=? AND physical_schema=? AND physical_table=? AND status != 'ROLLED_BACK'", (conn["conn_id"], sch, tbl)).fetchone()
-            if used:
+            used = self.con.execute("SELECT fqn, domain, status FROM sp17_om_source_mapping WHERE conn_id=? AND LOWER(physical_schema)=LOWER(?) AND LOWER(physical_table)=LOWER(?) ORDER BY status='ROLLED_BACK'", (conn["conn_id"], sch, tbl)).fetchone()
+            if used and not mine(used["domain"]):  # kể cả bảng đã gỡ: không được kéo bảng của miền khác về miền mình
+                return {"status_code": 409, "error_code": "TABLE_IN_OTHER_DOMAIN", "error": "Bảng này đã được gắn với miền dữ liệu khác. Liên hệ quản trị viên."}
+            if used and used["status"] != "ROLLED_BACK":
                 return {"status_code": 409, "error_code": "TABLE_ALREADY_LINKED", "error": f"Bảng này đã có trong hệ thống: {used['fqn']}.", "fqn": used["fqn"]}
-            twins = [f for f, a in self.svc.fixture["assets"].items() if a.get("source") != "EW_LOCAL" and f.lower().endswith(f".{sch}.{tbl}".lower())]
+            twins = [(f, mine(a.get("domain"))) for f, a in self.svc.fixture["assets"].items() if a.get("source") != "EW_LOCAL" and f.lower().endswith(f".{sch}.{tbl}".lower())]
+            if twins and not can_manage:  # xác nhận "đây là bảng khác" là việc của quản trị viên, nếu không sẽ lách được phân quyền theo miền
+                seen = next((f for f, ok in twins if ok), None)
+                return {"status_code": 409, "error_code": "OM_TABLE_EXISTS", "error": f"OpenMetadata đã có {seen or 'bảng cùng tên ở miền dữ liệu khác'}. Nhờ quản trị viên liên kết bảng đó, hoặc khai báo giúp nếu đây là bảng khác."}
             if twins and not body.get("confirmed_not_in_om"):
-                return {"status_code": 409, "error_code": "OM_TABLE_EXISTS", "error": f"OpenMetadata đã có {twins[0]}. Hãy liên kết bảng đó. Chỉ thêm mới nếu đây là bảng khác ở hệ thống khác.", "fqn": twins[0]}
+                return {"status_code": 409, "error_code": "OM_TABLE_EXISTS", "can_confirm": True, "error": f"OpenMetadata đã có {twins[0][0]}. Hãy liên kết bảng đó. Chỉ thêm mới nếu đây là bảng khác ở hệ thống khác.", "fqn": twins[0][0]}
             db = re.sub(r"\W", "_", str(cfg.get("database") or "main")) if conn["db_type"] != "sqlite" else "main"
             fqn, now = f"{conn['conn_id']}.{db}.{sch}.{tbl}", _now_iso()
             old = self.con.execute("SELECT mapping_id FROM sp17_om_source_mapping WHERE fqn=? AND om_entity_type='local_table'", (fqn,)).fetchone()

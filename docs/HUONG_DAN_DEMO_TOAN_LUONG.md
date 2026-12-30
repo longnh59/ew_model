@@ -137,7 +137,7 @@ Người thực hiện: kỹ sư tạo, quản trị viên bật chính thức. 
 6. Bấm **Lưu, theo dõi thử**.
 7. Quản trị viên mở **Giám sát**, chọn **Khác > Bật chính thức** và xác nhận.
 
-Khi bảng chưa có trong OpenMetadata, quản trị viên bấm **Khai báo bảng tại đây** ở mục 2. Khi lưu, hệ thống đo thêm tối đa 13 kỳ đã qua để có đường xu hướng.
+Khi bảng chưa có trong OpenMetadata, kỹ sư hoặc quản trị viên bấm **Khai báo bảng tại đây** ở mục 2. Khi lưu, hệ thống đo thêm tối đa 13 kỳ đã qua để có đường xu hướng.
 
 Kết quả: giám sát ở chế độ Chính thức. Ở chế độ Theo dõi thử, hệ thống vẫn đo nhưng không mở sự cố.
 
@@ -255,7 +255,7 @@ Kết quả: sự cố ở trạng thái Đã xử lý. Tab **Lịch sử** ghi 
 | Số bảng ít hơn OpenMetadata | Bảng hệ thống được ẩn, hoặc tài khoản đồng bộ không có quyền xem | Đối chiếu dòng "Đã nhận … bảng" trên trang liên kết bảng |
 | Bảng không liên kết được do khác loại | Kết nối đang chọn khác loại cơ sở dữ liệu với bảng | Tạo kết nối đúng loại rồi liên kết lại |
 | Giám sát ghi Không đo được | Cột, ngưỡng hoặc bảng không hợp lệ; nguyên nhân ghi ở cột Lần đo gần nhất | Bấm **Sửa cấu hình** |
-| Kỹ sư không tạo được giám sát trên một bảng | Bảng chưa được liên kết | Quản trị viên thực hiện bước 2 |
+| Kỹ sư không tạo được giám sát trên một bảng | Bảng chưa được liên kết | Bảng có trong OpenMetadata: quản trị viên thực hiện bước 2. Bảng chưa có: kỹ sư khai báo tại form tạo giám sát |
 | Đo ngay không mở sự cố | Giám sát ở chế độ Theo dõi thử, hoặc dữ liệu của kỳ không lỗi | Bật chính thức; chạy lại lệnh tại mục 2.3 |
 | Kiểm tra job báo sai mật khẩu | Mật khẩu `ew_fix` đã đổi ở lần chạy lệnh gần nhất | Sửa job, nhập mật khẩu mới |
 | AI trả lời bị cắt giữa chừng | Giới hạn độ dài trả lời thấp | Tăng giới hạn trong Kết nối AI cá nhân |

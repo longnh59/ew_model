@@ -951,10 +951,15 @@ class TestForecastAndFlow(_Base):
     def test_table_missing_from_om_can_be_declared_here_and_removed(self):
         body = {"conn_id": "CONN-T", "table_name": "don_hang", "domain": "banking", "owner_id": "usr_de_bank", "tier": 1, "description": "Đơn hàng"}
         reg = self.svc.register_local_table
-        self.assertEqual(reg(DE, body)["status_code"], 403)
+        for sess in ("sess-st-fin", "sess-mgr-exec"):
+            self.assertEqual(reg(sess, body)["status_code"], 403, sess)
+        self.assertEqual(reg(DE, {**body, "domain": "telecom"})["status_code"], 403)  # ngoài miền của mình
+        opts = lambda s: self.svc.get_monitor_config_data(s)["register_options"]
+        self.assertEqual({x["id"] for x in opts(DE)["domains"]}, {"banking", "finance"})
+        self.assertIsNone(opts("sess-st-fin"))
         for bad in ({"domain": "khong_co"}, {"owner_id": "ai_do"}, {"owner_id": ""}, {"table_name": "a;b"}, {"table_name": "khong_co"}, {"tier": 9}, {"conn_id": "x"}):
             self.assertEqual(reg(ADMIN, {**body, **bad})["status_code"], 400, bad)
-        r = reg(ADMIN, body)
+        r = reg(DE, body)
         self.assertEqual(r["status_code"], 201, r)
         fqn = r["asset"]["fqn"]
         self.assertEqual(reg(ADMIN, body)["error_code"], "TABLE_ALREADY_LINKED")
@@ -964,11 +969,16 @@ class TestForecastAndFlow(_Base):
         self.assertEqual(self.svc.get_asset_detail("sess-de-tel", fqn)["status_code"], 403)
         self.assertEqual(self.svc.rollback_om_mapping(ADMIN, r["asset"]["mapping_id"])["status_code"], 200)
         self.assertNotIn(fqn, self.svc.fixture["assets"])
+        for name in ("don_hang", "DON_HANG"):  # miền khác không kéo được bảng về mình, kể cả sau khi gỡ hoặc đổi chữ hoa
+            hop = reg("sess-de-tel", {**body, "table_name": name, "domain": "telecom", "owner_id": "usr_de_tel"})
+            self.assertEqual((hop["error_code"], fqn in hop["error"]), ("TABLE_IN_OTHER_DOMAIN", False), hop)
         self.assertEqual(reg(ADMIN, body)["asset"]["asset_id"], r["asset"]["asset_id"])  # khai báo lại vẫn khớp giám sát cũ
         self.svc.fixture["assets"]["kho.db.main.don_hang2"] = {"fqn": "kho.db.main.don_hang2", "domain": "banking"}
         with closing(sqlite3.connect(self.src)) as c, c:
             c.execute("CREATE TABLE don_hang2 (observed_for TEXT)")
         self.assertEqual(reg(ADMIN, {**body, "table_name": "don_hang2"})["error_code"], "OM_TABLE_EXISTS")
+        hop = reg("sess-de-tel", {**body, "table_name": "don_hang2", "domain": "telecom", "confirmed_not_in_om": True})
+        self.assertEqual((hop["error_code"], "kho.db" in hop["error"]), ("OM_TABLE_EXISTS", False), hop)  # kỹ sư không tự xác nhận thay quản trị viên
         self.assertEqual(reg(ADMIN, {**body, "table_name": "don_hang2", "confirmed_not_in_om": True})["status_code"], 201)
 
 

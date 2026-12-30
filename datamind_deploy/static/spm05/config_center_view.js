@@ -15,7 +15,7 @@
     claim_incident:"Tiếp nhận",assign_incident:"Phân công",remeasure_incident:"Đo lại dữ liệu",close_incident:"Đóng sự cố",
     transfer_team:"Chuyển nhóm",use_ai_advisor:"Trợ lý AI",propose_plan:"Đề xuất phương án",simulate_plan:"Chạy thử",
     approve_plan:"Phê duyệt",reject_plan:"Từ chối",execute_plan:"Thực thi",verify_recovery:"Xác minh phục hồi",
-    configure_monitor:"Chỉnh giám sát",activate_monitor:"Bật giám sát",manage_exceptions:"Quản lý ngoại lệ",
+    configure_monitor:"Chỉnh giám sát",register_table:"Khai báo bảng chưa có trong OpenMetadata",activate_monitor:"Bật giám sát",manage_exceptions:"Quản lý ngoại lệ",
     view_audit:"Xem nhật ký",confirm_tier:"Xác nhận mức ưu tiên",manage_sync:"Đồng bộ",manage_governance:"Quản lý cấu hình",
     reset_demo:"Đặt lại dữ liệu thử nghiệm",view_kpi_reports:"Xem báo cáo"
   };

@@ -7,7 +7,7 @@ Tài liệu này mô tả cách EW báo trước khi chỉ số vượt ngưỡn
 | Mã | Nội dung | Nguồn | Trạng thái |
 |---|---|---|---|
 | DEC-83 | EW dự báo số kỳ còn lại trước khi chỉ số vượt ngưỡng cố định. Ba tham số: số kỳ tối thiểu 5 (3 đến 14), số kỳ báo trước tối đa 3 (0 đến 14, 0 là tắt), độ đều của xu hướng 0,8 (0,5 đến 1). Giám sát mới được đo thêm tối đa 13 kỳ đã qua | Yêu cầu luồng "dự đoán, thông báo, tiếp nhận điều tra và xử lý" của người phụ trách hệ thống. Giá trị mặc định chưa có căn cứ từ số liệu vận hành | Chờ xác nhận (Q-83) |
-| DEC-84 | Bảng có trong OpenMetadata thì EW chỉ đọc lại. Bảng chưa có trong OpenMetadata thì quản trị viên khai báo tại EW; EW không ghi thông tin này sang OpenMetadata | Yêu cầu của người phụ trách hệ thống | Áp dụng, còn Q-84 |
+| DEC-84 | Bảng có trong OpenMetadata thì EW chỉ đọc lại. Bảng chưa có trong OpenMetadata thì kỹ sư dữ liệu hoặc quản trị viên khai báo tại EW; EW không ghi thông tin này sang OpenMetadata. Kỹ sư chỉ khai báo trong miền dữ liệu của mình | Yêu cầu và trả lời Q-84 của người phụ trách hệ thống | Áp dụng |
 
 ## 2. Luồng xử lý
 
@@ -39,7 +39,7 @@ Người nhận dự báo được chọn cùng quy tắc với người nhận 
 | Kết quả test case | OpenMetadata | Trang bảng, Giám sát |
 | Bảng chưa có trong OpenMetadata | EW, tại form tạo giám sát | Như bảng thường, kèm nhãn "Khai báo tại đây" |
 
-Khi khai báo bảng, EW từ chối nếu bảng đã gắn với kết nối. Nếu OpenMetadata có bảng trùng tên, quản trị viên phải xác nhận đó là bảng khác.
+Khi khai báo bảng, EW từ chối nếu bảng đã gắn với kết nối. Nếu OpenMetadata có bảng trùng tên, chỉ quản trị viên được xác nhận đó là bảng khác. Kỹ sư không khai báo được bảng đã gắn hoặc từng gắn với miền dữ liệu khác. Việc gỡ khai báo do quản trị viên thực hiện.
 
 ## 5. Giới hạn
 
@@ -55,4 +55,4 @@ Khi khai báo bảng, EW từ chối nếu bảng đã gắn với kết nối. 
 | Mã | Nội dung | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
 | Q-83 | Giá trị mặc định của ba tham số dự báo theo số liệu vận hành thật | DEC-83 | Chờ xác nhận |
-| Q-84 | Kỹ sư dữ liệu có được khai báo bảng hay chỉ quản trị viên | DEC-84 | Chờ xác nhận |
+| Q-84 | Kỹ sư dữ liệu có được khai báo bảng hay chỉ quản trị viên | DEC-84 | Đã xác nhận: kỹ sư dữ liệu và quản trị viên |

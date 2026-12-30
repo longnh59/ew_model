@@ -171,6 +171,9 @@
       ${box("description", "Mô tả", '<textarea class="input" id="reg_description" name="description" rows="2" maxlength="2000"></textarea>')}
       <label class="row-wrap is-hidden" id="regTwinBox"><input type="checkbox" id="reg_twin"> Đây là bảng khác, không phải bảng OpenMetadata đã có</label>
       <div class="inline-error" id="regError" role="alert"></div></form>`, '<button type="button" class="btn" data-close-modal>Hủy</button><button type="submit" form="regForm" class="btn btn-primary">Khai báo</button>');
+    // Kỹ sư khai báo bảng của mình: điền sẵn người phụ trách, và miền khi chỉ có một
+    if (o.me) modal.querySelector("#reg_owner_id").value = o.me;
+    if (o.domains.length === 1) modal.querySelector("#reg_domain").value = o.domains[0].id;
     const form = modal.querySelector("#regForm"), v = n => form.elements[n].value.trim();
     form.addEventListener("submit", async ev => {
       ev.preventDefault();
@@ -187,7 +190,7 @@
         onDone(r.asset);
       } catch (err) {
         modal.querySelector("#regError").textContent = err.message;
-        modal.querySelector("#regTwinBox").classList.toggle("is-hidden", (err.payload || {}).error_code !== "OM_TABLE_EXISTS");
+        modal.querySelector("#regTwinBox").classList.toggle("is-hidden", !(err.payload || {}).can_confirm);
       }
     });
   }
@@ -230,7 +233,7 @@
       else if (!pick && !fits) get("wizAsset").value = "";
       const lost = val("wizConn") && !val("wizAsset") && !same.length;
       const box = get("wizLocal"), key = lost ? val("wizConn") + "|" + (t.schema || "") + "|" + t.table : "";
-      if (box.dataset.key !== key) box.innerHTML = lost ? `<div class="notice-box small">Bảng <strong>${UI.esc(t.table)}</strong> chưa có trong OpenMetadata. ${d.data.register_options ? '<button type="button" class="btn btn-sm" id="btnRegister">Khai báo bảng tại đây</button>' : "Nhờ quản trị viên khai báo bảng tại đây hoặc thêm vào OpenMetadata."}</div>` : "";
+      if (box.dataset.key !== key) box.innerHTML = lost ? `<div class="notice-box small">Bảng <strong>${UI.esc(t.table)}</strong> chưa có trong OpenMetadata. ${d.data.register_options ? '<button type="button" class="btn btn-sm" id="btnRegister">Khai báo bảng tại đây</button>' : "Nhờ kỹ sư dữ liệu hoặc quản trị viên khai báo bảng này."}</div>` : "";
       box.dataset.key = key; // rời ô nhập thì ô này không được vẽ lại, nếu không cú bấm nút bị mất
       loadOmHints();
     };

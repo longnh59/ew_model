@@ -52,7 +52,7 @@ PROVISIONAL_OM_ROLE_MAP = {
 ACTION_GROUPS = {
     "view_metadata": frozenset({"view_workspace", "view_asset", "view_monitors", "view_governance"}),
     "view_aggregates": frozenset({"view_data_health", "view_incidents", "view_kpi_reports", "view_audit", "use_ai_advisor"}),
-    "configure_monitor": frozenset({"configure_monitor", "activate_monitor"}),
+    "configure_monitor": frozenset({"configure_monitor", "activate_monitor", "register_table"}),
     "handle_incident": frozenset({
         "claim_incident", "assign_incident", "transfer_team", "propose_plan", "simulate_plan",
         "remeasure_incident", "verify_recovery", "close_incident", "manage_exceptions", "confirm_tier",
@@ -72,6 +72,7 @@ ACTION_TO_OM_OPS = {
     "use_ai_advisor": ("ViewBasic", "ViewTests"),
     "configure_monitor": ("ViewBasic", "ViewTests"),
     "activate_monitor": ("ViewBasic", "ViewTests"),
+    "register_table": ("ViewBasic", "ViewTests"),
     "claim_incident": ("ViewBasic", "ViewTests"),
     "assign_incident": ("ViewBasic", "ViewTests"),
     "transfer_team": ("ViewBasic", "ViewTests"),
