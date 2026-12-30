@@ -64,7 +64,7 @@
                   const [slaCls, slaText] = slaOf(i);
                   const recVer = i.remeasure_evidence && i.remeasure_evidence.recovery_verification;
                   return `<tr>
-                    <td class="stack-sm">${UI.priorityBadge(i.priority)}${lastEsc ? `<span class="xs muted">Tăng từ ${UI.esc(lastEsc.from_priority)}</span>` : ""}</td>
+                    <td><div class="stack-sm">${UI.priorityBadge(i.priority)}${lastEsc ? `<span class="xs muted">Tăng từ ${UI.esc(lastEsc.from_priority)}</span>` : ""}</div></td>
                     <td>
                       <button type="button" class="link-btn" data-open-inc="${UI.esc(i.incident_id)}">${UI.esc(i.title)}</button>
                       <div class="xs muted">${UI.esc(i.asset_name)} · Kỳ ${UI.esc(origPeriod)} · ${UI.esc(UI.unitVi(i.domain))} · ${UI.esc(i.incident_id)}${i.is_root ? "" : " · Có thể do bảng upstream"}</div>
@@ -147,7 +147,7 @@
   function progressHtml(inc, plans) {
     const done = [true, isClaimed(inc), plans.some(p => ["APPROVED", "SIMULATED", "VERIFIED"].includes(p.state)),
       ["REMEASURED_PASS", "VERIFIED"].includes(inc.recovery_status), inc.incident_status === "RESOLVED"];
-    const now = done.indexOf(false);
+    const now = done[3] && !done[4] ? 4 : done.indexOf(false);  // đã đo lại đạt thì không cần phương án sửa nữa
     return `<ol class="inc-progress" aria-label="Tiến độ xử lý">${["Phát hiện", "Tiếp nhận", "Duyệt cách sửa", "Đo lại đạt", "Đóng"].map((t, i) =>
       `<li class="${done[i] ? "done" : i === now ? "now" : ""}" ${i === now ? 'aria-current="step"' : ""}><span aria-hidden="true">${done[i] ? "✓" : i + 1}</span>${t}<span class="sr-only">${done[i] ? " (xong)" : i === now ? " (đang làm)" : " (chưa làm)"}</span></li>`).join("")}</ol>`;
   }
@@ -196,9 +196,12 @@
       const origins = related.filter(r => r.relation === "upstream" && r.same_period);
       const assetLink = (fqn, type) => `${type && type !== "table" ? UI.esc((info[fqn] || {}).name || fqn.split(".").pop()) : `<button type="button" class="link-btn" data-open-asset="${UI.esc(fqn)}">${UI.esc((info[fqn] || {}).name || fqn.split(".").pop())}</button>`}<div class="mono xs muted">${UI.esc(fqn)}</div>`;
       const relLinks = fqn => related.filter(r => r.asset_fqn === fqn).map(r => `<div class="row-wrap">${UI.priorityBadge(r.priority)}<button type="button" class="link-btn" data-open-related="${UI.esc(r.incident_id)}">${UI.esc(r.title)}</button>${r.same_period ? '<span class="xs muted">cùng kỳ</span>' : ""}</div>`).join("") || '<span class="muted small">Không có</span>';
-      const originHtml = origins.length ? `<div class="notice-box stack-sm" data-origin><strong>Có thể bắt nguồn từ bảng upstream</strong>
+      const originHtml = origins.length && inc.recovery_status !== "REMEASURED_PASS" ? `<div class="notice-box stack-sm" data-origin><strong>Có thể bắt nguồn từ bảng upstream</strong>
         <p class="small">${origins.length > 1 ? `${origins.length} sự cố` : "Một sự cố"} ở bảng cấp dữ liệu cũng mở trong kỳ này. Xử lý ở đó trước rồi đo lại bảng này.</p>
         ${origins.slice(0, 3).map(r => `<div class="row-wrap">${UI.priorityBadge(r.priority)}<button type="button" class="link-btn" data-open-related="${UI.esc(r.incident_id)}">${UI.esc(r.title)}</button><span class="mono xs muted">${UI.esc(r.asset_fqn.split(".").slice(-2).join("."))}</span></div>`).join("")}</div>` : "";
+      const badJobs = (data.jobs || []).filter(j => (j.last_run || {}).status === "FAIL");
+      const jobHtml = badJobs.length ? `<div class="notice-box stack-sm" data-failed-job><strong>Job nạp dữ liệu đang lỗi</strong>
+        ${badJobs.slice(0, 3).map(j => `<p class="small">${UI.jobLink(j)} chạy lỗi lúc ${UI.esc(UI.time(j.last_run.at) || "chưa rõ")}${j.last_run.failed_task ? `, dừng ở bước <span class="mono">${UI.esc(j.last_run.failed_task)}</span>` : ""}. Chạy lại job rồi đo lại bảng này.</p>`).join("")}</div>` : "";
       let tabBody = "";
       if (tab === "overview") {
         const m = v => UI.metricVi(inc.dq_code, v), rv = (inc.remeasure_evidence || {}).recovery_verification;
@@ -206,6 +209,7 @@
         const fromOm = String(inc.monitor_id).startsWith("OM-"); // DEC-78: OpenMetadata chỉ trả đạt/không đạt
         tabBody = `
           <div class="stack-md">
+            ${jobHtml}
             ${originHtml}
             <div class="grid-2">
             <section class="card stack-sm">
@@ -298,6 +302,7 @@
               <div class="card-header"><h2 class="card-title">Bảng cấp dữ liệu và bảng dùng dữ liệu</h2></div>
               ${UI.renderLineageSvg(inc.asset_name, data.upstreams, inc.downstreams)}
             </section>
+            ${UI.renderJobs(data.jobs || [])}
             <section class="card">
               <div class="card-header"><h2 class="card-title">Bảng upstream (${data.upstreams.length})</h2></div>
               ${!data.upstreams.length ? UI.emptyState("Không có bảng upstream", "Lineage lấy từ OpenMetadata. Bảng này là nguồn đầu tiên hoặc chưa khai báo lineage.") : `
@@ -513,7 +518,7 @@
           </div>
           <div class="form-group">
             <label for="closeNote">Đã kiểm tra những gì</label>
-            <textarea class="textarea" id="closeNote" placeholder="Ví dụ: đã đối chiếu số dòng với hệ thống nguồn">${inc.recovery_status === "REMEASURED_PASS" ? UI.esc(`Đo lại lúc ${UI.time(inc.remeasure_evidence.measured_at)} đạt: ${UI.metricVi(inc.dq_code, inc.remeasure_evidence.observed_value)}.`) : ""}</textarea>
+            <textarea class="textarea" id="closeNote" placeholder="Ví dụ: đã đối chiếu số dòng với hệ thống nguồn">${inc.recovery_status === "REMEASURED_PASS" ? UI.esc(`Đo lại lúc ${UI.time(inc.remeasure_evidence.measured_at)} đạt: ${inc.remeasure_evidence.observed_value == null ? String(inc.remeasure_evidence.detail || "").replace(/\.$/, "") : UI.metricVi(inc.dq_code, inc.remeasure_evidence.observed_value)}.`) : ""}</textarea>
             ${UI.help("Bắt buộc. Người xem lại sau này dựa vào ghi chú này.")}
           </div>
           ${inc.downstreams.length ? `

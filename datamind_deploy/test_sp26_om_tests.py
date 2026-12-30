@@ -6,6 +6,7 @@ import unittest
 import urllib.error
 
 import test_sp22_flow_fixes as base
+import om_rest_iam_catalog as rest_iam
 import sp26_om_tests as sp26
 
 ADMIN, FQN = base.ADMIN, base.FQN
@@ -72,6 +73,18 @@ class TestOmTests(base._Base):
         self.svc.om_tests.refresh()
         self.assertEqual(len(self.incidents()), 2)
 
+    def test_sync_records_a_later_pass_without_a_click(self):
+        """DEC-87: đồng bộ thấy test case đạt trở lại thì sự cố chờ xác nhận đóng; lỗi lại thì quay về đang xử lý."""
+        self.svc.om_tests.refresh()
+        self.om.status, self.om.ts = "Success", T0 + 3600_000
+        self.svc.om_tests.refresh()
+        self.svc.om_tests.refresh()
+        inc, = self.incidents()
+        self.assertEqual((inc["incident_status"], inc["recovery_status"]), ("PENDING_RECOVERY", "REMEASURED_PASS"))
+        self.om.status, self.om.ts = "Failed", T0 + 7200_000
+        self.svc.om_tests.refresh()
+        self.assertEqual([(i["incident_status"], i["recovery_status"]) for i in self.incidents()], [("IN_PROGRESS", "PENDING")])
+
     def test_closed_incident_is_not_reopened_by_the_same_result(self):
         self.svc.om_tests.refresh()
         self.svc.con.execute("UPDATE spm05_incident SET incident_status='RESOLVED' WHERE monitor_id='OM-tc1'")
@@ -95,9 +108,24 @@ class TestOmTests(base._Base):
         self.assertEqual({(x["dq_code"], x["column_name"]) for x in r["suggestions"]}, {("DQ-02", ""), ("DQ-03", "observed_for"), ("DQ-04", "khoa")})
         self.assertEqual(self.svc.monitor_suggestions(ADMIN, "khong.co.bang")["status_code"], 404)
 
+    def test_incident_shows_the_failed_job_behind_the_table(self):
+        """DEC-86: job ở bảng upstream chạy lỗi phải hiện trên sự cố; job của bảng người dùng không được xem thì không."""
+        self.svc.om_tests.refresh()
+        inc, = self.incidents()
+        st = {"executionStatus": "Failed", "endTime": T0, "taskStatus": [{"name": "load", "executionStatus": "Failed", "startTime": 2}, {"name": "wait", "executionStatus": "Failed", "startTime": 1}]}
+        run = rest_iam._last_run(st)
+        self.assertEqual((run["status"], run["failed_task"], run["at"]), ("FAIL", "wait", "2025-12-21T13:53:20+07:00"))
+        self.assertIsNone(rest_iam._last_run(None))
+        self.svc.fixture["pipelines"] = [{"fqn": "af.dat", "name": "dat", "last_run": rest_iam._last_run({**st, "executionStatus": "Successful", "taskStatus": []})},
+                                          {"fqn": "af.etl", "name": "etl", "last_run": run}, {"fqn": "af.an", "name": "an", "last_run": run}]
+        self.svc.fixture["edges"] = [*self.svc.fixture["edges"], ("up.x", FQN, "af.dat"), ("src.x", "up.x", "af.etl"), ("src.y", "up.an", "af.an")]
+        self.assertEqual([(j["name"], j["feeds"]) for j in self.svc._jobs_feeding(FQN, ["up.x"])], [("etl", ["up.x"]), ("dat", [FQN])])
+        self.assertEqual([j["name"] for j in self.svc.get_incident_detail(ADMIN, inc["incident_id"])["jobs"]], ["dat"])
+
     def test_definition_groups(self):
         for name, dim, want in (("tableRowCountToBeBetween", "", "DQ-02"), ("tableColumnCountToEqual", "", "DQ-09"), ("columnValuesToBeUnique", "", "DQ-04"),
-                                ("tableCustomSQLQuery", "Consistency", "DQ-06"), ("tenLa", "", "DQ-05")):
+                                ("tableCustomSQLQuery", "Consistency", "DQ-06"), ("tableCustomSQLQuery", {"name": "Timeliness"}, "DQ-01"), ("tableRowInsertedCountToBeBetween", {"name": "Timeliness"}, "DQ-01"),
+                                ("columnValuesToBeNotNull", {"name": "Integrity", "inherited": True}, "DQ-03"), ("columnValuesToBeNotNull", None, "DQ-03"), ("tenLa", "", "DQ-05")):
             self.assertEqual(sp26.dq_of(name, dim), want, name)
 
 

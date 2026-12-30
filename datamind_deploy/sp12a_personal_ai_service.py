@@ -1059,6 +1059,18 @@ class PersonalAIService:
                         f"{done_vi.get(r['state'], 'chưa có kết luận')}, trước {r['rows_before']} dòng, sau {r['rows_after']} dòng.",
             })
 
+        # DEC-86: job nạp dữ liệu chạy lỗi là bằng chứng trực tiếp cho dữ liệu đến trễ
+        ups_seen = [f for f in self.svc.lineage.traverse_upstream(inc["asset_fqn"])[0]
+                    if self.svc.iam.domain_in_scope(user, (self.svc.fixture["assets"].get(f) or {}).get("domain", inc["domain"]))]
+        for j in self.svc._jobs_feeding(inc["asset_fqn"], ups_seen)[:5]:
+            run = j["last_run"]
+            if run:
+                state = {"PASS": "chạy đạt", "FAIL": "chạy lỗi", "RUNNING": "đang chạy"}.get(run["status"], "chưa rõ kết quả")
+                observed_facts.append({
+                    "evidence_id": f"EV-{inc['incident_id']}-JOB-{j['name']}", "category": "pipeline_run",
+                    "text": f"Job {j['fqn']} nạp {', '.join(j['feeds'])}: lần gần nhất {state} lúc {run['at']}" + (f", dừng ở bước {run['failed_task']}." if run["failed_task"] else "."),
+                })
+
         # AI Integrity: Khử trùng lặp bằng chứng giữ nguyên thứ tự phát sinh
         _seen_ev: set[tuple[str, str]] = set()
         _dedup_facts: list[dict[str, Any]] = []

@@ -266,6 +266,15 @@
     return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true"><polyline fill="none" stroke="var(--primary)" stroke-width="1.6" points="${pts}"/></svg>`;
   }
 
+  // DEC-86: job nạp dữ liệu và lần chạy gần nhất, trạng thái đọc từ OpenMetadata
+  const jobLink = j => j.om_url ? `<a href="${esc(j.om_url)}" target="_blank" rel="noopener noreferrer">${esc(j.name)}</a>` : esc(j.name);
+  const jobRun = r => r ? `${statusBadge(r.status, { PASS: "Chạy đạt", FAIL: "Chạy lỗi", RUNNING: "Đang chạy" }[r.status])}<div class="xs muted">${esc(time(r.at) || "")}${r.failed_task ? `, dừng ở bước ${esc(r.failed_task)}` : ""}</div>` : '<span class="muted small">Chưa có lần chạy nào</span>';
+  function renderJobs(jobs) {
+    return `<section class="card stack-sm"><h2 class="card-title">Job nạp dữ liệu (${jobs.length})</h2>${jobs.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Job</th><th scope="col">Nạp vào bảng</th><th scope="col">Lần chạy gần nhất</th></tr></thead>
+      <tbody>${jobs.map(j => `<tr><td>${jobLink(j)}</td><td class="mono xs">${j.feeds.map(f => esc(f.split(".").slice(-2).join("."))).join("<br>")}</td><td>${jobRun(j.last_run)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="small muted">OpenMetadata chưa ghi job nào trên lineage của bảng này.</p>'}</section>`;
+  }
+
   function renderLineageSvg(rootName, upstreams, downstreams) {
     const ups = (upstreams || []).slice(0, 4);
     const dns = (downstreams || []).slice(0, 5);
@@ -479,7 +488,7 @@
     roleVi: value => String(value || "").replace("Data Engineer","Kỹ sư dữ liệu").replace("Data Owner","Chủ sở hữu dữ liệu").replace("Data Steward","Quản lý chất lượng dữ liệu").replace("Data Platform Ops","Vận hành nền tảng").replace("Administrator","Quản trị viên").replace("Manager","Quản lý").replace("scheduler","Hệ thống").replace("System","Hệ thống").replace("NoAccess","Chưa cấp quyền"),
     unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",hr:"Nhân sự",public:"Dữ liệu công",central:"Toàn hệ thống",unassigned:"Chưa gán miền"})[key] || key,
     esc, icon, statusBadge, priorityBadge, gridGlyph,
-    renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg,
+    renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg, renderJobs, jobLink, jobRun,
     showToast, clearToasts, help, plain, setTeams, teamVi, reasonVi, actionVi, metricVi, rangeVi, rangeLabel, forecastVi, slaOf, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
     emptyState, errorState, skeletonBlock,
   };

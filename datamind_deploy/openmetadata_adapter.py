@@ -278,7 +278,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
         """SP-06: Lấy danh sách domain từ OpenMetadata có phân trang đầy đủ."""
         return self._paginate(api_path("domains_list"), {"fields": fields, "limit": str(page_size)}, page_size=page_size)
 
-    def fetch_pipelines(self, page_size=100, fields="owners,domains,tags", updated_after=None):
+    def fetch_pipelines(self, page_size=100, fields="owners,domains,tags,pipelineStatus", updated_after=None):
         """SP-07: Lấy danh sách pipeline từ OpenMetadata có phân trang và hỗ trợ lọc tăng dần."""
         qs = {"fields": fields, "limit": str(page_size)}
         if updated_after:
@@ -305,6 +305,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             nodes_by_id.setdefault(entity["id"], entity)
         entity_id = entity.get("id")
 
+        job = lambda e: ((e.get("lineageDetails") or {}).get("pipeline") or {}).get("fullyQualifiedName") or ""
         ups, downs, edges = [], [], []
         for edge in res.get("upstreamEdges", []):
             from_n = nodes_by_id.get(edge.get("fromEntity"), {})
@@ -312,7 +313,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             from_fqn = from_n.get("fullyQualifiedName") or from_n.get("name") or ""
             to_fqn = to_n.get("fullyQualifiedName") or to_n.get("name") or ""
             if from_fqn and to_fqn:
-                edges.append({"from": from_fqn, "to": to_fqn, "direction": "upstream"})
+                edges.append({"from": from_fqn, "to": to_fqn, "direction": "upstream", "pipeline": job(edge)})
             if edge.get("toEntity") == entity_id and from_fqn and (from_n.get("entityType") or "").lower() != "pipeline":
                 ups.append(from_fqn)
         for edge in res.get("downstreamEdges", []):
@@ -321,7 +322,7 @@ class OpenMetadataAdapter(catalog.CatalogAdapter):
             from_fqn = from_n.get("fullyQualifiedName") or from_n.get("name") or ""
             to_fqn = to_n.get("fullyQualifiedName") or to_n.get("name") or ""
             if from_fqn and to_fqn:
-                edges.append({"from": from_fqn, "to": to_fqn, "direction": "downstream"})
+                edges.append({"from": from_fqn, "to": to_fqn, "direction": "downstream", "pipeline": job(edge)})
             if edge.get("fromEntity") == entity_id and to_fqn:
                 downs.append(to_fqn)
 

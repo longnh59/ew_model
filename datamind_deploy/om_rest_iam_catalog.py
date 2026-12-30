@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import urllib.error
 from typing import Any
 
@@ -201,6 +201,19 @@ class StdlibOIDCVerifier:
             raise ValueError("Người dùng đã bị thu hồi quyền truy cập")
 
         return claims
+
+
+def _last_run(st: Any) -> dict[str, Any] | None:
+    """Lần chạy gần nhất của một job: đạt hay lỗi, lúc nào, dừng ở bước nào."""
+    if not isinstance(st, dict) or not st.get("executionStatus"):
+        return None
+    at = st.get("endTime") or st.get("startTime") or st.get("timestamp")
+    failed = sorted((t for t in st.get("taskStatus") or [] if t.get("executionStatus") == "Failed"), key=lambda t: t.get("startTime") or 0)
+    return {
+        "status": {"Successful": "PASS", "Failed": "FAIL", "Pending": "RUNNING"}.get(st["executionStatus"], "UNKNOWN"),
+        "at": datetime.fromtimestamp(at / 1000, timezone(timedelta(hours=7))).isoformat(timespec="seconds") if at else None,
+        "failed_task": str(failed[0].get("name") or "") if failed else "",
+    }
 
 
 def _normalize_owners(item: dict[str, Any]) -> list[dict[str, str]]:
@@ -447,27 +460,7 @@ class OpenMetadataRestIamCatalog:
                 new_lineage[fqn] = self.lineage_by_fqn[fqn]
 
         # SP-07: Đồng bộ pipelines và dashboards từ OpenMetadata (chịu lỗi 404 nếu OM cũ/mock tối giản chưa bật endpoint)
-        new_pipelines: dict[str, dict[str, Any]] = {}
-        try:
-            raw_pipes = self.adapter.fetch_pipelines(page_size=page_size)
-        except Exception:
-            raw_pipes = []
-        for p in raw_pipes or []:
-            pfqn = str(p.get("fullyQualifiedName") or p.get("name") or "").strip()
-            if not pfqn:
-                continue
-            pdoms = _extract_domains(p)
-            new_pipelines[pfqn] = {
-                "asset_id": str(p.get("id") or pfqn),
-                "fqn": pfqn,
-                "name": str(p.get("name") or pfqn.split(".")[-1]),
-                "type": "pipeline",
-                "domain": pdoms[0] if pdoms else "",
-                "domains": pdoms,
-                "owners": _normalize_owners(p),
-                "lifecycle_status": "DELETED_IN_OM" if bool(p.get("deleted", False)) else "ACTIVE",
-                "source": "OPENMETADATA_REST",
-            }
+        new_pipelines = self._read_pipelines(page_size)
 
         new_dashboards: dict[str, dict[str, Any]] = {}
         try:
@@ -527,6 +520,33 @@ class OpenMetadataRestIamCatalog:
                 "missing_owner": sum(1 for t in new_tables.values() if t["owner_status"] == "MISSING_OWNER"),
             },
         }
+
+    def _read_pipelines(self, page_size: int) -> dict[str, dict[str, Any]]:
+        """Job kèm lần chạy gần nhất (DEC-86). Trạng thái chạy không làm đổi `updatedAt` của job nên lần nào cũng đọc đủ."""
+        try:
+            raw = self.adapter.fetch_pipelines(page_size=page_size)
+        except Exception as exc:  # OpenMetadata cũ chưa bật endpoint này
+            log.warning("Không đọc được danh sách job, giữ bản trước: %s", exc)
+            return self.pipelines_by_fqn
+        out: dict[str, dict[str, Any]] = {}
+        for p in raw or []:
+            pfqn = str(p.get("fullyQualifiedName") or p.get("name") or "").strip()
+            if not pfqn:
+                continue
+            pdoms = _extract_domains(p)
+            out[pfqn] = {
+                "asset_id": str(p.get("id") or pfqn),
+                "fqn": pfqn,
+                "name": str(p.get("name") or pfqn.split(".")[-1]),
+                "type": "pipeline",
+                "domain": pdoms[0] if pdoms else "",
+                "domains": pdoms,
+                "owners": _normalize_owners(p),
+                "lifecycle_status": "DELETED_IN_OM" if bool(p.get("deleted", False)) else "ACTIVE",
+                "source": "OPENMETADATA_REST",
+                "last_run": _last_run(p.get("pipelineStatus")),
+            }
+        return out
 
     def _table_record(self, tbl, fqn, teams, users, lookup) -> dict[str, Any]:
         """Một bảng OpenMetadata theo cấu trúc EW dùng; đồng bộ đầy đủ và tăng dần cùng đi qua đây."""
@@ -596,6 +616,7 @@ class OpenMetadataRestIamCatalog:
 
         self.tables_by_fqn = next_tables
         self.lineage_by_fqn = next_lineage
+        self.pipelines_by_fqn = self._read_pipelines(page_size)
 
         self.last_synced_at = time.time()
         self.last_sync_cursor_ms = int(self.last_synced_at * 1000)

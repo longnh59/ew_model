@@ -1324,6 +1324,19 @@ class SPM05OperatorService:
                 i["caused_by"] = [u["incident_id"] for u in ups if self._incident_period(u) and self._incident_period(u) == self._incident_period(i)]
                 i["is_root"] = i["is_root"] and not i["caused_by"]
 
+    def _jobs_feeding(self, fqn, visible_upstreams):
+        """DEC-86: job nạp bảng này và các bảng upstream mà người dùng được xem, job lỗi đứng trước."""
+        into = {fqn, *visible_upstreams}
+        feeds = {}
+        for _src, dst, job in self.fixture.get("edges") or []:
+            if dst in into:
+                feeds.setdefault(job, set()).add(dst)
+        base = self.om_link_base()
+        jobs = [{**{k: p.get(k) for k in ("fqn", "name", "last_run")}, "feeds": sorted(feeds[p["fqn"]]),
+                 "om_url": f"{base}/pipeline/{urllib.parse.quote(p['fqn'], safe='')}" if base else ""}
+                for p in self.fixture.get("pipelines") or [] if p.get("fqn") in feeds]
+        return sorted(jobs, key=lambda j: ((j["last_run"] or {}).get("status") != "FAIL", j["name"]))
+
     def _related_incidents(self, user, inc):
         """Sự cố đang mở trên các bảng upstream và downstream mà người dùng được xem."""
         rel = {f: side for side, fs in (("upstream", self.lineage.traverse_upstream(inc["asset_fqn"])[0]), ("downstream", self.lineage.traverse_downstream(inc["asset_fqn"])[0])) for f in fs}
@@ -1994,6 +2007,7 @@ class SPM05OperatorService:
                 "asset": asset,
                 "owner_resolution": owner_info,
                 "upstreams": ups,
+                "jobs": self._jobs_feeding(eff_fqn, ups),
                 "downstreams": dns,
                 "impacted_dashboards": dashboards,
                 "assets_info": info,
@@ -2153,6 +2167,7 @@ class SPM05OperatorService:
                 "deep_links": deep_links,
                 "chart_points": history_pts,
                 "upstreams": ups,
+                "jobs": self._jobs_feeding(inc["asset_fqn"], ups),
                 "related_incidents": self._related_incidents(user, inc),
                 "assets_info": {f: {"name": a.get("name"), "domain": a.get("domain"), "source": a.get("source")} for f in [inc["asset_fqn"], *ups, *(d["fqn"] for d in inc["downstreams"])] for a in [self.fixture["assets"].get(f)] if a},
                 "monitor": self._monitor_brief(inc["monitor_id"]),

@@ -117,12 +117,13 @@
       <p class="small">Test case, kết quả và lịch chạy do OpenMetadata quản lý. Early Warning chỉ đọc về, không đo lại; kết quả Failed được mở thành sự cố để phân công và xử lý.${om.synced_at ? ` Đồng bộ lúc ${UI.esc(UI.time(om.synced_at))}.` : ""}</p>
       ${om.error ? `<div class="notice-box small" role="alert">${UI.esc(om.error)}${items.length ? " Đang hiện bản đồng bộ trước đó." : ""}</div>` : ""}
       ${items.length ? `<div class="table-wrap"><table class="data-table">
-        <thead><tr><th scope="col">Test case</th><th scope="col">Bảng</th><th scope="col">Test definition</th><th scope="col">Kết quả gần nhất</th><th scope="col">Sự cố</th></tr></thead>
+        <thead><tr><th scope="col">Test case</th><th scope="col">Bảng</th><th scope="col">Nhóm ở EW</th><th scope="col">Test definition</th><th scope="col">Kết quả gần nhất</th><th scope="col">Sự cố</th></tr></thead>
         <tbody>${items.map(x => `<tr data-find="${UI.esc([x.name, x.asset_fqn, x.definition, x.test_suite].join(" ").toLowerCase())}">
-          <td title="${UI.esc(x.fqn)}"><strong>${UI.esc(x.name)}</strong><div class="xs muted">${UI.esc(x.test_suite)}</div></td>
+          <td title="${UI.esc(x.fqn)}"><strong>${UI.esc(x.name)}</strong>${x.test_suite && !x.test_suite.endsWith(".testSuite") ? `<div class="xs muted">${UI.esc(x.test_suite)}</div>` : ""}</td>
           <td class="small" title="${UI.esc(x.asset_fqn)}">${UI.esc(x.asset_fqn.split(".").slice(-2).join("."))}${x.column_name ? `<div class="mono xs muted">${UI.esc(x.column_name)}</div>` : ""}</td>
-          <td class="small">${UI.esc(x.definition)}<div class="mono xs muted">${UI.esc(x.params)}</div></td>
-          <td>${UI.statusBadge(...OM_STATUS[x.status])}<div class="small">${UI.esc(x.result)}</div>${x.result_at ? `<div class="xs muted">${UI.esc(UI.time(x.result_at))}</div>` : ""}</td>
+          <td class="small">${UI.esc(DQ_GOALS_VI[x.dq_code] || x.dq_code)}</td>
+          <td class="small">${UI.esc(x.definition)}${x.params.length > 80 ? `<details><summary class="xs">Điều kiện</summary><div class="mono xs muted">${UI.esc(x.params)}</div></details>` : `<div class="mono xs muted">${UI.esc(x.params)}</div>`}</td>
+          <td>${UI.statusBadge(...OM_STATUS[x.status])}<div class="xs" title="${UI.esc(x.result)}">${UI.esc(x.result.split(". ")[0])}</div>${x.result_at ? `<div class="xs muted">${UI.esc(UI.time(x.result_at))}</div>` : ""}</td>
           <td>${x.incident_id ? `<button type="button" class="link-btn" data-open-inc="${UI.esc(x.incident_id)}">${UI.esc(x.incident_id)}</button>` : "—"}</td>
         </tr>`).join("")}</tbody></table></div>`
         : om.error ? "" : UI.emptyState("OpenMetadata chưa có test case nào", "Tạo test case ở trang bảng trong OpenMetadata, kết quả tự về đây trong khoảng 2 phút. Hoặc tạo giám sát ngay tại đây.")}

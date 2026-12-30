@@ -25,11 +25,17 @@ _BY_DEFINITION = (
     ("columnvaluemean", "DQ-08"), ("columnvaluemedian", "DQ-08"), ("columnvaluestddev", "DQ-08"),
 )
 _BY_DIMENSION = {"completeness": "DQ-03", "uniqueness": "DQ-04", "validity": "DQ-05", "accuracy": "DQ-05",
-                 "consistency": "DQ-06", "integrity": "DQ-07"}
+                 "consistency": "DQ-06", "integrity": "DQ-07",
+                 "timeliness": "DQ-01", "freshness": "DQ-01"}  # OpenMetadata chưa có sẵn chiều kịp thời; người dùng tự khai báo
 STATUS = {"success": "PASS", "failed": "FAIL", "aborted": "UNAVAILABLE", "queued": "NOT_RUN"}
 
 
-def dq_of(definition: str, dimension: str = "") -> str:
+def dq_of(definition: str, dimension: Any = "") -> str:
+    """OpenMetadata 2.x trả chiều chất lượng là object. Chiều gán ngay trên test case được ưu tiên hơn loại test."""
+    own = isinstance(dimension, dict) and not dimension.get("inherited")
+    dimension = str((dimension.get("name") if isinstance(dimension, dict) else dimension) or "")
+    if own and dimension.lower() in _BY_DIMENSION:
+        return _BY_DIMENSION[dimension.lower()]
     low = definition.lower()
     return next((dq for key, dq in _BY_DEFINITION if key in low), None) or _BY_DIMENSION.get(dimension.lower(), "DQ-05")
 
@@ -53,7 +59,7 @@ def normalize(tc: dict[str, Any]) -> dict[str, Any] | None:
         "column_name": rest.partition("columns::")[2], "definition": str(tdef.get("displayName") or definition), "definition_name": definition,
         "test_suite": str(suite.get("displayName") or suite.get("name") or ""),
         "params": ", ".join(f"{p.get('name')} = {p.get('value')}" for p in tc.get("parameterValues") or [] if p.get("value") not in (None, ""))[:300],
-        "dq_code": dq_of(definition, str(tc.get("dataQualityDimension") or "")),
+        "dq_code": dq_of(definition, tc.get("dataQualityDimension")),
         "status": STATUS.get(str(res.get("testCaseStatus") or "").lower(), "NOT_RUN"),
         "result": str(res.get("result") or "")[:300],
         "failed_pct": res.get("failedRowsPercentage"),
@@ -97,6 +103,7 @@ class OmTests:
         self.error, self.synced_at = "", datetime.now(TZ_VN).isoformat(timespec="seconds")
         with self.svc._lock:
             self._open_incidents()
+            self._note_recoveries()
 
     def _open_incidents(self) -> None:
         if not self.svc.config_store.get_section("openmetadata_connection")["value"].get("open_incident_from_tests", True):
@@ -113,7 +120,7 @@ class OmTests:
             owners = asset.get("owners") or []
             mon = {
                 "monitor_id": x["monitor_id"], "asset_id": asset.get("asset_id"), "asset_fqn": x["asset_fqn"], "domain": asset.get("domain") or "unassigned",
-                "dq_code": x["dq_code"], "name_vi": x["name"], "tier": asset.get("tier") or 3, "column_name": x["column_name"],
+                "dq_code": x["dq_code"], "name_vi": f"Không đạt: {x['name']}", "tier": asset.get("tier") or 3, "column_name": x["column_name"],
                 "owner_id": owners[0] if owners else None, "team_id": asset.get("team_id"),
                 "config": {"metric": x["definition_name"], "conn_id": mp.get("conn_id") or "", "schema_name": mp.get("physical_schema") or "",
                            "table_name": mp.get("physical_table") or ""},
@@ -125,6 +132,18 @@ class OmTests:
             self.svc.con.execute("UPDATE spm05_incident SET incident_status='IN_PROGRESS', recovery_status='PENDING', remeasure_evidence_json=NULL "
                                  "WHERE monitor_id=? AND incident_status='PENDING_RECOVERY'", (x["monitor_id"],))
             self.svc.con.commit()
+
+    def _note_recoveries(self) -> None:
+        """DEC-87: OpenMetadata đo lại đạt thì ghi ngay vào sự cố đang mở; người phụ trách chỉ còn xác nhận đóng."""
+        passed = {x["monitor_id"]: x["result_at"] or "" for x in self.items if x["status"] == "PASS"}
+        rows = self.svc.con.execute("SELECT incident_id, monitor_id, occurrences_json, remeasure_evidence_json FROM spm05_incident WHERE monitor_id LIKE 'OM-%' "
+                                    "AND incident_status NOT IN ('RESOLVED','PENDING_RECOVERY')").fetchall()
+        for r in rows:
+            noted = [o.get("watermark") or "" for o in json.loads(r["occurrences_json"] or "[]")] + [json.loads(r["remeasure_evidence_json"] or "{}").get("watermark") or ""]
+            if passed.get(r["monitor_id"], "") > max(noted):
+                res = self.svc._run_remeasure_internal({"user_id": "system", "role": "System"}, r["incident_id"])
+                if res["status_code"] != 200:
+                    log.warning("Chưa ghi được kết quả đo lại của %s: %s", r["incident_id"], res.get("error"))
 
     @staticmethod
     def evaluated(x: dict[str, Any]) -> dict[str, Any]:
@@ -157,7 +176,7 @@ class OmTests:
         if not prof.get("timestamp"):
             return out
         out["profiled_at"] = datetime.fromtimestamp(prof["timestamp"] / 1000, TZ_VN).isoformat(timespec="seconds")
-        rows = prof.get("rowCount") or 0
+        rows = max(0, prof.get("rowCount") or 0)  # PostgreSQL chưa ANALYZE thì OpenMetadata trả -1
         covered = {(x["dq_code"], x["column_name"]) for x in have}
 
         def add(dq: str, column: str, text: str) -> None:

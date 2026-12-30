@@ -238,10 +238,10 @@
           <section class="card">
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th scope="col">Luồng xử lý</th><th scope="col">Miền</th><th scope="col">Người phụ trách</th></tr></thead>
+                <thead><tr><th scope="col">Luồng xử lý</th><th scope="col">Lần chạy gần nhất</th><th scope="col">Miền</th><th scope="col">Người phụ trách</th></tr></thead>
                 <tbody>
                   ${(data.pipelines || []).map(function (p) {
-                    return `<tr><td>${p.om_url ? `<a href="${UI.esc(p.om_url)}" target="_blank" rel="noopener noreferrer">${UI.esc(p.name || p.fqn)}</a>` : UI.esc(p.name || p.pipeline_id)}<div class="mono xs muted">${UI.esc(p.fqn)}</div></td><td>${UI.esc(UI.unitVi(p.domain))}</td><td>${UI.esc((p.owners || []).map(o => o.display_name || o.name).join(", ") || UI.teamVi(p.owner_team) || "Chưa có")}</td></tr>`;
+                    return `<tr><td>${p.om_url ? `<a href="${UI.esc(p.om_url)}" target="_blank" rel="noopener noreferrer">${UI.esc(p.name || p.fqn)}</a>` : UI.esc(p.name || p.pipeline_id)}<div class="mono xs muted">${UI.esc(p.fqn)}</div></td><td>${UI.jobRun(p.last_run)}</td><td>${UI.esc(UI.unitVi(p.domain))}</td><td>${UI.esc((p.owners || []).map(o => o.display_name || o.name).join(", ") || UI.teamVi(p.owner_team) || "Chưa có")}</td></tr>`;
                   }).join("")}
                 </tbody>
               </table>
@@ -391,6 +391,7 @@
           <tbody>${xs.map(x => { const n = info[x] || {}; return `<tr><td>${(n.type || "table") === "table" ? `<button type="button" class="link-btn" data-open-asset="${UI.esc(x)}">${UI.esc(n.name || x.split(".").pop())}</button>` : UI.esc(n.name || x.split(".").pop())}<div class="mono xs muted">${UI.esc(x)}</div></td><td>${UI.esc(UI.unitVi(n.domain))}</td>
             <td>${(n.incidents || []).map(id => `<button type="button" class="link-btn small" data-open-inc="${UI.esc(id)}">${UI.esc(id)}</button>`).join(" ") || '<span class="muted small">Không có</span>'}</td></tr>`; }).join("")}</tbody></table></div>` : `<p class="small muted">${none}</p>`}</section>`;
         dBody = `<section class="card">${UI.renderLineageSvg(a.name, data.upstreams, data.downstreams)}</section>
+          ${UI.renderJobs(data.jobs || [])}
           ${list("Upstream", data.upstreams || [], "Không có bảng cấp dữ liệu cho bảng này, hoặc lineage chưa khai báo trong OpenMetadata.")}
           ${list("Downstream", data.downstreams || [], "Chưa có bảng hay báo cáo nào dùng dữ liệu của bảng này.")}`;
       } else {

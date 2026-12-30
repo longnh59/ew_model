@@ -271,6 +271,8 @@ Kết quả: sự cố ở trạng thái Đã xử lý. Tab **Lịch sử** ghi 
 bash /opt/ew_model/deploy/demo_multi_storage/sp24.sh clean --drop-schema
 ```
 
+Kịch bản dữ liệu đến trễ do job Airflow lỗi, với test case và profile do OpenMetadata tự chạy, được mô tả tại [SP-29](SP29_OPENMETADATA_CHAY_THAT_VA_DU_LIEU_TRE.md).
+
 ## 7. Phạm vi hỗ trợ cơ sở dữ liệu
 
 | Loại | Giám sát | Bắt buộc TLS | Sửa dữ liệu bằng job | Driver trên DEV |
