@@ -411,6 +411,19 @@ class TestConnectionSecret(_Base):
         self.svc.upsert_db_connection(ADMIN, {**self.PG, "password": "moi"})
         self.assertEqual(self.svc.config_store.get_connection("CONN-PG")["verification_status"], "UNVERIFIED")
 
+    def test_tls_level_reaches_the_driver_and_lowering_it_needs_the_password(self):
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, {**self.PG, "tls": "khong-co"})["field"], "tls")
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, {**self.PG, "tls": "verify", "password": SECRET})["status_code"], 201)
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, self.PG)["field"], "password")  # hạ mức mã hóa thì mật khẩu đã lưu không tự gửi đi
+        cfg = self.svc.config_store.get_connection("CONN-PG")["config"]
+        self.assertEqual(sp22_conn.tls_options("postgresql", cfg["tls"])["sslmode"], "verify-full")
+        self.assertEqual(sp22_conn.tls_options("postgresql", ""), {})
+        self.assertEqual([sp22_conn.tls_options("mysql_singlestore", m)["ssl"].check_hostname for m in ("require", "verify")], [False, True])
+        self.assertEqual([sp22_conn.tls_options("clickhouse", m)["verify"] for m in ("require", "verify")], [False, True])
+        for msg, want in (("certificate verify failed: Hostname mismatch", "tls"), ("server does not support SSL, but SSL was required", "tls"),
+                          ('no pg_hba.conf entry for host "h", user "u", database "d", no encryption', "tls"), ('no pg_hba.conf entry for host "h", SSL encryption', "host")):
+            self.assertEqual(sp22_conn.explain_failure(msg)[0], want, msg)
+
     def test_without_master_key_nothing_is_saved(self):
         with patch.dict(os.environ, {k: "" for k in ("EW_AI_VAULT_MASTER_KEY", "EW_AI_VAULT_KEY_FILE")}):
             self.svc.config_store.vault = llm_mod.CredentialVault(state_dir=None, production_mode=True)

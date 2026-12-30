@@ -106,6 +106,10 @@ def _now_iso() -> str:
     return datetime.now(TZ_VN).isoformat(timespec="seconds")
 
 
+# Bảng hệ thống của CSDL do bộ thu thập metadata kéo về, không phải dữ liệu nghiệp vụ để giám sát
+SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "system"})
+
+
 def compute_connection_fingerprint(cfg: dict[str, Any]) -> str:
     """Băm SHA-256 trên tham số định tuyến và tham chiếu bí mật (KHÔNG chứa mật khẩu rõ)."""
     payload = {
@@ -120,6 +124,8 @@ def compute_connection_fingerprint(cfg: dict[str, Any]) -> str:
         "dsn_env": str(cfg.get("dsn_env") or "").strip(),
         "read_only": bool(cfg.get("read_only", True)),
     }
+    if cfg.get("tls"):
+        payload["tls"] = cfg["tls"]
     if cfg.get("secret_version"):  # đổi mật khẩu đã lưu cũng làm kết quả kiểm tra cũ hết hiệu lực
         payload["secret_version"] = str(cfg["secret_version"])
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -680,7 +686,7 @@ class SP17OpenMetadataSourceManager:
             by_fqn = {str(r["fqn"]): self._row_to_mapping(r) for r in existing_rows}
 
         # Lọc domain phía server trước khi tổng hợp cấp phân tầng (chặn lộ tài sản ngoài phạm vi!)
-        visible = [e for e in entities if self.svc.iam.domain_in_scope(user, e.get("domain"))]
+        visible = [e for e in entities if self.svc.iam.domain_in_scope(user, e.get("domain")) and str(e.get("schema_name") or "").lower() not in SYSTEM_SCHEMAS]
         if service_name:
             visible = [e for e in visible if e["service_name"] == service_name]
         if database_name:

@@ -34,6 +34,7 @@ from sync_to_ew import EWClient
 TZ_VN = timezone(timedelta(hours=7))
 SCHEMA = "ew_qa_sp24"
 MARK = "SP-24 QA: dữ liệu tổng hợp, được phép xóa"
+FIX_ROLE = "ew_fix"
 DB_FQN = f"{spec.PG_SERVICE}.{spec.PG_DB}"
 OUT = Path(os.environ.get("SP24_OUT", "/out"))
 STATE, RESULT = OUT / "sp24_state.json", OUT / "sp24_result.json"
@@ -271,6 +272,7 @@ def ph_prep(rep: Report, st: dict[str, Any], conn_id: str) -> None:
     rep.check("PREP-03", "Administrator", "đồng bộ OpenMetadata", "HTTP 200", code == 200, r.get("sync") or r)
     conns = ew.call("GET", "/api/v2/config/center")[1].get("db_connections") or []
     cand = [c for c in conns if (c["conn_id"] == conn_id if conn_id else (c.get("config") or c).get("database") == spec.PG_DB and c.get("status") != "DISABLED")]
+    cand.sort(key=lambda c: c.get("status") != "CONNECTED")  # kết nối đang lỗi mà đứng đầu thì bảng bị gắn vào nguồn không đọc được
     if not cand:
         rep.add("PREP-04", "Administrator", "gắn bảng", "Có kết nối bank_dwh", [c.get("conn_id") for c in conns], "BLOCKED")
         return
@@ -285,6 +287,32 @@ def ph_prep(rep: Report, st: dict[str, Any], conn_id: str) -> None:
                             "table_name": "qa_pipeline_status", "physical_table": "qa_pipeline_status"}]
     save_state(st)
     rep.check("PREP-04", "Administrator", f"gắn 4 bảng với {st['conn_id']}", "4 bảng được gắn", code in (200, 201) and len(st["mappings"]) == 4, {"http": code, "n": len(st["mappings"]), "error": r.get("error")})
+
+
+def ph_demo() -> None:
+    """Chuẩn bị một buổi demo: nạp lại dữ liệu sạch, tạo tài khoản ghi cho job sửa, sinh dòng trùng khóa ở kỳ mới nhất. Chỉ động tới schema kiểm thử, chạy lại được."""
+    from psycopg import sql
+    pw = os.environ.get("DEMO_FIX_PASSWORD") or ""
+    if len(pw) < 8:
+        raise SystemExit("Mật khẩu tài khoản ghi cần ít nhất 8 ký tự.")
+    with pg() as con, con.cursor() as cur:
+        if schema_marker(cur) != MARK:
+            raise SystemExit(f"Chưa có schema {SCHEMA}. Chạy pha prep trước.")
+        cur.execute("SELECT shobj_description(oid,'pg_authid') FROM pg_roles WHERE rolname=%s", (FIX_ROLE,))
+        r = cur.fetchone()
+        if r and r[0] != MARK:
+            raise SystemExit(f"Tài khoản {FIX_ROLE} đã có và không do chương trình này tạo. Dừng, không ghi gì.")
+        role = sql.Identifier(FIX_ROLE)
+        cur.execute(sql.SQL("{} ROLE {} LOGIN PASSWORD {}").format(sql.SQL("ALTER" if r else "CREATE"), role, sql.Literal(pw)))
+        cur.execute(sql.SQL("COMMENT ON ROLE {} IS {}").format(role, sql.Literal(MARK)))
+        cur.execute(sql.SQL("GRANT USAGE, CREATE ON SCHEMA {} TO {}").format(sql.Identifier(SCHEMA), role))
+        cur.execute(sql.SQL("GRANT SELECT, INSERT, DELETE ON {}.qa_transaction TO {}").format(sql.Identifier(SCHEMA), role))
+        for i in range(DAYS):
+            seed_day(cur, "qa_transaction", day0() - timedelta(days=i))
+        cur.execute(next(c for c in CASES if c["id"] == "DATA-02")["break"], {"d": day0()})
+        cur.execute(f"SELECT count(*), count(DISTINCT txn_id) FROM {T['qa_transaction']} WHERE observed_for=%s", (day0(),))
+        n, k = cur.fetchone()
+    print(f"Sẵn sàng. Kỳ {day0()}: bảng {T['qa_transaction']} có {n} dòng, {k} mã giao dịch khác nhau, thừa {n - k} dòng. Tài khoản ghi: {FIX_ROLE}")
 
 
 def monitor_body(case: dict[str, Any], st: dict[str, Any], tpl: dict[str, Any]) -> dict[str, Any]:
@@ -612,11 +640,15 @@ def ph_clean(st: dict[str, Any], drop: bool) -> None:
                         print("Không xóa được bảng trong OpenMetadata:", tid, clean_text(str(exc)))
                 cur.execute(f"DROP SCHEMA {SCHEMA} CASCADE")
                 print(f"Đã xóa schema {SCHEMA}")
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s AND shobj_description(oid,'pg_authid')=%s", (FIX_ROLE, MARK))
+                if cur.fetchone():
+                    cur.execute(f"DROP ROLE {FIX_ROLE}")
+                    print(f"Đã xóa tài khoản {FIX_ROLE}")
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("phase", choices=("accounts", "prep", "run", "ai", "watch", "clean"))
+    ap.add_argument("phase", choices=("accounts", "prep", "run", "ai", "watch", "demo", "clean"))
     ap.add_argument("--conn", default="")
     ap.add_argument("--scheduler-wait-s", type=float, default=720)
     ap.add_argument("--minutes", type=float, default=20)
@@ -626,6 +658,9 @@ def main(argv: list[str] | None = None) -> int:
     st = load_state()
     if a.phase == "watch":
         ph_watch(a.minutes)
+        return 0
+    if a.phase == "demo":
+        ph_demo()
         return 0
     if a.phase == "clean":
         ph_clean(st, a.drop_schema)

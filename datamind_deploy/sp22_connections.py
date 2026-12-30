@@ -5,8 +5,10 @@ Các hàm ở đây nhận `connector` (sp07 MultiDBConnector) để dùng lại
 from __future__ import annotations
 
 from contextlib import closing
+import os
 import re
 import socket
+import ssl
 import time
 from typing import Any
 
@@ -17,7 +19,10 @@ import sp12a_llm_vault_and_providers as llm_mod
 RUNTIME_SECRET_KEY = "_runtime_password"
 FILE_DB_TYPES = frozenset({"sqlite", "duckdb"})
 # Đổi một trong các trường này là đổi đích nhận mật khẩu: bắt buộc nhập lại (REQ-11)
-ENDPOINT_FIELDS = ("db_type", "host", "port", "database", "username")
+ENDPOINT_FIELDS = ("db_type", "host", "port", "database", "username", "tls")
+# DEC-77: mức mã hóa đường truyền chọn được theo loại CSDL; để trống là theo mặc định của trình điều khiển.
+# SQL Server luôn mã hóa nên chỉ còn mức kiểm chứng chỉ. ponytail: Oracle (TCPS, wallet) chưa có máy để thử, thêm khi có nguồn thật.
+TLS_MODES = {"postgresql": ("require", "verify"), "mysql_singlestore": ("require", "verify"), "clickhouse": ("require", "verify"), "sqlserver": ("verify",)}
 _IP_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|(?<![\w:])(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}(?![\w:])")
 
 
@@ -43,6 +48,24 @@ class RuntimeSecret:
         return "RuntimeSecret(***)"
 
 
+def tls_options(db_type: str, mode: str) -> dict[str, Any]:
+    """Tham số mã hóa cho trình điều khiển. "require": không mã hóa được thì không kết nối; "verify": thêm kiểm chứng chỉ theo CA của máy chủ (SSL_CERT_FILE nếu có)."""
+    if not mode:
+        return {}
+    verify = mode == "verify"
+    if db_type == "postgresql":
+        return {"sslmode": "verify-full", "sslrootcert": os.environ.get("SSL_CERT_FILE") or "system"} if verify else {"sslmode": "require"}
+    if db_type == "mysql_singlestore":
+        ctx = ssl.create_default_context()
+        if not verify:
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        return {"ssl": ctx}
+    if db_type == "clickhouse":
+        ca = os.environ.get("SSL_CERT_FILE")
+        return {"secure": True, "verify": verify, **({"ca_cert": ca} if verify and ca else {})}
+    return {}
+
+
 class FieldError(ValueError):
     """Lỗi nhập liệu gắn với ô cần sửa trên giao diện (RULE-04)."""
 
@@ -63,6 +86,7 @@ def safe_technical_detail(exc: BaseException | str, secret: RuntimeSecret | None
 
 # (mẫu trong lỗi của driver, ô cần sửa, nguyên nhân) — so theo thứ tự, mẫu cụ thể đứng trước
 _CAUSES: tuple[tuple[str, str, str], ...] = (
+    (r"no pg_hba.conf entry.*no encryption", "tls", "Máy chủ chưa cho phép hệ thống này kết nối không mã hóa. Chọn mức Bắt buộc mã hóa; vẫn lỗi thì quản trị CSDL cần mở quyền truy cập mạng."),
     (r"no password supplied|fe_sendauth", "password", "Máy chủ yêu cầu mật khẩu nhưng chưa nhập mật khẩu."),
     (r"password authentication failed|access denied for user|login failed|ora-01017|authentication failed|invalid.*password|wrong password",
      "password", "Tài khoản hoặc mật khẩu không đúng."),
@@ -74,7 +98,10 @@ _CAUSES: tuple[tuple[str, str, str], ...] = (
     (r"name or service not known|could not translate host|getaddrinfo|nodename nor servname|no address associated", "host", "Không tìm thấy máy chủ. Kiểm tra lại tên hoặc địa chỉ."),
     (r"connection refused|refused", "port", "Máy chủ từ chối kết nối ở cổng này. Kiểm tra cổng và dịch vụ CSDL."),
     (r"timed? ?out|timeout|quá thời gian", "host", "Máy chủ không phản hồi trong thời gian chờ. Kiểm tra địa chỉ, cổng và tường lửa."),
-    (r"ssl|certificate|tls", "host", "Không thiết lập được kết nối mã hóa với máy chủ."),
+    (r"certificate verify failed|certificate has expired|hostname mismatch|does not match host", "tls", "Chứng chỉ của máy chủ không hợp lệ hoặc không khớp tên máy chủ. Dùng đúng tên trong chứng chỉ, hoặc chọn mức Bắt buộc mã hóa."),
+    (r"does not support ssl|ssl was required|ssl is required but|máy chủ không hỗ trợ mã hóa", "tls", "Máy chủ không hỗ trợ đường truyền mã hóa."),
+    (r"insecure transport|require_secure_transport|ssl connection is required|no encryption", "tls", "Máy chủ bắt buộc đường truyền mã hóa. Chọn mức Bắt buộc mã hóa."),
+    (r"ssl|certificate|tls", "tls", "Không thiết lập được kết nối mã hóa với máy chủ."),
     (r"permission denied|command denied to user|not authorized|insufficient privilege", "username", "Tài khoản chưa được cấp đủ quyền cho thao tác này."),
 )
 

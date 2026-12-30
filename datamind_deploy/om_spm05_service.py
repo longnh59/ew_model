@@ -3821,8 +3821,7 @@ class SPM05OperatorService:
             # SP24-F14: lọc phạm vi trước khi cắt danh sách, nếu không người dùng có thể không thấy bảng của chính mình
             in_scope = [a for a in self.fixture["assets"].values() if self.iam.domain_in_scope(user, a.get("domain"))]
             # UX-08: bảng nghiệp vụ và bảng quan trọng lên trước, schema hệ thống của CSDL xuống cuối
-            system = ("information_schema", "pg_catalog", "performance_schema", "mysql", "sys", "pg_toast")
-            in_scope.sort(key=lambda a: (any(x in str(a.get("fqn")).split(".") for x in system), a.get("tier") or 9, str(a.get("fqn"))))
+            in_scope.sort(key=lambda a: (any(x in str(a.get("fqn")).split(".") for x in sp17_mod.SYSTEM_SCHEMAS), a.get("tier") or 9, str(a.get("fqn"))))
             for a in in_scope[:300]:
                 owners = a.get("owners") or []
                 active_owners = sum(el.split_owners(owners, self.iam.users_by_id, self.iam.teams_by_id, self._revoked())[:2], [])

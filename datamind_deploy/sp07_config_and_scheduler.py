@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -513,6 +514,7 @@ class MultiDBConnector:
                 "default_port": inst.default_port,
                 "driver_modules": list(inst.driver_modules),
                 "driver_installed": installed,
+                "tls_modes": list(sp22_conn.TLS_MODES.get(dtype, ())),
                 "verification_status": "VERIFIED_LOCAL" if (dtype == "sqlite" and installed) else "UNVERIFIED",
                 "verification_note": (
                     "Kiểm chứng thực tế bằng truy vấn SQLite chỉ đọc cục bộ"
@@ -561,6 +563,11 @@ class MultiDBConnector:
             "row_limit": row_limit,
             "read_only": True,
         }
+        tls = str(body.get("tls") or "").strip()
+        if tls and tls not in sp22_conn.TLS_MODES.get(db_type, ()):
+            raise sp22_conn.FieldError("tls", "Loại cơ sở dữ liệu này không có mức mã hóa đã chọn.")
+        if tls:
+            cfg["tls"] = tls
         if cfg["password_env"] in sp22_conn.SYSTEM_SECRET_ENVS:
             raise sp22_conn.FieldError("password", "Biến môi trường này là bí mật của chính hệ thống, không dùng cho kết nối nguồn.")
         if db_type == "sqlite" and not cfg["path"]:
@@ -1056,6 +1063,7 @@ class MultiDBConnector:
         database = str(conn_cfg.get("database") or "")
         username = str(conn_cfg.get("username") or "")
         timeout_int = max(1, int(timeout_s))
+        tls = sp22_conn.tls_options(dtype, str(conn_cfg.get("tls") or ""))
         if dtype != "duckdb":
             sp22_conn.refuse_reserved_host(host, port)
 
@@ -1068,7 +1076,7 @@ class MultiDBConnector:
             if not dsn and conn_cfg.get("dsn_env"):
                 dsn = os.environ.get(str(conn_cfg["dsn_env"]), "")
             # Truyền từng tham số riêng: ghép chuỗi DSN thì mật khẩu có dấu cách/nháy bị hiểu thành tùy chọn kết nối
-            target = {} if dsn else {"host": host, "port": port or 5432, "dbname": database, "user": username, "password": password}
+            target = {} if dsn else {"host": host, "port": port or 5432, "dbname": database, "user": username, "password": password, **tls}
             try:
                 import psycopg  # type: ignore[import-not-found]
                 if dsn:
@@ -1091,8 +1099,11 @@ class MultiDBConnector:
             import pymysql  # type: ignore[import-not-found]
             con = pymysql.connect(
                 host=host, port=port or 3306, user=username, password=password, database=database,
-                connect_timeout=timeout_int, read_timeout=timeout_int, write_timeout=timeout_int, autocommit=True,
+                connect_timeout=timeout_int, read_timeout=timeout_int, write_timeout=timeout_int, autocommit=True, **tls,
             )
+            if tls and not isinstance(con._sock, ssl.SSLSocket):  # PyMySQL 1.x lặng lẽ bỏ mã hóa khi máy chủ không hỗ trợ
+                con.close()
+                raise ValueError("Máy chủ không hỗ trợ mã hóa")
             with closing(con.cursor()) as cur:
                 cur.execute("SET SESSION TRANSACTION READ ONLY")
             return con
@@ -1100,7 +1111,7 @@ class MultiDBConnector:
         if dtype == "sqlserver":
             import pyodbc  # type: ignore[import-not-found]
             quote = lambda v: "{" + str(v).replace("}", "}}") + "}"  # chặn ';' trong giá trị chèn thêm tùy chọn ODBC
-            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={quote(database)};UID={quote(username)};PWD={quote(password)};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate=yes"
+            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={quote(database)};UID={quote(username)};PWD={quote(password)};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate={'no' if conn_cfg.get('tls') == 'verify' else 'yes'}"
             con = pyodbc.connect(cs, timeout=timeout_int, readonly=True)
             con.timeout = timeout_int
             return con
@@ -1117,7 +1128,7 @@ class MultiDBConnector:
             import clickhouse_connect  # type: ignore[import-not-found]
             return clickhouse_connect.get_client(
                 host=host, port=port or 8123, username=username, password=password, database=database,
-                connect_timeout=timeout_int, send_receive_timeout=timeout_int, settings={"readonly": 1},
+                connect_timeout=timeout_int, send_receive_timeout=timeout_int, settings={"readonly": 1}, **tls,
             )
 
         raise ValueError(f"Dialect không được hỗ trợ: {db_type}")
