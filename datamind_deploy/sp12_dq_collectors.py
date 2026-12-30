@@ -206,6 +206,9 @@ def validate_structured_rule_spec(dq_code: str, rule_spec: dict[str, Any] | None
             if op not in SAFE_SQL_OPS:
                 raise ValueError(f"DQ-06 op không hợp lệ: '{op}'")
     elif dq_code == "DQ-07":
+        if spec.get("max_children_per_parent") not in (None, ""):
+            if finite_number(spec["max_children_per_parent"], "Số dòng tối đa cho mỗi mã") < 1:
+                raise ValueError("Số dòng tối đa cho mỗi mã phải từ 1 trở lên.")
         rtype = str(spec.get("ref_type") or "foreign_key").lower()
         if rtype not in ("foreign_key", "orphan_record", "missing_dimension", "late_arriving_dimension"):
             raise ValueError(f"DQ-07 ref_type không hợp lệ: '{rtype}'")
@@ -445,6 +448,7 @@ def build_pushdown_sql_preview(
     partition_col: str = "observed_for",
     schema: str = "",
     rule_spec: dict[str, Any] | None = None,
+    metric: str = "",
 ) -> tuple[str, tuple[Any, ...]]:
     """Sinh truy vấn SQL push-down có parameter binding cho mọi dialect & mọi DQ-01..DQ-16 (phục vụ cả dry-run lẫn thực thi)."""
     d = normalize_dialect(db_type)
@@ -470,11 +474,15 @@ def build_pushdown_sql_preview(
         return f"SELECT COUNT(*) AS n, SUM(CASE WHEN {adapter.blank_expr(qc)} THEN 1 ELSE 0 END) AS bad, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
     if dq_code == "DQ-04":
         qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
+        if metric == "cross_partition_dup_count":  # DEC-81: khóa đã có ở kỳ trước cũng là trùng
+            # ponytail: quét mọi kỳ trước, thêm giới hạn số kỳ khi bảng lớn làm truy vấn quá thời gian
+            return (f"SELECT COUNT(*) AS n, COUNT(DISTINCT CASE WHEN {qc} NOT IN (SELECT {qc} FROM {qt} WHERE {qp} < {p} AND {qc} IS NOT NULL) THEN {qc} END) AS uniq_n, "
+                    f"MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for, observed_for))
         return f"SELECT COUNT(*) AS n, COUNT(DISTINCT {qc}) AS uniq_n, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p}", (observed_for,)
 
     if dq_code == "DQ-05":
-        qc = qid_checked(column or str(spec.get("column") or ""), adapter, "column")
         rtype = str(spec.get("rule_type") or "range").lower()
+        qc = "" if rtype in ("business_rule", "conditional_required") else qid_checked(column or str(spec.get("column") or ""), adapter, "column")
         params: list[Any] = []
         if rtype == "range":
             conds = []
@@ -563,6 +571,13 @@ def build_pushdown_sql_preview(
         fk = qid_checked(str(spec.get("fk_col") or column or "customer_id"), adapter, "fk_col")
         dtbl = second_table("dim_table", "dim_customer")
         dpk = qid_checked(str(spec.get("dim_pk_col") or "customer_id"), adapter, "dim_pk_col")
+        if spec.get("max_children_per_parent"):  # DEC-81: mỗi mã cha chỉ được có tối đa bấy nhiêu dòng trong kỳ
+            return (
+                f"SELECT COUNT(*) AS n, SUM(CASE WHEN f.{fk} IS NOT NULL AND (d.{dpk} IS NULL OR c.cnt > {p}) THEN 1 ELSE 0 END) AS bad, MAX(f.{wm_col}) AS wm "
+                f"FROM {qt} f LEFT JOIN (SELECT DISTINCT {dpk} FROM {dtbl}) d ON f.{fk} = d.{dpk} "
+                f"LEFT JOIN (SELECT {fk}, COUNT(*) AS cnt FROM {qt} WHERE {qp} = {p} GROUP BY {fk}) c ON f.{fk} = c.{fk} WHERE f.{qp} = {p}",
+                (float(spec["max_children_per_parent"]), observed_for, observed_for),
+            )
         return (
             f"SELECT COUNT(*) AS n, "
             f"SUM(CASE WHEN f.{fk} IS NOT NULL AND d.{dpk} IS NULL THEN 1 ELSE 0 END) AS bad, "
@@ -624,6 +639,9 @@ def build_pushdown_sql_preview(
 
     if dq_code == "DQ-14":
         seg_c = qid_checked(str(spec.get("segment_col") or column or "ma_tinh"), adapter, "segment_col")
+        if metric == "segment_null_rate" and spec.get("null_check_col"):
+            nc = qid_checked(str(spec["null_check_col"]), adapter, "null_check_col")
+            return f"SELECT {seg_c} AS seg, COUNT(*) AS cnt, MAX({wm_col}) AS wm, SUM(CASE WHEN {adapter.blank_expr(nc)} THEN 1 ELSE 0 END) AS bad FROM {qt} WHERE {qp} = {p} GROUP BY {seg_c}", (observed_for,)
         return f"SELECT {seg_c} AS seg, COUNT(*) AS cnt, MAX({wm_col}) AS wm FROM {qt} WHERE {qp} = {p} GROUP BY {seg_c}", (observed_for,)
 
     if dq_code == "DQ-15":
@@ -675,7 +693,7 @@ def collect_and_compute_dq_on_connection(
 
     sql, params = build_pushdown_sql_preview(
         db_type=d, dq_code=dq_code, table=table, column=column,
-        observed_for=observed_for, partition_col=partition_col, schema=schema, rule_spec=spec,
+        observed_for=observed_for, partition_col=partition_col, schema=schema, rule_spec=spec, metric=metric,
     )
 
     # --- DQ-09: Schema Drift (metadata only, không cần dòng dữ liệu để kiểm tra schema!) ---
@@ -975,11 +993,16 @@ def collect_and_compute_dq_on_connection(
             }
         cur_dist = {k: v / total for k, v in counts.items()}
         psi_val = round(float(detect.psi(base_dist, cur_dist)), 6)
+        note = ""
+        if metric == "cardinality_count":  # DEC-81: PSI bỏ qua nhóm chỉ có ở một phía, nên đo thêm tỷ trọng nhóm mới và nhóm biến mất
+            new, gone = sorted(set(cur_dist) - set(base_dist)), sorted(set(base_dist) - set(cur_dist))
+            psi_val = max(psi_val, round(sum(cur_dist[k] for k in new), 6), round(sum(base_dist[k] for k in gone), 6))
+            note = f"; {len(new)} nhóm mới, {len(gone)} nhóm biến mất"
         return {
             "ok": True, "status": "OK", "observed_value": psi_val, "denominator": total,
             "histogram": counts, "baseline_version": str(spec.get("baseline_version") or "v1"),
             "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
-            "detail": f"PSI={psi_val} (baseline={spec.get('baseline_version', 'v1')}, n={total})",
+            "detail": f"PSI={psi_val} (baseline={spec.get('baseline_version', 'v1')}, n={total}){note}",
         }
 
     # --- DQ-10: Pipeline / Batch ETA từ bảng checkpoint thật ---
@@ -1001,6 +1024,14 @@ def collect_and_compute_dq_on_connection(
         rate = float(rate_raw) if rate_raw is not None else None
         exp_total = float(total_raw) if total_raw is not None else None
         completed = str(_row_val(last, 5, "completed")).lower() in ("1", "true")
+        job = str(_row_val(last, 6, "job_status") or "").upper()
+        if metric == "job_status":  # DEC-81: job lỗi hoặc đứng yên là sự cố, không phải thiếu dữ liệu để tính ETA
+            stuck = not completed and rate_raw is not None and rate == 0
+            if stuck or job in ("FAILED", "ERROR", "KILLED", "CANCELLED", "ABORTED"):
+                return {
+                    "ok": True, "status": "FAIL", "observed_value": 1.0, "denominator": len(rows), "watermark": wm, "source": src_label, "dialect": d,
+                    "query_sql": sql, "measured_at": measured_at, "detail": f"Job {job or 'không rõ trạng thái'}, đã nạp {loaded_raw}/{total_raw} dòng" + (", tốc độ nạp bằng 0" if stuck else ""),
+                }
         reason = None
         if len(rows) > 1 and _row_val(rows[1], 0) == _row_val(last, 0):
             reason = "Checkpoint mới nhất không duy nhất"
@@ -1070,6 +1101,15 @@ def collect_and_compute_dq_on_connection(
                 "ok": True, "status": "INSUFFICIENT_DATA", "observed_value": None, "denominator": total,
                 "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
                 "detail": f"Thiếu mẫu segment coverage ({total} < 30)",
+            }
+        if metric == "segment_null_rate" and spec.get("null_check_col"):  # DEC-81: segment có tỷ lệ trống cao nhất
+            floor = int(spec.get("min_rows_per_segment", 10))
+            rates = {str(_row_val(r, 0, "seg")): int(_row_val(r, 3, "bad") or 0) / int(_row_val(r, 1, "cnt")) for r in rows if int(_row_val(r, 1, "cnt") or 0) >= floor}
+            worst = max(rates, key=rates.get, default=None)
+            return {
+                "ok": True, "status": "OK" if rates else "INSUFFICIENT_DATA", "observed_value": round(rates[worst], 6) if rates else None, "denominator": total,
+                "segment_counts": seg_counts, "watermark": wm, "source": src_label, "dialect": d, "query_sql": sql, "measured_at": measured_at,
+                "detail": f"Segment '{worst}' trống {rates[worst] * 100:.1f}% ở cột {spec['null_check_col']}" if rates else f"Không segment nào đủ {floor} dòng",
             }
         exp_segs = list(spec.get("expected_segments") or [])
         if not exp_segs:
@@ -1260,17 +1300,17 @@ def evaluate_dq_via_real_engine(
 
     # DQ-09 (Schema Drift) & DQ-16 (Data Contract) đã chấm trạng thái chuẩn bằng dq_ew.detect.classify_schema_diff / contract rules
     missing_part = dq_code == "DQ-03" and str(cfg.get("metric") or "").lower() == "missing_partitions"
-    if (dq_code in ("DQ-09", "DQ-16") or missing_part) and collected.get("status") in ("PASS", "WARN", "FAIL"):
+    if (dq_code in ("DQ-09", "DQ-10", "DQ-16") or missing_part) and collected.get("status") in ("PASS", "WARN", "FAIL"):
         st_direct = str(collected["status"])
         return {
             "status": st_direct,
             "observed_value": float(val),
             "denominator": n,
-            "threshold_text": "Phân vùng phải có dữ liệu" if missing_part else f"{dq_code} contract/schema policy",
+            "threshold_text": "Phân vùng phải có dữ liệu" if missing_part else "Job phải chạy xong, không lỗi và không đứng yên" if dq_code == "DQ-10" else f"{dq_code} contract/schema policy",
             "expected_range": [0.0, 0.0],
             "detail": f"dq_ew.Engine ({dq_code}): {st_direct} — {collected.get('detail', '')}",
             "detector_version": "dq_ew-engine-sp12-v1",
-            "method": "RULE" if missing_part else "STATE_DIFF" if dq_code == "DQ-09" else "CONTRACT_RULE",
+            "method": "RULE" if missing_part or dq_code == "DQ-10" else "STATE_DIFF" if dq_code == "DQ-09" else "CONTRACT_RULE",
         }
 
     # Kiểm tra mẫu tối thiểu cho các metric tỷ lệ

@@ -74,6 +74,7 @@ class PersonalAIService:
             self._message_order = "message_seq"
         else:
             self._message_order = "rowid"
+        self._reload_custom()
         now = _now_iso()
         for pid, spec in llm_mod.PROVIDER_REGISTRY.items():
             exists = self.con.execute("SELECT 1 FROM ai_provider_policy WHERE provider_id=?", (pid,)).fetchone()
@@ -231,7 +232,8 @@ class PersonalAIService:
             providers = []
             for spec in llm_mod.list_providers():
                 pol = self._get_policy(spec["provider_id"])
-                providers.append({**spec, "policy": pol})
+                used = self.con.execute("SELECT COUNT(*) FROM ai_user_connection WHERE provider_id=?", (spec["provider_id"],)).fetchone()[0] if admin and spec.get("custom") else 0
+                providers.append({**spec, "policy": pol, "connections": used})
             return {
                 "status_code": 200,
                 "providers": providers,
@@ -275,7 +277,7 @@ class PersonalAIService:
         with self._lock:
             result = self._preview(pid, body)
             if not submit:
-                return dict(result, status_code=200)
+                return dict(result, status_code=200, can_approve="manage_governance" in user["permissions"])
             if not result.get("can_request"):
                 return {"status_code": 400, "error": "Chỉ gửi yêu cầu cho tên miền HTTPS chưa được phép và có thể tùy chỉnh."}
             args = (user["user_id"], pid, result["hostname"])
@@ -292,6 +294,8 @@ class PersonalAIService:
             except Exception:
                 self.con.rollback()
                 raise
+            if "manage_governance" in user["permissions"]:  # DEC-82: quản trị viên tự thêm thì có hiệu lực ngay
+                return dict(self.decide_host(session_id, row[0], {"status": "APPROVED"}), request_id=row[0])
             return {"status_code": 200, "request_id": row[0], "status": "PENDING"}
 
     def _host_audit(self, user, pid, rid, status):
@@ -311,8 +315,6 @@ class PersonalAIService:
             row = self.con.execute("SELECT * FROM ai_host_request WHERE request_id=?", (rid,)).fetchone()
             if not row:
                 return {"status_code": 404, "error": "Không có yêu cầu này"}
-            if user["user_id"] == row["owner_user_id"]:
-                return {"status_code": 403, "error": "Cần quản trị viên khác xét duyệt"}
             pid, host = row["provider_id"], row["hostname"]
             pol = self._get_policy(pid)
             now = _now_iso()
@@ -345,6 +347,87 @@ class PersonalAIService:
                 raise
             return {"status_code": 200, "status": status}
 
+    def _reload_custom(self) -> None:
+        llm_mod.set_custom_providers([dict(r) for r in self.con.execute("SELECT * FROM ai_custom_provider ORDER BY display_name").fetchall()])
+
+    def save_custom_provider(self, session_id: str, provider_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """DEC-82: thêm (provider_id rỗng) hoặc sửa nhà cung cấp do quản trị viên khai báo tay."""
+        auth = self.svc.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user = auth["user"]
+        with self._lock:
+            old = self.con.execute("SELECT * FROM ai_custom_provider WHERE provider_id=?", (provider_id,)).fetchone() if provider_id else None
+            if provider_id and not old:
+                return {"status_code": 404, "error": "Chỉ sửa được nhà cung cấp do quản trị viên thêm tay."}
+            name = str(body.get("display_name") or "").strip()
+            protocol = old["protocol"] if old else str(body.get("protocol") or "")
+            errs = {}
+            if not 1 <= len(name) <= 80:
+                errs["display_name"] = "Nhập tên từ 1 đến 80 ký tự."
+            elif any(v["display_name"].lower() == name.lower() and k != provider_id for k, v in llm_mod.PROVIDER_REGISTRY.items()):
+                errs["display_name"] = "Tên này đã có. Chọn tên khác."
+            if protocol not in llm_mod.CUSTOM_TEMPLATES:
+                errs["protocol"] = "Chọn kiểu API."
+            else:
+                try:
+                    base = llm_mod.endpoint_base(str(body.get("endpoint_url") or "").strip(), protocol)
+                    host = urlsplit(base).hostname
+                    # dùng chung bộ kiểm tra địa chỉ (HTTPS cho tên miền, chặn metadata/link-local)
+                    llm_mod.validate_provider_endpoint(base, provider_id=llm_mod.CUSTOM_TEMPLATES[protocol], production_mode=self.production_mode, policy={
+                        "allowed": True, "allow_custom_endpoints": True, "allowed_hosts_csv": host, "require_https_in_prod": False})
+                except llm_mod.LLMProviderError as exc:
+                    errs["endpoint_url"] = exc.message
+            if errs:
+                return {"status_code": 400, "error": next(iter(errs.values())), "field_errors": errs}
+            pid, now, key = provider_id or f"custom_{uuid.uuid4().hex[:8]}", _now_iso(), int(body.get("requires_api_key") is not False)
+            https = int(base.startswith("https://"))
+            try:
+                if old:
+                    self.con.execute("UPDATE ai_custom_provider SET display_name=?,endpoint_url=?,requires_api_key=?,updated_by=?,updated_at=? WHERE provider_id=?",
+                                     (name, base, key, user["user_id"], now, pid))
+                    if urlsplit(old["endpoint_url"]).hostname != host:
+                        self.con.execute("UPDATE ai_provider_policy SET allowed_hosts_csv=? WHERE provider_id=?", (host, pid))
+                    self.con.execute("UPDATE ai_provider_policy SET require_https_in_prod=?,updated_by=?,updated_at=? WHERE provider_id=?", (https, user["user_id"], now, pid))
+                else:
+                    self.con.execute("INSERT INTO ai_custom_provider(provider_id,display_name,protocol,endpoint_url,requires_api_key,updated_by,updated_at) VALUES(?,?,?,?,?,?,?)",
+                                     (pid, name, protocol, base, key, user["user_id"], now))
+                    self.con.execute("INSERT INTO ai_provider_policy(provider_id,allowed,allow_custom_endpoints,allowed_hosts_csv,require_https_in_prod,updated_by,updated_at) "
+                                     "VALUES(?,1,0,?,?,?,?)", (pid, host, https, user["user_id"], now))
+                self._provider_audit(user, pid, "update_custom_provider" if old else "create_custom_provider")
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+            self._reload_custom()
+            return {"status_code": 200 if old else 201, "provider_id": pid}
+
+    def delete_custom_provider(self, session_id: str, provider_id: str) -> dict[str, Any]:
+        """Xóa nhà cung cấp thêm tay; kết nối đang dùng nó bị tắt, chủ kết nối vẫn thấy để đổi hoặc xóa."""
+        auth = self.svc.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        with self._lock:
+            if not self.con.execute("SELECT 1 FROM ai_custom_provider WHERE provider_id=?", (provider_id,)).fetchone():
+                return {"status_code": 404, "error": "Chỉ xóa được nhà cung cấp do quản trị viên thêm tay. Nhà cung cấp có sẵn thì bỏ chọn Cho phép."}
+            try:
+                off = self.con.execute("UPDATE ai_user_connection SET enabled=0,updated_at=? WHERE provider_id=? AND enabled=1", (_now_iso(), provider_id)).rowcount
+                self.con.execute("UPDATE ai_host_request SET status='REJECTED',decided_by=?,decided_at=? WHERE provider_id=? AND status='PENDING'",
+                                 (auth["user"]["user_id"], _now_iso(), provider_id))
+                self.con.execute("DELETE FROM ai_provider_policy WHERE provider_id=?", (provider_id,))
+                self.con.execute("DELETE FROM ai_custom_provider WHERE provider_id=?", (provider_id,))
+                self._provider_audit(auth["user"], provider_id, "delete_custom_provider")
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+            self._reload_custom()
+            return {"status_code": 200, "disabled_connections": off}
+
+    def _provider_audit(self, user, pid, action):
+        self._audit_ai(owner_user_id=user["user_id"], actor_role=user["role"], incident_id=None, domain=None, connection_id=None,
+                       provider_id=pid, model_id=None, action=action, outcome="OK")
+
     def update_provider_policy(self, session_id: str, provider_id: str, body: dict[str, Any]) -> dict[str, Any]:
         auth = self.svc.iam.authorize(session_id, "manage_governance")
         if not auth["allowed"]:
@@ -372,6 +455,13 @@ class PersonalAIService:
                 incident_id=None, domain=None, connection_id=None, provider_id=provider_id, model_id=None,
                 action="update_provider_policy", outcome="OK",
             )
+            # tên miền vừa được thêm thẳng vào danh sách thì yêu cầu đang chờ cho nó không còn gì để duyệt
+            listed = {h.strip().lower() for h in hosts_csv.split(",")}
+            for r in self.con.execute("SELECT request_id, hostname FROM ai_host_request WHERE provider_id=? AND status='PENDING'", (provider_id,)).fetchall() if allowed and allow_custom else ():
+                if r["hostname"] in listed:
+                    self.con.execute("UPDATE ai_host_request SET status='APPROVED',decided_by=?,decided_at=? WHERE request_id=? AND status='PENDING'",
+                                     (auth["user"]["user_id"], now, r["request_id"]))
+                    self._host_audit(auth["user"], provider_id, r["request_id"], "APPROVED")
             self.con.commit()
             return {"status_code": 200, "policy": self._get_policy(provider_id)}
 

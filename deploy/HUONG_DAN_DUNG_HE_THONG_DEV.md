@@ -827,4 +827,5 @@ rm -rf /opt/ew_model/demo_sqlite
 ## Phần 10 — Nghiệm thu SP-24
 
 - Nâng bản có sao lưu và kiểm khôi phục: `deploy/demo_multi_storage/sp24_upgrade.sh`, xem [quyết định phát hành](../docs/SP24_RELEASE_DECISION.md).
+- Bộ dữ liệu có lineage và lỗi mẫu cho 32 mẫu cảnh báo: [SP-26](../docs/SP26_BO_DU_LIEU_VA_LINEAGE.md).
 - Chạy nghiệm thu: `deploy/demo_multi_storage/sp24.sh`, xem mục 4 của [báo cáo kiểm thử](../docs/SP24_KIEM_THU_TICH_HOP_DEV.md).

@@ -13,6 +13,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -21,6 +22,9 @@ from typing import Any
 
 import om_spm05_iam as spm05_iam
 import openmetadata_adapter as om_adapter
+
+log = logging.getLogger(__name__)
+SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "system"})
 
 
 # Ánh xạ tên Role OpenMetadata -> vai trò EW (Q-26 vẫn chờ phê duyệt chính thức; không tự nâng quyền).
@@ -427,6 +431,7 @@ class OpenMetadataRestIamCatalog:
 
         new_tables: dict[str, dict[str, Any]] = {}
         new_lineage: dict[str, dict[str, Any]] = {}
+        lineage_errors: list[str] = []
         for tbl in raw_tables:
             fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
             if not fqn:
@@ -467,11 +472,12 @@ class OpenMetadataRestIamCatalog:
                 "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
                 "source": "OPENMETADATA_REST",
             }
-            if include_lineage:
+            if include_lineage and not SYSTEM_SCHEMAS & set(fqn.lower().split(".")[2:3]):
                 try:
                     new_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
-                except Exception:
-                    new_lineage[fqn] = {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
+                except Exception as exc:  # DEC-79: đọc lỗi thì giữ bản trước, không coi là bảng không có lineage
+                    lineage_errors.append(f"{fqn}: {type(exc).__name__}")
+                    new_lineage[fqn] = self.lineage_by_fqn.get(fqn) or {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
             elif fqn in self.lineage_by_fqn:  # bỏ qua lineage là không đọc lại, không phải xóa
                 new_lineage[fqn] = self.lineage_by_fqn[fqn]
 
@@ -533,10 +539,15 @@ class OpenMetadataRestIamCatalog:
         self.last_sync_cursor_ms = int(self.last_synced_at * 1000)
         self.last_sync_mode = "full"
         self.sync_count += 1
+        if include_lineage:
+            self.lineage_read_at = time.time()
+        if lineage_errors:
+            log.warning("Không đọc được lineage của %d bảng, giữ bản trước: %s", len(lineage_errors), "; ".join(lineage_errors[:5]))
 
         return {
             "om_version": self.om_version,
             "sync_mode": "full",
+            "lineage_errors": len(lineage_errors),
             "domains": len(self.domains_by_id),
             "roles": len(self.roles_by_name),
             "teams": len(self.teams_by_id),
@@ -603,10 +614,11 @@ class OpenMetadataRestIamCatalog:
                 "source": "OPENMETADATA_REST",
             }
             updated_fqns.append(fqn)
-            if include_lineage:
+            if include_lineage and not SYSTEM_SCHEMAS & set(fqn.lower().split(".")[2:3]):
                 try:
                     next_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
-                except Exception:
+                except Exception as exc:
+                    log.warning("Không đọc được lineage của %s, giữ bản trước: %s", fqn, type(exc).__name__)
                     next_lineage.setdefault(fqn, {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []})
 
         self.tables_by_fqn = next_tables

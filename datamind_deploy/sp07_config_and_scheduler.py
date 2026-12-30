@@ -2502,15 +2502,16 @@ class SP07MonitoringScheduler:
             "detail": evaluated["detail"],
         }
         # Tìm downstream từ lineage thật / fixture
+        boards = getattr(self.service.iam, "dashboards_by_fqn", None) or {}
         dns = []
         if mon["asset_fqn"] in self.service.fixture["assets"]:
             down_fqns, _ = self.service.lineage.traverse_downstream(mon["asset_fqn"])
             for dfqn in down_fqns or []:
                 da = self.service.fixture["assets"].get(dfqn) or {}
-                dns.append({"fqn": dfqn, "name": da.get("name") or dfqn.split(".")[-1], "type": da.get("type", "table"), "domain": da.get("domain", mon["domain"]), "status": "AT_RISK"})
+                dns.append({"fqn": dfqn, "name": da.get("name") or dfqn.split(".")[-1], "type": (boards.get(dfqn) or da).get("type", "table"), "domain": da.get("domain", mon["domain"]), "status": "AT_RISK"})
         elif hasattr(self.service.iam, "lineage_by_fqn") and mon["asset_fqn"] in self.service.iam.lineage_by_fqn:
             for dfqn in self.service.iam.lineage_by_fqn[mon["asset_fqn"]].get("downstream") or []:
-                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": "table", "domain": mon["domain"], "status": "AT_RISK"})
+                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": (boards.get(dfqn) or {}).get("type", "table"), "domain": mon["domain"], "status": "AT_RISK"})
 
         root_causes = [
             {

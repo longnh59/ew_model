@@ -114,7 +114,7 @@ log = logging.getLogger(__name__)
 # Loại dịch vụ ở OpenMetadata -> loại kết nối của EW. Loại không có trong bảng này thì không kết luận.
 SERVICE_DB_TYPE = {"postgres": "postgresql", "mysql": "mysql_singlestore", "mariadb": "mysql_singlestore", "singlestore": "mysql_singlestore",
                    "clickhouse": "clickhouse", "mssql": "sqlserver", "oracle": "oracle", "sqlite": "sqlite"}
-SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "system"})
+SYSTEM_SCHEMAS = rest_iam_mod.SYSTEM_SCHEMAS
 
 
 def compute_connection_fingerprint(cfg: dict[str, Any]) -> str:

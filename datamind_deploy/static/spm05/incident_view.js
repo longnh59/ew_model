@@ -284,7 +284,7 @@
                   const isVer = inc.verified_downstreams.indexOf(d.fqn) >= 0;
                   return `<tr>
                     <td class="mono">${UI.esc(d.fqn)}</td>
-                    <td>${UI.esc(d.type)}</td>
+                    <td>${UI.esc({ table: "Bảng", dashboard: "Dashboard" }[d.type] || d.type)}</td>
                     <td>${UI.esc(d.domain)}</td>
                     <td>${UI.statusBadge(isVer ? "PASS" : d.status, isVer ? "Đã xác minh phục hồi" : "Chưa xác minh")}</td>
                   </tr>`;

@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS ai_host_request (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ai_host_pending ON ai_host_request(owner_user_id, provider_id, hostname)
     WHERE status='PENDING';
+CREATE TABLE IF NOT EXISTS ai_custom_provider (
+    provider_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, protocol TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL, requires_api_key INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ai_credential_reference (
     credential_ref_id TEXT PRIMARY KEY,
     owner_user_id TEXT NOT NULL,
@@ -746,6 +751,24 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "cost_notice_vi": "Theo biểu phí Mistral AI.",
     },
 }
+
+
+# giao thức -> nhà cung cấp có sẵn lấy làm khuôn cho nhà cung cấp thêm tay
+CUSTOM_TEMPLATES = {"openai_chat": "openai_compatible", "anthropic_messages": "anthropic", "gemini_rest": "gemini", "ollama_chat": "ollama"}
+
+
+def set_custom_providers(rows: list[dict[str, Any]]) -> None:
+    """DEC-82: nạp lại nhà cung cấp quản trị viên thêm tay từ CSDL vào danh mục."""
+    # ponytail: danh mục nằm trong tiến trình web duy nhất (R-21); nhiều tiến trình thì phải đọc lại theo từng yêu cầu
+    for pid in [k for k, v in PROVIDER_REGISTRY.items() if v.get("custom")]:
+        del PROVIDER_REGISTRY[pid]
+    for r in rows:
+        host = urllib.parse.urlsplit(r["endpoint_url"]).hostname or ""
+        PROVIDER_REGISTRY[r["provider_id"]] = {
+            **PROVIDER_REGISTRY[CUSTOM_TEMPLATES[r["protocol"]]], "provider_id": r["provider_id"], "display_name": r["display_name"], "category": "enterprise",
+            "default_endpoint": r["endpoint_url"], "default_allowed_hosts": [host], "allow_custom_endpoint_default": False,
+            "requires_api_key": bool(r["requires_api_key"]), "is_self_hosted": False, "self_hosted_note_vi": "", "cost_notice_vi": "", "custom": True,
+        }
 
 
 def list_providers() -> list[dict[str, Any]]:

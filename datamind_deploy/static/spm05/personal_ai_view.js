@@ -14,8 +14,46 @@
   let previewCounter = 0;
   function providerGroup(p) {
     if (p.provider_id === "internal_enterprise_gateway") return "Gateway nội bộ";
+    if (p.custom) return "Do quản trị viên thêm";
     if (p.provider_id === "openai_compatible") return "Tương thích OpenAI";
     return p.is_self_hosted ? "Tự triển khai" : "Đám mây";
+  }
+
+  const PROTOCOLS = [["openai_chat", "OpenAI Chat Completions"], ["anthropic_messages", "Anthropic Messages"], ["gemini_rest", "Google Gemini"], ["ollama_chat", "Ollama"]];
+
+  function openProviderModal(p, onSaved) {
+    const modal = UI.openModal(p ? "Sửa nhà cung cấp: " + p.display_name : "Thêm nhà cung cấp", `
+      <form id="providerForm" class="stack-sm">
+        <div class="form-group"><label for="provName">Tên hiển thị</label>
+          <input class="input" id="provName" name="display_name" value="${UI.esc(p ? p.display_name : "")}" placeholder="Ví dụ: AI Gateway của Trung tâm dữ liệu"><span class="inline-error" data-err="display_name"></span></div>
+        <div class="form-group"><label for="provProto">Kiểu API</label>
+          <select class="select" id="provProto" name="protocol" ${p ? "disabled" : ""}>${PROTOCOLS.map(([k, t]) => `<option value="${k}" ${p && p.protocol === k ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <span class="form-help">${p ? "Không đổi được sau khi tạo. Cần kiểu khác thì thêm nhà cung cấp mới." : "Phần lớn dịch vụ và proxy dùng OpenAI Chat Completions."}</span><span class="inline-error" data-err="protocol"></span></div>
+        <div class="form-group"><label for="provUrl">API URL</label>
+          <input class="input mono" id="provUrl" name="endpoint_url" value="${UI.esc(p ? p.default_endpoint : "")}" placeholder="https://ai.example.vn/v1">
+          <span class="form-help">Mọi tài khoản được gửi dữ liệu tới máy chủ này. Đổi sang máy chủ khác thì kết nối đang dùng địa chỉ cũ sẽ bị chặn.</span><span class="inline-error" data-err="endpoint_url"></span></div>
+        <label class="small"><input type="checkbox" id="provKey" ${!p || p.requires_api_key ? "checked" : ""}> Bắt buộc nhập API key khi tạo kết nối</label>
+        <span class="inline-error" data-err="_"></span>
+      </form>`, `<button type="button" class="btn" data-close-modal>Hủy</button><button type="submit" form="providerForm" class="btn btn-primary" id="btnSaveProvider">${p ? "Lưu" : "Thêm và cho phép dùng"}</button>`);
+    const form = modal.querySelector("#providerForm");
+    form.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      const btn = modal.querySelector("#btnSaveProvider");
+      btn.disabled = true;
+      const body = { display_name: form.querySelector("#provName").value.trim(), protocol: form.querySelector("#provProto").value,
+        endpoint_url: form.querySelector("#provUrl").value.trim(), requires_api_key: form.querySelector("#provKey").checked };
+      try {
+        if (p) await API.patch("/api/v2/ai/providers/" + encodeURIComponent(p.provider_id), body);
+        else await API.post("/api/v2/ai/providers", body);
+        UI.closeModal();
+        UI.showToast(p ? "Đã lưu nhà cung cấp." : `Đã thêm ${body.display_name}. Mọi tài khoản chọn được khi tạo kết nối AI.`, "success");
+        onSaved();
+      } catch (err) {
+        btn.disabled = false;
+        UI.fieldErrors(form, (err.payload || {}).field_errors || { _: err.message });
+      }
+    });
+    form.querySelector("#provName").focus();
   }
 
   function openConnectionModal(providers, existingConn, onSaved) {
@@ -37,7 +75,7 @@
             <div class="form-group">
               <label for="aiConnProvider">Nhà cung cấp</label>
               <select class="select" id="aiConnProvider">
-                ${["Đám mây", "Tự triển khai", "Tương thích OpenAI", "Gateway nội bộ"].map(group =>
+                ${["Do quản trị viên thêm", "Đám mây", "Tự triển khai", "Tương thích OpenAI", "Gateway nội bộ"].filter(g => supported.some(p => providerGroup(p) === g)).map(group =>
                   `<optgroup label="${group}">${supported.filter(p => providerGroup(p) === group).map(p =>
                     `<option value="${UI.esc(p.provider_id)}" ${p.provider_id === initPid ? "selected" : ""}>${UI.esc(p.display_name)}</option>`
                   ).join("")}</optgroup>`).join("")}
@@ -144,11 +182,11 @@
               routes.appendChild(line);
             });
           }
-          policy.textContent = data.valid ? "Địa chỉ này được phép dùng." : data.can_request ? `Quản trị viên chưa cho phép ${data.hostname}. Bấm Xin duyệt để gửi yêu cầu.` : UI.plain(data.error);
+          policy.textContent = data.valid ? "Địa chỉ này được phép dùng." : data.can_request ? (data.can_approve ? `${data.hostname} chưa có trong danh sách được phép.` : `Quản trị viên chưa cho phép ${data.hostname}. Bấm Xin duyệt để gửi yêu cầu.`) : UI.plain(data.error);
           save.disabled = !data.valid;
           if (data.can_request) {
             request.disabled = false;
-            request.textContent = "Xin duyệt " + data.hostname;
+            request.textContent = (data.can_approve ? "Cho phép với mọi tài khoản: " : "Xin duyệt ") + data.hostname;
             request.classList.remove("is-hidden");
           }
         } catch (err) {
@@ -161,8 +199,9 @@
       request.disabled = true;
       try {
         const data = endpointData();
-        await API.post("/api/v2/me/ai-host-requests", {provider_id: data.provider_id, endpoint_url: data.endpoint_url},
+        const sent = await API.post("/api/v2/me/ai-host-requests", {provider_id: data.provider_id, endpoint_url: data.endpoint_url},
                        {lockKey: "domain-" + ++previewCounter});
+        if (sent.status === "APPROVED") { UI.showToast("Đã cho phép tên miền này với mọi tài khoản.", "success"); refreshPreview(); return; }
         if (id === revision) policy.textContent = "Đang chờ quản trị viên duyệt. Sau khi được duyệt, bấm Kiểm tra lại địa chỉ.";
       } catch (err) {
         if (id === revision) { policy.textContent = err.message; request.disabled = false; }
@@ -324,19 +363,22 @@
           <section class="card stack-md">
             <div class="card-header">
               <h2 class="card-title">Nhà cung cấp người dùng được phép kết nối</h2>
+              <button type="button" class="btn btn-primary" id="btnAddProvider">Thêm nhà cung cấp</button>
             </div>
             <div class="table-wrap"><table class="data-table">
-              <thead><tr><th scope="col">Nhà cung cấp</th><th scope="col">Cho phép</th><th scope="col">Cho nhập địa chỉ riêng</th><th scope="col">Tên miền được phép</th><th scope="col">Số lần hỏi mỗi phút</th><th scope="col">Lưu</th></tr></thead>
+              <thead><tr><th scope="col">Nhà cung cấp</th><th scope="col">Cho phép</th><th scope="col">Cho nhập địa chỉ riêng</th><th scope="col">Tên miền được phép</th><th scope="col">Số lần hỏi mỗi phút</th><th scope="col">Thao tác</th></tr></thead>
               <tbody>
-                ${providers.filter(function (p) { return p.status === "SUPPORTED"; }).map(function (p) {
+                ${providers.filter(function (p) { return p.status === "SUPPORTED"; }).sort((a, b) => !!b.custom - !!a.custom).map(function (p) {
                   const pol = p.policy || {};
                   return `<tr data-pol-row="${UI.esc(p.provider_id)}">
-                    <td><strong>${UI.esc(p.display_name)}</strong><div class="mono xs muted">${UI.esc(p.provider_id)}</div></td>
+                    <td><strong>${UI.esc(p.display_name)}</strong><div class="mono xs muted">${UI.esc(p.custom ? "Thêm tay · " + p.default_endpoint : p.provider_id)}</div></td>
                     <td><input type="checkbox" class="pol-allow" ${pol.allowed ? "checked" : ""} aria-label="Cho phép ${UI.esc(p.provider_id)}"></td>
                     <td><input type="checkbox" class="pol-custom" ${pol.allow_custom_endpoints ? "checked" : ""} aria-label="Custom endpoint ${UI.esc(p.provider_id)}"></td>
                     <td><input class="input mono pol-hosts" value="${UI.esc(pol.allowed_hosts_csv || "")}" aria-label="Allowlist hosts ${UI.esc(p.provider_id)}"></td>
                     <td><input class="input pol-rl" type="number" min="1" max="600" value="${UI.esc(pol.rate_limit_per_min || 30)}" aria-label="Rate limit ${UI.esc(p.provider_id)}"></td>
-                    <td><button type="button" class="btn btn-sm btn-primary" data-save-pol="${UI.esc(p.provider_id)}">Lưu</button></td>
+                    <td><div class="row-wrap"><button type="button" class="btn btn-sm btn-primary" data-save-pol="${UI.esc(p.provider_id)}">Lưu</button>
+                      ${p.custom ? `<button type="button" class="btn btn-sm" data-edit-provider="${UI.esc(p.provider_id)}">Sửa</button>
+                      <button type="button" class="btn btn-sm" data-del-provider="${UI.esc(p.provider_id)}">Xóa</button>` : ""}</div></td>
                   </tr>`;
                 }).join("")}
               </tbody>
@@ -357,12 +399,12 @@
             return `<button type="button" role="tab" class="tab-btn ${activeTab === t[0] ? "active" : ""}" data-pai-tab="${t[0]}">${UI.esc(t[1])}</button>`;
           }).join("")}
         </div>
-        ${(provData.host_requests || []).filter(r => activeTab === "policy" ? canPolicy :
+        ${(provData.host_requests || []).filter(r => activeTab === "policy" ? canPolicy && r.status === "PENDING" :
            activeTab === "connections" && r.status !== "APPROVED" && r.owner_user_id === connData.owner_user_id).map(r =>
           `<div class="row-wrap notice-box">
             <strong>${UI.esc(r.hostname)}</strong> ${UI.esc(r.provider_id)} · ${UI.esc(r.owner_user_id)} ·
             ${UI.esc(({PENDING:"Chờ duyệt", APPROVED:"Đã duyệt", REJECTED:"Từ chối"})[r.status])}
-            ${activeTab === "policy" && canPolicy && r.status === "PENDING" && r.owner_user_id !== connData.owner_user_id ?
+            ${activeTab === "policy" && canPolicy && r.status === "PENDING" ?
               `<button type="button" class="btn btn-sm" data-host-id="${UI.esc(r.request_id)}" data-decision="APPROVED">Cho phép toàn hệ thống</button>
                <button type="button" class="btn btn-sm" data-host-id="${UI.esc(r.request_id)}" data-decision="REJECTED">Từ chối</button>` : ""}
           </div>`).join("")}
@@ -377,6 +419,19 @@
         b.addEventListener("click", function () { reload(b.dataset.paiTab); });
       });
 
+      container.querySelector("#btnAddProvider")?.addEventListener("click", () => openProviderModal(null, () => reload("policy")));
+      container.querySelectorAll("[data-edit-provider]").forEach(b => b.addEventListener("click", () =>
+        openProviderModal(providers.find(p => p.provider_id === b.dataset.editProvider), () => reload("policy"))));
+      container.querySelectorAll("[data-del-provider]").forEach(b => b.addEventListener("click", () => {
+        const p = providers.find(x => x.provider_id === b.dataset.delProvider);
+        UI.confirmDialog(`Xóa ${p.display_name}?`, p.connections ? `${p.connections} kết nối AI đang dùng nhà cung cấp này sẽ bị tắt. Chủ kết nối phải chọn nhà cung cấp khác.` : "Chưa có kết nối AI nào dùng nhà cung cấp này.", async () => {
+          try {
+            await API.del("/api/v2/ai/providers/" + encodeURIComponent(p.provider_id));
+            UI.showToast(`Đã xóa ${p.display_name}.`, "success");
+            reload("policy");
+          } catch (err) { UI.showToast(err.message, "error"); }
+        }, "Xóa");
+      }));
       container.querySelectorAll("[data-host-id]").forEach(b => {
         b.addEventListener("click", () => {
           const row = provData.host_requests.find(r => r.request_id === b.dataset.hostId);

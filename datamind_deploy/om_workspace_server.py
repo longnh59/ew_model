@@ -608,6 +608,16 @@ def _v2_ai_providers_get(svc, _m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_ai_provider_save(svc, m, body, headers, query):
+    r = svc.personal_ai.save_custom_provider(_extract_session_id(headers, query), m.groupdict().get("pid") or "", body)
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_provider_delete(svc, m, _body, headers, query):
+    r = svc.personal_ai.delete_custom_provider(_extract_session_id(headers, query), m.group("pid"))
+    return r.get("status_code", 200), r
+
+
 def _v2_ai_provider_policy_update(svc, m, body, headers, query):
     r = svc.update_ai_provider_policy(_extract_session_id(headers, query), m.group("pid"), body)
     return r.get("status_code", 200), r
@@ -838,6 +848,9 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/me/ai-host-requests$"), _v2_host_request),
     ("POST", re.compile(r"^/api/v2/ai/host-requests/(?P<rid>[0-9a-f]{32})/decision$"), _v2_host_decision),
     ("GET", re.compile(r"^/api/v2/ai/providers$"), _v2_ai_providers_get),
+    ("POST", re.compile(r"^/api/v2/ai/providers$"), _v2_ai_provider_save),
+    ("PATCH", re.compile(r"^/api/v2/ai/providers/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_save),
+    ("DELETE", re.compile(r"^/api/v2/ai/providers/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_delete),
     ("POST", re.compile(r"^/api/v2/ai/provider-policies/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_policy_update),
     ("GET", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_list),
     ("POST", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_create),

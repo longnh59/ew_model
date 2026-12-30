@@ -352,6 +352,9 @@ def _build_demo_scenarios_through_real_engine(collector=None):
     return engine_results
 
 
+LINEAGE_REFRESH_S = 900  # DEC-79, chờ xác nhận Q-81
+
+
 class SPM05OperatorService:
     """Dịch vụ nền tảng SP-M05 hợp nhất (SQLite bền vững, RBAC chặt, AI chỉ đọc, Outbox thật)."""
 
@@ -3068,6 +3071,9 @@ class SPM05OperatorService:
         cfg = json.loads(row["config_json"] or "{}")
         if not cfg.get("conn_id"):
             return None
+        need = {"DQ-08": "baseline_dist", "DQ-09": "baseline_schema"}.get(row["dq_code"])
+        if need and not (cfg.get("rule_spec") or {}).get(need):
+            return {"status_code": 409, "error_code": "MONITOR_NOT_RUNNABLE", "error": "Chưa bật được vì giám sát này chưa có mốc so sánh. Bấm Sửa rồi lưu lại, hệ thống sẽ lấy mốc từ dữ liệu hiện tại."}
         chk = self.preview_monitor_wizard(session_id, {**cfg, "alert_code": row["alert_code"], "asset_fqn": row["asset_fqn"],
                                                        "column_name": row["column_name"], "trial_run": False})
         src = chk.get("source_check") or {}
@@ -3201,6 +3207,10 @@ class SPM05OperatorService:
         except ValueError as exc:
             return {"status_code": 400, "error": str(exc), "field": "rule_spec"}
         field_errors, source_check = self._check_monitor_inputs(body, tpl, rule_spec_clean, conn_rec)
+        if conn_rec and not field_errors and source_check["reachable"]:
+            why = self._fill_baseline(body, tpl, rule_spec_clean, conn_rec, source_check)
+            if why:
+                field_errors = {"rule_spec": why}
         trial = None
         if body.get("trial_run") and conn_rec and not field_errors:
             trial = (self._trial_run(body, tpl, rule_spec_clean, conn_rec, source_check) if source_check["reachable"]
@@ -3263,6 +3273,8 @@ class SPM05OperatorService:
             "cross_table_compare": "target_table", "detail_vs_summary_sum": "summary_table"}.get(str(spec.get("consistency_type") or "") if dq == "DQ-06" else "")
         if second and not spec.get(second):
             errs[second] = "Chọn bảng cần đối chiếu."
+        if tpl["alert_code"] == "DQ14-T02" and not spec.get("null_check_col"):
+            errs["null_check_col"] = "Chọn cột cần kiểm tra để trống."
         if errs:
             return errs, None
         partition = text["partition_col"] or "observed_for"
@@ -3287,10 +3299,56 @@ class SPM05OperatorService:
             if wm not in names and dq != "DQ-10":
                 errs["watermark_col"] = f"Bảng '{table}' không có cột thời điểm cập nhật '{wm}'."
         for k, v in spec.items():
-            own = k in ("fk_col", "segment_col", "left_col", "right_col", "when_col", "require_col", "start_date_col", "end_date_col", "source_amount_col")
+            own = k in ("fk_col", "segment_col", "left_col", "right_col", "when_col", "require_col", "start_date_col", "end_date_col", "source_amount_col", "null_check_col")
             if own and v and str(v) not in names and not (k == "right_col" and spec.get("consistency_type") == "cross_table_compare"):
                 errs[k] = f"Bảng '{table}' không có cột '{v}'."
         return errs, info
+
+    def _fill_baseline(self, body, tpl, spec, conn_rec, info):
+        """DEC-80: cấu trúc (DQ-09) và phân phối (DQ-08) cần mốc để so. Chưa có thì lấy từ dữ liệu hiện tại. Trả lý do nếu không lấy được."""
+        dq, reset = tpl["dq_dimension"], str(spec.pop("reset_baseline", "")).lower() == "true"
+        key = {"DQ-08": "baseline_dist", "DQ-09": "baseline_schema"}.get(dq)
+        if not key:
+            return ""
+        column = str(body.get("column_name") or "")
+        of_col = str(spec.get("baseline_version") or "").partition("@")
+        if spec.get(key) and not reset and not (dq == "DQ-08" and of_col[1] and of_col[0] != column):
+            return ""
+        spec.pop(key, None)
+        latest = str((info or {}).get("latest_period") or "")
+        try:
+            end = datetime.strptime(latest, "%Y-%m-%d").date()
+        except ValueError:
+            end = self.clock.now().date() - timedelta(days=1)
+        run_cfg = self.config_store.monitor_runtime_config(conn_rec, str(body.get("schema_name") or ""))
+        total, seen, deadline = {}, [], time.monotonic() + 15
+        # các kỳ trước kỳ mới nhất, để lỗi đang có ở kỳ mới nhất không thành mức bình thường; bảng chỉ có một kỳ thì dùng chính kỳ đó
+        for back in ([0] if dq == "DQ-09" else [*range(1, 15), 0]):
+            if (back == 0 and seen) or time.monotonic() > deadline:
+                break
+            day = (end - timedelta(days=back)).isoformat()
+            got = self.config_store.connector.collect_metric_readonly(
+                conn_rec["conn_id"], run_cfg, table=str(body.get("table_name") or ""), column=column, metric=(tpl["required_metrics"] or [""])[0],
+                observed_for=day, partition_col=str(body.get("partition_col") or "observed_for"), dq_code=dq, rule_spec=spec, now_dt=self.clock.now())
+            if got.get("status") in ("UNAVAILABLE", "TIMEOUT", "UNVERIFIED"):
+                return sp22_conn.explain_failure(got.get("detail") or "")[1]
+            if dq == "DQ-09":
+                total = got.get("schema_snapshot") or {}
+            elif got.get("histogram"):
+                for k, v in got["histogram"].items():
+                    total[k] = total.get(k, 0) + v
+            else:
+                continue
+            seen.append(day)
+        if not total:
+            return "Chưa lấy được mốc so sánh vì bảng chưa có dữ liệu."
+        if dq == "DQ-08":
+            if len(total) > 200:  # ponytail: cột số liên tục cần chia khoảng (numeric_bins), form chưa có ô nhập
+                return f"Cột '{column}' có hơn 200 giá trị khác nhau nên không so được cơ cấu. Chọn cột phân loại như kênh, trạng thái, tỉnh."
+            n = sum(total.values())
+            total = {k: round(v / n, 6) for k, v in total.items()}
+        spec[key], spec["baseline_version"] = total, f"{column}@{min(seen)}..{max(seen)}"
+        return ""
 
     def _trial_run(self, body, tpl, spec, conn_rec, info):
         """ACT-07: đọc dữ liệu thật của các kỳ gần nhất rồi đánh giá đúng như khi chạy lập lịch. Không ghi gì."""
@@ -4040,7 +4098,8 @@ class SPM05OperatorService:
     def refresh_openmetadata(self, *, publish_org=True):
         """DEC-68: một lần làm mới tự động. Gọi mạng ngoài khóa để không chặn người dùng."""
         with self._om_sync_lock:
-            self.iam.sync_all(include_lineage=not self.iam.lineage_by_fqn)
+            # DEC-79: đọc lại lineage theo chu kỳ dài hơn danh sách bảng vì mỗi bảng tốn một lần gọi
+            self.iam.sync_all(include_lineage=time.time() - getattr(self.iam, "lineage_read_at", 0.0) >= LINEAGE_REFRESH_S)
             with self._lock:
                 self._refresh_fixture_from_rest_catalog()
             if not publish_org:
