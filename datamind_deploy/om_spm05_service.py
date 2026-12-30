@@ -510,6 +510,13 @@ class SPM05OperatorService:
             self.con.commit()
         self._login_failures: dict[str, list[float]] = {}
 
+    def om_link_base(self) -> str:
+        """Địa chỉ OpenMetadata mà trình duyệt mở được. Tên máy nội bộ (Docker) không mở được nên không tạo liên kết."""
+        public = self.config_store.get_section("openmetadata_connection")["value"].get("public_url")
+        base = gw_mod.om_ui_base(public or self.om_base_url or "")
+        host = urllib.parse.urlsplit(base).hostname or ""
+        return base if public or "." in host or host == "localhost" else ""
+
     def _apply_live_config_to_runtime(self):
         """Đồng bộ cấu hình sống từ Configuration Center vào AI Gateway, OM URL và IAM role map."""
         om_cfg = self.config_store.get_section("openmetadata_connection")["value"]
@@ -1776,7 +1783,7 @@ class SPM05OperatorService:
                 "assets": assets,
                 "dimensions": dim_summary,
                 "pipelines": [
-                    {**p, "om_url": f"{gw_mod.om_ui_base(self.om_base_url)}/pipeline/{urllib.parse.quote(str(p.get('fqn') or ''), safe='')}" if gw_mod.om_ui_base(self.om_base_url) else ""} for p in self.fixture["pipelines"]
+                    {**p, "om_url": f"{self.om_link_base()}/pipeline/{urllib.parse.quote(str(p.get('fqn') or ''), safe='')}" if self.om_link_base() else ""} for p in self.fixture["pipelines"]
                     if self._pdp_allow(user, asset_id=p.get("asset_id") or p.get("fqn"), domain=p["domain"], action="view_data_health", asset_type="pipeline")["allowed"]
                 ],
                 "grid": {"dates": grid_dates, "rows": grid_rows},
@@ -1978,7 +1985,7 @@ class SPM05OperatorService:
             owner_info = self.lineage.resolve_owner(eff_fqn, self._revoked())
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=eff_fqn,
-                om_base_url=self.om_base_url,
+                om_base_url=self.om_link_base(),
                 om_version=self.om_version,
                 ew_base_url=self.ew_base_url,
             )
@@ -2135,7 +2142,7 @@ class SPM05OperatorService:
             deep_links = gw_mod.build_om_deep_links(
                 asset_fqn=inc["asset_fqn"],
                 incident_id=incident_id,
-                om_base_url=self.om_base_url,
+                om_base_url=self.om_link_base(),
                 om_version=self.om_version,
                 ew_base_url=self.ew_base_url,
             )
@@ -2295,7 +2302,7 @@ class SPM05OperatorService:
             links = gw_mod.build_om_deep_links(
                 asset_fqn=resolved_fqn,
                 incident_id=resolved_inc or None,
-                om_base_url=self.om_base_url,
+                om_base_url=self.om_link_base(),
                 om_version=self.om_version,
                 ew_base_url=self.ew_base_url,
             )
@@ -4206,6 +4213,7 @@ class SPM05OperatorService:
         try:
             if section == "openmetadata_connection" and self.production_mode:
                 pilot.root_url(payload.get("base_url"), production=True)
+                pilot.root_url(payload.get("public_url"), production=True)
             updated = self.config_store.update_section(section, payload, actor_id=auth["user"]["user_id"], reason=reason)
         except (ValueError, KeyError) as exc:
             return {"status_code": 400, "error": str(exc)}

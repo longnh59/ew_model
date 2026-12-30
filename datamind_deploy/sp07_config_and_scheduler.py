@@ -219,6 +219,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
     return {
         "openmetadata_connection": {
             "base_url": str(om_base_url or os.environ.get("OM_BASE_URL", "")).strip(),
+            "public_url": "",
             "om_version": str(om_version or os.environ.get("OM_VERSION", "1.5.0")).strip(),
             "token_env": "OM_BOT_TOKEN" if os.getenv("OM_BOT_TOKEN") or not os.getenv("OM_JWT_TOKEN") else "OM_JWT_TOKEN",
             "pilot_schema": "", "api_version": "v1", "auth_provider": "oidc",

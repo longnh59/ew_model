@@ -237,7 +237,7 @@
               <div class="kv-row"><span>Đang giao cho</span><strong>${UI.esc(userName(inc.assignee_id) || "Chưa tiếp nhận")}</strong></div>
               <div class="kv-row"><span>Nguyên nhân đã xác minh</span><span>${UI.esc((inc.root_causes[0] && inc.root_causes[0].cause) || "Chưa xác định")}</span></div>
               ${omLinks.table_url && (info[inc.asset_fqn] || {}).source !== "EW_LOCAL" ? `
-              <div class="kv-row"><span>OpenMetadata</span>${/^https?:/.test(omLinks.table_url) ? `<a href="${UI.esc(omLinks.table_url)}" target="_blank" rel="noopener noreferrer">Mở bảng trong OpenMetadata</a>` : '<span class="muted">Chưa có liên kết</span>'}</div>` : ""}
+              <div class="kv-row"><span>OpenMetadata</span>${omLinks.configured && /^https?:/.test(omLinks.table_url) ? `<a href="${UI.esc(omLinks.table_url)}" target="_blank" rel="noopener noreferrer">Mở bảng trong OpenMetadata</a>` : '<span class="muted">Chưa có liên kết</span>'}</div>` : ""}
             </section>
             </div>
             ${repairRunsHtml(data, act)}

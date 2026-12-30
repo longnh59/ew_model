@@ -41,10 +41,13 @@ Việc sửa, tắt, gửi thử và gửi tới địa chỉ riêng thực hi�
 - Bot của EW có quyền tạo và sửa test case (EditTests trên bảng), Create trên TestDefinition, Create trên EventSubscription và quyền xem cảnh báo.
 - OpenMetadata đã khai báo máy chủ thư nếu dùng Email. Kênh chat gửi tới chủ sở hữu cần địa chỉ khai báo trong hồ sơ người dùng hoặc nhóm.
 - Bảng có chủ sở hữu và miền trong OpenMetadata.
+- Quản trị > OpenMetadata có Địa chỉ mở trên trình duyệt khi EW kết nối OpenMetadata bằng tên máy nội bộ. Thiếu địa chỉ này thì EW không hiển thị liên kết sang OpenMetadata.
 
 ## 5. Lỗi được sửa kèm
 
 Tiến trình gửi nền không đọc lại lựa chọn Gửi thật, nên tin gửi lại, nhắc quá hạn và dự báo bị ghi là mô phỏng dù đã bật. Mỗi lượt gửi hiện đọc lại cấu hình trước khi gửi.
+
+Liên kết “Mở trong OpenMetadata” dùng địa chỉ kết nối nội bộ của máy chủ nên trình duyệt không mở được. Liên kết hiện dùng Địa chỉ mở trên trình duyệt.
 
 ## 6. Nội dung chờ xác nhận
 

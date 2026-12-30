@@ -113,5 +113,15 @@ class TestOmChannel(base._Base):
         self.assertEqual(self.om.calls[-1][2]["destinations"], [{"category": "Owners", "type": "Email", "enabled": True}])
 
 
+    def test_links_use_browser_address(self):
+        store, self.svc.om_base_url = self.svc.config_store, "https://om-tls:8443/api/v1"
+        self.assertEqual(self.svc.om_link_base(), "")  # tên máy Docker: không tạo liên kết hỏng
+        cfg = {**store.get_section("openmetadata_connection")["value"], "public_url": "https://om.example.vn/"}
+        store.update_section("openmetadata_connection", cfg, actor_id="t", reason="thử")
+        self.assertEqual(self.svc.om_link_base(), "https://om.example.vn")
+        with self.assertRaises(ValueError):
+            store.update_section("openmetadata_connection", {**cfg, "public_url": "javascript:alert(1)"}, actor_id="t", reason="thử")
+
+
 if __name__ == "__main__":
     unittest.main()

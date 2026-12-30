@@ -474,6 +474,7 @@
               </div>
               <div class="grid-2">
                 <div class="form-group"><label for="cfgOmUrl">Địa chỉ OpenMetadata</label><input class="input" id="cfgOmUrl" value="${UI.esc(valOrEmpty(om.base_url))}" placeholder="https://openmetadata.internal.example"></div>
+                <div class="form-group"><label for="cfgOmPublic">Địa chỉ mở trên trình duyệt</label><input class="input" id="cfgOmPublic" value="${UI.esc(valOrEmpty(om.public_url))}" placeholder="https://openmetadata.congty.vn"><span class="xs muted">Dùng cho các liên kết "Mở trong OpenMetadata". Cần điền khi địa chỉ kết nối là tên máy nội bộ; bỏ trống thì dùng địa chỉ kết nối.</span></div>
                 <div class="form-group"><label for="cfgOmVer">Phiên bản OpenMetadata</label><input class="input" id="cfgOmVer" value="${UI.esc(valOrEmpty(om.om_version || "1.5.0"))}"></div>
                 <div class="form-group"><label for="cfgOmTokEnv">Khóa bot trên máy chủ</label>
                   <select class="select mono" id="cfgOmTokEnv">${["OM_BOT_TOKEN","OM_JWT_TOKEN"].map(k => `<option ${om.token_env === k ? "selected" : ""} value="${k}">env:${k}</option>`).join("")}</select></div>
@@ -843,6 +844,7 @@
             reason: "Sửa từ trang quản trị",
             value: {
               base_url: container.querySelector("#cfgOmUrl").value,
+              public_url: container.querySelector("#cfgOmPublic").value,
               om_version: container.querySelector("#cfgOmVer").value,
               token_env: container.querySelector("#cfgOmTokEnv").value,
               oidc_secret_env: container.querySelector("#cfgOidcSecEnv").value,
@@ -1022,7 +1024,7 @@
           let d;
           try { d = await API.get("/api/v2/config/om-alerts"); } catch (err) { omBox.innerHTML = `<div class="inline-error" role="alert">${UI.esc(err.message)}</div>`; return; }
           const live = d.alerts.filter(a => a.enabled && a.on_failed);
-          const link = d.manage_url ? `<a href="${UI.esc(d.manage_url)}" target="_blank" rel="noopener noreferrer">Mở trong OpenMetadata</a>` : "";
+          const link = d.manage_url ? `<a href="${UI.esc(d.manage_url)}" target="_blank" rel="noopener noreferrer">Mở trong OpenMetadata</a>` : 'Để có liên kết tới OpenMetadata, điền Địa chỉ mở trên trình duyệt ở Quản trị > OpenMetadata.';
           omBox.innerHTML = `<div class="stack-sm">
             ${d.error ? `<div class="inline-error" role="alert">${UI.esc(d.error)}</div>` : ""}
             ${d.missing.length ? `<div class="inline-error" role="alert">Tài khoản đồng bộ còn thiếu quyền: ${UI.esc(d.missing.join("; "))}.</div>` : ""}

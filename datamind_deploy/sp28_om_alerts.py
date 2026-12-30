@@ -142,7 +142,8 @@ class OmAlerts:
         if adapter is None:
             out["error"] = "Chưa kết nối OpenMetadata."
             return out
-        out["manage_url"] = f"{adapter.base_url}/observability/alerts"
+        base = self.svc.om_link_base()
+        out["manage_url"] = f"{base}/observability/alerts" if base else ""
         try:
             raw = adapter._paginate(om_adapter.api_path("alerts"), {"alertType": "Observability", "fields": "filteringRules"})
             out["alerts"] = [x for x in map(describe, raw) if x]

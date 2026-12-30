@@ -44,7 +44,7 @@ def validate_options(payload):
     rotation = payload.get("credential_rotation_max_days")
     if rotation is not None and (type(rotation) is not int or not 1 <= rotation <= 3650):
         raise ValueError("Chu kỳ xoay khóa phải từ 1 đến 3650 ngày hoặc bỏ trống.")
-    return dict(base_url=root_url(payload.get("base_url")), token_env=ref, api_version="v1",
+    return dict(base_url=root_url(payload.get("base_url")), public_url=root_url(payload.get("public_url")), token_env=ref, api_version="v1",
                 pilot_schema=schema, auth_provider=provider,
                 oidc_issuer=root_url(payload.get("oidc_issuer"), catalog=False),
                 oidc_jwks_uri=root_url(payload.get("oidc_jwks_uri"), catalog=False),
