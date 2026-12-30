@@ -103,7 +103,9 @@
     const r = m.last_run;
     if (!r) return `<span class="small muted">${off ? "—" : "Chưa đo lần nào"}</span>`;
     const when = `<div class="xs muted">Kỳ ${UI.esc(r.observed_for)}, đo lúc ${UI.esc(UI.time(r.at))}</div>`;
-    if (!r.cause) return UI.statusBadge(RUN_STATUS[r.status] ? r.status : "UNKNOWN", RUN_STATUS[r.status] || r.status) + when;
+    if (!r.cause) return UI.statusBadge(RUN_STATUS[r.status] ? r.status : "UNKNOWN", RUN_STATUS[r.status] || r.status)
+      + (r.forecast ? `<div class="small" data-forecast><strong>Sắp vượt ngưỡng.</strong> ${UI.esc(UI.forecastVi(m.dq_code, r.forecast))}</div>` : "")
+      + (r.incident_id ? `<div><button type="button" class="link-btn small" data-open-inc="${UI.esc(r.incident_id)}">${UI.esc(r.incident_id)}</button></div>` : "") + when;
     return `${UI.statusBadge("FAIL", "Không đo được")}<div class="small">${UI.esc(r.cause)}</div>${when}
       <details><summary class="xs">Chi tiết kỹ thuật</summary><p class="mono xs">${UI.esc(r.technical_detail)}</p></details>`;
   }
@@ -147,6 +149,49 @@
     </div>`;
   }
 
+  // DEC-83: giám sát mới có ngay số của các kỳ đã qua, không phải chờ nhiều ngày mới có xu hướng
+  async function fillHistory(id, container, state, navigate) {
+    try {
+      const r = await API.post(`/api/v2/monitors/${encodeURIComponent(id)}/backfill`, { history_only: true });
+      if (!r.measured) return;
+      UI.showToast(`Đã đo thêm ${r.measured} kỳ trước đó để có số so sánh và xu hướng. Lỗi của kỳ cũ không mở sự cố.`, "success");
+    } catch (err) { UI.showToast("Giám sát đã lưu nhưng chưa đo được các kỳ trước: " + err.message, "warn"); }
+  }
+
+  // DEC-84: bảng chưa có trong OpenMetadata thì khai báo ngay tại đây
+  function openRegister(d, conn, tb, onDone) {
+    const o = d.data.register_options, opts = xs => xs.map(x => `<option value="${UI.esc(x.id)}">${UI.esc(x.name)}</option>`).join("");
+    const box = (name, label, html, help) => `<div class="form-group"><label for="reg_${name}">${label}</label>${html}<span class="inline-error" data-err="${name}"></span>${help ? `<span class="form-help">${help}</span>` : ""}</div>`;
+    const modal = UI.openModal("Khai báo bảng chưa có trong OpenMetadata", `<form id="regForm" class="stack-sm" novalidate>
+      <p>Bảng <strong class="mono">${UI.esc((tb.schema ? tb.schema + "." : "") + tb.table)}</strong>. Thông tin này chỉ dùng trong Early Warning, không ghi sang OpenMetadata.</p>
+      ${box("domain", "Miền dữ liệu", `<select class="select" id="reg_domain" name="domain"><option value="">Chọn miền</option>${opts(o.domains)}</select>`, "Quyết định ai được xem bảng và sự cố của bảng.")}
+      ${box("owner_id", "Người phụ trách", `<select class="select" id="reg_owner_id" name="owner_id"><option value="">Không chọn</option>${opts(o.users)}</select>`, "Người nhận sự cố đầu tiên. Có thể chỉ chọn đội.")}
+      ${box("team_id", "Đội phụ trách", `<select class="select" id="reg_team_id" name="team_id"><option value="">Không chọn</option>${opts(o.teams)}</select>`)}
+      ${box("tier", "Mức quan trọng", '<select class="select" id="reg_tier" name="tier"><option value="">Chưa đặt</option><option value="1">1, quan trọng nhất</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>', "Mức càng nhỏ thì hạn xử lý sự cố càng ngắn. Chưa đặt thì tính như mức 3.")}
+      ${box("description", "Mô tả", '<textarea class="input" id="reg_description" name="description" rows="2" maxlength="2000"></textarea>')}
+      <label class="row-wrap is-hidden" id="regTwinBox"><input type="checkbox" id="reg_twin"> Đây là bảng khác, không phải bảng OpenMetadata đã có</label>
+      <div class="inline-error" id="regError" role="alert"></div></form>`, '<button type="button" class="btn" data-close-modal>Hủy</button><button type="submit" form="regForm" class="btn btn-primary">Khai báo</button>');
+    const form = modal.querySelector("#regForm"), v = n => form.elements[n].value.trim();
+    form.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      const errs = {};
+      if (!v("domain")) errs.domain = "Chọn miền dữ liệu.";
+      if (!v("owner_id") && !v("team_id")) errs.owner_id = "Chọn người hoặc đội phụ trách.";
+      UI.fieldErrors(form, errs);
+      if (Object.keys(errs).length) return;
+      try {
+        const r = await API.post("/api/v2/sources/local-tables", { conn_id: conn, schema_name: tb.schema, table_name: tb.table, domain: v("domain"), owner_id: v("owner_id"), team_id: v("team_id"),
+          tier: v("tier") ? Number(v("tier")) : null, description: v("description"), confirmed_not_in_om: modal.querySelector("#reg_twin").checked });
+        UI.closeModal();
+        UI.showToast("Đã khai báo bảng. Có thể tạo giám sát ngay.", "success");
+        onDone(r.asset);
+      } catch (err) {
+        modal.querySelector("#regError").textContent = err.message;
+        modal.querySelector("#regTwinBox").classList.toggle("is-hidden", (err.payload || {}).error_code !== "OM_TABLE_EXISTS");
+      }
+    });
+  }
+
   function bindMonitorForm(container, state, navigate, d) {
     const wiz = d.wiz;
     const form = container.querySelector("#monForm");
@@ -175,11 +220,18 @@
       guess("wizWmCol", /timestamp|datetime/i);
       if (!t.table || wiz.monitor_id) return;
       // chỉ tự ghép khi có đúng một bảng OpenMetadata cùng tên; nhiều bảng trùng tên thì để người dùng chọn
-      const linked = d.assets.filter(a => a.conn_id === val("wizConn") && a.table_name === t.table);
+      const mapped = (d.data.mappings || []).filter(m => m.conn_id === val("wizConn") && m.physical_table === t.table && (!t.schema || m.physical_schema === t.schema)).map(m => m.fqn);
+      const linked = d.assets.filter(a => mapped.includes(a.fqn));
       const same = linked.length ? linked : d.assets.filter(a => a.fqn.split(".").pop() === t.table);
       const exact = t.schema ? same.filter(a => a.fqn.endsWith("." + t.schema + "." + t.table)) : [];
       const pick = exact.length === 1 ? exact[0] : same.length === 1 ? same[0] : null;
-      if (pick) get("wizAsset").value = pick.fqn;
+      const cur = val("wizAsset"), fits = cur && (mapped.includes(cur) || cur.split(".").pop() === t.table);
+      if (pick && !(fits && !linked.length)) get("wizAsset").value = pick.fqn;
+      else if (!pick && !fits) get("wizAsset").value = "";
+      const lost = val("wizConn") && !val("wizAsset") && !same.length;
+      const box = get("wizLocal"), key = lost ? val("wizConn") + "|" + (t.schema || "") + "|" + t.table : "";
+      if (box.dataset.key !== key) box.innerHTML = lost ? `<div class="notice-box small">Bảng <strong>${UI.esc(t.table)}</strong> chưa có trong OpenMetadata. ${d.data.register_options ? '<button type="button" class="btn btn-sm" id="btnRegister">Khai báo bảng tại đây</button>' : "Nhờ quản trị viên khai báo bảng tại đây hoặc thêm vào OpenMetadata."}</div>` : "";
+      box.dataset.key = key; // rời ô nhập thì ô này không được vẽ lại, nếu không cú bấm nút bị mất
       loadOmHints();
     };
     // DEC-78: OpenMetadata đã kiểm tra gì trên bảng này rồi thì không cần tạo lại
@@ -242,7 +294,7 @@
       if (!val("wizConn")) errs.conn_id = "Chọn kết nối.";
       if (!tb.table) errs.table_name = "Chọn bảng cần giám sát.";
       if (!val("wizPartCol")) errs.partition_col = "Chọn cột cho biết mỗi dòng thuộc kỳ nào.";
-      if (!val("wizAsset")) errs.asset_fqn = "Chọn bảng tương ứng trong OpenMetadata. Chưa có thì liên kết ở trang Kết nối dữ liệu.";
+      if (!val("wizAsset")) errs.asset_fqn = "Chọn bảng trong danh mục. Bảng chưa có trong OpenMetadata thì khai báo ở ô bên dưới.";
       if (!t) errs.alert_code = "Chọn dấu hiệu cần phát hiện.";
       else if (!get("wizColBox").classList.contains("is-hidden") && !val("wizCol")) errs.column_name = "Chọn cột cần đo.";
       UI.fieldErrors(form, errs);
@@ -269,6 +321,7 @@
         const r = await API.post("/api/v2/monitors", { ...payload, mode });
         UI.closeModal();
         state.wizard = state.newWizard();
+        if (mode !== "DRAFT") fillHistory(r.monitor_id, container, state, navigate);
         UI.showToast(mode === "DRAFT" ? "Đã lưu nháp. Giám sát chưa đo cho tới khi bạn chạy thử và lưu." : r.mode === "ACTIVE" ? "Đã lưu. Giám sát đang chạy chính thức: có bất thường sẽ mở sự cố." : "Đã lưu. Giám sát đang theo dõi thử: vẫn đo nhưng chưa mở sự cố.", "success");
         renderMonitorConfig(container, state, navigate, { tab: "list" });
       } catch (err) { UI.closeModal(); showErrors(err); }
@@ -299,11 +352,35 @@
     get("openSources").addEventListener("click", () => navigate("sources"));
     get("wizConn").addEventListener("change", loadTables);
     get("wizTableName").addEventListener("change", syncTable);
-    get("wizAsset").addEventListener("change", loadOmHints);
+    get("wizLocal").addEventListener("click", ev => {
+      if (ev.target.closest("#btnRegister")) openRegister(d, val("wizConn"), splitTable(), a => {
+        d.assets.push(a);
+        (d.data.mappings ||= []).push({ fqn: a.fqn, conn_id: a.conn_id, physical_schema: a.schema_name, physical_table: a.table_name, mapping_id: a.mapping_id });
+        syncTable();
+      });
+    });
+    // Chọn bảng từ danh mục OpenMetadata thì kết nối và tên bảng tự điền
+    get("wizAsset").addEventListener("change", () => {
+      const at = physicalOf(d.data, val("wizAsset"));
+      if (at) {
+        get("wizTableName").value = (at.schema_name ? at.schema_name + "." : "") + at.table_name;
+        if (at.conn_id && at.conn_id !== val("wizConn")) { get("wizConn").value = at.conn_id; loadTables(); }
+        else syncTable();
+      }
+      loadOmHints();
+    });
     get("wizTpl").addEventListener("change", () => syncTemplate({}));
     form.addEventListener("change", ev => { if (ev.target.name === "rule_type" || ev.target.name === "consistency_type") syncRuleVisibility(); });
     syncTemplate(wiz.rule_spec);
     loadTables();
+  }
+
+  // Bảng OpenMetadata nằm ở đâu trong nguồn: theo liên kết đã có, chưa có thì theo tên
+  function physicalOf(data, fqn) {
+    const m = (data.mappings || []).find(x => x.fqn === fqn);
+    if (m) return { conn_id: m.conn_id || "", schema_name: m.physical_schema || "", table_name: m.physical_table || "", mapping_id: m.mapping_id };
+    const parts = String(fqn).split(".");
+    return parts.length > 2 && (data.assets || []).some(a => a.fqn === fqn) ? { conn_id: "", schema_name: parts[parts.length - 2], table_name: parts[parts.length - 1] } : null;
   }
 
   async function renderMonitorConfig(container, state, navigate, opts) {
@@ -322,6 +399,7 @@
       const assets = data.assets || [];
       const conns = data.connections || [];
       const wiz = state.wizard;
+      if (opts && opts.prefillAsset) Object.assign(wiz, physicalOf(data, opts.prefillAsset) || {});
       const tabs = [
         ["list", "Danh sách (" + allMons.length + ")"],
         ["om_tests", "Test case từ OpenMetadata (" + omTests.items.length + ")"],
@@ -346,7 +424,7 @@
                   const act = (a, text, cls) => `<button type="button" ${cls ? `class="${cls}"` : ""} data-mon-act="${a}" data-mon-id="${id}">${text}</button>`;
                   return `<tr data-find="${UI.esc([m.name_vi, m.asset_fqn, m.monitor_id, DQ_GOALS_VI[m.dq_code], (modeVi[m.mode] || [])[1]].join(" ").toLowerCase())}">
                     <td><strong>${UI.esc(m.name_vi)}</strong><div class="mono xs muted">${id}</div></td>
-                    <td class="small" title="${UI.esc(m.asset_fqn)}">${UI.esc(m.asset_fqn.split(".").slice(-2).join("."))}</td>
+                    <td class="small" title="${UI.esc(m.asset_fqn)}"><button type="button" class="link-btn" data-open-asset="${UI.esc(m.asset_id || m.asset_fqn)}">${UI.esc(m.asset_fqn.split(".").slice(-2).join("."))}</button></td>
                     <td class="small">${UI.esc(DQ_GOALS_VI[m.dq_code] || m.dq_code)}</td>
                     <td>${UI.statusBadge(...(modeVi[m.mode] || [m.mode]))}</td>
                     <td>${lastRunHtml(m, off)}</td>
@@ -392,14 +470,15 @@
             ${editing ? `<h2 class="card-title">Sửa ${UI.esc(wiz.name_vi)}</h2>` : ""}
             ${f("wizName", "name_vi", "Tên giám sát", wiz.name_vi, 'maxlength="200" placeholder="Để trống: tự đặt theo dấu hiệu và bảng"', "Tên này hiện trong danh sách, trên sự cố và trong thông báo.")}
             <fieldset class="plain-fieldset stack-sm"><legend class="card-title">1. Bảng cần giám sát</legend>
-              <div class="grid-2">
+              ${f("wizAsset", "asset_fqn", "Bảng trong danh mục OpenMetadata", wiz.asset_fqn, `list="wizAssets" autocomplete="off" ${lock} placeholder="Gõ tên bảng để tìm"`, "Chọn ở đây thì kết nối và tên bảng tự điền. Người phụ trách, mức quan trọng và báo cáo downstream lấy từ OpenMetadata.")}
+              <div class="grid-3">
                 <div class="form-group"><label for="wizConn">Kết nối</label>
                   <select class="select" id="wizConn" name="conn_id"><option value="">Chọn kết nối</option>${conns.filter(c => c.enabled || c.conn_id === wiz.conn_id).map(c => `<option value="${UI.esc(c.conn_id)}" ${c.conn_id === wiz.conn_id ? "selected" : ""}>${UI.esc(c.name)}</option>`).join("")}</select>
                   <span class="inline-error" data-err="conn_id"></span><span class="form-help">Chưa có kết nối cần dùng? <button type="button" class="link-btn" id="openSources">Mở trang Kết nối</button></span></div>
-                ${f("wizTableName", "table_name", "Bảng", (wiz.schema_name ? wiz.schema_name + "." : "") + wiz.table_name, 'list="wizTables" autocomplete="off" placeholder="Chọn hoặc gõ tên bảng"', '<span id="wizTableNote"></span>')}
-                ${f("wizAsset", "asset_fqn", "Bảng tương ứng trong OpenMetadata", wiz.asset_fqn, `list="wizAssets" autocomplete="off" ${lock} placeholder="Tự ghép theo tên bảng"`, "Dùng để biết người phụ trách, mức quan trọng và báo cáo downstream.")}
+                ${f("wizTableName", "table_name", "Tên bảng trong nguồn", (wiz.schema_name ? wiz.schema_name + "." : "") + wiz.table_name, 'list="wizTables" autocomplete="off" placeholder="Chọn hoặc gõ tên bảng"', '<span id="wizTableNote"></span>')}
                 ${f("wizPartCol", "partition_col", "Cột kỳ dữ liệu (partition)", wiz.partition_col, 'list="wizCols"', "Cột ngày cho biết dòng thuộc kỳ nào, ví dụ 2026-01-31. Mỗi kỳ được đo và so sánh riêng.")}
               </div>
+              <div id="wizLocal"></div>
               <div id="wizOmHints"></div>
               <datalist id="wizTables"></datalist><datalist id="wizCols"></datalist>
               <datalist id="wizAssets">${assets.map(a => `<option value="${UI.esc(a.fqn)}"></option>`).join("")}</datalist>
@@ -454,6 +533,7 @@
         container.querySelectorAll("tr[data-find]").forEach(tr => tr.classList.toggle("is-hidden", !tr.dataset.find.includes(q)));
       });
       container.querySelectorAll("[data-open-inc]").forEach(b => b.addEventListener("click", () => navigate("incident_detail", { incidentId: b.dataset.openInc })));
+      container.querySelectorAll("[data-open-asset]").forEach(b => b.addEventListener("click", () => navigate("asset_detail", { fqn: b.dataset.openAsset, tab: "quality" })));
       container.querySelector("#btnAllMonitors")?.addEventListener("click", () => navigate("monitor_config", { tab: "list" }));
       container.querySelector("#btnNewMonitor")?.addEventListener("click", () => {
         state.wizard = state.newWizard();
@@ -476,7 +556,8 @@
           if (!modal.isConnected) return;
           const st = String(r.eval_status || r.status || "UNKNOWN").replace("SHADOW_", "");
           modal.querySelector(".modal-body").innerHTML = `<div class="stack-sm" data-run-result="${UI.esc(r.status)}"><div>${UI.statusBadge(TRIAL_STATUS[st] ? st : "UNKNOWN", { PASS: "Bình thường", WARN: "Cảnh báo", FAIL: "Lỗi", INSUFFICIENT_DATA: "Chưa đủ dữ liệu" }[st] || "Không đo được")}</div>
-            <p>${typeof (r.evaluated || {}).observed_value === "number" ? `Kỳ ${UI.esc(r.observed_for || "")} đo được <strong>${UI.esc(UI.metricVi(m.dq_code, r.evaluated.observed_value))}</strong>.${Array.isArray(r.evaluated.expected_range) ? ` Bình thường: ${UI.esc(UI.rangeVi(m.dq_code, r.evaluated.expected_range))}.` : ""}${r.evaluated.limit_text ? ` ${UI.esc(r.evaluated.limit_text)}.` : ""}` : UI.esc(r.cause || UI.plain((r.collected || {}).detail || r.detail || r.reason || ""))}</p>
+            <p>${typeof (r.evaluated || {}).observed_value === "number" ? `Kỳ ${UI.esc(r.observed_for || "")} đo được <strong>${UI.esc(UI.metricVi(m.dq_code, r.evaluated.observed_value))}</strong>.${Array.isArray(r.evaluated.expected_range) ? ` ${UI.rangeLabel(m.dq_code)}: ${UI.esc(UI.rangeVi(m.dq_code, r.evaluated.expected_range))}.` : ""}${r.evaluated.limit_text ? ` ${UI.esc(r.evaluated.limit_text)}.` : ""}` : UI.esc(r.cause || UI.plain((r.collected || {}).detail || r.detail || r.reason || ""))}</p>
+            ${r.forecast ? `<div class="notice-box small" data-forecast><strong>Sắp vượt ngưỡng.</strong> ${UI.esc(UI.forecastVi(m.dq_code, r.forecast))}</div>` : ""}
             ${(r.evaluated || {}).detail ? `<details><summary class="small">Chi tiết kỹ thuật</summary><p class="mono xs">${UI.esc(r.evaluated.detail)}</p></details>` : ""}
             ${r.incident_id ? `<button type="button" class="btn btn-primary" id="runOpenInc">Mở sự cố ${UI.esc(r.incident_id)}</button>` : ""}</div>`;
           modal.querySelector("#runOpenInc")?.addEventListener("click", () => { UI.closeModal(); navigate("incident_detail", { incidentId: r.incident_id }); });

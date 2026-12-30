@@ -846,5 +846,131 @@ class BlankValueSqlTests(unittest.TestCase):
             self.assertIn(cast, sql, db)
 
 
+class TestForecastAndFlow(_Base):
+    """DEC-83, DEC-84: dự báo, đo bù lịch sử, thông báo theo vai, sự cố lan theo lineage, bảng khai báo tại đây."""
+
+    def fill(self, rates):
+        """rates: số dòng thiếu mã trên 100 dòng, kỳ cuối là kỳ đến hạn 2026-12-21."""
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("DELETE FROM don_hang")
+            for i, bad in enumerate(reversed(rates)):
+                d = (date(2026, 12, 21) - timedelta(days=i)).isoformat()
+                c.executemany("INSERT INTO don_hang VALUES(?,?,?)", [(d, None if j < bad else f"M{j}", d + "T20:00:00+07:00") for j in range(100)])
+
+    def test_forecast_needs_a_steady_trend_towards_a_fixed_limit(self):
+        f = lambda xs, lim=("high", 10.0), **p: (sp07_mod.forecast_breach([float(x) for x in xs], lim, p) or {}).get("periods_ahead")
+        self.assertEqual(f([1, 3, 5, 7, 9]), 1)
+        self.assertEqual(f([1, 2, 3, 4, 5, 6, 7, 8]), 3)          # 9, 10 vẫn đạt, 11 mới vượt
+        self.assertIsNone(f([1, 2, 3, 4, 5]))                      # còn xa hơn 3 kỳ
+        self.assertEqual(f([1, 2, 3, 4, 5], forecast_horizon=6), 6)
+        self.assertIsNone(f([1, 3, 5, 7, 9], forecast_horizon=0))  # tắt
+        self.assertIsNone(f([5, 7, 9]))                            # chưa đủ kỳ
+        self.assertIsNone(f([9, 2, 8, 1, 9, 3, 9]))                # lên xuống thất thường
+        self.assertIsNone(f([9, 9, 9, 9, 9]))
+        self.assertIsNone(f([1, 3, 5, 7, 9], None))
+        self.assertEqual(f([900, 700, 500, 300], ("low", 200.0), forecast_min_points=4), 1)
+        self.assertEqual(sp07_mod.alert_limit("DQ-03", {"warn_threshold": 0.05, "fail_threshold": 0.1}, {}), ("high", 0.05))
+        self.assertIsNone(sp07_mod.alert_limit("DQ-03", {}, {"method": "MAD", "expected_range": [0, 1]}))
+        with self.assertRaises(ValueError):
+            self.svc.config_store.update_section("detector_parameters", {**self.svc.config_store.get_section("detector_parameters")["value"], "forecast_horizon": 99}, actor_id="t", reason="t")
+
+    def test_history_then_forecast_then_early_detected_incident(self):
+        self.map_table()
+        self.fill([1, 1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(self.svc.save_monitor(ADMIN, self.monitor(mode="ACTIVE", rule_spec={"fail_threshold": 0.085}))["status_code"], 201)
+        h = self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)
+        self.assertEqual((h["status_code"], h["measured"], h["periods"][-1]), (200, 7, "2026-12-20"))  # kỳ đến hạn để lịch chạy đo
+        self.assertEqual(self.svc.con.execute("SELECT COUNT(*) FROM spm05_incident WHERE monitor_id='MON-T'").fetchone()[0], 0)
+        self.assertEqual(self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)["periods"], [])  # kỳ đã đo thì không đo lại
+
+        r = self.svc.scheduler.run_cycle()["results"]
+        run = next(x for x in r if x["monitor_id"] == "MON-T")
+        self.assertEqual((run["status"], run["forecast"]["periods_ahead"]), ("PASS", 2))
+        sent = lambda: self.svc.con.execute("SELECT COUNT(*) FROM spm05_audit WHERE action='scheduler_forecast_breach'").fetchone()[0]
+        self.assertEqual(sent(), 1)
+        self.svc.scheduler.run_single_monitor("MON-T", force_rerun=True)
+        self.assertEqual(sent(), 1)  # một đợt tăng chỉ báo một lần
+        self.assertEqual([x["monitor_id"] for x in self.svc.get_my_workspace(ADMIN)["forecasts"]], ["MON-T"])
+        self.assertEqual([x["kind"] for x in self.svc.get_notifications(ADMIN)["items"] if x.get("monitor_id") == "MON-T"], ["forecast"])
+        self.assertEqual([x["kind"] for x in self.svc.get_notifications(DE)["items"] if x.get("monitor_id") == "MON-T"], ["forecast"])  # người phụ trách theo OpenMetadata
+        self.assertEqual(len(next(m for m in self.svc.get_asset_detail(ADMIN, FQN)["monitors"] if m["monitor_id"] == "MON-T")["trend"]), 8)
+
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.executemany("INSERT INTO don_hang VALUES(?,?,?)", [("2026-12-22", None if j < 20 else "M", "2026-12-22T20:00:00+07:00") for j in range(100)])
+        bad = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-22", force_rerun=True)
+        d = self.svc.get_incident_detail(ADMIN, bad["incident_id"])
+        self.assertEqual((d["incident"]["detection_type"], d["incident"]["original_evidence"]["forecast"]["observed_for"]), ("EARLY_DETECTION", "2026-12-21"))
+        self.assertEqual(len(d["chart_points"]), 9)
+
+    def test_changing_the_threshold_starts_a_new_series(self):
+        self.map_table()
+        self.fill([1, 1, 2, 3, 4, 5, 6, 7])
+        self.svc.save_monitor(ADMIN, self.monitor(mode="SHADOW", rule_spec={"fail_threshold": 0.5}))
+        self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)
+        self.svc.save_monitor(ADMIN, self.monitor(mode="SHADOW", rule_spec={"fail_threshold": 0.085}))
+        self.assertIsNone(self.svc.scheduler.run_single_monitor("MON-T", force_rerun=True)["forecast"])
+        self.assertEqual(self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)["measured"], 7)
+        self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", force_rerun=True)["forecast"]["periods_ahead"], 2)
+        self.assertEqual(self.svc.con.execute("SELECT COUNT(*) FROM spm05_audit WHERE action='scheduler_forecast_breach'").fetchone()[0], 0)  # theo dõi thử thì không báo
+
+    def test_incident_reaches_the_right_people_and_points_upstream(self):
+        up, down = "dwh.banking.raw_banking_t02", None
+        for f in self.svc.lineage.traverse_downstream(up)[0]:
+            if self.svc.fixture["assets"].get(f, {}).get("domain") == "banking" and self.svc.fixture["assets"][f].get("type", "table") == "table":
+                down = f
+                break
+        self.map_table(up)
+        self.svc.save_monitor(ADMIN, self.monitor(monitor_id="MON-UP", mode="ACTIVE", rule_spec={"fail_threshold": 0.01}))
+        self.svc.save_monitor(ADMIN, self.monitor(monitor_id="MON-DOWN", asset_fqn=down, mode="ACTIVE", rule_spec={"fail_threshold": 0.01}))
+        a, b = (self.svc.scheduler.run_single_monitor(m, force_rerun=True)["incident_id"] for m in ("MON-UP", "MON-DOWN"))
+        rows = {i["incident_id"]: i for i in self.svc.list_incidents(ADMIN)["incidents"]}
+        self.assertEqual((rows[a]["is_root"], rows[b]["is_root"]), (True, False))
+        self.assertIn(a, rows[b]["caused_by"])
+        rel = {x["incident_id"]: (x["relation"], x["same_period"]) for x in self.svc.get_incident_detail(ADMIN, b)["related_incidents"]}
+        self.assertEqual(rel[a], ("upstream", True))
+
+        mine = lambda s, inc: [x["text"] for x in self.svc.get_notifications(s)["items"] if x.get("incident_id") == inc]
+        uid = self.svc.iam.resolve_session(DE)["user_id"]
+        self.svc.claim_or_assign_incident(ADMIN, a, assignee_id=uid)
+        self.assertTrue(any("giao cho bạn" in t for t in mine(DE, a)), mine(DE, a))
+        self.assertEqual(mine("sess-de-tel", a), [])  # ngoài miền thì không biết
+        plan = self.svc.create_action_plan(DE, a, {"title": "Sửa nguồn", "steps": ["Kiểm tra nguồn"], "risk_level": "Thấp", "rollback_plan": "Không cần", "action_type": "manual_action", "submit_for_approval": True})
+        self.assertIn(plan["status_code"], (200, 201), plan)
+        self.assertTrue(any("chờ bạn duyệt" in t for t in mine("sess-own-bank", a)), mine("sess-own-bank", a))
+        self.assertFalse(any("duyệt" in t for t in mine("sess-ops-core", a)))
+        self.assertEqual(self.svc.transition_action_plan("sess-own-bank", plan["plan_id"], "approve", expected_version=1, reason="OK")["status_code"], 200)
+        self.assertTrue(any("đã duyệt phương án" in t for t in mine(DE, a)))
+        self.assertIn("Phương án đã duyệt, chờ bạn chạy", mine("sess-ops-core", a))
+        self.assertFalse(any("chờ bạn duyệt" in t for t in mine("sess-own-bank", a)))  # đã xử lý thì không nhắc nữa
+        n = self.svc.get_notifications(DE)
+        self.assertGreater(n["unread"], 0)
+        self.assertEqual(self.svc.mark_notifications_seen(DE, n["items"][0]["id"])["status_code"], 200)
+        self.assertEqual(self.svc.get_notifications(DE)["unread"], 0)
+        self.assertEqual(self.svc.mark_notifications_seen(DE, "x")["status_code"], 400)
+
+    def test_table_missing_from_om_can_be_declared_here_and_removed(self):
+        body = {"conn_id": "CONN-T", "table_name": "don_hang", "domain": "banking", "owner_id": "usr_de_bank", "tier": 1, "description": "Đơn hàng"}
+        reg = self.svc.register_local_table
+        self.assertEqual(reg(DE, body)["status_code"], 403)
+        for bad in ({"domain": "khong_co"}, {"owner_id": "ai_do"}, {"owner_id": ""}, {"table_name": "a;b"}, {"table_name": "khong_co"}, {"tier": 9}, {"conn_id": "x"}):
+            self.assertEqual(reg(ADMIN, {**body, **bad})["status_code"], 400, bad)
+        r = reg(ADMIN, body)
+        self.assertEqual(r["status_code"], 201, r)
+        fqn = r["asset"]["fqn"]
+        self.assertEqual(reg(ADMIN, body)["error_code"], "TABLE_ALREADY_LINKED")
+        self.assertEqual(self.svc.save_monitor(DE, self.monitor(asset_fqn=fqn, asset_id=r["asset"]["asset_id"], mode="SHADOW", rule_spec={"fail_threshold": 0.01}))["status_code"], 201)
+        d = self.svc.get_asset_detail(DE, fqn)
+        self.assertEqual((d["asset"]["source"], d["asset"]["tier"], d["linked"], [c["name"] for c in d["asset"]["column_details"]]), ("EW_LOCAL", 1, True, ["observed_for", "ma", "updated_at"]))
+        self.assertEqual(self.svc.get_asset_detail("sess-de-tel", fqn)["status_code"], 403)
+        self.assertEqual(self.svc.rollback_om_mapping(ADMIN, r["asset"]["mapping_id"])["status_code"], 200)
+        self.assertNotIn(fqn, self.svc.fixture["assets"])
+        self.assertEqual(reg(ADMIN, body)["asset"]["asset_id"], r["asset"]["asset_id"])  # khai báo lại vẫn khớp giám sát cũ
+        self.svc.fixture["assets"]["kho.db.main.don_hang2"] = {"fqn": "kho.db.main.don_hang2", "domain": "banking"}
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("CREATE TABLE don_hang2 (observed_for TEXT)")
+        self.assertEqual(reg(ADMIN, {**body, "table_name": "don_hang2"})["error_code"], "OM_TABLE_EXISTS")
+        self.assertEqual(reg(ADMIN, {**body, "table_name": "don_hang2", "confirmed_not_in_om": True})["status_code"], 201)
+
+
 if __name__ == "__main__":
     unittest.main()

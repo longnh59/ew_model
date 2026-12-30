@@ -675,7 +675,7 @@ def check_sp21_playwright(browser, base, svc):
             p_f104.locator('[data-asset-tab="quality"]').click()
             p_f104.locator('[data-asset-tab="quality"].active').wait_for()
             q_txt = p_f104.locator("#mainView").inner_text()
-            assert "0" in q_txt and "Số giám sát của bảng này" in q_txt, q_txt
+            assert "Giám sát (0)" in q_txt and "Bảng này chưa có giám sát" in q_txt, q_txt
             p_f104.locator('[data-asset-tab="incidents"]').click()
             p_f104.locator('[data-asset-tab="incidents"].active').wait_for()
             inc_body = p_f104.locator("#mainView").inner_text()

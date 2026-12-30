@@ -290,6 +290,8 @@ class PersonalAIService:
                     "AND status='PENDING'", args).fetchone()
                 if cur.rowcount:
                     self._host_audit(user, pid, row[0], "PENDING")
+                    if "manage_governance" not in user["permissions"]:
+                        self.svc._audit(user["user_id"], user["role"], "ai_host_requested", "ai_host_request", row[0], "unassigned", None, "PENDING", f"Xin dùng máy chủ AI {result['hostname']}")
                 self.con.commit()
             except Exception:
                 self.con.rollback()
@@ -341,6 +343,8 @@ class PersonalAIService:
                         self.con.rollback()
                         return conflict
                 self._host_audit(user, pid, rid, status)
+                self.svc._audit(user["user_id"], user["role"], "ai_host_decided", "ai_host_request", rid, "unassigned", row["owner_user_id"], status,
+                                f"{'Đã duyệt' if status == 'APPROVED' else 'Đã từ chối'} máy chủ AI {host}")
                 self.con.commit()
             except Exception:
                 self.con.rollback()

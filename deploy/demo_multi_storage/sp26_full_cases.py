@@ -3,7 +3,8 @@
 Pha:
   full-load   tạo schema ew_qa_full (26 bảng, 35 kỳ), khai báo bảng, pipeline, dashboard, lineage lên OpenMetadata, gắn bảng trong EW;
               khai báo lại các cạnh lineage còn thiếu của bộ demo nhiều kho
-  full-check  tạo 32 giám sát, đo trên dữ liệu sạch, rồi lần lượt gây từng lỗi, đo, trả lại dữ liệu. Cuối pha gây lại toàn bộ lỗi để xem trên giao diện
+  full-check  tạo 32 giám sát, đo trên dữ liệu sạch, rồi lần lượt gây từng lỗi, đo, trả lại dữ liệu. Cuối pha gây lại toàn bộ lỗi để xem trên giao diện,
+              thêm một tỷ lệ trống tăng dần để thấy dự báo
   full-fix    nạp lại dữ liệu đúng cho kỳ lỗi, để bấm Đo lại và đóng sự cố
   full-clean  tắt giám sát, đóng sự cố; thêm --drop-schema để xóa schema và các khai báo trong OpenMetadata
 
@@ -337,6 +338,27 @@ def ph_check(rep, st: dict[str, Any]) -> None:
         for c in CASES:  # để lại toàn bộ lỗi cho người xem trên giao diện
             if c["break"]:
                 sql(cur, c["break"], d=d)
+        # Tỷ lệ trống tăng đều 0,5% mỗi kỳ, kỳ cuối 9,5% vẫn dưới ngưỡng 10%: chưa có sự cố nhưng phải có dự báo
+        for k in range(14):
+            sql(cur, "UPDATE {s}.stg_order SET province=NULL WHERE observed_for=%(p)s AND order_id IN (SELECT order_id FROM {s}.stg_order WHERE observed_for=%(p)s ORDER BY order_id LIMIT "
+                     "(SELECT count(*)*%(n)s/1000 FROM {s}.stg_order WHERE observed_for=%(p)s))", p=d - timedelta(days=k), n=95 - 5 * k, d=d)
+        con.commit()
+        t = tpls["DQ03-T01"]
+        code, got = ew.call("POST", "/api/v2/monitors", {
+            "alert_code": "DQ03-T01", "name_vi": "[TEST] Dự báo: tỉnh thành trống tăng dần", "asset_fqn": f"{FQN}.stg_order", "conn_id": st["conn_id"], "schema_name": SCHEMA, "table_name": "stg_order",
+            "column_name": "province", "metric": t["required_metrics"][0], "available_metrics": t["required_metrics"], "partition_col": "observed_for", "watermark_col": "updated_at",
+            "rule_spec": {"fail_threshold": 0.1}, "tier": 3, "mode": "SHADOW", **({"monitor_id": st["monitors"]["FORECAST"]} if "FORECAST" in st["monitors"] else {})})
+        got_run: dict[str, Any] = {"error": got.get("error")}
+        if got.get("monitor_id"):
+            mid = st["monitors"]["FORECAST"] = got["monitor_id"]
+            a.save_state(st)
+            # đo lại đủ các kỳ: lần chạy trước để lại số của dữ liệu cũ
+            ew.call("POST", f"/api/v2/monitors/{mid}/backfill", {"start_date": (d - timedelta(days=13)).isoformat(), "end_date": (d - timedelta(days=1)).isoformat()})
+            ew.call("POST", f"/api/v2/monitors/{mid}/action", {"action": "activate"})
+            got_run = a.run_monitor(ew, mid, d)
+        rep.check("FORECAST", "admin", "Tỷ lệ trống tăng dần · stg_order", "Kỳ này vẫn đạt và có dự báo sắp vượt ngưỡng, chưa mở sự cố",
+                  got_run.get("status") == "PASS" and bool(got_run.get("forecast")) and not got_run.get("incident_id"),
+                  {"status": got_run.get("status"), "forecast": got_run.get("forecast"), **({"error": got_run["error"]} if got_run.get("error") else {})})
     for c in CASES:
         mid, err = made[c["id"]]
         if err:

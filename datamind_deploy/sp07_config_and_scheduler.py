@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import sqlite3
 import ssl
+from statistics import median
 import sys
 import threading
 import time
@@ -129,6 +130,49 @@ def breach_confirmed(previous: list[bool], consecutive_n: int) -> bool:
     return len(previous) >= need and all(previous[:need])
 
 
+# DEC-83: tham số dự báo, chờ xác nhận Q-83. horizon = 0 thì tắt
+FORECAST_DEFAULTS = {"forecast_min_points": 5, "forecast_horizon": 3, "forecast_consistency": 0.8}
+FORECAST_WINDOW = 14  # bằng cửa sổ của Chạy thử và trang Sức khỏe dữ liệu
+# Các nhóm đo trạng thái lúc này (độ trễ, schema, job, sự cố upstream, cam kết), không đo lại được cho kỳ đã qua
+NO_HISTORY_DQ = ("DQ-01", "DQ-09", "DQ-10", "DQ-12", "DQ-16")
+
+
+def series_key(mon: dict[str, Any], cfg: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps([mon["asset_fqn"], mon.get("column_name"), cfg], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def alert_limit(dq: str, spec: dict[str, Any], ev: dict[str, Any]) -> tuple[str, float] | None:
+    """Mức cố định mà vượt qua là báo. So với lịch sử thì mức đổi theo từng kỳ nên không dự báo được."""
+    if dq == "DQ-02":
+        return ("low", float(spec["min_rows"])) if spec.get("min_rows") is not None else None
+    if dq == "DQ-03":
+        marks = [float(spec[k]) for k in ("warn_threshold", "fail_threshold") if spec.get(k) is not None]
+        return ("high", min(marks)) if marks else None
+    rng = ev.get("expected_range")
+    return ("high", float(rng[1])) if ev.get("method") == "RULE" and isinstance(rng, list) and len(rng) == 2 and rng[1] else None
+
+
+def forecast_breach(values: list[float], limit: tuple[str, float] | None, params: dict[str, Any]) -> dict[str, Any] | None:
+    """DEC-83: xu hướng Theil-Sen của các kỳ gần nhất có chạm mức báo trong vài kỳ tới không. values xếp cũ trước."""
+    cfg = {k: float(params.get(k, v)) for k, v in FORECAST_DEFAULTS.items()}
+    n, horizon = len(values), int(cfg["forecast_horizon"])
+    if not limit or horizon < 1 or n < int(cfg["forecast_min_points"]):
+        return None
+    side, mark = limit
+    sign = 1.0 if side == "high" else -1.0
+    slopes = [sign * (values[j] - values[i]) / (j - i) for i in range(n) for j in range(i + 1, n)]
+    slope = median(slopes)
+    if slope <= 0 or sum(x > 0 for x in slopes) / len(slopes) < cfg["forecast_consistency"]:
+        return None
+    # mức hiện tại lấy theo đường xu hướng để một kỳ nhiễu cuối cùng không quyết định kết quả
+    level = median(sign * v - slope * i for i, v in enumerate(values)) + slope * (n - 1)
+    ahead = max(1, math.floor((sign * mark - level) / slope) + 1)
+    if ahead > horizon:
+        return None
+    return {"periods_ahead": ahead, "limit": mark, "side": side, "points": n, "per_period": round(sign * slope, 8),
+            "projected": round(sign * (level + slope * ahead), 8)}
+
+
 def usable_as_history(dq: str, ev: dict[str, Any], value: Any, denom: Any, det_params: dict[str, Any]) -> bool:
     """Điểm được dùng làm mức tham chiếu. Lập lịch và chạy thử dùng chung để cho cùng kết quả (ISSUE-32)."""
     return (not is_breach(ev) and (ev.get("status") == "PASS" or bool(ev.get("cold_start")))
@@ -212,6 +256,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "eta_slack_warn_min": 15,
             "min_sample_size": 30,
             "consecutive_n_default": 1,
+            **FORECAST_DEFAULTS,
         },
         "tier_sla": {
             "tier_1": {"sla_minutes": 30, "ack_minutes": 15, "resolve_minutes": 60, "escalation_team": "team_banking"},
@@ -344,6 +389,11 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             raise ValueError("min_sample_size phải trong 5..10000")
         if not (1 <= consec <= 10):
             raise ValueError("consecutive_n_default phải trong 1..10")
+        fc = {k: float(payload.get(k, v)) for k, v in FORECAST_DEFAULTS.items()}
+        if not (3 <= fc["forecast_min_points"] <= FORECAST_WINDOW) or not (0 <= fc["forecast_horizon"] <= 14):
+            raise ValueError(f"Dự báo cần từ 3 đến {FORECAST_WINDOW} kỳ đã đo và nhìn trước từ 0 đến 14 kỳ (0: tắt dự báo)")
+        if not (0.5 <= fc["forecast_consistency"] <= 1.0):
+            raise ValueError("Mức nhất quán của xu hướng phải trong 50% đến 100%")
         return {
             "mad_z_thresh": round(mad_z, 3),
             "cusum_k": round(ck, 3),
@@ -353,6 +403,9 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "eta_slack_warn_min": eta_s,
             "min_sample_size": min_n,
             "consecutive_n_default": consec,
+            "forecast_min_points": int(fc["forecast_min_points"]),
+            "forecast_horizon": int(fc["forecast_horizon"]),
+            "forecast_consistency": round(fc["forecast_consistency"], 3),
         }
 
     if section == "tier_sla":
@@ -1838,6 +1891,8 @@ class SP07MonitoringScheduler:
         dq = sp12_col.resolve_dq_code(monitor)
         if observed_for:
             collected["observed_for"] = observed_for
+        # DEC-83: chỉ nối các kỳ đo cùng một cách thành một chuỗi; sửa cột hay ngưỡng thì bắt đầu chuỗi mới
+        collected["series_key"] = series_key(monitor, cfg)
         if dq in ("DQ-02", "DQ-03") and cfg.get("conn_id") and observed_for:
             # Config/source identity is hashed, never expose connection credentials.
             conn = self.service.config_store.get_connection(cfg["conn_id"])
@@ -1845,7 +1900,7 @@ class SP07MonitoringScheduler:
             conn_identity = {k: v for k, v in conn["config"].items() if k != "secret_version"} if conn else None
             fingerprint = hashlib.sha256(json.dumps(
                 [monitor["asset_fqn"], monitor.get("column_name"), cfg,
-                 conn_identity, det_params],
+                 conn_identity, {k: v for k, v in det_params.items() if k not in FORECAST_DEFAULTS}],  # đổi tham số dự báo không làm mất lịch sử nền
                 sort_keys=True, default=str).encode()).hexdigest()
             collected["baseline_fingerprint"] = fingerprint
             collected["baseline_eligible"] = eligible
@@ -1922,6 +1977,8 @@ class SP07MonitoringScheduler:
             )
             eff_obs = time_ctx["observed_for"]
             mode = str(mon.get("mode") or "SHADOW").upper()
+            if trigger_type == "history" and mode == "ACTIVE":
+                mode = "SHADOW"  # đo bù kỳ đã qua chỉ để có xu hướng, không mở sự cố cho lỗi cũ
             idem_key = f"{monitor_id}|{eff_obs}|{time_ctx['partition_date']}"
             run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
             started = exec_dt.isoformat(timespec="seconds")
@@ -2134,6 +2191,7 @@ class SP07MonitoringScheduler:
                 eval_status = "BREACH_UNCONFIRMED"
             incident_id = None
             notif_result = None
+            forecast, forecast_is_new = self._forecast_for_run(mon, eff_obs, evaluated, det_params, collected.get("series_key")) if eval_status == "PASS" else (None, False)
             lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(write_dt, collected.get("watermark"))
 
             # F-83 & F-84: Xác nhận quyền ghi (worker_id, fencing_token, lease_expires_at > now) VÀ ghi NGUYÊN TỬ
@@ -2155,7 +2213,7 @@ class SP07MonitoringScheduler:
                 retry_meta: dict[str, Any] = {}
                 if r_stat in sp08_core.TERMINAL_BUSINESS_STATUSES or evaluated.get("cold_start"):
                     tx_con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
-                elif r_stat in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA"):
+                elif r_stat in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA") and trigger_type != "history":
                     prev_r = tx_con.execute("SELECT attempt_count FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
                     att = (int(prev_r["attempt_count"]) if prev_r else 0) + 1
                     retry_cnt = max(0, att - 1)
@@ -2183,7 +2241,9 @@ class SP07MonitoringScheduler:
                         r_stat = "RETRY_EXHAUSTED"
 
                 # F-84: Ghi sự cố, bằng chứng gốc và audit NGUYÊN TỬ trong cùng transaction với sp07_scheduler_run!
-                if mode == "SHADOW":
+                if trigger_type == "history":
+                    pass  # fill_history ghi một dòng nhật ký cho cả đợt
+                elif mode == "SHADOW":
                     self._audit_in_tx(
                         tx_con, actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
                         None, r_stat, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}",
@@ -2213,6 +2273,26 @@ class SP07MonitoringScheduler:
                         "message": f"[OPS-RETRY_EXHAUSTED] Monitor {monitor_id} ({mon['asset_fqn']}) kỳ {eff_obs} thất bại sau {retry_meta.get('attempt_count')} lần thử ({eval_status}).",
                         "max_attempts": int(notif_cfg.get("max_attempts", 3)),
                     }
+                elif forecast_is_new:
+                    when = f"trong {forecast['periods_ahead']} kỳ tới"
+                    self._audit_in_tx(
+                        tx_con, actor_id, "Scheduler", "scheduler_forecast_breach", "monitor", monitor_id, mon["domain"], "PASS", "FORECAST",
+                        f"{mon['name_vi']}: kỳ {eff_obs} vẫn đạt nhưng theo xu hướng {forecast['points']} kỳ gần nhất sẽ vượt ngưỡng {when}.",
+                        ts_iso=write_dt.isoformat(timespec="seconds"),
+                    )
+                    notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+                    route = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"), asset_id=mon.get("asset_id"))
+                    outbox_task = {
+                        "kind": "forecast",
+                        "incident_id": f"FORECAST-{monitor_id}",
+                        "idempotency_key": f"forecast|{idem_key}",
+                        "priority": "P3",
+                        "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
+                        "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+                        "recipient": str(route["assignee_id"] or route["team_id"]),
+                        "message": f"[DỰ BÁO] {mon['name_vi']} ({mon['asset_fqn']}): kỳ {eff_obs} vẫn đạt, theo xu hướng sẽ vượt ngưỡng {when}.",
+                        "max_attempts": int(notif_cfg.get("max_attempts", 3)),
+                    }
 
                 det_payload = {
                     "mode": mode,
@@ -2222,6 +2302,7 @@ class SP07MonitoringScheduler:
                     "data_lag_minutes": lag_min,
                     "collected": {k: v for k, v in collected.items() if k != "verified_history"},
                     "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
+                    "forecast": forecast,
                     "retry_meta": retry_meta,
                     "notification_pending": bool(outbox_task and outbox_task.get("kind") == "incident"),
                     "notification": None,
@@ -2273,7 +2354,7 @@ class SP07MonitoringScheduler:
                             "drain": drain,
                         }
                     else:
-                        notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": "RETRY_EXHAUSTED"}
+                        notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": outbox_task["kind"].upper()}
 
             self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="IDLE", current_task=None, inc_processed=1)
             return {
@@ -2286,6 +2367,7 @@ class SP07MonitoringScheduler:
                 "status": run_status,
                 "eval_status": eval_status,
                 "incident_id": incident_id,
+                "forecast": forecast,
                 "retry_meta": retry_meta,
                 "collected": collected,
                 "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
@@ -2296,6 +2378,36 @@ class SP07MonitoringScheduler:
                 self.lease_mgr.release_lease(lease_key, worker_id=eff_worker, fencing_token=fencing_token)
             except Exception:
                 pass
+
+    def _forecast_for_run(self, mon, observed_for, evaluated, det_params, key) -> tuple[dict[str, Any] | None, bool]:
+        """Dự báo cho kỳ vừa đo, kèm cờ lần đầu xuất hiện (chỉ báo một lần cho cả đợt tăng, và không báo khi đang theo dõi thử)."""
+        limit = alert_limit(sp12_col.resolve_dq_code(mon), mon["config"].get("rule_spec") or {}, evaluated)
+        value = evaluated.get("observed_value")
+        if not limit or not isinstance(value, (int, float)):
+            return None, False
+        with self.service._lock:
+            rows = self.service.con.execute(
+                "SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND observed_for<=? AND finished_at IS NOT NULL "
+                "ORDER BY observed_for DESC, finished_at DESC, run_id DESC LIMIT 100", (mon["monitor_id"], observed_for)).fetchall()
+        points, known, seen = [], None, set()
+        for r in rows:
+            det = json.loads(r["details_json"] or "{}")
+            ev = det.get("evaluated") or {}
+            if (det.get("collected") or {}).get("series_key") != key:
+                continue
+            if known is None and is_breach(ev) is not None:
+                known = bool(det.get("forecast")) and det.get("mode") == "ACTIVE"  # đo bù và theo dõi thử chưa báo cho ai
+            if r["observed_for"] == observed_for or r["observed_for"] in seen:
+                continue
+            seen.add(r["observed_for"])
+            if is_breach(ev):
+                break  # xu hướng chỉ tính từ sau lần vượt ngưỡng gần nhất
+            if isinstance(ev.get("observed_value"), (int, float)) and is_breach(ev) is False:
+                points.append(float(ev["observed_value"]))
+            if len(points) >= FORECAST_WINDOW - 1:
+                break
+        fc = forecast_breach(points[::-1] + [float(value)], limit, det_params)
+        return fc, bool(fc) and not known and str(mon.get("mode")).upper() == "ACTIVE"
 
     def _breach_is_confirmed(self, monitor_id: str, observed_for: str, consecutive_n: int) -> bool:
         """Đủ N kỳ vi phạm liên tiếp? Kỳ hiện tại là 1; N-1 kỳ đã đánh giá gần nhất trước đó đều phải vi phạm."""
@@ -2485,6 +2597,7 @@ class SP07MonitoringScheduler:
             "threshold_text": evaluated["threshold_text"],
             "baseline": evaluated.get("baseline"),
             "baseline_fingerprint": collected.get("baseline_fingerprint"),
+            "series_key": collected.get("series_key"),
             "baseline_snapshot": {"fingerprint": collected.get("baseline_fingerprint"),
                                   "points": evaluated.get("baseline_snapshot", [])} if evaluated.get("baseline") else None,
             "source": collected.get("source"),
@@ -2501,6 +2614,12 @@ class SP07MonitoringScheduler:
             "query_sql": collected.get("query_sql"),
             "detail": evaluated["detail"],
         }
+        prev = con.execute("SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND observed_for<? AND finished_at IS NOT NULL "
+                           "ORDER BY observed_for DESC, finished_at DESC, run_id DESC LIMIT 1", (mon["monitor_id"], observed_for)).fetchone()
+        prev_det = json.loads(prev["details_json"] or "{}") if prev else {}
+        foreseen = prev_det.get("forecast") if prev_det.get("mode") == "ACTIVE" else None
+        if foreseen:
+            orig_ev["forecast"] = {**foreseen, "observed_for": prev["observed_for"]}
         # Tìm downstream từ lineage thật / fixture
         boards = getattr(self.service.iam, "dashboards_by_fqn", None) or {}
         dns = []
@@ -2550,7 +2669,7 @@ class SP07MonitoringScheduler:
                 1, None, routing["owner_id"], routing["team_id"], routing["assignee_id"], routing["assignee_type"],
                 evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), None,  # SP24-F15: chưa tính mức lệch thì để trống, không ghi 0%
                 evaluated["threshold_text"], evaluated["denominator"],
-                evaluated["method"], "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED",
+                evaluated["method"], "EARLY_DETECTION" if foreseen else "DETECTIVE", "HIGH", "ENGINE_GENERATED",
                 now, deadline, sla_min, 0, "still_failing",
                 json.dumps(orig_ev, ensure_ascii=False), None,
                 json.dumps(dns, ensure_ascii=False), "[]",
@@ -2649,6 +2768,32 @@ class SP07MonitoringScheduler:
             for p in periods
         ]
         return {"monitor_id": monitor_id, "cadence": eff_cad, "periods_count": len(periods), "periods": periods, "results": results}
+
+    def fill_history(self, monitor_id: str, *, actor_id: str) -> dict[str, Any]:
+        """Đo bù các kỳ chưa có số để giám sát mới có ngay mức so sánh và xu hướng. Không mở sự cố, không gửi thông báo."""
+        with self.service._lock:
+            row = self.service.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy monitor '{monitor_id}'")
+            mon = dict(row)
+            cfg = json.loads(mon["config_json"] or "{}")
+            sched = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+            series = series_key(mon, cfg)
+            done = {r["observed_for"] for r in self.service.con.execute(
+                "SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND finished_at IS NOT NULL ORDER BY observed_for DESC LIMIT 200", (monitor_id,)).fetchall()
+                if (json.loads(r["details_json"] or "{}").get("collected") or {}).get("series_key") == series}
+        if sp12_col.resolve_dq_code({**mon, "config": cfg}) in NO_HISTORY_DQ or (cfg.get("cadence") or sched.get("default_cadence") or "D-1") != "D-1" or not cfg.get("conn_id"):
+            return {"monitor_id": monitor_id, "periods": [], "results": [], "reason": "Dấu hiệu này đo trạng thái hiện tại nên không có số của các kỳ đã qua."}
+        # kỳ đang đến hạn để lịch chạy đo, nếu không thì lỗi của kỳ này sẽ không mở sự cố
+        due = sp08_core.BusinessTimeResolver.resolve_period(self.clock.now(), cadence="D-1", expected_arrival_hm=cfg.get("expected_arrival_hm") or sched.get("expected_arrival_hm") or "06:00")["observed_for"]
+        end = datetime.strptime(due[:10], "%Y-%m-%d").date()
+        periods = [p for p in ((end - timedelta(days=i)).isoformat() for i in range(FORECAST_WINDOW - 1, 0, -1)) if p not in done]
+        results = [self.run_single_monitor(monitor_id, trigger_type="history", observed_for=p, force_rerun=True, actor_id=actor_id) for p in periods]
+        ok = sum(1 for x in results if (x.get("evaluated") or {}).get("observed_value") is not None)
+        with self.service._lock:
+            self.service._audit(actor_id, "Scheduler", "monitor_history_filled", "monitor", monitor_id, mon["domain"], None, str(ok), f"Đo bù {ok}/{len(periods)} kỳ đã qua, không mở sự cố")
+            self.service.con.commit()
+        return {"monitor_id": monitor_id, "periods": periods, "measured": ok, "results": [{"observed_for": x.get("observed_for"), "status": x.get("status")} for x in results]}
 
     def run_cycle(self, *, trigger_type: str = "manual", observed_for: str | None = None, monitor_ids: list[str] | None = None, force_rerun: bool = False, actor_id: str = "sp08_scheduler", now_dt: datetime | None = None) -> dict[str, Any]:
         """Chạy 1 chu kỳ thu thập dưới khóa toàn cục (chống chạy trùng BUSY_409 — R-20)."""

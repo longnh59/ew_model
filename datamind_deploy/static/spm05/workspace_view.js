@@ -70,6 +70,17 @@
           </div>
         </section>` : ""}
 
+        ${(data.forecasts || []).length ? `
+        <section class="card stack-sm" id="wsForecasts">
+          <div class="card-header"><h2 class="card-title">Sắp vượt ngưỡng (${data.forecasts.length})</h2><span class="small muted">Chưa có sự cố. Xử lý từ bây giờ thì không phải mở sự cố.</span></div>
+          <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Giám sát</th><th scope="col">Bảng</th><th scope="col">Kỳ gần nhất</th><th scope="col">Dự báo</th></tr></thead>
+          <tbody>${data.forecasts.map(m => `<tr>
+            <td><button type="button" class="link-btn" data-fc-monitor="${UI.esc(m.monitor_id)}">${UI.esc(m.name_vi)}</button></td>
+            <td><button type="button" class="link-btn" data-fc-asset="${UI.esc(m.asset_id || m.asset_fqn)}">${UI.esc(m.asset_fqn.split(".").slice(-2).join("."))}</button></td>
+            <td class="tabular">${UI.esc(UI.metricVi(m.dq_code, m.last_run.value))}<div class="xs muted">Kỳ ${UI.esc(m.last_run.observed_for)}</div></td>
+            <td class="small">${UI.esc(UI.forecastVi(m.dq_code, m.last_run.forecast))}</td></tr>`).join("")}</tbody></table></div>
+        </section>` : ""}
+
         <section class="card ws-queue" aria-labelledby="queueTitle">
           <div class="card-header">
             <h2 class="card-title" id="queueTitle">Sự cố cần xử lý <span class="ws-total tabular">${UI.esc(data.total)}</span></h2>
@@ -155,6 +166,8 @@
       container.querySelectorAll("[data-ws-scope]").forEach(function (btn) {
         btn.addEventListener("click", function () { f.scope = btn.dataset.wsScope; f.page = 1; renderMyWorkspace(container, state, navigate); });
       });
+      container.querySelectorAll("[data-fc-monitor]").forEach(b => b.addEventListener("click", () => navigate("monitor_config", { tab: "list", monitorId: b.dataset.fcMonitor })));
+      container.querySelectorAll("[data-fc-asset]").forEach(b => b.addEventListener("click", () => navigate("asset_detail", { fqn: b.dataset.fcAsset, tab: "quality" })));
       container.querySelectorAll("[data-ws-saved]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           if (btn.dataset.wsSaved === "p1_urgent") { f.priority = "P1"; f.scope = "all"; f.page = 1; }

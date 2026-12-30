@@ -104,26 +104,40 @@
       ev.preventDefault(); // nếu không, chính phím Enter này sẽ bấm nút Đóng vừa được focus trong ngăn kết quả
       globalSearch(ev.target.value.trim());
     });
-    document.getElementById("btnNotifDrawer").addEventListener("click", async function () {
-      try {
-        const ws = await API.get("/api/v2/my-workspace?scope=all&page=1&page_size=5");
-        const p1s = (ws.items || []).filter(function (i) { return i.priority === "P1"; });
-        UI.openDrawer("Sự cố khẩn cấp", `
-          <div class="stack-sm">
-            ${p1s.map(function (i) {
-              return `<div class="card stack-sm">
-                <div class="row-wrap">${UI.priorityBadge(i.priority)} ${UI.statusBadge(i.notification_status)}</div>
-                <strong class="small">${UI.esc(i.incident_id)} · ${UI.esc(i.title)}</strong>
-                <button type="button" class="btn btn-sm btn-primary" data-notif-open="${UI.esc(i.incident_id)}">Mở sự cố</button>
-              </div>`;
-            }).join("") || UI.emptyState("Không có sự cố khẩn cấp", "")}
-          </div>
-        `);
-        document.querySelectorAll("[data-notif-open]").forEach(function (b) {
-          b.addEventListener("click", function () { UI.closeDrawer(); navigate("incident_detail", { incidentId: b.dataset.notifOpen }); });
-        });
-      } catch (err) { UI.showToast(err.message, "error"); }
-    });
+    document.getElementById("btnNotifDrawer").addEventListener("click", openNotifications);
+    setInterval(() => { if (!document.hidden && state.user) refreshNotifications(); }, 60000);
+  }
+
+  // Số chưa đọc trên chuông; mở ngăn là đã đọc
+  async function refreshNotifications() {
+    try {
+      const n = await API.get("/api/v2/notifications");
+      state.notifications = n;
+      const btn = document.getElementById("btnNotifDrawer");
+      btn.innerHTML = UI.icon("bell") + (n.unread ? `<span class="notif-badge" aria-hidden="true">${n.unread > 9 ? "9+" : n.unread}</span>` : "");
+      btn.setAttribute("aria-label", n.unread ? `Thông báo, ${n.unread} chưa đọc` : "Thông báo");
+      return n;
+    } catch (err) { console.warn("Chưa đọc được thông báo:", err.message); return null; }
+  }
+
+  async function openNotifications() {
+    const n = await refreshNotifications();
+    if (!n) { UI.showToast("Chưa đọc được thông báo. Thử lại sau ít phút.", "error"); return; }
+    UI.openDrawer("Thông báo", n.items.length ? `<div class="stack-sm">${n.items.map((x, i) => `<button type="button" class="search-hit ${x.unread ? "is-unread" : ""}" data-notif="${i}">
+        <span class="row-wrap">${x.priority ? UI.priorityBadge(x.priority) : ""}<strong>${UI.esc(x.text)}</strong>${x.unread ? '<span class="badge badge-info">Mới</span>' : ""}</span>
+        <span class="small">${UI.esc(UI.plain(x.detail))}</span><span class="xs muted">${UI.esc(UI.time(x.at))}</span></button>`).join("")}</div>`
+      : UI.emptyState("Chưa có thông báo", "Sự cố mới, việc được giao, phương án chờ duyệt và dự báo sẽ hiện ở đây."));
+    document.querySelectorAll("[data-notif]").forEach(b => b.addEventListener("click", () => {
+      const x = n.items[Number(b.dataset.notif)];
+      UI.closeDrawer();
+      if (x.monitor_id) navigate("monitor_config", { tab: "list", monitorId: x.monitor_id });
+      else if (x.incident_id) navigate("incident_detail", { incidentId: x.incident_id, tab: x.tab });
+      else navigate(x.page);
+    }));
+    if (n.unread) {
+      await API.post("/api/v2/notifications/seen", { last_id: n.items[0].id }).catch(err => console.warn("Chưa lưu được trạng thái đã đọc:", err.message));
+      refreshNotifications();
+    }
   }
 
   async function globalSearch(q) {
@@ -190,11 +204,14 @@
     }).join("");
   }
 
+  let replaceHash = true; // lần mở đầu tiên và khi bấm Back: sửa địa chỉ tại chỗ, không thêm mục lịch sử
   function updateHash(view, params) {
     let h = "#/" + view;
     if (view === "incident_detail" && params && params.incidentId) h = "#/incident/" + encodeURIComponent(params.incidentId);
     else if (view === "asset_detail" && params && params.fqn) h = "#/asset/" + encodeURIComponent(params.fqn);
-    if (window.location.hash !== h) history.replaceState(null, "", h);
+    else if (view === "governance" && params.tab && params.tab !== "ops") h = "#/governance/" + params.tab;
+    if (window.location.hash !== h) history[replaceHash || !window.location.hash ? "replaceState" : "pushState"](null, "", h);
+    replaceHash = false;
   }
 
   function parseInitialHash() {
@@ -205,6 +222,10 @@
     const src = qs.get("source") || "";
     if (h.startsWith("incident/")) return { view: "incident_detail", params: { incidentId: decodeURIComponent(h.slice(9)), source: src } };
     if (h.startsWith("asset/")) return { view: "asset_detail", params: { fqn: decodeURIComponent(h.slice(6)), source: src } };
+    if (h.startsWith("governance")) {
+      const tab = h.slice(11);
+      return { view: "governance", params: { tab: ADMIN_PAGES.some(p => p[0] === tab) || IAM_PAGES.includes(tab) ? tab : "ops", source: src } };
+    }
     if (h) return { view: h, params: { source: src } };
     return { view: "my_workspace", params: { source: src } };
   }
@@ -257,7 +278,7 @@
       DataHealthView.render(main, state, navigate, params);
     } else if (view === "asset_detail") {
       renderBreadcrumb(["Sức khỏe dữ liệu", params.fqn || state.currentAssetFqn || "Tài sản"]);
-      DataHealthView.renderAsset(main, state, navigate, params.fqn || state.currentAssetFqn);
+      DataHealthView.renderAsset(main, state, navigate, params.fqn || state.currentAssetFqn, params.tab || "overview");
     } else if (view === "incident_center") {
       renderBreadcrumb(["Sự cố"]);
       IncidentView.renderCenter(main, state, navigate);
@@ -320,6 +341,7 @@
     document.getElementById("appShell").classList.remove("is-hidden");
     state.navigation = boot.navigation || [];
     state.identities = (boot.demo && boot.demo.identities) || [];
+    refreshNotifications();
 
     const avBtn = document.getElementById("btnUserAvatar");
     const avName = document.getElementById("avatarUserName");
@@ -369,6 +391,8 @@
     window.addEventListener("hashchange", function () {
       if (!state.user) return;
       const next = parseInitialHash();
+      replaceHash = true;
+      UI.closeModal(); UI.closeDrawer();
       navigate(next.view, next.params);
     });
     const sel = document.getElementById("identitySelect");

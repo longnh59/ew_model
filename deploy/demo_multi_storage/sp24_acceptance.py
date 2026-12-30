@@ -331,7 +331,7 @@ def run_monitor(ew: EWClient, mid: str, d: date) -> dict[str, Any]:
     """Trùng lượt với scheduler thì chờ rồi chạy lại."""
     def once():
         code, r = ew.call("POST", f"/api/v2/monitors/{mid}/run", {"observed_for": d.isoformat(), "force_rerun": True})
-        return None if r.get("status") in ("SKIPPED_LOCKED", "BUSY_409") else {"http": code, **{k: r.get(k) for k in ("status", "incident_id", "detail", "error")}}
+        return None if r.get("status") in ("SKIPPED_LOCKED", "BUSY_409") else {"http": code, **{k: r.get(k) for k in ("status", "incident_id", "forecast", "detail", "error")}}
     return wait(once, 60, 5)[0] or {"status": "SKIPPED_LOCKED"}
 
 

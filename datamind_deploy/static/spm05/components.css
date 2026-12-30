@@ -149,6 +149,22 @@ aside.card {
   font-weight: 600;
 }
 
+#btnNotifDrawer { position: relative; }
+.notif-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--critical);
+  color: var(--surface);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 18px;
+}
+.search-hit.is-unread { border-left: 3px solid var(--primary); }
+
 .nav-item .nav-badge {
   margin-left: auto;
   font-size: var(--text-xs);

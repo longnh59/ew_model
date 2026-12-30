@@ -537,6 +537,13 @@
                 ${field("detPsiF", "psi_fail", "Lệch phân phối: sự cố từ", det.psi_fail, 'type="number" step="0.01"', "Từ mức này sẽ mở sự cố. Phải lớn hơn mức cảnh báo.")}
                 ${field("detConsec", "consecutive_n_default", "Số kỳ lỗi liên tiếp mới báo", det.consecutive_n_default, 'type="number" min="1" max="10"', "Điền sẵn cho giám sát tạo mới, giám sát đang chạy không đổi. 1: báo ngay kỳ đầu. Tăng: bớt báo nhầm, biết muộn hơn.")}
               </div>
+              <h3>Dự báo sắp vượt ngưỡng</h3>
+              <p class="small muted">Hệ thống nối các kỳ đã đo thành một đường xu hướng. Kỳ này vẫn đạt nhưng đường đó sắp chạm ngưỡng thì báo trước, chưa mở sự cố. Chỉ áp dụng cho giám sát có ngưỡng cố định.</p>
+              <div class="grid-2">
+                ${field("detFcHorizon", "forecast_horizon", "Báo trước tối đa bao nhiêu kỳ", det.forecast_horizon ?? 3, 'type="number" min="0" max="14"', "Tăng: biết sớm hơn nhưng dự báo xa kém chắc chắn hơn. 0: tắt dự báo.")}
+                ${field("detFcMin", "forecast_min_points", "Số kỳ cần có để dự báo", det.forecast_min_points ?? 5, 'type="number" min="3" max="14"', "Ít kỳ hơn thì chưa dự báo. Tăng: chắc chắn hơn, giám sát mới phải chờ lâu hơn mới có dự báo.")}
+                ${field("detFcCons", "forecast_consistency", "Xu hướng phải đều bao nhiêu phần trăm", Math.round((det.forecast_consistency ?? 0.8) * 100), 'type="number" min="50" max="100"', "So từng cặp kỳ, bao nhiêu phần trăm số cặp đi cùng một hướng. Giảm: nhạy hơn, dễ báo nhầm khi số liệu lên xuống thất thường.")}
+              </div>
               <div class="live-example" id="detExample" role="status"></div>
               <p class="small muted">Thay đổi có hiệu lực từ lần đo kế tiếp, sự cố đã mở giữ nguyên. Khôi phục số cũ ở trang Nhật ký.</p>
               <div class="inline-error" id="detError" role="alert"></div>
@@ -879,6 +886,9 @@
               psi_fail: Number(container.querySelector("#detPsiF").value),
               min_sample_size: Number(container.querySelector("#detMinN").value),
               consecutive_n_default: Number(container.querySelector("#detConsec").value),
+              forecast_horizon: Number(container.querySelector("#detFcHorizon").value),
+              forecast_min_points: Number(container.querySelector("#detFcMin").value),
+              forecast_consistency: Number(container.querySelector("#detFcCons").value) / 100,
             },
           });
           UI.showToast("Đã lưu độ nhạy. Áp dụng từ lần đo kế tiếp.", "success");

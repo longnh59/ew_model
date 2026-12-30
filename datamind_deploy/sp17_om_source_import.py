@@ -948,6 +948,80 @@ class SP17OpenMetadataSourceManager:
                 "has_blocking_conflicts": any(c["code"] in ("DOMAIN_OUT_OF_SCOPE", "INVALID_ENTITY", "INVALID_TABLE_IDENT", "INVALID_SCHEMA_IDENT", "FQN_OWNED_BY_OTHER_ENTITY", "DB_TYPE_MISMATCH", "TABLE_NOT_IN_SOURCE") for c in conflicts),
             }
 
+    def local_assets(self) -> dict[str, dict[str, Any]]:
+        """DEC-84: bảng chưa có trong OpenMetadata, khai báo ngay trong EW. Cùng cấu trúc với bảng đồng bộ về."""
+        out = {}
+        for r in self.con.execute("SELECT * FROM sp17_om_source_mapping WHERE om_entity_type='local_table' AND status != 'ROLLED_BACK'").fetchall():
+            m = self._row_to_mapping(r)
+            meta = self.con.execute("SELECT v FROM spm05_meta WHERE k=?", (f"local_asset:{m['mapping_id']}",)).fetchone()
+            info = json.loads(meta["v"]) if meta else {}
+            out[m["fqn"]] = {
+                "asset_id": sp21_mod.canonical_asset_id(self.svc._om_instance(), "table", m["om_entity_id"]), "fqn": m["fqn"], "name": m["physical_table"], "type": "table",
+                "domain": m["domain"], "tier": info.get("tier") or 3, "tier_known": bool(info.get("tier")), "description": info.get("description") or "", "tags": [],
+                "owners": m["owners"], "owner_status": "ACTIVE_OWNER" if m["owners"] else "MISSING_OWNER", "team_id": info.get("team_id"),
+                "columns": [c["name"] for c in info.get("columns") or []], "column_details": info.get("columns") or [], "source": "EW_LOCAL",
+                "mapping_id": m["mapping_id"], "conn_id": m["conn_id"], "schema_name": m["physical_schema"], "table_name": m["physical_table"],
+            }
+        return out
+
+    def register_local_table(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        auth = self.svc.iam.authorize(session_id, "manage_governance")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        user, iam = auth["user"], self.svc.iam
+        text = lambda k: str(body.get(k) or "").strip()
+        sch, tbl, domain, team, owner = text("schema_name"), text("table_name"), text("domain"), text("team_id"), text("owner_id")
+        bad = lambda msg: {"status_code": 400, "error": msg}
+        conn = self.svc.config_store.get_connection(text("conn_id"))
+        if not conn:
+            return bad("Chọn một kết nối đã lưu.")
+        if not IDENT_RE.match(tbl) or (sch and not IDENT_RE.match(sch)):
+            return bad("Tên schema hoặc bảng không hợp lệ.")
+        if domain not in iam.domains_by_id:
+            return bad("Chọn miền dữ liệu có trong OpenMetadata.")
+        if owner and not (iam.users_by_id.get(owner) or {}).get("active"):
+            return bad("Người phụ trách không có hoặc đã ngừng hoạt động.")
+        if team and team not in iam.teams_by_id:
+            return bad("Đội phụ trách không có trong OpenMetadata.")
+        if not owner and not team:
+            return bad("Chọn người hoặc đội phụ trách, nếu không sự cố của bảng này không có người nhận.")
+        tier = body.get("tier")
+        if tier not in (None, "", 1, 2, 3, 4, 5):
+            return bad("Mức quan trọng phải từ 1 đến 5.")
+        cfg = self.svc.config_store.runtime_config(conn)
+        info = sp22_conn.describe_table(self.svc.config_store.connector, cfg, tbl, schema=sch)
+        if not info["reachable"]:
+            return bad(f"Chưa đọc được bảng qua kết nối “{conn['name']}”: {info['cause']}")
+        if not info["exists"]:
+            return bad(f"Kết nối “{conn['name']}” không có bảng {info['schema']}.{tbl}, hoặc tài khoản không được đọc bảng này.")
+        sch = info["schema"]
+        with self._lock:
+            used = self.con.execute("SELECT fqn FROM sp17_om_source_mapping WHERE conn_id=? AND physical_schema=? AND physical_table=? AND status != 'ROLLED_BACK'", (conn["conn_id"], sch, tbl)).fetchone()
+            if used:
+                return {"status_code": 409, "error_code": "TABLE_ALREADY_LINKED", "error": f"Bảng này đã có trong hệ thống: {used['fqn']}.", "fqn": used["fqn"]}
+            twins = [f for f, a in self.svc.fixture["assets"].items() if a.get("source") != "EW_LOCAL" and f.lower().endswith(f".{sch}.{tbl}".lower())]
+            if twins and not body.get("confirmed_not_in_om"):
+                return {"status_code": 409, "error_code": "OM_TABLE_EXISTS", "error": f"OpenMetadata đã có {twins[0]}. Hãy liên kết bảng đó. Chỉ thêm mới nếu đây là bảng khác ở hệ thống khác.", "fqn": twins[0]}
+            db = re.sub(r"\W", "_", str(cfg.get("database") or "main")) if conn["db_type"] != "sqlite" else "main"
+            fqn, now = f"{conn['conn_id']}.{db}.{sch}.{tbl}", _now_iso()
+            old = self.con.execute("SELECT mapping_id FROM sp17_om_source_mapping WHERE fqn=? AND om_entity_type='local_table'", (fqn,)).fetchone()
+            mid = old["mapping_id"] if old else f"MAP-{uuid.uuid4().hex[:8].upper()}"
+            owners = json.dumps([owner or team], ensure_ascii=False)
+            if old:  # khai báo lại bảng từng gỡ: giữ mã cũ để giám sát và sự cố cũ vẫn khớp
+                self.con.execute("UPDATE sp17_om_source_mapping SET domain=?, owners_json=?, status='LINKED', version=version+1, updated_by=?, updated_at=? WHERE mapping_id=?", (domain, owners, user["user_id"], now, mid))
+            else:
+                self.con.execute(
+                    "INSERT INTO sp17_om_source_mapping(mapping_id, om_instance, om_entity_id, om_entity_type, fqn, service_name, service_type, database_name, schema_name, table_name, domain, owners_json, "
+                    "conn_id, physical_schema, physical_table, status, catalog_status, version, imported_by, updated_by, last_synced_at, created_at, updated_at) VALUES(?,?,?,'local_table',?,?,?,?,?,?,?,?,?,?,?,'LINKED','PRESENT',1,?,?,?,?,?)",
+                    (mid, self._om_instance_id(), f"ew-{uuid.uuid4().hex}", fqn, conn["conn_id"], conn["db_type"], db, sch, tbl, domain, owners, conn["conn_id"], sch, tbl, user["user_id"], user["user_id"], now, now, now))
+            meta = {"description": text("description")[:2000], "tier": int(tier) if tier else None, "team_id": team or None, "columns": [{"name": c["name"], "type": c["type"]} for c in info["columns"]]}
+            self.con.execute("INSERT INTO spm05_meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (f"local_asset:{mid}", json.dumps(meta, ensure_ascii=False)))
+            self.svc._audit(user["user_id"], user["role"], "local_table_registered", "source_mapping", mid, domain, None, "LINKED", f"Khai báo bảng {fqn} chưa có trong OpenMetadata")
+            self.con.commit()
+            asset = self.local_assets()[fqn]
+            self.svc.fixture["assets"][fqn] = asset
+            return {"status_code": 201, "asset": asset}
+
     def commit_om_import(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """Thực thi nhập nguyên tử mapping OM <-> EW (kiểm tra confirm, expected_versions chống 409 đồng thời)."""
         auth = self.svc.iam.authorize(session_id, "manage_governance")
@@ -1130,4 +1204,6 @@ class SP17OpenMetadataSourceManager:
                 mp["status"], "ROLLED_BACK", reason.strip() or f"Rollback ánh xạ {mp['fqn']} (không xóa monitor cũ)",
             )
             self.con.commit()
+            if mp["om_entity_type"] == "local_table":
+                self.svc.fixture["assets"].pop(mp["fqn"], None)
             return {"status_code": 200, "mapping": self.get_mapping(mapping_id)}

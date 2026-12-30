@@ -31,7 +31,7 @@ Lineage đi từ nguồn đến mart, kèm 2 pipeline và 2 dashboard. Bảng `m
 | Bước | Lệnh | Kết quả |
 |---|---|---|
 | 1 | `bash sp24.sh full-load` | Tạo dữ liệu, khai báo bảng và lineage lên OpenMetadata, gắn bảng với kết nối `bank_dwh`. Khai báo lại lineage của bộ demo nhiều kho và liệt kê cạnh không khai báo được |
-| 2 | `bash sp24.sh full-check` | Tạo 32 giám sát, đo trên dữ liệu đúng, gây từng lỗi rồi đo lại. Kết thúc bằng việc gây lại toàn bộ lỗi để xem trên giao diện |
+| 2 | `bash sp24.sh full-check` | Tạo 32 giám sát, đo trên dữ liệu đúng, gây từng lỗi rồi đo lại. Tạo thêm một giám sát có tỷ lệ trống tăng dần để kiểm tra dự báo (DEC-83). Kết thúc bằng việc gây lại toàn bộ lỗi để xem trên giao diện |
 | 3 | `bash sp24.sh full-fix` | Nạp lại dữ liệu đúng cho kỳ lỗi để thực hiện Đo lại và đóng sự cố |
 | 4 | `bash sp24.sh full-clean --drop-schema` | Tắt giám sát, đóng sự cố, xóa schema và khai báo trong OpenMetadata |
 

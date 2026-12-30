@@ -1237,7 +1237,9 @@ def plain_incident_text(dq: str, observed: Any, expected: list[Any] | None, peri
     num = lambda v, d=2: f"{v:,.{d}f}".rstrip("0").rstrip(".").translate(str.maketrans(",.", ".,")) if d else f"{v:,.0f}".replace(",", ".")
     lo, hi = expected if isinstance(expected, list) and len(expected) == 2 and all(isinstance(x, (int, float)) for x in expected) else (None, None)
     if dq == "DQ-02":
-        return f"Kỳ {period} có {plain_value(dq, observed)}." + (f" Các kỳ trước có từ {num(lo, 0)} đến {num(hi, 0)} dòng." if hi is not None else "")
+        return f"Kỳ {period} có {plain_value(dq, observed)}." + ("" if hi is None else f" Các kỳ trước có từ {num(lo, 0)} đến {num(hi, 0)} dòng." if lo != hi else f" Các kỳ trước đều có {num(hi, 0)} dòng.")
+    if dq == "DQ-03" and hi:  # so với lịch sử, không phải mức người dùng đặt
+        return f"Kỳ {period} có {plain_value(dq, observed)}. Các kỳ trước cao nhất {num(hi * 100)}%."
     if dq in _PLAIN_RATE:
         return f"Kỳ {period} có {plain_value(dq, observed)}." + (f" Mức chấp nhận được: {'không quá ' if hi else ''}{num(hi * 100)}%." if hi is not None else "")
     if dq == "DQ-01":

@@ -137,6 +137,8 @@ Người thực hiện: kỹ sư tạo, quản trị viên bật chính thức. 
 6. Bấm **Lưu, theo dõi thử**.
 7. Quản trị viên mở **Giám sát**, chọn **Khác > Bật chính thức** và xác nhận.
 
+Khi bảng chưa có trong OpenMetadata, quản trị viên bấm **Khai báo bảng tại đây** ở mục 2. Khi lưu, hệ thống đo thêm tối đa 13 kỳ đã qua để có đường xu hướng.
+
 Kết quả: giám sát ở chế độ Chính thức. Ở chế độ Theo dõi thử, hệ thống vẫn đo nhưng không mở sự cố.
 
 ![Hình 4. Kết quả chạy thử giám sát](10)
@@ -149,6 +151,8 @@ Người thực hiện: kỹ sư.
 2. Đọc giá trị đo và mức bình thường, bấm **Mở sự cố**.
 
 Kết quả: trang sự cố nêu chuyện gì đã xảy ra, bảng và báo cáo downstream, người phụ trách, hạn xử lý và việc tiếp theo. Khi không bấm Đo ngay, scheduler đo theo lịch và mở sự cố.
+
+Trước khi có sự cố, giám sát có ngưỡng cố định và xu hướng đều hiển thị dòng "Sắp vượt ngưỡng" tại **Công việc của tôi** và **Giám sát**. Người phụ trách nhận thông báo ở biểu tượng chuông; bấm thông báo để mở đúng giám sát, sự cố hoặc phương án. Lệnh `sp26_full_cases.py full-check` tạo sẵn trường hợp dự báo. Quy tắc dự báo và người nhận nêu tại `docs/SP27_LUONG_DU_BAO_DEN_XU_LY.md`.
 
 ![Hình 5. Trang sự cố](14)
 

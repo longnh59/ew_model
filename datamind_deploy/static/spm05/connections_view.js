@@ -109,9 +109,9 @@
               </div></td></tr>`;
           }).join("")}</tbody></table></div>` : UI.emptyState("Chưa có kết nối", manage ? "Bấm Thêm kết nối để bắt đầu." : "Liên hệ quản trị viên để khai báo.")}
       </section>
-      ${mappings.length ? `<details class="card"><summary>Bảng đã liên kết với OpenMetadata (${mappings.length})</summary>
+      ${mappings.length ? `<details class="card"><summary>Bảng đã gắn với kết nối (${mappings.length})</summary>
         <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Bảng trong OpenMetadata</th><th scope="col">Miền và chủ sở hữu</th><th scope="col">Đọc qua</th><th scope="col">Thao tác</th></tr></thead>
-        <tbody>${mappings.map(m => `<tr><td class="mono xs"><strong>${UI.esc(m.fqn)}</strong></td>
+        <tbody>${mappings.map(m => `<tr><td class="mono xs"><strong>${UI.esc(m.fqn)}</strong>${m.om_entity_type === "local_table" ? '<div><span class="badge badge-info">Khai báo tại đây, chưa có trong OpenMetadata</span></div>' : ""}</td>
           <td class="small">${UI.esc(m.domain ? UI.unitVi(m.domain) : "Chưa có miền")}<div class="xs muted">${UI.esc((m.owners || []).join(", ") || "Chưa có chủ sở hữu")}</div></td>
           <td class="small">${UI.esc((sources.find(c => c.conn_id === m.conn_id) || {}).name || m.conn_id || "—")}<div class="mono xs muted">${UI.esc([m.physical_schema, m.physical_table].filter(Boolean).join("."))}</div></td>
           <td><div class="row-wrap">${monitor ? `<button type="button" class="btn btn-sm" data-map-monitor="${UI.esc(m.mapping_id)}">Tạo giám sát</button>` : ""}

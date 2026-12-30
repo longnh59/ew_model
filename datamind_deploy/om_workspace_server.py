@@ -509,6 +509,21 @@ def _v2_sources_mapping_rollback(svc, m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_local_table(svc, _m, body, headers, query):
+    r = svc.register_local_table(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_notifications(svc, _m, _body, headers, query):
+    r = svc.get_notifications(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_notifications_seen(svc, _m, body, headers, query):
+    r = svc.mark_notifications_seen(_extract_session_id(headers, query), body.get("last_id"))
+    return r.get("status_code", 200), r
+
+
 def _v2_scheduler_status(svc, _m, _body, headers, query):
     r = svc.get_scheduler_status(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -580,6 +595,7 @@ def _v2_monitor_backfill(svc, m, body, headers, query):
         start_date=str(body.get("start_date") or ""),
         end_date=str(body.get("end_date") or ""),
         cadence=body.get("cadence"),
+        history_only=bool(body.get("history_only")),
     )
     return r.get("status_code", 200), r
 
@@ -778,6 +794,9 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/governance/om-contract-sync$"), _v2_governance_om_contract_sync),
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
+    ("GET", re.compile(r"^/api/v2/notifications$"), _v2_notifications),
+    ("POST", re.compile(r"^/api/v2/notifications/seen$"), _v2_notifications_seen),
+    ("POST", re.compile(r"^/api/v2/sources/local-tables$"), _v2_local_table),
     ("GET", re.compile(r"^/api/v2/data-health$"), _v2_data_health),
     ("GET", re.compile(r"^/api/v2/assets/(?P<fqn>.+)$"), _v2_asset_detail),
     ("GET", re.compile(r"^/api/v2/incidents$"), _v2_incidents_list),

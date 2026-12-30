@@ -436,42 +436,7 @@ class OpenMetadataRestIamCatalog:
             fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
             if not fqn:
                 continue
-            owners = _normalize_owners(tbl)
-            dom_list = _extract_domains(tbl)
-            dom_name = dom_list[0] if dom_list else ""
-            tier = self.adapter._extract_tier(tbl.get("tags"))
-            active_owners = []
-            inactive_owners = []
-            for o in owners:
-                if o["type"].lower() == "team":
-                    if o["name"] in new_teams:
-                        active_owners.append(o["name"])
-                else:
-                    matched_uid = new_lookup.get(o["name"].lower()) or new_lookup.get(o["id"].lower())
-                    if matched_uid and new_users[matched_uid]["active"]:
-                        active_owners.append(matched_uid)
-                    else:
-                        inactive_owners.append(o["name"])
-            owner_status = (
-                "MISSING_OWNER" if not owners
-                else ("INACTIVE_OWNER_ONLY" if not active_owners
-                      else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
-            )
-            new_tables[fqn] = {
-                "asset_id": str(tbl.get("id") or fqn),
-                "fqn": fqn,
-                "name": str(tbl.get("name") or fqn.split(".")[-1]),
-                "domain": dom_name,
-                "domains": dom_list,
-                "tier": tier if tier is not None else 3,
-                "owners": owners,
-                "active_owners": active_owners,
-                "inactive_owners": inactive_owners,
-                "owner_status": owner_status,
-                "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
-                "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
-                "source": "OPENMETADATA_REST",
-            }
+            new_tables[fqn] = self._table_record(tbl, fqn, new_teams, new_users, new_lookup)
             if include_lineage and not SYSTEM_SCHEMAS & set(fqn.lower().split(".")[2:3]):
                 try:
                     new_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
@@ -563,6 +528,48 @@ class OpenMetadataRestIamCatalog:
             },
         }
 
+    def _table_record(self, tbl, fqn, teams, users, lookup) -> dict[str, Any]:
+        """Một bảng OpenMetadata theo cấu trúc EW dùng; đồng bộ đầy đủ và tăng dần cùng đi qua đây."""
+        owners = _normalize_owners(tbl)
+        dom_list = _extract_domains(tbl)
+        tier = self.adapter._extract_tier(tbl.get("tags"))
+        active_owners, inactive_owners = [], []
+        for o in owners:
+            if o["type"].lower() == "team":
+                if o["name"] in teams:
+                    active_owners.append(o["name"])
+            else:
+                uid = lookup.get(o["name"].lower()) or lookup.get(o["id"].lower())
+                if uid and users[uid]["active"]:
+                    active_owners.append(uid)
+                else:
+                    inactive_owners.append(o["name"])
+        tag_names = lambda obj: [str(t.get("tagFQN") or t.get("name") or "") for t in (obj.get("tags") or []) if isinstance(t, dict)]
+        cols = [c for c in (tbl.get("columns") or []) if isinstance(c, dict)]
+        keys = {c for k in (tbl.get("tableConstraints") or []) if isinstance(k, dict) and k.get("constraintType") == "PRIMARY_KEY" for c in (k.get("columns") or [])}
+        return {
+            "asset_id": str(tbl.get("id") or fqn),
+            "fqn": fqn,
+            "name": str(tbl.get("name") or fqn.split(".")[-1]),
+            "domain": dom_list[0] if dom_list else "",
+            "domains": dom_list,
+            "tier": tier if tier is not None else 3,
+            "tier_known": tier is not None,
+            "description": str(tbl.get("description") or ""),
+            "tags": [t for t in tag_names(tbl) if t and not t.startswith("Tier.")],
+            "owners": owners,
+            "active_owners": active_owners,
+            "inactive_owners": inactive_owners,
+            "owner_status": ("MISSING_OWNER" if not owners else "INACTIVE_OWNER_ONLY" if not active_owners
+                             else "MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"),
+            "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
+            "columns": [c.get("name", "") for c in cols],
+            "column_details": [{"name": str(c.get("name") or ""), "type": str(c.get("dataTypeDisplay") or c.get("dataType") or "").lower(),
+                                "description": str(c.get("description") or ""), "tags": tag_names(c),
+                                "is_key": c.get("name") in keys or c.get("constraint") == "PRIMARY_KEY"} for c in cols],
+            "source": "OPENMETADATA_REST",
+        }
+
     def sync_incremental(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
         """SP-07: Đồng bộ tăng dần theo cursor updatedAfter, giữ nguyên thực thể chưa đổi và cập nhật thay đổi mới."""
         if self.last_sync_cursor_ms is None or not self.tables_by_fqn:
@@ -578,41 +585,7 @@ class OpenMetadataRestIamCatalog:
             fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
             if not fqn:
                 continue
-            owners = _normalize_owners(tbl)
-            dom_list = _extract_domains(tbl)
-            dom_name = dom_list[0] if dom_list else ""
-            tier = self.adapter._extract_tier(tbl.get("tags"))
-            active_owners, inactive_owners = [], []
-            for o in owners:
-                if o["type"].lower() == "team":
-                    if o["name"] in self.teams_by_id:
-                        active_owners.append(o["name"])
-                else:
-                    matched_uid = self.users_by_lookup.get(o["name"].lower()) or self.users_by_lookup.get(o["id"].lower())
-                    if matched_uid and self.users_by_id[matched_uid]["active"]:
-                        active_owners.append(matched_uid)
-                    else:
-                        inactive_owners.append(o["name"])
-            owner_status = (
-                "MISSING_OWNER" if not owners
-                else ("INACTIVE_OWNER_ONLY" if not active_owners
-                      else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
-            )
-            next_tables[fqn] = {
-                "asset_id": str(tbl.get("id") or fqn),
-                "fqn": fqn,
-                "name": str(tbl.get("name") or fqn.split(".")[-1]),
-                "domain": dom_name,
-                "domains": dom_list,
-                "tier": tier if tier is not None else 3,
-                "owners": owners,
-                "active_owners": active_owners,
-                "inactive_owners": inactive_owners,
-                "owner_status": owner_status,
-                "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
-                "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
-                "source": "OPENMETADATA_REST",
-            }
+            next_tables[fqn] = self._table_record(tbl, fqn, self.teams_by_id, self.users_by_id, self.users_by_lookup)
             updated_fqns.append(fqn)
             if include_lineage and not SYSTEM_SCHEMAS & set(fqn.lower().split(".")[2:3]):
                 try:

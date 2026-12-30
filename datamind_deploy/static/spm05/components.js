@@ -133,6 +133,8 @@
     plan_submit: "Gửi duyệt phương án", plan_approve: "Duyệt phương án", plan_reject: "Từ chối phương án", plan_simulate: "Xem trước phương án", plan_verify: "Xác minh phục hồi", plan_cancel: "Hủy phương án", sp18_run_enqueue_dry_run: "Xem trước phương án", sp18_run_enqueue_real_execution: "Chạy phương án",
     sp18_run_cancelled: "Hủy lần chạy", sp18_manual_step_confirmed: "Xác nhận đã làm bước thủ công", sp18_step_reconciled_executed: "Đối soát: bước đã xong", repair_rolled_back: "Hoàn tác dữ liệu", repair_job_saved: "Lưu job sửa dữ liệu", repair_job_enable: "Bật job sửa dữ liệu", repair_job_disable: "Tắt job sửa dữ liệu", repair_job_delete: "Xóa job sửa dữ liệu",
     scheduler_incident_created: "Hệ thống mở sự cố", scheduler_incident_updated: "Hệ thống ghi thêm kỳ lỗi", incident_priority_escalated: "Tăng mức ưu tiên", sla_escalation: "Quá hạn, chuyển cấp", owner_inactive_rerouted: "Chuyển người phụ trách",
+    claim_incident: "Tiếp nhận sự cố", assign_incident: "Phân công", transfer_team: "Chuyển cho đội", scheduler_forecast_breach: "Dự báo sắp vượt ngưỡng", monitor_history_filled: "Đo bù các kỳ đã qua",
+    local_table_registered: "Khai báo bảng chưa có trong OpenMetadata", ai_host_requested: "Xin dùng máy chủ AI", ai_host_decided: "Quyết định máy chủ AI",
     create_monitor: "Tạo giám sát", update_monitor: "Sửa giám sát", clone_monitor: "Nhân bản giám sát", monitor_activate: "Bật giám sát chính thức", monitor_shadow: "Chuyển giám sát sang theo dõi thử", monitor_disable: "Tắt giám sát", monitor_pause: "Tạm dừng giám sát", rollback_monitor: "Quay lại bản giám sát trước", monitor_trial_run: "Chạy thử giám sát", shadow_monitor_run: "Đo theo dõi thử",
     upsert_db_connection: "Lưu kết nối", probe_db_connection: "Kiểm tra kết nối", test_db_live_access: "Kiểm tra kết nối", update_config_section: "Sửa cấu hình", rollback_config: "Khôi phục cấu hình", scheduler_retry_reset: "Đặt lại lịch thử lại",
     sync_openmetadata: "Đồng bộ OpenMetadata", sp17_om_import: "Liên kết bảng OpenMetadata", sync_engine_incident: "Đồng bộ sự cố", auth_login: "Đăng nhập", notification_test: "Gửi thử thông báo", manual_replay: "Gửi lại thông báo", replay_outbox_dlq: "Gửi lại thông báo", confirm_delivered: "Đã gửi thông báo", record_dry_run: "Ghi nhận thông báo (chưa gửi thật)", enqueue: "Tạo thông báo",
@@ -149,9 +151,12 @@
   }
 
   // Khoảng bình thường bắt đầu từ 0 thì chỉ có mức trần là đáng nói
+  // DQ-02, DQ-03 so với các kỳ đã đo, nhóm khác so với mức cho phép
+  const rangeLabel = dq => ["DQ-02", "DQ-03"].includes(dq) ? "Các kỳ trước" : "Bình thường";
+
   function rangeVi(dq, r) {
     if (!Array.isArray(r)) return "";
-    if (r[0] === 0 && r[1] === 0) return metricVi(dq, 0);
+    if (r[0] === r[1]) return metricVi(dq, 0);
     return r[0] === 0 && dq !== "DQ-02" ? "không quá " + metricVi(dq, r[1]) : `${metricVi(dq, r[0])} đến ${metricVi(dq, r[1])}`;
   }
 
@@ -188,7 +193,12 @@
     return m[String(status || "UNKNOWN").toUpperCase()] || "?";
   }
 
-  function renderTimeSeriesSvg(points, thresholdHi, thresholdLo) {
+  // DEC-83: dự báo tính từ các kỳ đã đo, chỉ hiện khi giám sát có mức báo cố định
+  const forecastVi = (dq, f) => `Theo xu hướng ${f.points} kỳ gần nhất, khoảng ${f.periods_ahead} kỳ nữa sẽ ${f.side === "low" ? "xuống dưới" : "vượt"} ${metricVi(dq, f.limit)}`;
+
+  // opts: dq để đổi đơn vị, forecast để vẽ đoạn dự báo nét đứt
+  function renderTimeSeriesSvg(points, thresholdHi, thresholdLo, opts) {
+    const { dq, forecast } = opts || {}, unit = v => dq ? metricVi(dq, v) : v;
     const pts = (points || []).filter(function (p) { return p && typeof p.value === "number"; });
     if (!pts.length) {
       return '<div class="state-box small">Chưa có chuỗi điểm đo lịch sử để vẽ biểu đồ.</div>';
@@ -197,10 +207,12 @@
     const vals = pts.map(function (p) { return p.value; });
     if (typeof thresholdHi === "number") vals.push(thresholdHi);
     if (typeof thresholdLo === "number") vals.push(thresholdLo);
+    if (forecast) vals.push(forecast.projected, forecast.limit);
+    const total = pts.length + (forecast ? forecast.periods_ahead : 0);
     const minV = Math.min.apply(null, vals);
     const maxV = Math.max.apply(null, vals);
     const span = (maxV - minV) || 1;
-    const xOf = function (i) { return PAD + (i / Math.max(1, pts.length - 1)) * (W - PAD * 2); };
+    const xOf = function (i) { return PAD + (i / Math.max(1, total - 1)) * (W - PAD * 2); };
     const yOf = function (v) { return H - PAD - ((v - minV) / span) * (H - PAD * 2); };
 
     const poly = pts.map(function (p, i) { return xOf(i).toFixed(1) + "," + yOf(p.value).toFixed(1); }).join(" ");
@@ -208,7 +220,7 @@
     if (typeof thresholdHi === "number") {
       const yHi = yOf(thresholdHi).toFixed(1);
       band += `<line x1="${PAD}" y1="${yHi}" x2="${W - PAD}" y2="${yHi}" stroke="var(--critical)" stroke-dasharray="5 4" stroke-width="1.5"/>`;
-      band += `<text x="${W - PAD}" y="${Math.max(12, Number(yHi) - 4)}" text-anchor="end" fill="var(--critical)" font-size="10">Ngưỡng trên: ${esc(thresholdHi)}</text>`;
+      band += `<text x="${W - PAD}" y="${Math.max(12, Number(yHi) - 4)}" text-anchor="end" fill="var(--critical)" font-size="10">Ngưỡng trên: ${esc(unit(thresholdHi))}</text>`;
     }
     if (typeof thresholdLo === "number") {
       const yLo = yOf(thresholdLo).toFixed(1);
@@ -218,16 +230,26 @@
       const isBad = p.status === "FAIL" || p.status === "WARN";
       const fill = p.status === "FAIL" ? "var(--critical)" : (p.status === "WARN" ? "var(--warning)" : "var(--primary)");
       const r = isBad ? 5 : 3;
-      return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(p.value).toFixed(1)}" r="${r}" fill="${fill}"><title>${esc(p.date)}: ${esc(p.value)} (${esc(p.status)})</title></circle>`;
+      return `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(p.value).toFixed(1)}" r="${r}" fill="${fill}"><title>${esc(p.date)}: ${esc(unit(p.value))} (${esc((STATUS_META[p.status] || {}).label || p.status)})</title></circle>`;
     }).join("");
+
+    if (forecast) {
+      const last = pts.length - 1;
+      if (typeof thresholdHi !== "number" && typeof thresholdLo !== "number") {
+        const y = yOf(forecast.limit).toFixed(1);
+        band += `<line x1="${PAD}" y1="${y}" x2="${W - PAD}" y2="${y}" stroke="var(--critical)" stroke-dasharray="5 4" stroke-width="1.5"/><text x="${PAD + 4}" y="${Math.max(12, Number(y) - 4)}" fill="var(--critical)" font-size="10">Mức báo: ${esc(unit(forecast.limit))}</text>`;
+      }
+      band += `<line x1="${xOf(last).toFixed(1)}" y1="${yOf(pts[last].value).toFixed(1)}" x2="${xOf(total - 1).toFixed(1)}" y2="${yOf(forecast.projected).toFixed(1)}" stroke="var(--warning)" stroke-width="2" stroke-dasharray="3 4"/><text x="${W - PAD}" y="${H - 20}" text-anchor="end" fill="var(--warning)" font-size="10">Dự báo</text>`;
+    }
 
     return `<svg class="metric-svg" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Biểu đồ lịch sử chỉ số">
       <rect x="${PAD}" y="${PAD / 2}" width="${W - PAD * 2}" height="${H - PAD * 1.5}" fill="var(--surface-subtle)" rx="4"/>
       ${band}
+      ${dq ? [0, pts.length - 1].filter((i, k) => !k || i).map(i => `<text x="${xOf(i).toFixed(1)}" y="${Math.min(H - PAD + 10, yOf(pts[i].value) + 14).toFixed(1)}" text-anchor="${i ? "end" : "start"}" fill="var(--text-muted)" font-size="10">${esc(unit(pts[i].value))}</text>`).join("") : ""}
       <polyline fill="none" stroke="var(--primary)" stroke-width="2" points="${poly}"/>
       ${circles}
       <text x="${PAD}" y="${H - 8}" fill="var(--text-muted)" font-size="10">${esc(pts[0].date)}</text>
-      <text x="${W - PAD}" y="${H - 8}" text-anchor="end" fill="var(--text-muted)" font-size="10">${esc(pts[pts.length - 1].date)}</text>
+      <text x="${Math.max(PAD + 110, xOf(pts.length - 1)).toFixed(1)}" y="${H - 8}" text-anchor="end" fill="var(--text-muted)" font-size="10">${pts.length > 1 ? esc(pts[pts.length - 1].date) : ""}</text>
     </svg>`;
   }
 
@@ -458,7 +480,7 @@
     unitVi: key => ({banking:"Ngân hàng",finance:"Tài chính",customer:"Khách hàng",telecom:"Viễn thông",ecommerce:"Thương mại điện tử",hr:"Nhân sự",public:"Dữ liệu công",central:"Toàn hệ thống",unassigned:"Chưa gán miền"})[key] || key,
     esc, icon, statusBadge, priorityBadge, gridGlyph,
     renderTimeSeriesSvg, renderSparklineSvg, renderLineageSvg,
-    showToast, clearToasts, help, plain, setTeams, teamVi, reasonVi, actionVi, metricVi, rangeVi, slaOf, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
+    showToast, clearToasts, help, plain, setTeams, teamVi, reasonVi, actionVi, metricVi, rangeVi, rangeLabel, forecastVi, slaOf, openDrawer, closeDrawer, openModal, closeModal, confirmDialog,
     emptyState, errorState, skeletonBlock,
   };
 })(window);
