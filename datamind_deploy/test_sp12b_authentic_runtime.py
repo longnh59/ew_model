@@ -106,7 +106,7 @@ class TestSP12BAuthenticity(unittest.TestCase):
                 rng.shuffle(vals)
                 c.executemany(f"INSERT INTO {table} VALUES(?,?,?)", vals); c.commit()
                 r = self.svc.scheduler.run_single_monitor(mon, observed_for=day, force_rerun=True)
-                self.assertAlmostEqual(r["collected"]["observed_value"], k/n, places=6)
+                self.assertEqual(r["collected"]["observed_value"], round(k/n, 6))  # engine làm tròn 6 chữ số; so với k/n thô thì tỷ lệ như 26/1280 lệch đúng 5e-7
                 if i < 10:
                     self.assertEqual(r["eval_status"], "INSUFFICIENT_DATA")
                     self.assertIsNone(r["incident_id"])
@@ -122,7 +122,7 @@ class TestSP12BAuthenticity(unittest.TestCase):
         cells = [c for row in health["grid"]["rows"] if row["asset_fqn"]=="dwh.banking.raw_banking_t02" for c in row["cells"]]
         observed = next(c for c in cells if c["date"] == today.isoformat())
         self.assertEqual(observed["status"], "FAIL")
-        self.assertAlmostEqual(observed["observed_value"], k/n, places=6)
+        self.assertEqual(observed["observed_value"], round(k/n, 6))
         self.assertTrue(any(c["status"]=="NOT_EVALUATED" and c["observed_value"] is None for c in cells))
         # Rerun of same day cannot enter its own training set.
         again = self.svc.scheduler.run_single_monitor(mon, observed_for=today.isoformat(), force_rerun=True)
