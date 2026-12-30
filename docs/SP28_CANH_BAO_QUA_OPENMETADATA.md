@@ -16,8 +16,8 @@ DEC-SPEC-02 giữ nguyên với đặc tả tài sản dữ liệu: EW chỉ ghi
 |---|---|
 | Mở sự cố, hoặc tăng mức ưu tiên | Test case `ew_<mã giám sát>`, kết quả `Failed` |
 | Lỗi lặp lại ở kỳ sau trong cùng sự cố | Không ghi, để người nhận không bị báo lặp |
-| Đóng sự cố với lý do đã sửa, báo động giả hoặc thay đổi có chủ đích | Kết quả `Success` kèm lý do đóng |
-| Đóng sự cố với lý do không xử lý | Không ghi, test case giữ `Failed` |
+| Đóng sự cố với lý do đã sửa, báo động giả hoặc thay đổi có chủ đích | Kết quả `Success` kèm lý do đóng, sau đó chuyển incident của test case trong OpenMetadata sang `Resolved` |
+| Đóng sự cố với lý do không xử lý | Không ghi, test case giữ `Failed`, incident trong OpenMetadata vẫn mở |
 | Sự cố mở từ test case do OpenMetadata tự chạy | Không ghi, kết quả đã có ở OpenMetadata |
 
 Quy tắc áp dụng:
@@ -55,7 +55,7 @@ Liên kết “Mở trong OpenMetadata” dùng địa chỉ kết nối nội b
 |---|---|---|---|
 | Q-85 | Quyền của bot EW trên OpenMetadata DEV đối với test case, TestDefinition và EventSubscription | Mục 4 | Đã xác nhận trên DEV ngày 30/12/2026: tạo được cảnh báo, ghi được Failed và Success |
 | Q-86 | OpenMetadata DEV đã khai báo máy chủ thư và địa chỉ kênh chat của các nhóm | Mục 4 | Chờ xác nhận |
-| Q-87 | Test case do EW tạo kế thừa chủ sở hữu và miền từ bảng trên OpenMetadata DEV | Mục 2 | Chờ xác nhận trên DEV |
+| Q-87 | Test case do EW tạo kế thừa chủ sở hữu và miền từ bảng trên OpenMetadata DEV | Mục 2 | Chủ sở hữu: đã xác nhận, incident được giao cho đội sở hữu bảng. Miền: chờ xác nhận |
 
 ## 7. Kết quả thử trên DEV
 
@@ -66,6 +66,7 @@ Lượt thử ngày 30/12/2026 dùng giám sát MON-216619 trên bảng `core.fc
 | Tạo cảnh báo “[TEST] EW alert Banking” từ EW | Đạt |
 | Mở sự cố INC-SCH-6735BF, ghi `Failed` | OpenMetadata đã nhận ở lần gửi thứ nhất |
 | Đóng sự cố, ghi `Success` | OpenMetadata đã nhận ở lần gửi thứ nhất |
+| Incident trong OpenMetadata sau khi đóng sự cố | Không tự đóng ở bản `7365a1e5`. Bản sau gửi thêm yêu cầu `Resolved`, chờ thử lại trên DEV |
 | Thư tới chủ sở hữu bảng | Chưa xác định, phụ thuộc Q-86 và Q-87 |
 
 Sau lượt thử, kênh thông báo trở về cấu hình trước đó và giám sát thử đã tắt.

@@ -99,6 +99,12 @@ class OmAlerts:
                 # ponytail: test case mức bảng cho cả giám sát theo cột (tên cột nằm trong tên giám sát); tách mức cột khi cần lọc theo cột
                 "entityLink": f"<#E::table::{row['asset_fqn']}>", "parameterValues": []})
             adapter._req("POST", om_adapter.api_path("test_result", fqn=tc["fullyQualifiedName"]), result)
+            if closed:  # OpenMetadata tự mở incident khi Failed nhưng không tự đóng khi Success; gửi lại không đổi gì
+                what = "đóng incident của test case"
+                adapter._req("POST", om_adapter.api_path("test_incident_status"), {
+                    "testCaseReference": tc["fullyQualifiedName"], "testCaseResolutionStatusType": "Resolved",
+                    "testCaseResolutionStatusDetails": {"testCaseFailureReason": "FalsePositive" if row["close_reason"] == "báo động giả" else "Other",
+                                                        "testCaseFailureComment": result["result"]}})
         except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
             log.warning("Chưa đẩy được sự cố %s sang OpenMetadata: %s", iid, exc)
             code = getattr(exc, "code", None)

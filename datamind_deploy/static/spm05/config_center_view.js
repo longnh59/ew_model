@@ -631,7 +631,7 @@
                 </div>
                 <label class="small"><input type="checkbox" id="ntLive" ${nf.dry_run ? "" : "checked"}> Gửi thật ra ngoài hệ thống</label>
                 <p class="small muted">Địa chỉ webhook, máy chủ email và người nhận email khai báo trên máy chủ (DQ_WEBHOOK_URL, DQ_SMTP_HOST, DQ_SMTP_TO). Người phụ trách được ghi tên trong nội dung tin.</p>
-                <p class="small" id="ntOmNote">Mỗi sự cố được ghi thành kết quả test case Failed của bảng trong OpenMetadata, đóng sự cố thì ghi Success. Cảnh báo của OpenMetadata gửi tới người nhận. Dự báo, nhắc quá hạn và bảng chưa có trong OpenMetadata đi kênh dự phòng.</p>
+                <p class="small" id="ntOmNote">Mỗi sự cố được ghi thành kết quả test case Failed của bảng trong OpenMetadata, đóng sự cố thì ghi Success và đóng incident tương ứng ở OpenMetadata. Cảnh báo của OpenMetadata gửi tới người nhận. Dự báo, nhắc quá hạn và bảng chưa có trong OpenMetadata đi kênh dự phòng.</p>
                 <div class="inline-error" data-err="_" role="alert"></div>
                 ${canManage ? '<div class="row-wrap"><button type="submit" class="btn btn-primary">Lưu</button><button type="button" class="btn" id="btnNotifyTest">Gửi thử kênh chính</button></div>' : ""}
               </form>

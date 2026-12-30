@@ -39,6 +39,7 @@ OM_API_PATHS = {
     "dashboards_list": "/dashboards",
     "test_result": "/dataQuality/testCases/testCaseResults/{fqn}",
     "test_cases_list": "/dataQuality/testCases",
+    "test_incident_status": "/dataQuality/testCases/testCaseIncidentStatus",
     "test_cases_upsert": "/dataQuality/testCases",
     "test_case_by_name": "/dataQuality/testCases/name/{name}",
     "test_definitions": "/dataQuality/testDefinitions",

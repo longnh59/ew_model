@@ -74,12 +74,17 @@ class TestOmChannel(base._Base):
         self.svc.scheduler.outbox_worker.transport.dry_run = True  # như tiến trình gửi nền vừa khởi động
         self.svc.scheduler.drain_outbox_and_sync_incidents()
         self.assertEqual(self.om.results(), ["Failed", "Success"])
+        done = [b for m, p, b in self.om.calls if p.endswith("/testCaseIncidentStatus")]  # incident OpenMetadata tự mở cũng đóng theo
+        self.assertEqual([(b["testCaseResolutionStatusType"], b["testCaseResolutionStatusDetails"]["testCaseFailureReason"]) for b in done], [("Resolved", "FalsePositive")])
+        self.om.refuse = {"testCaseIncidentStatus": 403}
+        self.assertIn("đóng incident", self.svc.om_alerts.publish("RECOVERY-" + iid).error)
 
     def test_unhandled_close_keeps_failed(self):
         self.assertEqual(self.cfg()["status_code"], 200)
         self.svc.close_incident(ADMIN, self.breach(), close_reason="không xử lý", verification_note="x")
         self.svc.scheduler.drain_outbox_and_sync_incidents()
         self.assertEqual(self.om.results(), ["Failed"])
+        self.assertFalse([p for m, p, b in self.om.calls if p.endswith("/testCaseIncidentStatus")])
 
     def test_refusal_goes_to_the_fallback_channel_at_once_and_outage_is_retried(self):
         self.assertEqual(self.cfg()["status_code"], 200)
