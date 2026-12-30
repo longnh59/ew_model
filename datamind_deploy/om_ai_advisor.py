@@ -433,7 +433,7 @@ def _default_verification_steps(bundle, threshold_breached, eval_reason):
     pipe_name = (bundle.get("pipeline_summary") or {}).get("dag_id") or "job nạp bảng"
     steps = [
         f"Kiểm tra nhật ký chạy mới nhất của {pipe_name} cho {fqn} (chỉ đọc, tập trung chỉ số {metric}).",
-        f"Đối chiếu phân vùng / siêu dữ liệu kỳ {period} của {fqn} để xác minh nguyên nhân thực tế.",
+        f"Đối chiếu phân vùng / metadata kỳ {period} của {fqn} để xác minh nguyên nhân thực tế.",
         "Sau khi khắc phục thủ công, kích hoạt đo lại EW để xác nhận TestCaseResult chuyển sang Success.",
     ]
     if impacts:

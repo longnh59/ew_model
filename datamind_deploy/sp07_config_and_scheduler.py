@@ -186,6 +186,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "sync_interval_s": 300,
             "cache_ttl_s": 60,
             "incremental_sync": True,
+            "open_incident_from_tests": True,  # DEC-78, Q-79
             "max_retries": 2,
         },
         "iam_mapping": {
@@ -296,6 +297,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "sync_interval_s": sync_iv,
             "cache_ttl_s": ttl,
             "incremental_sync": bool(payload.get("incremental_sync", True)),
+            "open_incident_from_tests": bool(payload.get("open_incident_from_tests", True)),
             "max_retries": retries,
         }
 
@@ -1443,7 +1445,7 @@ class SP07ConfigCenterStore:
             raise sp22_conn.FieldError(
                 "password",
                 "Máy chủ chưa có khóa chủ để mã hóa mật khẩu nên không lưu. Quản trị hệ thống cần đặt EW_AI_VAULT_MASTER_KEY "
-                "hoặc EW_AI_VAULT_KEY_FILE cho cả tiến trình web và bộ lập lịch.",
+                "hoặc EW_AI_VAULT_KEY_FILE cho cả tiến trình web và scheduler.",
             ) from exc
 
     def secret_info(self) -> dict[str, dict[str, Any]]:
@@ -2539,7 +2541,7 @@ class SP07MonitoringScheduler:
             (
                 inc_id,
                 mon["name_vi"] if mon["asset_fqn"].split(".")[-1] in mon["name_vi"] else f"{mon['name_vi']} · {mon['asset_fqn'].split('.')[-1]}",
-                (sp12_col.plain_incident_text(mon["dq_code"], evaluated["observed_value"], evaluated.get("expected_range"), str(observed_for), evaluated.get("limit_text") or "") or f"Kỳ {observed_for}: {evaluated['detail']}") + (f" · {routing['warning']}" if routing["warning"] else ""),
+                (sp12_col.plain_incident_text(mon["dq_code"], evaluated["observed_value"], evaluated.get("expected_range"), str(observed_for), evaluated.get("limit_text") or "") or (evaluated["detail"] if evaluated["method"] == "OPENMETADATA_TEST" else f"Kỳ {observed_for}: {evaluated['detail']}")) + (f" · {routing['warning']}" if routing["warning"] else ""),
                 mon["asset_fqn"], mon["asset_fqn"].split(".")[-1], mon["domain"],
                 mon["dq_code"], mon["dq_code"], mon["monitor_id"], (mon.get("config") or {}).get("metric", "null_rate"),
                 prio, sev, int(mon.get("tier") or 2),

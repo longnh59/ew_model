@@ -16,7 +16,7 @@
       <fieldset class="plain-fieldset stack-sm"><legend>Sửa bảng nào</legend><div class="grid-2">
         <div class="form-group"><label for="rjConn">Kết nối</label><select class="select" id="rjConn" name="conn_id"><option value="">Chọn kết nối</option>${usable.map(x => `<option value="${UI.esc(x.conn_id)}" data-db="${UI.esc(x.db_type)}" ${x.conn_id === job.conn_id ? "selected" : ""}>${UI.esc(x.name)}</option>`).join("")}</select><span class="inline-error" data-err="conn_id"></span>${UI.help("Chỉ hiện các loại cơ sở dữ liệu hỗ trợ sửa.")}</div>
         ${f("rjTable", "table_name", "Bảng cần sửa", [job.schema_name, job.table_name].filter(Boolean).join("."), 'list="rjTables" placeholder="schema.bảng"', '<span id="rjTableNote">Chọn đúng bảng mà giám sát đang đo.</span>')}
-        ${f("rjPart", "partition_col", "Cột kỳ dữ liệu", c.partition_col, 'list="rjCols"', "Job chỉ động vào các dòng của kỳ lỗi, không động vào kỳ khác.")}
+        ${f("rjPart", "partition_col", "Cột kỳ dữ liệu (partition)", c.partition_col, 'list="rjCols"', "Job chỉ động vào các dòng của kỳ lỗi, không động vào kỳ khác.")}
       </div><datalist id="rjTables"></datalist><datalist id="rjCols"></datalist><span class="inline-error" data-err="schema_name"></span></fieldset>
       <fieldset class="plain-fieldset stack-sm"><legend>Sửa thế nào</legend>
         <div class="form-group"><label for="rjOp">Cách sửa</label><select class="select" id="rjOp" name="operation">${Object.entries(data.operations).map(([k, t]) => `<option value="${UI.esc(k)}" ${k === job.operation ? "selected" : ""}>${UI.esc(t)}</option>`).join("")}</select><span class="form-help" id="rjOpHelp"></span></div>

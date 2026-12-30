@@ -154,7 +154,7 @@
 
   // Trang con của Quản trị: đi thẳng từ menu trái thay vì qua hai tầng tab.
   const ADMIN_PAGES = [["ops", "Tình trạng hệ thống", "health"], ["om", "OpenMetadata", "database"], ["iam", "Người dùng và quyền", "gov"], ["assets", "Bảng và chủ sở hữu", "database"], ["detector", "Tham số phát hiện", "config"],
-    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "Cổng AI", "ai"], ["agents", "Tác tử xử lý sự cố", "ai"], ["repairs", "Job sửa dữ liệu", "config"], ["audit", "Nhật ký", "search"]];
+    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "AI Gateway", "ai"], ["agents", "Agent xử lý sự cố", "ai"], ["repairs", "Job sửa dữ liệu", "config"], ["audit", "Nhật ký", "search"]];
   const IAM_PAGES = ["units", "groups", "roles", "org_tree", "om_users", "om_roles", "om_policies", "why_access"];
 
   // Người chỉ xem (ví dụ Quản lý) không thấy các trang chỉ có nút cấu hình; Job sửa dữ liệu chỉ dành cho quản trị viên

@@ -662,7 +662,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "is_self_hosted": True,
         "self_hosted_note_vi": SELF_HOSTED_NOTE_VI,
         "status": "SUPPORTED",
-        "cost_notice_vi": "Gọi cổng AI Gateway nội bộ doanh nghiệp theo allowlist quản trị.",
+        "cost_notice_vi": "Gọi AI Gateway nội bộ doanh nghiệp theo allowlist quản trị.",
     },
     # 4 extension mở rộng có sẵn khung đặc tả (chưa bật mặc định cho tới khi triển khai signer chuyên biệt)
     "azure_openai": {

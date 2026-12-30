@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -57,6 +58,7 @@ import sp22_connections as sp22_conn
 import sp18_ai_plans_and_executor as sp18_mod
 import sp21_om_governance as sp21_mod
 import sp25_repair_jobs as sp25_repair
+import sp26_om_tests as sp26
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
 
 logger = logging.getLogger("om_spm05_service")
@@ -382,6 +384,7 @@ class SPM05OperatorService:
         self.clock = clock or sp08_core.InjectableClock()
         self.worker_id = str(worker_id or "sp08-web-worker")
         self._lock = threading.RLock()
+        self.om_tests = sp26.OmTests(self)
         self._om_sync_lock = threading.RLock()  # một lần đọc OpenMetadata tại một thời điểm; luôn lấy TRƯỚC _lock
         self._om_refresh_stop = threading.Event()
         self._om_refresh_thread = None
@@ -1569,7 +1572,7 @@ class SPM05OperatorService:
             assets = []
             history = self._observed_asset_history(days[0])
             monitored = {str(r["asset_id"] or r["asset_fqn"]) for r in self.con.execute(
-                "SELECT asset_id, asset_fqn FROM spm05_monitor WHERE mode IN ('ACTIVE','SHADOW')").fetchall()}
+                "SELECT asset_id, asset_fqn FROM spm05_monitor WHERE mode IN ('ACTIVE','SHADOW')").fetchall()} | {x["asset_fqn"] for x in self.om_tests.items}
             for fqn, a in sorted(self.fixture["assets"].items()):
                 a_doms = sp21_mod.extract_domain_set(domains=a.get("domains"), domain=a.get("domain"))
                 if domain_filter and domain_filter not in a_doms:
@@ -2168,6 +2171,8 @@ class SPM05OperatorService:
         }
         if sched_cfg.get("recovery_evidence_ttl_minutes") is not None:
             pol["evidence_ttl_minutes"] = float(sched_cfg["recovery_evidence_ttl_minutes"])
+        if str(inc.get("monitor_id") or "").startswith("OM-"):
+            pol["verdict_only"] = True
         # DEC-74 (Q-75): hai trường hợp mốc cập nhật không mới hơn dù dữ liệu đã được sửa thật
         repaired = self.repair_jobs.repaired_at(inc["incident_id"]) if hasattr(self, "repair_jobs") else None
         if repaired:
@@ -2229,6 +2234,8 @@ class SPM05OperatorService:
             if plan_ctx:
                 link_meta.update({k: v for k, v in plan_ctx.items() if v is not None})
 
+            if str(inc["monitor_id"]).startswith("OM-"):
+                return self._remeasure_from_om(actor_user, inc, orig_ev, link_meta, rec_policy, idempotency_key)
             if orig_ev.get("conn_id") and orig_ev.get("table_name"):
                 conn_rec = self.config_store.get_connection(orig_ev["conn_id"])
                 det_params = self.config_store.get_section("detector_parameters")["value"]
@@ -2380,6 +2387,36 @@ class SPM05OperatorService:
             self.con.commit()
             return resp
 
+    def _remeasure_from_om(self, actor_user, inc, orig_ev, link_meta, rec_policy, idempotency_key):
+        """DEC-78: sự cố đến từ test case OpenMetadata thì lấy kết quả mới nhất ở đó, EW không đo lại."""
+        try:
+            x = self.om_tests.latest(inc["monitor_id"])
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            logger.warning("Chưa đọc lại được test case %s: %s", inc["monitor_id"], exc)
+            return {"status_code": 503, "error": sp26.explain(exc)}
+        if not x:
+            return {"status_code": 409, "error_code": "OM_TEST_MISSING", "error": "Test case này không còn ở OpenMetadata nên chưa xác minh được. Đóng sự cố với lý do khác “đã sửa” nếu không cần theo dõi nữa."}
+        known = [o.get("watermark") or "" for o in inc["occurrences"]] + [orig_ev.get("watermark") or ""]
+        if (x["result_at"] or "") <= max(known):
+            return {"status_code": 409, "error_code": "OM_TEST_NOT_RERUN",
+                    "error": f"OpenMetadata chưa chạy lại test case “{x['name']}” từ lần lỗi gần nhất. Chạy lại test suite trong OpenMetadata rồi bấm Đo lại."}
+        period = str(orig_ev.get("observed_for") or "")
+        rem_ev = {**self.om_tests.evaluated(x), **link_meta, "stat_status": x["status"], "source": "OpenMetadata", "dialect": "openmetadata",
+                  "conn_id": orig_ev.get("conn_id"), "table_name": orig_ev.get("table_name"), "observed_for": period, "partition_date": period,
+                  "measured_at": x["result_at"], "watermark": x["result_at"], "evidence_id": f"EV-{inc['incident_id']}-REM-{uuid.uuid4().hex[:6].upper()}",
+                  "provenance": "OPENMETADATA_TEST_RESULT"}
+        ver = rem_ev["recovery_verification"] = verify_incident_recovery(original_evidence=orig_ev, remeasure_observation=rem_ev, policy=rec_policy)
+        rec_status, new_st = self._map_recovery_state_to_status(ver["recovery_state"], inc["incident_status"])
+        self.con.execute("UPDATE spm05_incident SET incident_status=?, recovery_status=?, remeasure_evidence_json=?, version=version+1 WHERE incident_id=?",
+                         (new_st, rec_status, json.dumps(rem_ev, ensure_ascii=False), inc["incident_id"]))
+        self._audit(actor_user["user_id"], actor_user["role"], "remeasure_incident", "incident", inc["incident_id"], inc["domain"], inc["recovery_status"], rec_status,
+                    f"Đọc kết quả mới của test case OpenMetadata: {x['status']} -> {ver['recovery_state']}")
+        resp = {"status_code": 200, "remeasure_evidence": rem_ev, "recovery_verification": ver,
+                "incident": self._row_to_incident(self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (inc["incident_id"],)).fetchone())}
+        self._save_idempotency(idempotency_key, resp)
+        self.con.commit()
+        return resp
+
     def remeasure_incident(self, session_id, incident_id, *, idempotency_key=None):
         """F-72 & F-91: Đọc lại từ nguồn chỉ đọc, kiểm quyền RBAC và ủy quyền sang `_run_remeasure_internal`."""
         with self._lock:
@@ -2523,7 +2560,7 @@ class SPM05OperatorService:
                         "status_code": 503,
                         "ok": False,
                         "error_code": "PROVIDER_UNAVAILABLE",
-                        "error": "Cổng AI tổ chức không trả về kết quả hợp lệ. Hãy kiểm tra cấu hình hoặc thử lại.",
+                        "error": "AI Gateway tổ chức không trả về kết quả hợp lệ. Hãy kiểm tra cấu hình hoặc thử lại.",
                     }
                 skey = f"AI-{uuid.uuid4().hex[:10]}"
                 resp_obj = {
@@ -2928,13 +2965,14 @@ class SPM05OperatorService:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
         user = auth["user"]
         with self._lock:
-            mons = []
+            mons, last_runs = [], self._last_runs()
             for r in self.con.execute("SELECT * FROM spm05_monitor ORDER BY updated_at DESC").fetchall():
                 d_m = dict(r)
                 m_aid = d_m.get("asset_id") or (self.fixture["assets"].get(d_m["asset_fqn"]) or {}).get("asset_id")
                 if self._pdp_allow(user, asset_id=m_aid, domain=d_m["domain"], action="view_monitors")["allowed"]:
                     d_m["config"] = json.loads(d_m.pop("config_json") or "{}")
                     d_m["history"] = json.loads(d_m.pop("history_json") or "[]")
+                    d_m["last_run"] = last_runs.get(d_m["monitor_id"])
                     mons.append(d_m)
             assets = [
                 a for a in self.fixture["assets"].values()
@@ -2977,6 +3015,7 @@ class SPM05OperatorService:
             return {
                 "status_code": 200,
                 "monitors": mons,
+                "om_tests": {"items": self._om_tests_in_scope(user), "error": self.om_tests.error, "synced_at": self.om_tests.synced_at},
                 "templates": self.catalog_doc["templates"],
                 "dimensions": list(op_sum.ALL_16_DQ_DIMENSIONS),
                 "assets": assets,
@@ -2987,6 +3026,54 @@ class SPM05OperatorService:
                 "can_activate": "activate_monitor" in user["permissions"],
                 "default_consecutive_n": self.config_store.get_section("detector_parameters")["value"].get("consecutive_n_default", 1),
             }
+
+    def _last_runs(self):
+        """Lượt chạy gần nhất có kết luận của từng giám sát, kèm lý do dễ hiểu khi không đo được."""
+        out = {}
+        for r in self.con.execute(
+                "SELECT r.monitor_id, r.status, r.observed_for, r.incident_id, r.started_at, r.details_json FROM sp07_scheduler_run r JOIN "
+                "(SELECT monitor_id, MAX(started_at) AS at FROM sp07_scheduler_run WHERE status NOT LIKE 'SKIPPED%' GROUP BY monitor_id) x "
+                "ON x.monitor_id=r.monitor_id AND x.at=r.started_at WHERE r.status NOT LIKE 'SKIPPED%'").fetchall():
+            det = json.loads(r["details_json"] or "{}")
+            text = str((det.get("evaluated") or {}).get("detail") or det.get("detail") or "")
+            st = str(r["status"]).replace("SHADOW_", "").replace("ALERT_", "")
+            run = {"status": st, "observed_for": r["observed_for"], "at": r["started_at"], "incident_id": r["incident_id"]}
+            if st in ("UNAVAILABLE", "TIMEOUT", "RETRY_EXHAUSTED", "UNVERIFIED"):
+                run["cause"], run["technical_detail"] = sp22_conn.explain_run_failure(text), sp22_conn.safe_technical_detail(text)
+            out[r["monitor_id"]] = run
+        return out
+
+    def _om_tests_in_scope(self, user):
+        inc = {r["monitor_id"]: r["incident_id"] for r in self.con.execute(
+            "SELECT monitor_id, incident_id FROM spm05_incident WHERE monitor_id LIKE 'OM-%' AND incident_status != 'RESOLVED'").fetchall()}
+        out = []
+        for x in self.om_tests.items:
+            a = self.fixture["assets"].get(x["asset_fqn"])
+            if a and self._pdp_allow(user, asset_id=a.get("asset_id"), domain=a["domain"], action="view_monitors")["allowed"]:
+                out.append({**x, "incident_id": inc.get(x["monitor_id"])})
+        return out
+
+    def monitor_suggestions(self, session_id, asset_fqn):
+        """DEC-78: trước khi tạo giám sát, cho biết OpenMetadata đã kiểm tra gì trên bảng này và profile gợi ý gì."""
+        auth = self.iam.authorize(session_id, "configure_monitor")
+        if not auth["allowed"]:
+            return {"status_code": auth["status_code"], "error": auth["reason"]}
+        a = self.fixture["assets"].get(asset_fqn)
+        if not a or not self._pdp_allow(auth["user"], asset_id=a.get("asset_id"), domain=a["domain"], action="view_monitors")["allowed"]:
+            return {"status_code": 404, "error": "Không tìm thấy bảng này trong phạm vi của bạn."}
+        return {"status_code": 200, **self.om_tests.suggest(asset_fqn, self.catalog_doc["templates"])}
+
+    def _why_not_runnable(self, session_id, row):
+        """Giám sát hỏng cấu hình mà vẫn bật được thì chỉ lộ ra khi đã lỗi hết lượt thử: kiểm tra như lúc lưu."""
+        cfg = json.loads(row["config_json"] or "{}")
+        if not cfg.get("conn_id"):
+            return None
+        chk = self.preview_monitor_wizard(session_id, {**cfg, "alert_code": row["alert_code"], "asset_fqn": row["asset_fqn"],
+                                                       "column_name": row["column_name"], "trial_run": False})
+        src = chk.get("source_check") or {}
+        why = (chk["error"] if chk.get("status_code") != 200 else next(iter(chk["field_errors"].values()), "")
+               or ("" if src.get("reachable", True) else src["cause"]))
+        return why and {"status_code": 409, "error_code": "MONITOR_NOT_RUNNABLE", "error": f"Chưa bật được vì giám sát này sẽ không đo được. {why.rstrip('.')}. Bấm Sửa để chỉnh rồi bật lại."}
 
     def preview_monitor_wizard(self, session_id, body):
         """Bước 5 Wizard: Kiểm tra dữ liệu đầu vào, báo rõ metric còn thiếu & xem trước sự kiện cảnh báo."""
@@ -3242,7 +3329,7 @@ class SPM05OperatorService:
             got["verified_history"] = list(history)
             ev = sp12_col.evaluate_dq_via_real_engine(monitor=mon, collected=got, det_params=det)
             val, rows = got.get("observed_value"), got.get("denominator")
-            # ISSUE-32: quyết định báo động và chọn điểm lịch sử bằng đúng hàm của bộ lập lịch
+            # ISSUE-32: quyết định báo động và chọn điểm lịch sử bằng đúng hàm của scheduler
             breach = sp07_mod.is_breach(ev)
             outcome = ""
             if breach:
@@ -3322,6 +3409,8 @@ class SPM05OperatorService:
                     "UPDATE spm05_monitor SET mode=?, config_json=?, column_name=?, version=?, history_json=?, updated_at=? WHERE monitor_id=?",
                     (desired_mode, json.dumps(cfg, ensure_ascii=False), str(body.get("column_name") or existing["column_name"] or ""), new_ver, json.dumps(hist, ensure_ascii=False), _now_iso(), mid),
                 )
+                if str(body.get("name_vi") or "").strip():
+                    self.con.execute("UPDATE spm05_monitor SET name_vi=? WHERE monitor_id=?", (str(body["name_vi"]).strip()[:200], mid))
                 self._audit(auth["user"]["user_id"], auth["user"]["role"], "update_monitor", "monitor", mid, asset["domain"],
                             f"v{existing['version']}/{existing['mode']}", f"v{new_ver}/{desired_mode}", f"Cập nhật monitor {mid}")
             else:
@@ -3353,6 +3442,11 @@ class SPM05OperatorService:
         auth = self.iam.authorize(session_id, "configure_monitor")
         if not auth["allowed"]:
             return {"status_code": auth["status_code"], "error": auth["reason"]}
+        blocked = None
+        if action in ("activate", "shadow", "resume"):  # đọc nguồn ngoài khóa
+            row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            if row and self.iam.domain_in_scope(auth["user"], row["domain"]) and (action == "activate" or row["mode"] != "ACTIVE"):
+                blocked = self._why_not_runnable(session_id, row)
         with self._lock:
             row = self.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
             if not row:
@@ -3402,6 +3496,8 @@ class SPM05OperatorService:
                 return {"status_code": 403, "error": "Chỉ Administrator được phép kích hoạt monitor lên ACTIVE"}
             if action == "activate" and not self._connection_is_verified(json.loads(row["config_json"] or "{}").get("conn_id")):
                 return {"status_code": 409, "error_code": "CONNECTION_NOT_VERIFIED", "error": "Kết nối dữ liệu chưa kiểm tra đạt nên chưa bật được giám sát chính thức. Hãy bấm “Kiểm tra lại” ở trang Kết nối dữ liệu."}
+            if blocked:
+                return blocked
             nxt = mode_map[action]
             hist.append({"version": row["version"], "mode": row["mode"], "config": json.loads(row["config_json"]), "saved_at": row["updated_at"]})
             self.con.execute("UPDATE spm05_monitor SET mode=?, version=version+1, history_json=?, updated_at=? WHERE monitor_id=?",
@@ -3927,6 +4023,7 @@ class SPM05OperatorService:
                     now_ms=self.clock.now_ms(),
                     created_by=auth["user"]["user_id"],
                 )
+                self.om_tests.refresh()
             self._audit(auth["user"]["user_id"], auth["user"]["role"], "sync_openmetadata", "openmetadata", self.om_base_url or "om", "all",
                         None, res.get("sync_mode", "full"), f"Đồng bộ OM: {res.get('tables', 0)} bảng, {res.get('users', 0)} user, {res.get('pipelines', 0)} pipeline, {res.get('dashboards', 0)} dashboard")
             self.con.commit()
@@ -3948,6 +4045,7 @@ class SPM05OperatorService:
                 self._refresh_fixture_from_rest_catalog()
             if not publish_org:
                 return None
+            self.om_tests.refresh()  # chỉ tiến trình web, để một kết quả lỗi không mở hai sự cố
             res = self.sp21.catalog.sync_from_adapter(
                 self.iam.adapter, om_instance=self._om_instance(), now_ms=self.clock.now_ms(), created_by="system", skip_unchanged=True)
         if res["status"] != "PUBLISHED":
@@ -4194,6 +4292,8 @@ class SPM05OperatorService:
                 force_rerun=bool(force_rerun),
                 actor_id=auth["user"]["user_id"],
             )
+            if res.get("status") in ("UNAVAILABLE", "SHADOW_UNAVAILABLE", "TIMEOUT", "SHADOW_TIMEOUT", "RETRY_EXHAUSTED"):
+                res = {**res, "cause": sp22_conn.explain_run_failure(str((res.get("evaluated") or {}).get("detail") or res.get("detail") or ""))}
             return {"status_code": 200, **res}
         except KeyError as exc:
             return {"status_code": 404, "error": str(exc)}

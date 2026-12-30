@@ -328,7 +328,7 @@ def monitor_body(case: dict[str, Any], st: dict[str, Any], tpl: dict[str, Any]) 
 
 
 def run_monitor(ew: EWClient, mid: str, d: date) -> dict[str, Any]:
-    """Trùng lượt với bộ lập lịch thì chờ rồi chạy lại."""
+    """Trùng lượt với scheduler thì chờ rồi chạy lại."""
     def once():
         code, r = ew.call("POST", f"/api/v2/monitors/{mid}/run", {"observed_for": d.isoformat(), "force_rerun": True})
         return None if r.get("status") in ("SKIPPED_LOCKED", "BUSY_409") else {"http": code, **{k: r.get(k) for k in ("status", "incident_id", "detail", "error")}}
@@ -406,7 +406,7 @@ def ph_run(rep: Report, st: dict[str, Any], sched_wait: float) -> None:
 
 
 def main_loop(rep, st, s, om, cur, tpls, d, sched_wait) -> None:
-    """Sinh lỗi trước lượt đo đầu tiên để chính bộ lập lịch phát hiện, không bấm chạy tay."""
+    """Sinh lỗi trước lượt đo đầu tiên để chính scheduler phát hiện, không bấm chạy tay."""
     case = CASES[0]
     cur.execute(case["break"], {"d": d})
     mid = create_monitor(rep, st, s, case, tpls)
@@ -418,7 +418,7 @@ def main_loop(rep, st, s, om, cur, tpls, d, sched_wait) -> None:
     def found():
         return next((i for i in s["de_bank"].call("GET", "/api/v2/incidents")[1].get("incidents") or [] if i.get("monitor_id") == mid), None)
     inc, took = wait(found, sched_wait, 15)
-    if not rep.check("E2E-01", "scheduler", case["name"], "Bộ lập lịch tự phát hiện và mở sự cố", bool(inc), {"seconds": took, "incident": (inc or {}).get("incident_id")}):
+    if not rep.check("E2E-01", "scheduler", case["name"], "Scheduler tự phát hiện và mở sự cố", bool(inc), {"seconds": took, "incident": (inc or {}).get("incident_id")}):
         return
     iid = inc["incident_id"]
     inc = incident(s["admin"], iid)

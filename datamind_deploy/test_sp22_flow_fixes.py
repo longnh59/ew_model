@@ -491,7 +491,7 @@ class _FakeOM(om_adapter.OpenMetadataAdapter):
             "domains": [{"id": "d1", "name": "banking"}], "roles": [{"id": "r1", "name": "Admin"}],
             "teams": [{"id": "g1", "name": "doi_a", "teamType": "Group"}],
             "users": [{"id": n, "name": n, "email": f"{n}@x.test", "isActive": True, "teams": [{"id": "g1", "name": "doi_a"}], "roles": []} for n in ("an", "binh")],
-            "tables": [table(1), table(2)], "pipelines": [], "dashboards": []}
+            "tables": [table(1), table(2)], "pipelines": [], "dashboards": [], "dataQuality/testCases": []}
 
     def _req(self, method, path, *a, **kw):
         if self.down:

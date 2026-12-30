@@ -205,7 +205,7 @@
 
     const canProposePlan = !!(state.user && (state.user.permissions || []).indexOf("propose_plan") >= 0 && inc.incident_status !== "RESOLVED" && inc.incident_status !== "CLOSED");
 
-    // Mặc định chỉ hỏi đáp (""); tác tử có quyền đề nghị ghi phải do người dùng chọn
+    // Mặc định chỉ hỏi đáp (""); agent có quyền đề nghị ghi phải do người dùng chọn
     if (!writes.can_write || !writes.agents.some(a => a.agent_id === state.selectedAgentId)) {
       state.selectedAgentId = "";
     }
@@ -213,7 +213,7 @@
     const writesOf = mid => writes.requests.filter(r => r.message_id === mid).map(r => writeRequestHtml(r, writes.can_write)).join("");
 
     const renderMessagesHtml = function (msgs) {
-      if (usingOrg) return '<div class="state-box">Cổng AI tổ chức · Mỗi câu hỏi được gửi riêng cùng bằng chứng tổng hợp. Lịch sử cá nhân không được gửi.</div>';
+      if (usingOrg) return '<div class="state-box">AI Gateway tổ chức · Mỗi câu hỏi được gửi riêng cùng bằng chứng tổng hợp. Lịch sử cá nhân không được gửi.</div>';
       if (!hasConfiguredAi) {
         return `
           <div class="ai-unconfigured-box" id="aiUnconfiguredState">
@@ -273,9 +273,9 @@
             ${conns.length ? conns.map(function (c) {
               return `<option value="${UI.esc(c.connection_id)}" ${c.connection_id === selectedConnId ? "selected" : ""}>${UI.esc(c.name)} (${UI.esc(c.model_id || "chưa chọn mô hình")})</option>`;
             }).join("") : '<option value="">Chưa kết nối mô hình AI</option>'}
-            ${hasOrg ? `<option value="organization_gateway" ${usingOrg ? "selected" : ""}>Cổng AI tổ chức</option>` : ""}
+            ${hasOrg ? `<option value="organization_gateway" ${usingOrg ? "selected" : ""}>AI Gateway tổ chức</option>` : ""}
           </select>
-          <select class="select" id="aiAgentSelect" aria-label="Chọn tác tử" ${hasConfiguredAi && !usingOrg ? "" : "disabled"}>
+          <select class="select" id="aiAgentSelect" aria-label="Chọn agent" ${hasConfiguredAi && !usingOrg ? "" : "disabled"}>
             <option value="">Chỉ hỏi đáp</option>
             ${writes.agents.map(a => `<option value="${UI.esc(a.agent_id)}" ${a.agent_id === state.selectedAgentId ? "selected" : ""}>${UI.esc(a.name)}</option>`).join("")}
           </select>
@@ -476,7 +476,7 @@
       if (!q || !hasConfiguredAi || sendBtn.disabled || sessionAtRender !== API.getSession()) return;
       abortActiveStream();
 
-      const chosenConn = usingOrg ? {provider_id: "Cổng AI tổ chức"} : conns.find(function (c) { return c.connection_id === selectedConnId; });
+      const chosenConn = usingOrg ? {provider_id: "AI Gateway tổ chức"} : conns.find(function (c) { return c.connection_id === selectedConnId; });
       if (!chosenConn) return;
       appendMsgNode("ai-msg ai-msg-user", "Bạn", `<div>${UI.esc(q)}</div>`);
       promptInp.value = "";
@@ -507,7 +507,7 @@
           const result = await response.json();
           if (ctrl.signal.aborted || !panelEl.isConnected || API.getSession() !== sessionAtRender) return;
           if (!response.ok || !result.advice || !result.advice.content) {
-            throw new Error(result.error || "Cổng AI không trả về nội dung.");
+            throw new Error(result.error || "AI Gateway không trả về nội dung.");
           }
           bodyTarget.innerHTML = renderSafeMarkdown(result.advice.content, evLookup);
           if (canProposePlan && result.session_key) {
@@ -613,7 +613,7 @@
         sendPrompt(chip.dataset.promptChip);
       });
     });
-    // Một lần bấm: chọn tác tử được đề nghị ghi rồi gửi yêu cầu. Phương án vẫn chỉ được ghi khi người dùng đồng ý.
+    // Một lần bấm: chọn agent được đề nghị ghi rồi gửi yêu cầu. Phương án vẫn chỉ được ghi khi người dùng đồng ý.
     const askPlan = () => {
       agentSel.value = (writes.agents.find(a => a.agent_id === "lap-phuong-an") || writes.agents.find(a => a.allowed_writes.includes("create_plan"))).agent_id;
       state.selectedAgentId = agentSel.value;
@@ -816,7 +816,7 @@
             ${ev.blocked_reason || r.error_clean ? `<div class="inline-error">${UI.esc(UI.plain(ev.blocked_reason || r.error_clean))}</div>` : ""}
             ${(bSnap && aSnap) ? `<div class="small">Số đo: ${UI.esc(bSnap.observed_value ?? "chưa có")} &rarr; <strong>${UI.esc(aSnap.observed_value ?? "chưa có")}</strong> ${UI.statusBadge(aSnap.recovery_status)}</div>` : ""}
             <details class="xs"><summary>Mã theo dõi</summary><span class="mono">${UI.esc([r.run_id, r.trace_id, r.external_job_id, ...evIds].filter(Boolean).join(" · "))}</span></details>
-            ${unvDns.length ? `<div class="xs muted"><strong>Bảng phía sau chưa kiểm tra (${unvDns.length}):</strong> ${UI.esc(unvDns.join(", "))}</div>` : ""}
+            ${unvDns.length ? `<div class="xs muted"><strong>Bảng downstream chưa kiểm tra (${unvDns.length}):</strong> ${UI.esc(unvDns.join(", "))}</div>` : ""}
             <ul class="xs">${stepsList.map(function (sr) {
               return `<li data-step-id="${UI.esc(sr.step_id || "")}" data-step-status="${UI.esc(sr.status || "")}">${renderStepStatusBadge(sr.status)} <strong>${UI.esc(sr.label || toolVi(sr))}</strong><br>${UI.esc(UI.plain(sr.detail || ""))}</li>`;
             }).join("")}</ul>

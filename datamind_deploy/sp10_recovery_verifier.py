@@ -204,7 +204,8 @@ def verify_incident_recovery(
     # --- Gate 4: Đủ mẫu thống kê ---
     denom = int(remeasure_observation.get("denominator") or 0)
     obs_val = remeasure_observation.get("observed_value")
-    if denom < min_sample or obs_val is None or raw_st == "INSUFFICIENT_DATA":
+    verdict_only = bool(pol.get("verdict_only"))  # DEC-78: OpenMetadata chỉ trả kết luận đạt/không đạt, không trả giá trị đo chuẩn hóa
+    if raw_st == "INSUFFICIENT_DATA" or (not verdict_only and (denom < min_sample or obs_val is None)):
         return _result(
             RecoveryState.INSUFFICIENT_DATA,
             "SAMPLE_BELOW_MINIMUM",
@@ -214,14 +215,14 @@ def verify_incident_recovery(
     gates["sample_sufficient"] = True
 
     # --- Gate 5: Kiểm tra ĐỒNG THỜI dải thống kê VÀ ngưỡng SLA/rule cứng ---
-    val = float(obs_val)
-    stat_pass = (raw_st in ("PASS", "SUCCESS", "")) and (remeasure_observation.get("stat_status", "PASS") in ("PASS", "SUCCESS"))
+    val = float(obs_val) if obs_val is not None else None
+    stat_pass = (raw_st in ("PASS", "SUCCESS", "") and (not verdict_only or raw_st != "")) and (remeasure_observation.get("stat_status", "PASS") in ("PASS", "SUCCESS"))
     sla_max = pol.get("sla_max") if pol.get("sla_max") is not None else remeasure_observation.get("sla_max")
     sla_min = pol.get("sla_min") if pol.get("sla_min") is not None else remeasure_observation.get("sla_min")
     sla_pass = True
-    if sla_max is not None and val > float(sla_max):
+    if sla_max is not None and val is not None and val > float(sla_max):
         sla_pass = False
-    if sla_min is not None and val < float(sla_min):
+    if sla_min is not None and val is not None and val < float(sla_min):
         sla_pass = False
 
     if not (stat_pass and sla_pass):
@@ -233,7 +234,7 @@ def verify_incident_recovery(
         elif expected_target is None and sla_min is not None:
             expected_target = float(sla_min)
         improved = False
-        if orig_val is not None and expected_target is not None:
+        if orig_val is not None and val is not None and expected_target is not None:
             orig_dist = abs(float(orig_val) - float(expected_target))
             new_dist = abs(val - float(expected_target))
             if orig_dist > 1e-9 and (orig_dist - new_dist) / orig_dist >= partial_improve_ratio:

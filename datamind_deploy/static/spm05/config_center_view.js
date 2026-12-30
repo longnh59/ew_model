@@ -54,7 +54,7 @@
       body = access ? table(["Đơn vị","Nhóm có thành viên","Số tài khoản"],Object.entries(access.units).map(([id,title])=>{
         const list = users.filter(u=>account(u)?.unit===id);
         return [E(title),E([...new Set(list.map(u=>account(u).group))].join(", ") || "—"),list.length];
-      })) : UI.emptyState("Chưa có ánh xạ đơn vị","Phạm vi miền dữ liệu được quản lý riêng.");
+      })) : UI.emptyState("Chưa có mapping đơn vị","Phạm vi miền dữ liệu được quản lý riêng.");
     } else if (page === "groups") {
       if (access) {
         const rows = [];
@@ -70,7 +70,7 @@
       body = table(["Vai trò","Màn hình","Thao tác và quyền khác"], Object.entries(matrix).map(([r,ps])=>{
         const list = screen => E(ps.filter(k=>["view_workspace","view_data_health","view_monitors","view_governance","view_incidents","use_ai_advisor"].includes(k)===screen).map(k=>labels[k]||k).join(", ")||"—");
         return [role(r),list(true),list(false)];
-      }))+`<h3>Ánh xạ từ OpenMetadata</h3>`+table(["Vai trò nguồn","Vai trò hệ thống"],Object.entries(map).map(([k,v])=>[E(k),role(v)]));
+      }))+`<h3>Mapping từ OpenMetadata</h3>`+table(["Vai trò nguồn","Vai trò hệ thống"],Object.entries(map).map(([k,v])=>[E(k),role(v)]));
     } else if (selected && access) {
       const u = users.find(x=>x.user_id===selected), a = account(u);
       const options = (entries,id)=>Object.entries(entries).map(([key,title])=>`<option value="${E(key)}" ${key===id?"selected":""}>${E(entries===access.groups?key+" · "+title:title)}</option>`).join("");
@@ -103,8 +103,8 @@
     ["detector", "Tham số phát hiện", "Độ nhạy khi so với lịch sử và thời hạn xử lý theo mức quan trọng."],
     ["scheduler", "Lịch chạy", "Bao lâu đo một lần và khi nào tạm nghỉ."],
     ["notify", "Thông báo", "Kênh gửi cảnh báo và các tin đã gửi."],
-    ["ai_gateway", "Cổng AI", "Mô hình AI dùng chung của tổ chức."],
-    ["agents", "Tác tử xử lý sự cố", "Vai trò AI giúp điều tra và lập phương án. AI chỉ ghi khi người dùng cho phép."],
+    ["ai_gateway", "AI Gateway", "Mô hình AI dùng chung của tổ chức."],
+    ["agents", "Agent xử lý sự cố", "Vai trò AI giúp điều tra và lập phương án. AI chỉ ghi khi người dùng cho phép."],
     ["repairs", "Job sửa dữ liệu", "Những việc sửa dữ liệu được phép làm. AI và kỹ sư chỉ chọn trong danh sách này."],
     ["audit", "Nhật ký", "Ai đã thay đổi gì, lúc nào."],
     ["wizard", "Thiết lập ban đầu", "Các việc cần xong trước khi chạy chính thức."],
@@ -112,7 +112,7 @@
 
   const field = (id, name, label, value, attrs, help) => `<div class="form-group"><label for="${id}">${label}</label><input class="input" id="${id}" name="${name}" value="${UI.esc(value ?? "")}" ${attrs || ""}><span class="inline-error" data-err="${name}"></span>${help ? `<span class="form-help">${help}</span>` : ""}</div>`;
 
-  const SECTION_VI = { openmetadata_connection: "OpenMetadata", iam_mapping: "Ánh xạ vai trò", detector_parameters: "Tham số phát hiện", tier_sla: "Thời hạn xử lý", scheduler_and_maintenance: "Lịch chạy", notification_escalation: "Thông báo", ai_gateway: "Cổng AI", remediation_agents: "Tác tử xử lý sự cố" };
+  const SECTION_VI = { openmetadata_connection: "OpenMetadata", iam_mapping: "Role mapping", detector_parameters: "Tham số phát hiện", tier_sla: "Thời hạn xử lý", scheduler_and_maintenance: "Lịch chạy", notification_escalation: "Thông báo", ai_gateway: "AI Gateway", remediation_agents: "Agent xử lý sự cố" };
 
   function runBadge(status) {
     const s = String(status), trial = s.startsWith("SHADOW") ? " (theo dõi thử)" : "";
@@ -131,7 +131,7 @@
   function agentForm(a, options, isNew) {
     const checks = (group, items, chosen) => items.map(o => `<label class="small"><input type="checkbox" name="${group}" value="${UI.esc(o.code)}" ${chosen.includes(o.code) ? "checked" : ""}> ${UI.esc(o.label)}</label>`).join("");
     return `<form id="agentForm" class="stack-sm" novalidate>
-      ${field("agName", "name", "Tên tác tử", a.name, 'maxlength="80"')}
+      ${field("agName", "name", "Tên agent", a.name, 'maxlength="80"')}
       ${isNew ? field("agId", "agent_id", "Mã", a.agent_id, 'class="mono" maxlength="40" placeholder="kiem-tra-nguon"', "Chữ thường không dấu, số và dấu gạch nối. Không đổi được sau khi tạo.") : ""}
       <div class="form-group"><label for="agIns">Hướng dẫn công việc</label><textarea class="textarea" id="agIns" name="instructions" rows="6" maxlength="4000">${UI.esc(a.instructions)}</textarea><span class="form-help">Không đưa dữ liệu cá nhân hoặc mật khẩu vào đây; nội dung này được gửi tới mô hình AI.</span></div>
       <fieldset class="plain-fieldset stack-sm"><legend>Công cụ được đưa vào phương án</legend>${checks("tools", options.tools, a.allowed_tools)}</fieldset>
@@ -231,7 +231,7 @@
               </table></div>`;
         } else if (subTab === "om_roles") {
           inner = `<div class="table-wrap"><table class="data-table">
-            <thead><tr><th scope="col">Vai trò OpenMetadata</th><th scope="col">Ánh xạ EW (Tạm thời)</th><th scope="col">Trạng thái chính sách</th><th scope="col">Quyền thao tác</th></tr></thead>
+            <thead><tr><th scope="col">Vai trò OpenMetadata</th><th scope="col">Mapping EW (Tạm thời)</th><th scope="col">Trạng thái chính sách</th><th scope="col">Quyền thao tác</th></tr></thead>
             <tbody>${(omOrgData.roles || []).map(function (r) {
               return `<tr>
                 <td class="mono"><strong>${UI.esc(r.om_role_name)}</strong></td>
@@ -316,7 +316,7 @@
                 </select>
                 <button type="button" id="wizPersonalAI" class="btn btn-sm">Kết nối AI cá nhân</button>
               </div>
-              <div class="row-wrap">${[["om","OpenMetadata"],["iam","Phân quyền"],["db","Thêm nguồn"],["notify","Cổng AI tổ chức"]].map(function (x) { return `<button type="button" class="btn btn-sm" data-wiz-tab="${x[0]}">${x[1]}</button>`; }).join("")}</div>
+              <div class="row-wrap">${[["om","OpenMetadata"],["iam","Phân quyền"],["db","Thêm nguồn"],["notify","AI Gateway tổ chức"]].map(function (x) { return `<button type="button" class="btn btn-sm" data-wiz-tab="${x[0]}">${x[1]}</button>`; }).join("")}</div>
               <div id="wizStatusBanner" class="stack-sm" role="status"></div>
               <div class="table-wrap">
                 <table class="data-table">
@@ -392,7 +392,7 @@
               <div class="grid-3">
                 <div class="kv-row"><span>Nơi lưu dữ liệu hệ thống</span>${UI.statusBadge(stg.ok ? "PASS" : "FAIL", stg.production_safe ? "PostgreSQL" : "SQLite (chỉ để thử)")}</div>
                 <div class="kv-row"><span>OpenMetadata</span>${UI.statusBadge(omDep.connected ? "PASS" : "WARN", omDep.connected ? ("Đã kết nối, bản " + omDep.version) : "Chưa kết nối")}</div>
-                <div class="kv-row"><span>Cổng AI</span>${UI.statusBadge(llmDep.configured ? "PASS" : "INACTIVE", llmDep.configured ? "Đã cấu hình" : "Chưa cấu hình")}</div>
+                <div class="kv-row"><span>AI Gateway</span>${UI.statusBadge(llmDep.configured ? "PASS" : "INACTIVE", llmDep.configured ? "Đã cấu hình" : "Chưa cấu hình")}</div>
               </div>
               <div class="row-wrap">
                 <span class="badge badge-info">Thông báo: ${UI.esc(ob.total || 0)}</span>
@@ -487,6 +487,7 @@
                 <div class="form-group"><label for="cfgOidcIss">OIDC Issuer (iss)</label><input class="input" id="cfgOidcIss" value="${UI.esc(valOrEmpty(om.oidc_issuer))}" placeholder="https://sso.internal.example"></div>
                 <div class="form-group"><label for="cfgOidcAud">OIDC Audience (aud)</label><input class="input" id="cfgOidcAud" value="${UI.esc(valOrEmpty(om.oidc_audience))}" placeholder="ew-workspace"></div>
                 <div class="form-group"><label for="cfgOmSyncIv">Chu kỳ đồng bộ (giây, 30..86400)</label><input class="input" type="number" id="cfgOmSyncIv" value="${UI.esc(om.sync_interval_s || 300)}"><span class="xs muted">Hệ thống làm mới tối đa sau mỗi 100 giây, để quyền xem bảng (hạn 300 giây) không bị ngắt.</span></div>
+                <div class="form-group"><label class="small"><input type="checkbox" id="cfgOmTests" ${om.open_incident_from_tests === false ? "" : "checked"}> Mở sự cố khi test case ở OpenMetadata Failed</label><span class="xs muted">Tắt thì kết quả vẫn hiện ở trang Giám sát nhưng không có sự cố và không gửi thông báo.</span></div>
                 <div class="form-group"><label for="cfgOmTtl">Thời gian Cache TTL (giây, 0..3600)</label><input class="input" type="number" id="cfgOmTtl" value="${UI.esc(om.cache_ttl_s ?? 60)}"></div>
               </div>
               <p class="small muted">Địa chỉ phải trùng OM_BASE_URL trên máy chủ. Đổi cấu hình ở đây không đổi cách đăng nhập đang chạy.</p>
@@ -647,7 +648,7 @@
                 ${canManage ? '<button type="button" class="btn btn-sm" id="btnTestAiGw">Kiểm tra cấu hình</button>' : ""}
               </div>
               <div class="grid-3">
-                <div class="form-group"><label for="cfgAiUrl">Địa chỉ cổng AI</label><input class="input" id="cfgAiUrl" value="${UI.esc(valOrEmpty(ai.gateway_url))}" placeholder="https://ai-gw.internal.example/v1/diagnose"></div>
+                <div class="form-group"><label for="cfgAiUrl">Địa chỉ AI Gateway</label><input class="input" id="cfgAiUrl" value="${UI.esc(valOrEmpty(ai.gateway_url))}" placeholder="https://ai-gw.internal.example/v1/diagnose"></div>
                 <div class="form-group"><label for="cfgAiHosts">Máy chủ được phép gọi (cách nhau dấu phẩy)</label><input class="input mono" id="cfgAiHosts" value="${UI.esc(valOrEmpty(ai.allowed_hosts))}" placeholder="ai-gw.internal.example"></div>
                 <div class="form-group"><label for="cfgAiTo">Thời gian chờ (giây, 1 đến 60)</label><input class="input" type="number" id="cfgAiTo" value="${UI.esc(ai.timeout_s || 5)}"></div>
               </div>
@@ -661,13 +662,13 @@
         const list = ((secs.remediation_agents || {}).value || {}).agents || [];
         const label = (items, codes) => items.filter(o => codes.includes(o.code)).map(o => o.label).join(", ") || "Không có";
         body = `<section class="card stack-sm">
-            <div class="card-header"><h2 class="card-title">${list.length} tác tử</h2>${canManage ? '<button type="button" class="btn btn-primary" id="btnNewAgent">Thêm tác tử</button>' : ""}</div>
-            <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Tác tử</th><th scope="col">Công cụ</th><th scope="col">Được đề nghị ghi</th><th scope="col">Trạng thái</th>${canManage ? '<th scope="col">Thao tác</th>' : ""}</tr></thead>
+            <div class="card-header"><h2 class="card-title">${list.length} agent</h2>${canManage ? '<button type="button" class="btn btn-primary" id="btnNewAgent">Thêm agent</button>' : ""}</div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Agent</th><th scope="col">Công cụ</th><th scope="col">Được đề nghị ghi</th><th scope="col">Trạng thái</th>${canManage ? '<th scope="col">Thao tác</th>' : ""}</tr></thead>
               <tbody>${list.map((a, i) => `<tr data-agent-row="${UI.esc(a.agent_id)}"><td><strong>${UI.esc(a.name)}</strong><div class="small muted">${UI.esc(a.instructions)}</div></td>
                 <td class="small">${UI.esc(label(cc.agent_options.tools, a.allowed_tools))}</td><td class="small">${UI.esc(label(cc.agent_options.writes, a.allowed_writes))}</td>
                 <td>${UI.statusBadge(a.enabled ? "PASS" : "INACTIVE", a.enabled ? "Đang dùng" : "Đã tắt")}</td>
                 ${canManage ? `<td><div class="row-wrap"><button type="button" class="btn btn-sm" data-agent-edit="${i}">Sửa</button><button type="button" class="btn btn-sm btn-ghost" data-agent-del="${i}">Xóa</button></div></td>` : ""}</tr>`).join("")}</tbody></table></div>
-            ${list.length ? "" : UI.emptyState("Chưa có tác tử", "Trợ lý AI chỉ trả lời câu hỏi, không đề nghị ghi phương án.")}
+            ${list.length ? "" : UI.emptyState("Chưa có agent", "Trợ lý AI chỉ trả lời câu hỏi, không đề nghị ghi phương án.")}
           </section>`;
       } else {
         const hist = cc.history || [];
@@ -739,7 +740,7 @@
             <div class="kv-row"><span>Quyền trực tiếp (ALLOW)</span><span class="xs">${UI.esc((res.direct_grants || []).map(function (r) { return r.policy_id; }).join(", ") || "Không có")}</span></div>
             <div class="kv-row"><span>Quyền kế thừa từ nhóm (ALLOW)</span><span class="xs">${UI.esc((res.inherited_grants || []).map(function (r) { return r.policy_id + " (" + r.subject_id + ")"; }).join(", ") || "Không có")}</span></div>
             <div class="kv-row"><span>Nguồn từ chối (DENY)</span><span class="xs">${UI.esc((res.deny_sources || []).map(function (r) { return r.policy_id + " (" + r.subject_id + ")"; }).join(", ") || "Không có")}</span></div>
-            ${res.asset_metadata_redacted ? `<div class="xs badge badge-warn">Thông tin tài sản đã bị ẩn để tránh rò rỉ siêu dữ liệu ngoài quyền xem.</div>` : ""}
+            ${res.asset_metadata_redacted ? `<div class="xs badge badge-warn">Thông tin tài sản đã bị ẩn để tránh rò rỉ metadata ngoài quyền xem.</div>` : ""}
             <div class="xs muted">Chế độ xác minh: ${UI.esc(res.verification_mode)} · Chính sách: <span class="mono">${UI.esc(res.policy_version)}</span></div>
           </div>`;
         } catch (err) {
@@ -837,6 +838,7 @@
               oidc_audience: container.querySelector("#cfgOidcAud").value,
               sync_interval_s: Number(container.querySelector("#cfgOmSyncIv").value || 300),
               cache_ttl_s: Number(container.querySelector("#cfgOmTtl").value || 60),
+              open_incident_from_tests: container.querySelector("#cfgOmTests").checked,
               incremental_sync: secs.openmetadata_connection.value.incremental_sync ?? true,
               max_retries: Number(container.querySelector("#cfgRetries").value),
               pilot_schema: container.querySelector("#cfgPilot").value,
@@ -957,7 +959,7 @@
               fallback_enabled: false, read_only: true, block_pii_and_raw_rows: true,
             },
           });
-          UI.showToast("Đã lưu cổng AI", "success");
+          UI.showToast("Đã lưu AI Gateway", "success");
           renderConfigCenter(container, state, navigate, { tab: "ai_gateway" });
         } catch (err) { container.querySelector("#aiGwError").textContent = err.message; }
       });
@@ -1001,14 +1003,14 @@
         };
         const edit = i => {
           const cur = i == null ? { agent_id: "", name: "", instructions: "", enabled: true, allowed_tools: [], allowed_writes: ["create_plan"] } : list[i];
-          const modal = UI.openModal(i == null ? "Thêm tác tử" : "Sửa " + cur.name, agentForm(cur, cc.agent_options, i == null), '<button type="button" class="btn" data-close-modal>Hủy</button><button type="submit" form="agentForm" class="btn btn-primary">Lưu</button>');
+          const modal = UI.openModal(i == null ? "Thêm agent" : "Sửa " + cur.name, agentForm(cur, cc.agent_options, i == null), '<button type="button" class="btn" data-close-modal>Hủy</button><button type="submit" form="agentForm" class="btn btn-primary">Lưu</button>');
           const form = modal.querySelector("#agentForm");
           form.addEventListener("submit", async ev => {
             ev.preventDefault();
             const picked = n => Array.from(form.querySelectorAll(`[name="${n}"]:checked`), el => el.value);
             const a = { agent_id: i == null ? form.querySelector("#agId").value.trim() : cur.agent_id, name: form.querySelector("#agName").value.trim(), instructions: form.querySelector("#agIns").value.trim(),
               enabled: form.querySelector('[name="enabled"]').checked, allowed_tools: picked("tools"), allowed_writes: picked("writes") };
-            try { await saveAgents(i == null ? [...list, a] : list.map((x, k) => k === i ? a : x), (i == null ? "Đã thêm tác tử " : "Đã sửa tác tử ") + a.name); }
+            try { await saveAgents(i == null ? [...list, a] : list.map((x, k) => k === i ? a : x), (i == null ? "Đã thêm agent " : "Đã sửa agent ") + a.name); }
             catch (err) { UI.fieldErrors(form, { _: err.message }); }
           });
         };
@@ -1016,8 +1018,8 @@
         container.querySelectorAll("[data-agent-edit]").forEach(b => b.addEventListener("click", () => edit(Number(b.dataset.agentEdit))));
         container.querySelectorAll("[data-agent-del]").forEach(b => b.addEventListener("click", () => {
           const i = Number(b.dataset.agentDel);
-          UI.confirmDialog("Xóa tác tử?", `${list[i].name} sẽ không còn dùng được. Các đề nghị ghi đang chờ của tác tử này cũng không ghi được nữa.`, async () => {
-            try { await saveAgents(list.filter((_, k) => k !== i), "Đã xóa tác tử " + list[i].name); } catch (err) { UI.showToast(err.message, "error"); }
+          UI.confirmDialog("Xóa agent?", `${list[i].name} sẽ không còn dùng được. Các đề nghị ghi đang chờ của agent này cũng không ghi được nữa.`, async () => {
+            try { await saveAgents(list.filter((_, k) => k !== i), "Đã xóa agent " + list[i].name); } catch (err) { UI.showToast(err.message, "error"); }
           }, "Xóa");
         }));
       }

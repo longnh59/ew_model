@@ -45,7 +45,7 @@ ALLOWED_PLAN_TOOLS: dict[str, dict[str, Any]] = {
         "allowed_params": ("observed_for",),
     },
     "verify_downstream_impact": {
-        "label_vi": "Kiểm tra các bảng phía sau",
+        "label_vi": "Kiểm tra các bảng downstream",
         "category": "verification",
         "mutates_source": False,
         "enabled_by_default": True,
@@ -764,16 +764,16 @@ class SP18PlanAndExecutorService:
                 src_req_id = str(mrow["request_id"] or "") if mrow["request_id"] else None
             elif source_kind == "organization_gateway":
                 if not gw_session_key:
-                    return {"status_code": 400, "error": "Phản hồi cổng AI tổ chức thiếu mã tham chiếu (session_key) ổn định — không thể chuyển đổi an toàn."}
+                    return {"status_code": 400, "error": "Phản hồi AI Gateway tổ chức thiếu mã tham chiếu (session_key) ổn định — không thể chuyển đổi an toàn."}
                 srow = self.con.execute("SELECT * FROM spm05_ai_session WHERE session_key=?", (gw_session_key,)).fetchone()
                 if not srow:
-                    return {"status_code": 404, "error": f"Không tìm thấy phiên cổng AI '{gw_session_key}'."}
+                    return {"status_code": 404, "error": f"Không tìm thấy phiên AI Gateway '{gw_session_key}'."}
                 if str(srow["actor_id"]) != user["user_id"] or str(srow["incident_id"]) != incident_id:
-                    return {"status_code": 403, "error": "Phiên cổng AI không thuộc tài khoản hoặc sự cố hiện tại."}
+                    return {"status_code": 403, "error": "Phiên AI Gateway không thuộc tài khoản hoặc sự cố hiện tại."}
                 resp_obj = json.loads(srow["response_json"] or "{}")
                 ai_content = str(resp_obj.get("content") or "").strip()
                 if not ai_content:
-                    return {"status_code": 400, "error": "Phiên cổng AI không có nội dung hợp lệ."}
+                    return {"status_code": 400, "error": "Phiên AI Gateway không có nội dung hợp lệ."}
                 src_msg_id, src_provider, src_model = gw_session_key, "organization_gateway", str(srow["mode"] or "INTERNAL_AI_GATEWAY")
             else:
                 return {"status_code": 400, "error": f"Nguồn phản hồi AI không hợp lệ: {source_kind}"}
@@ -1271,13 +1271,13 @@ class SP18PlanAndExecutorService:
                     unver = [d["fqn"] for d in dns if d["fqn"] not in ver_set]
                     if open_dn_incs:
                         st_res["status"] = "FAILED"
-                        st_res["detail"] = f"Còn {len(open_dn_incs)} sự cố đang mở ở bảng phía sau."
+                        st_res["detail"] = f"Còn {len(open_dn_incs)} sự cố đang mở ở bảng downstream."
                     elif unver:
                         st_res["status"] = "UNVERIFIED"
-                        st_res["detail"] = f"Còn {len(unver)}/{len(dns)} bảng phía sau chưa được xác nhận là đã phục hồi."
+                        st_res["detail"] = f"Còn {len(unver)}/{len(dns)} bảng downstream chưa được xác nhận là đã phục hồi."
                     else:
                         st_res["status"] = "EXECUTED"
-                        st_res["detail"] = f"Đã kiểm tra {len(dns)} bảng và báo cáo phía sau, không có sự cố mở." if dns else "Không có bảng hay báo cáo nào phía sau."
+                        st_res["detail"] = f"Đã kiểm tra {len(dns)} bảng và báo cáo downstream, không có sự cố mở." if dns else "Không có bảng hay báo cáo nào phía sau."
                     st_res["evidence"] = {"downstream_count": len(dns), "unverified_downstreams": unver, "open_downstream_incidents": open_dn_incs}
 
                 elif t_code == "rerun_isolated_registered_job":

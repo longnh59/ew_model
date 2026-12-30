@@ -107,7 +107,7 @@
     if (["UNASSIGNED", "OWNERLESS_QUEUE", "TEAM_QUEUE"].includes(inc.assignment_status)) return act.claim ? { text: "Tiếp nhận sự cố để bắt đầu xử lý.", btn: "claim" } : { text: "Đang chờ đội phụ trách tiếp nhận." };
     if (runs.some(x => x.state === "UNKNOWN")) return { text: "Chưa biết chắc lần sửa vừa rồi đã xong chưa. Mở phương án và bấm Đối soát, hoặc bấm Kiểm tra lại ở bảng bên dưới.", btn: "plans" };
     if (runs.some(x => x.state === "UNDO_UNKNOWN")) return { text: "Chưa biết chắc dữ liệu đã trả lại xong chưa. Bấm Hoàn tác lần nữa ở bảng bên dưới để kiểm tra và làm tiếp." };
-    if (inc.recovery_status === "REMEASURED_PASS") return act.close ? { text: "Đo lại đã đạt. Kiểm tra các bảng phía sau rồi đóng sự cố.", btn: "close" } : { text: "Đo lại đã đạt. Đang chờ người có quyền đóng sự cố." };
+    if (inc.recovery_status === "REMEASURED_PASS") return act.close ? { text: "Đo lại đã đạt. Kiểm tra các bảng downstream rồi đóng sự cố.", btn: "close" } : { text: "Đo lại đã đạt. Đang chờ người có quyền đóng sự cố." };
     if (fixed && Date.parse(fixed.finished_at) > (Date.parse(measuredAt) || 0)) return act.remeasure ? { text: "Dữ liệu đã được sửa. Đo lại để xác nhận.", btn: "remeasure" } : { text: "Dữ liệu đã được sửa. Đang chờ đo lại." };
     const pending = plans.find(p => p.state === "PENDING_APPROVAL");
     if (!pending && !rec.reason_code && (runs[0] || {}).state === "ROLLED_BACK") return { text: "Dữ liệu đã trả về như trước khi sửa nên lỗi vẫn còn. Chạy lại phương án cũ hoặc lập phương án khác.", btn: "plans" };
@@ -184,14 +184,16 @@
       if (tab === "overview") {
         const m = v => UI.metricVi(inc.dq_code, v), rv = (inc.remeasure_evidence || {}).recovery_verification;
         const rng = UI.rangeVi(inc.dq_code, inc.expected_range).replace(/^k/, "K");
+        const fromOm = String(inc.monitor_id).startsWith("OM-"); // DEC-78: OpenMetadata chỉ trả đạt/không đạt
         tabBody = `
           <div class="stack-md">
             <div class="grid-2">
             <section class="card stack-sm">
               <h2 class="card-title">Chuyện gì đã xảy ra?</h2>
               <p>${UI.esc(inc.description_vi)}</p>
-              <div class="kv-row"><span>Đo được</span><strong class="tabular">${UI.esc(m(inc.observed_value))}</strong></div>
-              <div class="kv-row"><span>Bình thường</span><span class="tabular">${rng ? UI.esc(rng) : UI.esc(/^Ngưỡng đã đặt/.test(inc.threshold_text || "") ? inc.threshold_text : "Chưa có mức so sánh")}</span></div>
+              ${fromOm ? `<div class="kv-row"><span>Điều kiện của test case</span><span class="mono xs">${UI.esc(inc.threshold_text)}</span></div>
+              <div class="kv-row"><span>OpenMetadata chạy lúc</span><span>${UI.esc(UI.time(inc.original_evidence.measured_at))}</span></div>` : `<div class="kv-row"><span>Đo được</span><strong class="tabular">${UI.esc(m(inc.observed_value))}</strong></div>
+              <div class="kv-row"><span>Bình thường</span><span class="tabular">${rng ? UI.esc(rng) : UI.esc(/^Ngưỡng đã đặt/.test(inc.threshold_text || "") ? inc.threshold_text : "Chưa có mức so sánh")}</span></div>`}
               ${inc.deviation_pct != null ? `<div class="kv-row"><span>Lệch</span><span class="tabular">${UI.esc(inc.deviation_pct + "%")}</span></div>` : ""}
               <div class="kv-row"><span>Kỳ dữ liệu</span><span>${UI.esc((inc.original_evidence && (inc.original_evidence.observed_for || inc.original_evidence.period)) || "—")}</span></div>
               <div class="kv-row"><span>Hạn xử lý</span><span>${UI.esc(UI.time(inc.sla_deadline_at) || "—")} (${UI.esc(slaText)})</span></div>
@@ -206,7 +208,7 @@
             </section>
             <section class="card stack-sm">
               <h2 class="card-title">Ảnh hưởng và người phụ trách</h2>
-              <div class="kv-row"><span>Bảng và báo cáo phía sau</span><button type="button" class="btn btn-sm btn-ghost" data-go-tab="lineage">${inc.downstreams.length} bảng, báo cáo</button></div>
+              <div class="kv-row"><span>Bảng và báo cáo downstream</span><button type="button" class="btn btn-sm btn-ghost" data-go-tab="lineage">${inc.downstreams.length} bảng, báo cáo</button></div>
               <div class="kv-row"><span>Chủ sở hữu</span><span>${UI.esc(userName(inc.owner_id) || "Thiếu chủ sở hữu")}</span></div>
               <div class="kv-row"><span>Đội phụ trách</span><span>${UI.esc((inc.team_id !== "unassigned_owner_escalation" && teamName(inc.team_id)) || "Chưa có đội, quản trị viên đang theo dõi")}</span></div>
               <div class="kv-row"><span>Đang giao cho</span><strong>${UI.esc(userName(inc.assignee_id) || "Chưa tiếp nhận")}</strong></div>
@@ -481,7 +483,7 @@
           </div>
           ${inc.downstreams.length ? `
           <div class="form-group">
-            <label>Đánh dấu các bảng phía sau đã kiểm tra là ổn (${inc.downstreams.length})</label>
+            <label>Đánh dấu các bảng downstream đã kiểm tra là ổn (${inc.downstreams.length})</label>
             ${UI.help("Đóng với lý do đã sửa thì cần đánh dấu đủ.")}
             <div class="stack-sm">
               ${inc.downstreams.map(function (d) {

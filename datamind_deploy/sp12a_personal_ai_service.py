@@ -1224,7 +1224,7 @@ class PersonalAIService:
             if agent_id:
                 agent = self.svc.ai_writes.agent(str(agent_id))
                 if not agent:
-                    raise llm_mod.LLMProviderError("INVALID_REQUEST", "Tác tử đã chọn không tồn tại hoặc đang tắt.", http_status=400)
+                    raise llm_mod.LLMProviderError("INVALID_REQUEST", "Agent đã chọn không tồn tại hoặc đang tắt.", http_status=400)
             can_write = bool(agent and self.svc.iam.authorize(session_id, "propose_plan", domain=inc["domain"])["allowed"])
 
             # Kiểm tra PII/bí mật/SQL ghi trên prompt TRƯỚC khi gọi bất kỳ provider nào!

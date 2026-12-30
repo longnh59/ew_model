@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -22,10 +23,12 @@ import urllib.error
 import urllib.parse
 import uuid
 
+import db_adapters
 import om_rest_iam_catalog as rest_iam_mod
 import openmetadata_adapter as om_adapter
 import sp21_om_governance as sp21_mod
 import sp19_om_pilot as pilot
+import sp22_connections as sp22_conn
 
 TZ_VN = timezone(timedelta(hours=7))
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -107,6 +110,10 @@ def _now_iso() -> str:
 
 
 # Bảng hệ thống của CSDL do bộ thu thập metadata kéo về, không phải dữ liệu nghiệp vụ để giám sát
+log = logging.getLogger(__name__)
+# Loại dịch vụ ở OpenMetadata -> loại kết nối của EW. Loại không có trong bảng này thì không kết luận.
+SERVICE_DB_TYPE = {"postgres": "postgresql", "mysql": "mysql_singlestore", "mariadb": "mysql_singlestore", "singlestore": "mysql_singlestore",
+                   "clickhouse": "clickhouse", "mssql": "sqlserver", "oracle": "oracle", "sqlite": "sqlite"}
 SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "system"})
 
 
@@ -686,7 +693,9 @@ class SP17OpenMetadataSourceManager:
             by_fqn = {str(r["fqn"]): self._row_to_mapping(r) for r in existing_rows}
 
         # Lọc domain phía server trước khi tổng hợp cấp phân tầng (chặn lộ tài sản ngoài phạm vi!)
-        visible = [e for e in entities if self.svc.iam.domain_in_scope(user, e.get("domain")) and str(e.get("schema_name") or "").lower() not in SYSTEM_SCHEMAS]
+        in_scope = [e for e in entities if self.svc.iam.domain_in_scope(user, e.get("domain"))]
+        visible = [e for e in in_scope if str(e.get("schema_name") or "").lower() not in SYSTEM_SCHEMAS]
+        received = {"total": len(entities), "out_of_scope": len(entities) - len(in_scope), "system": len(in_scope) - len(visible)}
         if service_name:
             visible = [e for e in visible if e["service_name"] == service_name]
         if database_name:
@@ -757,9 +766,44 @@ class SP17OpenMetadataSourceManager:
             "page": p,
             "page_size": ps,
             "has_more": (start + ps) < total,
+            "received": received,
         }
 
-    def _classify_import_items(self, user: dict[str, Any], entities: list[dict[str, Any]], conn_id: str, om_instance: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    def _unfit_tables(self, conn: dict[str, Any], entities: list[Any]) -> dict[str, tuple[str, str]]:
+        """Bảng không đọc được qua kết nối đã chọn: {om_entity_id: (mã, lý do)}. Không mở được nguồn thì không kết luận."""
+        out: dict[str, tuple[str, str]] = {}
+        db_type = str(conn["db_type"]).lower()
+        cfg = None
+        if not self.svc.production_mode:  # bản demo dùng một tệp SQLite thay cho mọi nguồn
+            return out
+        for ent in entities:
+            if not isinstance(ent, dict):
+                continue
+            eid = str(ent.get("om_entity_id") or ent.get("id") or "").strip()
+            fqn = str(ent.get("fqn") or ent.get("fullyQualifiedName") or "")
+            want = SERVICE_DB_TYPE.get(str(ent.get("service_type") or "").lower())
+            if want and want != db_type:
+                out[eid] = ("DB_TYPE_MISMATCH", f"Bảng nằm ở {ent['service_type']}, còn kết nối “{conn['name']}” là {db_adapters.get_adapter(db_type).label}. Chọn hoặc tạo kết nối đúng loại.")
+                continue
+            if cfg is False:
+                continue
+            _, _, sch, tbl = _parse_fqn_parts(fqn, str(ent.get("table_name") or ""))
+            sch, tbl = str(ent.get("physical_schema") or ent.get("schema_name") or sch), str(ent.get("physical_table") or ent.get("table_name") or tbl)
+            if not IDENT_RE.match(tbl) or (sch and not IDENT_RE.match(sch)):
+                continue
+            try:
+                cfg = cfg or self.svc.config_store.runtime_config(conn)
+                info = sp22_conn.describe_table(self.svc.config_store.connector, cfg, tbl, schema=sch)
+            except ValueError as exc:
+                log.info("Chưa kiểm tra được bảng khi liên kết: %s", exc)
+                info = {"reachable": False}
+            if not info["reachable"]:
+                cfg = False  # một lần không mở được thì thôi, không bắt người dùng chờ từng bảng
+            elif not info["exists"]:
+                out[eid] = ("TABLE_NOT_IN_SOURCE", f"Kết nối “{conn['name']}” không có bảng {sch}.{tbl}, hoặc tài khoản không được đọc bảng này.")
+        return out
+
+    def _classify_import_items(self, user: dict[str, Any], entities: list[dict[str, Any]], conn_id: str, om_instance: str, unfit: dict[str, tuple[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """So sánh từng thực thể chọn nhập với mapping & monitor hiện tại để phát hiện xung đột, đổi tên, trùng lặp."""
         plan_items: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
@@ -787,6 +831,9 @@ class SP17OpenMetadataSourceManager:
 
             if not self.svc.iam.domain_in_scope(user, dom):
                 conflicts.append({"om_entity_id": eid, "fqn": fqn, "code": "DOMAIN_OUT_OF_SCOPE", "message": f"Không có quyền trên domain '{dom or 'chưa gán'}'"})
+                continue
+            if eid in unfit:
+                conflicts.append({"om_entity_id": eid, "fqn": fqn, "code": unfit[eid][0], "message": unfit[eid][1]})
                 continue
             if not IDENT_RE.match(phys_table):
                 conflicts.append({"om_entity_id": eid, "fqn": fqn, "code": "INVALID_TABLE_IDENT", "message": f"Tên bảng vật lý không hợp lệ: '{phys_table}'"})
@@ -877,8 +924,9 @@ class SP17OpenMetadataSourceManager:
             return {"status_code": 404, "error": f"Không tìm thấy kết nối EW '{conn_id}'."}
 
         om_instance = self._om_instance_id()
+        unfit = self._unfit_tables(conn, entities)
         with self._lock:
-            items, conflicts = self._classify_import_items(auth["user"], entities, conn_id, om_instance)
+            items, conflicts = self._classify_import_items(auth["user"], entities, conn_id, om_instance, unfit)
             summary = {
                 "new_count": sum(1 for x in items if x["action"] == "NEW_IMPORT"),
                 "no_change_count": sum(1 for x in items if x["action"] == "NO_CHANGE"),
@@ -897,7 +945,7 @@ class SP17OpenMetadataSourceManager:
                 "items": items,
                 "conflicts": conflicts,
                 "summary": summary,
-                "has_blocking_conflicts": any(c["code"] in ("DOMAIN_OUT_OF_SCOPE", "INVALID_ENTITY", "INVALID_TABLE_IDENT", "INVALID_SCHEMA_IDENT", "FQN_OWNED_BY_OTHER_ENTITY") for c in conflicts),
+                "has_blocking_conflicts": any(c["code"] in ("DOMAIN_OUT_OF_SCOPE", "INVALID_ENTITY", "INVALID_TABLE_IDENT", "INVALID_SCHEMA_IDENT", "FQN_OWNED_BY_OTHER_ENTITY", "DB_TYPE_MISMATCH", "TABLE_NOT_IN_SOURCE") for c in conflicts),
             }
 
     def commit_om_import(self, session_id: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -924,8 +972,9 @@ class SP17OpenMetadataSourceManager:
         imported: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
 
+        unfit = self._unfit_tables(conn, entities)
         with self._lock:
-            items, conflicts = self._classify_import_items(user, entities, conn_id, om_instance)
+            items, conflicts = self._classify_import_items(user, entities, conn_id, om_instance, unfit)
             # Kiểm tra xung đột phiên bản đồng thời (2 quản trị viên cùng nhập!)
             if client_expected is not None:
                 for it in items:

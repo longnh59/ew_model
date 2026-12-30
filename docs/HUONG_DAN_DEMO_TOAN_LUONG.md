@@ -61,7 +61,7 @@ Dòng cuối của kết quả ghi kỳ dữ liệu, số dòng, số mã giao d
 | 2 | Quản trị > OpenMetadata | Các lớp dữ liệu ở trạng thái Đã đồng bộ |
 | 3 | Quản trị > Lịch chạy | Có tiến trình nền báo về |
 | 4 | Kết nối dữ liệu | Kết nối tới `bank_dwh` ở trạng thái Dùng được |
-| 5 | Kết nối AI của `de.bank` | Có khóa API của nhà cung cấp được phép dùng; phụ thuộc Q-71 |
+| 5 | Kết nối AI của `de.bank` | Có API key của nhà cung cấp được phép dùng; phụ thuộc Q-71 |
 
 Khi chưa có kết nối AI, bước 6 dùng cách lập phương án bằng tay tại mục 3.6.2.
 
@@ -76,7 +76,7 @@ Người thực hiện: quản trị viên.
 3. Nhập máy chủ `demo_bank_pg`, cổng `5432`, database `bank_dwh`, tài khoản `dwh_ro` và mật khẩu (biến `DEMO_PG_RO_PASS` trong tệp `.env.demo` trên máy chủ).
 4. Bấm **Kiểm tra kết nối**.
 
-Kết quả: hộp thoại hiện năm bước gồm trình điều khiển, kết nối máy chủ, đăng nhập, quyền chỉ đọc và đọc danh sách bảng. Bước không đạt ghi rõ nguyên nhân. Nút **Sửa thông tin** đưa con trỏ về ô cần sửa.
+Kết quả: hộp thoại hiện năm bước gồm driver, kết nối máy chủ, đăng nhập, quyền chỉ đọc và đọc danh sách bảng. Bước không đạt ghi rõ nguyên nhân. Nút **Sửa thông tin** đưa con trỏ về ô cần sửa.
 
 DEV đã có kết nối tới database này. Người trình diễn bấm **Đóng**, sau đó bấm **Hủy** để không tạo kết nối trùng.
 
@@ -89,7 +89,7 @@ Người thực hiện: quản trị viên.
 1. Mở **Quản trị > OpenMetadata**, bấm **Đồng bộ lại toàn bộ** và xác nhận.
 2. Mở **Kết nối dữ liệu**, bấm **Liên kết bảng OpenMetadata**.
 3. Chọn kết nối tới `bank_dwh` tại **Kết nối dùng để đọc bảng**.
-4. Chọn `demo_bank_pg` tại **Dịch vụ dữ liệu**.
+4. Chọn `demo_bank_pg` tại **Database service**.
 5. Bấm **Chọn tất cả … bảng đang lọc**. Hệ thống chọn bảng ở mọi trang và bỏ qua bảng đã liên kết.
 6. Bấm **Liên kết … bảng đã chọn**.
 
@@ -129,8 +129,8 @@ Kết quả: hệ thống báo Dùng được và nêu số dòng trước, sau 
 
 Người thực hiện: kỹ sư tạo, quản trị viên bật chính thức. Bước này làm một lần.
 
-1. Kỹ sư mở **Giám sát > Tạo giám sát**.
-2. Chọn kết nối, nhập bảng `ew_qa_sp24.qa_transaction`. Hệ thống điền bảng tương ứng trong OpenMetadata và cột kỳ dữ liệu.
+1. Kỹ sư mở **Giám sát > Tạo giám sát**, nhập **Tên giám sát**. Để trống thì hệ thống tự đặt theo dấu hiệu và bảng.
+2. Chọn kết nối, nhập bảng `ew_qa_sp24.qa_transaction`. Hệ thống điền bảng tương ứng trong OpenMetadata và cột kỳ dữ liệu. Khi OpenMetadata đã có test case hoặc profile của bảng, form liệt kê test case đã có và các gợi ý điền sẵn.
 3. Chọn dấu hiệu **Trùng khóa chính, khóa nghiệp vụ hoặc khóa tổ hợp**, cột cần đo `txn_id`.
 4. Để trống hai ngưỡng để dùng giá trị mặc định ghi mờ trong ô.
 5. Bấm **Chạy thử trên dữ liệu thật**. Bảng kết quả cho biết kỳ nào vượt ngưỡng và số sự cố sẽ mở.
@@ -148,7 +148,7 @@ Người thực hiện: kỹ sư.
 1. Mở **Giám sát**, bấm **Đo ngay** ở giám sát vừa tạo.
 2. Đọc giá trị đo và mức bình thường, bấm **Mở sự cố**.
 
-Kết quả: trang sự cố nêu chuyện gì đã xảy ra, bảng và báo cáo phía sau, người phụ trách, hạn xử lý và việc tiếp theo. Khi không bấm Đo ngay, bộ lập lịch đo theo lịch và mở sự cố.
+Kết quả: trang sự cố nêu chuyện gì đã xảy ra, bảng và báo cáo downstream, người phụ trách, hạn xử lý và việc tiếp theo. Khi không bấm Đo ngay, scheduler đo theo lịch và mở sự cố.
 
 ![Hình 5. Trang sự cố](14)
 
@@ -161,7 +161,7 @@ Người thực hiện: kỹ sư. Mục a chỉ làm lần đầu.
 a) Khai báo kết nối AI
 
 1. Bấm ảnh đại diện, chọn **Kết nối AI cá nhân**, bấm **Thêm kết nối AI**.
-2. Chọn nhà cung cấp, nhập địa chỉ API và khóa API. Khóa được mã hóa khi lưu và không hiển thị lại.
+2. Chọn nhà cung cấp, nhập API URL và API key. Khóa được mã hóa khi lưu và không hiển thị lại.
 3. Địa chỉ chưa được phép: bấm **Xin duyệt**. Quản trị viên mở cùng trang, duyệt tên miền trong tab **Nhà cung cấp được phép**. Kỹ sư bấm **Kiểm tra lại địa chỉ**.
 4. Bấm **Lưu và kiểm tra**, chọn mô hình.
 
@@ -246,8 +246,11 @@ Kết quả: sự cố ở trạng thái Đã xử lý. Tab **Lịch sử** ghi 
 |---|---|---|
 | Máy chủ yêu cầu mật khẩu nhưng chưa nhập | Kết nối chưa có mật khẩu, hoặc biến môi trường đã khai báo không có giá trị | Nhập mật khẩu trong form sửa kết nối |
 | Máy chủ không hỗ trợ đường truyền mã hóa | Máy chủ không bật TLS | Chọn mức Tự động nếu mạng nội bộ được phép không mã hóa |
-| Loại cơ sở dữ liệu ghi "máy chủ chưa cài" | Máy chủ ứng dụng thiếu trình điều khiển SQL Server hoặc Oracle | Cài trình điều khiển rồi dựng lại ứng dụng |
-| Nút Liên kết không bấm được | Bảng đang chọn thuộc nhiều database | Lọc theo Dịch vụ dữ liệu rồi chọn lại |
+| Loại cơ sở dữ liệu ghi "máy chủ chưa cài" | Máy chủ ứng dụng thiếu driver SQL Server hoặc Oracle | Cài driver rồi dựng lại ứng dụng |
+| Nút Liên kết không bấm được | Bảng đang chọn thuộc nhiều database | Lọc theo Database service rồi chọn lại |
+| Số bảng ít hơn OpenMetadata | Bảng hệ thống được ẩn, hoặc tài khoản đồng bộ không có quyền xem | Đối chiếu dòng "Đã nhận … bảng" trên trang liên kết bảng |
+| Bảng không liên kết được do khác loại | Kết nối đang chọn khác loại cơ sở dữ liệu với bảng | Tạo kết nối đúng loại rồi liên kết lại |
+| Giám sát ghi Không đo được | Cột, ngưỡng hoặc bảng không hợp lệ; nguyên nhân ghi ở cột Lần đo gần nhất | Bấm **Sửa cấu hình** |
 | Kỹ sư không tạo được giám sát trên một bảng | Bảng chưa được liên kết | Quản trị viên thực hiện bước 2 |
 | Đo ngay không mở sự cố | Giám sát ở chế độ Theo dõi thử, hoặc dữ liệu của kỳ không lỗi | Bật chính thức; chạy lại lệnh tại mục 2.3 |
 | Kiểm tra job báo sai mật khẩu | Mật khẩu `ew_fix` đã đổi ở lần chạy lệnh gần nhất | Sửa job, nhập mật khẩu mới |
@@ -266,7 +269,7 @@ bash /opt/ew_model/deploy/demo_multi_storage/sp24.sh clean --drop-schema
 
 ## 7. Phạm vi hỗ trợ cơ sở dữ liệu
 
-| Loại | Giám sát | Bắt buộc TLS | Sửa dữ liệu bằng job | Trình điều khiển trên DEV |
+| Loại | Giám sát | Bắt buộc TLS | Sửa dữ liệu bằng job | Driver trên DEV |
 |---|---|---|---|---|
 | PostgreSQL | Có | Có | Có | Đã cài |
 | MySQL, SingleStore | Có | Có | Có; chưa kiểm trên SingleStore | Đã cài |
@@ -282,7 +285,7 @@ Chưa hỗ trợ kết nối qua SSH tunnel, Oracle SID hoặc wallet, SQL Serve
 
 | Mã | Nội dung | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| Q-71 | Nhà cung cấp AI, khóa API và loại dữ liệu được phép gửi khi trình diễn trên DEV | Mục 2.4, 3.6.1 | Chờ xác nhận |
+| Q-71 | Nhà cung cấp AI, API key và loại dữ liệu được phép gửi khi trình diễn trên DEV | Mục 2.4, 3.6.1 | Chờ xác nhận |
 | Q-77 | Đơn vị cấp và giữ tài khoản ghi, thời gian giữ bảng sao lưu | Mục 3.3 | Chưa xác định |
 | Q-78 | Số dòng tối đa của mỗi job và danh sách bảng được phép sửa khi chạy chính thức | Mục 3.3 | Chưa xác định |
 

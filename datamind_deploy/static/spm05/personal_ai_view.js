@@ -46,7 +46,7 @@
           </div>
           <div id="aiSelfHostedNotice" class="notice-box ${initSpec && initSpec.is_self_hosted ? "" : "is-hidden"}">${UI.esc(initSpec ? initSpec.self_hosted_note_vi : "")}</div>
           <div class="form-group">
-            <label for="aiConnEndpoint">Địa chỉ API</label>
+            <label for="aiConnEndpoint">API URL</label>
             <input class="input mono" id="aiConnEndpoint" value="${UI.esc(isEdit ? existingConn.endpoint_url : (initSpec ? initSpec.default_endpoint : ""))}" placeholder="https://api.openai.com/v1">
             <span class="form-help">Đã điền sẵn theo nhà cung cấp. Chỉ sửa khi bạn dùng máy chủ riêng.</span>
             <div id="aiRoutes" class="stack-sm xs mono"></div>
@@ -66,7 +66,7 @@
               <span class="form-help">Chưa biết tên thì để trống. Lưu xong hệ thống tải danh sách để bạn chọn.</span>
             </div>
             <div class="form-group">
-              <label for="aiConnKey">${isEdit ? "Đổi khóa API (để trống nếu giữ khóa cũ)" : "Khóa API"}</label>
+              <label for="aiConnKey">${isEdit ? "Đổi API key (để trống nếu giữ khóa cũ)" : "API key"}</label>
               <input class="input mono" type="password" autocomplete="new-password" id="aiConnKey" placeholder="${isEdit ? "Đang lưu: " + UI.esc(existingConn.key_hint) : "Lấy ở trang quản lý của nhà cung cấp"}">
               <span class="form-help">Được mã hóa khi lưu, không hiện lại, không ai khác dùng được.</span>
             </div>
@@ -253,14 +253,14 @@
         tabHtml = `
           <section class="card stack-md">
             <div class="table-toolbar">
-              <p class="small muted">Chỉ bạn dùng được các kết nối này. Khóa API được mã hóa và không hiện lại.</p>
+              <p class="small muted">Chỉ bạn dùng được các kết nối này. API key được mã hóa và không hiện lại.</p>
               ${conns.length ? '<button type="button" class="btn btn-primary" id="btnAddPersonalAi">Thêm kết nối AI</button>' : ""}
             </div>
 
             ${!conns.length ? `
               <div class="ai-unconfigured-box">
                 <strong>Chưa có kết nối AI</strong>
-                <p class="small muted">AI giúp giải thích sự cố và soạn phương án sửa. Bạn cần địa chỉ API và khóa của một nhà cung cấp như OpenAI, Gemini, Claude, DeepSeek, hoặc máy chủ nội bộ như Ollama, vLLM.</p>
+                <p class="small muted">AI giúp giải thích sự cố và soạn phương án sửa. Bạn cần API URL và khóa của một nhà cung cấp như OpenAI, Gemini, Claude, DeepSeek, hoặc máy chủ nội bộ như Ollama, vLLM.</p>
                 <button type="button" class="btn btn-primary" id="btnAddPersonalAi">Thêm kết nối AI</button>
               </div>
             ` : `
@@ -277,13 +277,13 @@
                         ${UI.statusBadge(...connState(c))}
                       </div>
                       <div class="grid-2">
-                        <div class="kv-row"><span>Địa chỉ API</span><span class="mono xs">${UI.esc(c.endpoint_url)}</span></div>
+                        <div class="kv-row"><span>API URL</span><span class="mono xs">${UI.esc(c.endpoint_url)}</span></div>
                         <div class="kv-row"><label for="aiModel-${UI.esc(c.connection_id)}">Mô hình</label>${(c.discovered_models || []).length ? `
                           <select class="select" id="aiModel-${UI.esc(c.connection_id)}" data-quick-model-sel="${UI.esc(c.connection_id)}">
                             ${c.discovered_models.includes(c.model_id) ? "" : `<option value="${UI.esc(c.model_id || "")}">${UI.esc(c.model_id || "Chọn mô hình")}</option>`}
                             ${c.discovered_models.map(m => `<option value="${UI.esc(m)}" ${m === c.model_id ? "selected" : ""}>${UI.esc(m)}</option>`).join("")}
                           </select>` : `<strong class="mono xs">${UI.esc(c.model_id || "Chưa chọn")}</strong>`}</div>
-                        <div class="kv-row"><span>Khóa API</span><span class="mono xs">${UI.esc(c.key_hint)}</span></div>
+                        <div class="kv-row"><span>API key</span><span class="mono xs">${UI.esc(c.key_hint)}</span></div>
                         <div class="kv-row"><span>Kiểm tra gần nhất</span><span>${UI.esc(UI.time(c.last_verified_at) || "Chưa có")}${c.last_latency_ms != null ? ", trả lời sau " + UI.esc((c.last_latency_ms / 1000).toFixed(1)) + " giây" : ""}</span></div>
                       </div>
                       ${c.last_error_clean ? `<div class="inline-error">Lần kiểm tra cuối bị lỗi: ${UI.esc(UI.plain(c.last_error_clean))}</div>` : ""}
@@ -431,7 +431,7 @@
 
       container.querySelectorAll("[data-del-conn]").forEach(function (b) {
         b.addEventListener("click", function () {
-          UI.confirmDialog("Xóa kết nối AI?", "Khóa API đã lưu cũng bị xóa. Muốn dùng lại phải nhập khóa mới.", async function () {
+          UI.confirmDialog("Xóa kết nối AI?", "API key đã lưu cũng bị xóa. Muốn dùng lại phải nhập khóa mới.", async function () {
             try {
               await API.del(`/api/v2/me/ai-connections/${encodeURIComponent(b.dataset.delConn)}`);
               UI.showToast("Đã xóa kết nối AI", "success");

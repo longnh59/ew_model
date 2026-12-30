@@ -19,7 +19,7 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-25, các quyết định 
 | Bước | Người thực hiện | Kết quả |
 |---|---|---|
 | 1 | Quản trị viên khai báo job tại Quản trị > Job sửa dữ liệu, bấm kiểm tra rồi lưu | Biết trước số dòng trước và sau khi sửa; dữ liệu chưa đổi |
-| 2 | Bộ lập lịch phát hiện lỗi | Sự cố mở, giao cho đội phụ trách |
+| 2 | Scheduler phát hiện lỗi | Sự cố mở, giao cho đội phụ trách |
 | 3 | Kỹ sư bấm Đề xuất cách sửa | AI đọc bằng chứng và đề nghị phương án có bước dùng job |
 | 4 | Kỹ sư bấm Đồng ý và gửi duyệt | Phương án ở trạng thái chờ duyệt |
 | 5 | Người khác duyệt | Phương án sẵn sàng chạy |
@@ -44,7 +44,7 @@ Lần sửa được đưa vào bằng chứng gửi cho AI dưới dạng mã j
 
 - Trang sự cố nêu một việc tiếp theo kèm một nút. Người không có quyền làm bước đó thấy hệ thống đang chờ ai.
 - Mô tả sự cố viết bằng câu nghiệp vụ, có giá trị đo và mức chấp nhận được. Chuỗi kỹ thuật nằm trong phần chi tiết.
-- Form kết nối chỉ hiện ô cần cho loại CSDL đã chọn và báo trước loại nào máy chủ chưa cài trình điều khiển.
+- Form kết nối chỉ hiện ô cần cho loại CSDL đã chọn và báo trước loại nào máy chủ chưa cài driver.
 - Trang liên kết bảng có nút chọn tất cả bảng đang lọc trên mọi trang, bỏ qua bảng đã liên kết và ẩn bảng hệ thống. Mỗi lần chỉ liên kết bảng của một database.
 - Mỗi tham số có dòng giải thích tăng hoặc giảm thì kết quả thay đổi thế nào. Trang Tham số phát hiện có ví dụ tính theo số đang nhập.
 - Thời hạn xử lý theo mức quan trọng và đội nhận tin khi quá hạn sửa được trên trang Tham số phát hiện. Đội không có trong OpenMetadata thì tin được gửi cho đội phụ trách bảng.

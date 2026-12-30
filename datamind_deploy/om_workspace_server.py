@@ -320,6 +320,11 @@ def _v2_monitors_preview(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_monitors_suggest(svc, _m, _body, headers, query):
+    r = svc.monitor_suggestions(_extract_session_id(headers, query), (query.get("asset_fqn") or [""])[0])
+    return r.get("status_code", 200), r
+
+
 def _v2_monitors_save(svc, _m, body, headers, query):
     r = svc.save_monitor(_extract_session_id(headers, query), body)
     return r.get("status_code", 200), r
@@ -788,6 +793,7 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/ai/hub$"), _v2_ai_hub),
     ("POST", re.compile(r"^/api/v2/ai/sessions/(?P<id>[A-Za-z0-9_-]+)/feedback$"), _v2_ai_feedback),
     ("GET", re.compile(r"^/api/v2/monitors$"), _v2_monitors_list),
+    ("GET", re.compile(r"^/api/v2/monitors/suggestions$"), _v2_monitors_suggest),
     ("POST", re.compile(r"^/api/v2/monitors/preview$"), _v2_monitors_preview),
     ("POST", re.compile(r"^/api/v2/monitors$"), _v2_monitors_save),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),

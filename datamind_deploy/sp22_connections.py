@@ -20,7 +20,7 @@ RUNTIME_SECRET_KEY = "_runtime_password"
 FILE_DB_TYPES = frozenset({"sqlite", "duckdb"})
 # Đổi một trong các trường này là đổi đích nhận mật khẩu: bắt buộc nhập lại (REQ-11)
 ENDPOINT_FIELDS = ("db_type", "host", "port", "database", "username", "tls")
-# DEC-77: mức mã hóa đường truyền chọn được theo loại CSDL; để trống là theo mặc định của trình điều khiển.
+# DEC-77: mức mã hóa đường truyền chọn được theo loại CSDL; để trống là theo mặc định của driver.
 # SQL Server luôn mã hóa nên chỉ còn mức kiểm chứng chỉ. ponytail: Oracle (TCPS, wallet) chưa có máy để thử, thêm khi có nguồn thật.
 TLS_MODES = {"postgresql": ("require", "verify"), "mysql_singlestore": ("require", "verify"), "clickhouse": ("require", "verify"), "sqlserver": ("verify",)}
 _IP_RE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])|(?<![\w:])(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}(?![\w:])")
@@ -49,7 +49,7 @@ class RuntimeSecret:
 
 
 def tls_options(db_type: str, mode: str) -> dict[str, Any]:
-    """Tham số mã hóa cho trình điều khiển. "require": không mã hóa được thì không kết nối; "verify": thêm kiểm chứng chỉ theo CA của máy chủ (SSL_CERT_FILE nếu có)."""
+    """Tham số mã hóa cho driver. "require": không mã hóa được thì không kết nối; "verify": thêm kiểm chứng chỉ theo CA của máy chủ (SSL_CERT_FILE nếu có)."""
     if not mode:
         return {}
     verify = mode == "verify"
@@ -115,6 +115,21 @@ def explain_failure(exc: BaseException | str) -> tuple[str, str]:
     return "", "Chưa xác định được nguyên nhân. Xem chi tiết kỹ thuật."
 
 
+# Lỗi khi chạy giám sát: cấu hình hoặc bảng đã đổi, khác với lỗi kết nối ở trên
+_RUN_CAUSES: tuple[tuple[str, str], ...] = (
+    (r"column .*does not exist|unknown column|no such column|missing columns|unknown_identifier", "Bảng không có một cột mà giám sát này dùng."),
+    (r"relation .* does not exist|table .*doesn't exist|no such table|unknown table|unknown_table|không có bảng", "Kết nối này không có bảng cần đo. Kiểm tra bảng có được liên kết với đúng kết nối không."),
+    (r"tên (cột|column)|column_name|định danh|identifier", "Chưa chọn cột cần đo, hoặc tên cột không hợp lệ."),
+    (r"threshold|ngưỡng|khoảng \[?0", "Ngưỡng đã lưu không hợp lệ."),
+    (r"valueerror", "Cấu hình giám sát không hợp lệ."),
+)
+
+
+def explain_run_failure(detail: str) -> str:
+    low = detail.lower()
+    return next((msg for pat, msg in _RUN_CAUSES if re.search(pat, low)), "") or explain_failure(detail)[1]
+
+
 def _step(key: str, label: str, status: str, detail: str = "") -> dict[str, str]:
     return {"key": key, "label": label, "status": status, "detail": detail}
 
@@ -144,7 +159,7 @@ def _read_only_check(con: Any, db_type: str) -> tuple[str, str]:
 
 
 def probe_connection(connector: Any, cfg: dict[str, Any], *, table_limit: int = 50) -> dict[str, Any]:
-    """REQ-02: trình điều khiển -> máy chủ -> đăng nhập -> chỉ đọc -> danh sách bảng; dừng ở bước lỗi đầu tiên."""
+    """REQ-02: driver -> máy chủ -> đăng nhập -> chỉ đọc -> danh sách bảng; dừng ở bước lỗi đầu tiên."""
     import sp07_config_and_scheduler as sp07_mod
 
     db_type = str(cfg.get("db_type") or "").lower()
@@ -154,7 +169,7 @@ def probe_connection(connector: Any, cfg: dict[str, Any], *, table_limit: int = 
     is_file = db_type in FILE_DB_TYPES
     t0 = time.monotonic()
     labels = {
-        "driver": "Trình điều khiển", "server": "Tệp dữ liệu" if is_file else "Kết nối máy chủ",
+        "driver": "Driver", "server": "Tệp dữ liệu" if is_file else "Kết nối máy chủ",
         "login": "Mở tệp" if is_file else "Đăng nhập", "read_only": "Quyền chỉ đọc", "tables": "Đọc danh sách bảng",
     }
     steps: list[dict[str, str]] = []
@@ -172,7 +187,7 @@ def probe_connection(connector: Any, cfg: dict[str, Any], *, table_limit: int = 
         }
 
     if not sp07_mod._is_driver_installed(db_type):
-        msg = f"Máy chủ ứng dụng chưa cài trình điều khiển cho {adapter.label}. Cần quản trị hệ thống cài đặt."
+        msg = f"Máy chủ ứng dụng chưa cài driver cho {adapter.label}. Cần quản trị hệ thống cài đặt."
         steps.append(_step("driver", labels["driver"], "FAIL", msg))
         return done(False, field="db_type", cause=msg, exc=f"Thiếu một trong các gói: {', '.join(adapter.driver_modules)}",
                     verification_mode="UNVERIFIED_MISSING_DRIVER")

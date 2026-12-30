@@ -54,7 +54,7 @@
     if (!c.enabled) return ["INACTIVE", "Đã tắt"];
     if (c.access_status === "VERIFIED_LOCAL" || c.access_status === "VERIFIED_REMOTE") return ["PASS", "Dùng được"];
     if (c.access_status === "ACCESS_FAILED") return ["FAIL", "Lỗi kết nối"];
-    if (c.access_status === "UNVERIFIED_MISSING_DRIVER") return ["WARN", "Thiếu trình điều khiển"];
+    if (c.access_status === "UNVERIFIED_MISSING_DRIVER") return ["WARN", "Thiếu driver"];
     return ["NOT_EVALUATED", "Chưa kiểm tra"];
   }
 
@@ -221,7 +221,7 @@
     let editing = null;
     let errField = "";
 
-    // Mức mã hóa: để trống là theo mặc định của trình điều khiển, có thể không mã hóa mà không báo
+    // Mức mã hóa: để trống là theo mặc định của driver, có thể không mã hóa mà không báo
     const TLS = { require: ["Bắt buộc mã hóa", "Không mã hóa được thì không kết nối. Dùng cho máy chủ có chứng chỉ tự ký."],
       verify: ["Bắt buộc mã hóa và kiểm tra chứng chỉ", "An toàn nhất: chặn cả máy chủ giả mạo. Máy chủ phải có chứng chỉ hợp lệ, đúng với tên đã nhập."] };
     const tlsAuto = t => t === "sqlserver" ? "Luôn mã hóa, không kiểm tra chứng chỉ của máy chủ." : t === "clickhouse" ? "Chỉ mã hóa khi dùng cổng 443 hoặc 8443."
@@ -242,7 +242,7 @@
       get("dbDatabaseLabel").textContent = d.db_type === "oracle" ? "Tên dịch vụ (service name)" : "Tên database";
       get("dbSchema").closest(".form-group").classList.toggle("is-hidden", ["mysql_singlestore", "clickhouse"].includes(d.db_type));
       get("dbPassEnv").closest(".form-group").classList.toggle("is-hidden", isFile());
-      get("dbDriver").textContent = d.driver_installed ? "" : "Máy chủ ứng dụng chưa cài trình điều khiển cho loại này. Lưu được cấu hình nhưng chưa kết nối được.";
+      get("dbDriver").textContent = d.driver_installed ? "" : "Máy chủ ứng dụng chưa cài driver cho loại này. Lưu được cấu hình nhưng chưa kết nối được.";
     };
     const open = c => {
       form.reset();
@@ -339,7 +339,7 @@
           <input type="search" class="input" id="omPickSearch" placeholder="Gõ tên bảng hoặc schema">
         </div>
         <div class="form-group">
-          <label for="omPickService">Dịch vụ dữ liệu</label>
+          <label for="omPickService">Database service</label>
           <select class="select" id="omPickService"><option value="">Tất cả</option></select>
         </div>
       </div>
@@ -348,6 +348,7 @@
         <span class="xs muted" id="omPageMeta">Chưa tải</span>
         <button type="button" class="btn btn-sm" id="omNextPage" disabled>Trang sau</button>
       </div>
+      <p class="small muted" id="omReceived"></p>
       <div class="row-wrap">
         <button type="button" class="btn btn-sm" id="omPickAll" disabled>Chọn tất cả</button>
         <button type="button" class="btn btn-sm btn-ghost is-hidden" id="omPickNone">Bỏ chọn hết</button>
@@ -382,7 +383,7 @@
       // Một kết nối chỉ mở một database: chọn lẫn thì có bảng bị gắn sai nguồn mà không ai biết
       const dbs = new Set([...selected.values()].map(it => `${it.service_name}.${it.database_name}`));
       lastPreview = null;
-      get("omImportPreview").innerHTML = dbs.size > 1 ? `<div class="notice-box small">Các bảng đang chọn nằm ở ${dbs.size} cơ sở dữ liệu khác nhau (${UI.esc([...dbs].join(", "))}). Mỗi lần chỉ liên kết bảng của một cơ sở dữ liệu: lọc theo Dịch vụ dữ liệu rồi chọn lại.</div>`
+      get("omImportPreview").innerHTML = dbs.size > 1 ? `<div class="notice-box small">Các bảng đang chọn nằm ở ${dbs.size} cơ sở dữ liệu khác nhau (${UI.esc([...dbs].join(", "))}). Mỗi lần chỉ liên kết bảng của một cơ sở dữ liệu: lọc theo Database service rồi chọn lại.</div>`
         : n && !get("omPickConn").value ? '<p class="small">Chọn kết nối dùng để đọc các bảng này.</p>' : "";
       get("omCommitBtn").disabled = !n || dbs.size > 1 || !get("omPickConn").value;
       get("omPickCount").textContent = n ? `Đã chọn ${n} bảng` : "Chưa chọn bảng nào";
@@ -426,13 +427,15 @@
       try {
         const res = await API.get(catalogUrl(p, 10));
         const items = res.items || [];
+        const rc = res.received;
         metaEl.textContent = `Trang ${res.page} · ${items.length}/${res.total} bảng`;
+        get("omReceived").textContent = rc ? `Đã nhận ${rc.total} bảng từ OpenMetadata.${rc.system ? ` Ẩn ${rc.system} bảng hệ thống (information_schema, pg_catalog, performance_schema…).` : ""}${rc.out_of_scope ? ` ${rc.out_of_scope} bảng nằm ngoài miền của bạn.` : ""} Thiếu bảng so với OpenMetadata thì kiểm tra quyền xem của tài khoản đồng bộ.` : "";
         get("omPrevPage").disabled = res.page <= 1;
         get("omNextPage").disabled = !res.has_more;
         get("omPickAll").disabled = !res.total;
         get("omPickAll").textContent = `Chọn tất cả ${res.total} bảng${get("omPickSearch").value.trim() || get("omPickService").value ? " đang lọc" : ""}`;
         if (!items.length) {
-          listEl.innerHTML = UI.emptyState("Không có bảng phù hợp", "Thử đổi từ khóa hoặc dịch vụ dữ liệu.");
+          listEl.innerHTML = UI.emptyState("Không có bảng phù hợp", "Thử đổi từ khóa hoặc database service.");
           return;
         }
         listEl.innerHTML = `<div class="table-wrap"><table class="data-table">
