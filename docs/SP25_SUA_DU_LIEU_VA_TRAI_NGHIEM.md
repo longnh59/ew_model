@@ -12,7 +12,7 @@ Tài liệu mô tả hành vi của mã nguồn sau SP-25, các quyết định 
 | DEC-74 | Kết quả đo lại được dùng làm bằng chứng phục hồi dù mốc cập nhật của bảng không mới hơn trong hai trường hợp: lần đo diễn ra sau một lần sửa thành công, hoặc giám sát thuộc nhóm dữ liệu đến muộn (DQ-13). Giám sát số dòng tạo mới được điền sẵn số dòng tối thiểu bằng 1 | Người phụ trách sản phẩm giao chọn cách xử lý (Q-74, Q-75) | Đã cài đặt |
 | DEC-75 | Phiên đăng nhập được giữ khi tải lại trang và mất khi đóng tab hoặc đăng xuất | Yêu cầu giảm thao tác | Đã cài đặt |
 | DEC-76 | Giới hạn độ dài trả lời mặc định của AI là 4.000 token. Người dùng đổi được trong khoảng 32 đến 32.768 | Phương án thử nghiệm bị cắt ở mức 1.200 | Đã cài đặt; giá trị chờ xác nhận (Q-76) |
-| DEC-77 | Mỗi kết nối chọn mức mã hóa đường truyền: tự động, bắt buộc mã hóa, bắt buộc mã hóa và kiểm tra chứng chỉ. SQL Server luôn mã hóa nên chỉ có thêm mức kiểm tra chứng chỉ. Oracle chưa có lựa chọn này. Đổi mức mã hóa thì phải nhập lại mật khẩu | Yêu cầu form kết nối dùng được cho mọi loại CSDL | Đã cài đặt. Đã kiểm trên MariaDB có và không có TLS, PostgreSQL không có TLS; chưa kiểm với máy chủ ClickHouse và SQL Server thật |
+| DEC-77 | Mỗi kết nối chọn mức mã hóa đường truyền: tự động, bắt buộc mã hóa, bắt buộc mã hóa và kiểm tra chứng chỉ. SQL Server luôn mã hóa nên chỉ có thêm mức kiểm tra chứng chỉ. Oracle chưa có lựa chọn này. Đổi mức mã hóa thì phải nhập lại mật khẩu | Yêu cầu form kết nối dùng được cho mọi loại CSDL | Đã cài đặt. Đã kiểm trên MariaDB và PostgreSQL, có và không có TLS; chưa kiểm với máy chủ ClickHouse và SQL Server thật |
 
 ## 2. Luồng sửa dữ liệu
 
