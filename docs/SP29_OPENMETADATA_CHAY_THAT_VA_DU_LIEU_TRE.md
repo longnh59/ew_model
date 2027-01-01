@@ -7,7 +7,7 @@ Tài liệu mô tả bộ dữ liệu, job và test case do OpenMetadata và Air
 | ID | Nội dung | Trạng thái |
 |---|---|---|
 | DEC-86 | EW đọc trạng thái lần chạy gần nhất của job (pipeline) từ OpenMetadata và hiển thị job lỗi trên sự cố của các bảng mà job đó nạp, kể cả qua bảng upstream. EW không đọc trực tiếp Airflow. | Đã thực hiện |
-| DEC-87 | Khi đồng bộ thấy test case của một sự cố đang mở đã đạt trở lại, EW tự ghi kết quả đo lại và chuyển sự cố sang chờ xác minh phục hồi. Người có quyền vẫn là người đóng sự cố. | Chờ xác nhận Q-88 |
+| DEC-87 | Khi đồng bộ thấy test case của một sự cố đang mở đã đạt trở lại, EW tự ghi kết quả đo lại và chuyển sự cố sang chờ xác minh phục hồi. Người có quyền vẫn là người đóng sự cố. | Đã xác nhận (Q-88) |
 
 ## 2. Bộ kiểm thử
 
@@ -113,7 +113,7 @@ Số dòng trong profile của PostgreSQL là số ước lượng tại lần `
 
 | ID | Nội dung cần xác nhận | Phần chịu ảnh hưởng | Trạng thái |
 |---|---|---|---|
-| Q-88 | EW tự chuyển sự cố sang chờ xác minh phục hồi khi OpenMetadata đo lại đạt | DEC-87 | Chờ xác nhận; đang bật |
+| Q-88 | EW tự chuyển sự cố sang chờ xác minh phục hồi khi OpenMetadata đo lại đạt | DEC-87 | Đã xác nhận ngày 01/01/2027: giữ tự chuyển |
 | Q-89 | Cơ sở dữ liệu nguồn chạy `ANALYZE` tự động đủ thường xuyên để profile phản ánh đúng số dòng | Mục 6 | Chờ xác nhận |
 
 ## 8. Kết quả kiểm thử
