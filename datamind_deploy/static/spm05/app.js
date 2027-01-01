@@ -104,26 +104,40 @@
       ev.preventDefault(); // nếu không, chính phím Enter này sẽ bấm nút Đóng vừa được focus trong ngăn kết quả
       globalSearch(ev.target.value.trim());
     });
-    document.getElementById("btnNotifDrawer").addEventListener("click", async function () {
-      try {
-        const ws = await API.get("/api/v2/my-workspace?scope=all&page=1&page_size=5");
-        const p1s = (ws.items || []).filter(function (i) { return i.priority === "P1"; });
-        UI.openDrawer("Sự cố khẩn cấp", `
-          <div class="stack-sm">
-            ${p1s.map(function (i) {
-              return `<div class="card stack-sm">
-                <div class="row-wrap">${UI.priorityBadge(i.priority)} ${UI.statusBadge(i.notification_status)}</div>
-                <strong class="small">${UI.esc(i.incident_id)} · ${UI.esc(i.title)}</strong>
-                <button type="button" class="btn btn-sm btn-primary" data-notif-open="${UI.esc(i.incident_id)}">Mở sự cố</button>
-              </div>`;
-            }).join("") || UI.emptyState("Không có sự cố khẩn cấp", "")}
-          </div>
-        `);
-        document.querySelectorAll("[data-notif-open]").forEach(function (b) {
-          b.addEventListener("click", function () { UI.closeDrawer(); navigate("incident_detail", { incidentId: b.dataset.notifOpen }); });
-        });
-      } catch (err) { UI.showToast(err.message, "error"); }
-    });
+    document.getElementById("btnNotifDrawer").addEventListener("click", openNotifications);
+    setInterval(() => { if (!document.hidden && state.user) refreshNotifications(); }, 60000);
+  }
+
+  // Số chưa đọc trên chuông; mở ngăn là đã đọc
+  async function refreshNotifications() {
+    try {
+      const n = await API.get("/api/v2/notifications");
+      state.notifications = n;
+      const btn = document.getElementById("btnNotifDrawer");
+      btn.innerHTML = UI.icon("bell") + (n.unread ? `<span class="notif-badge" aria-hidden="true">${n.unread > 9 ? "9+" : n.unread}</span>` : "");
+      btn.setAttribute("aria-label", n.unread ? `Thông báo, ${n.unread} chưa đọc` : "Thông báo");
+      return n;
+    } catch (err) { console.warn("Chưa đọc được thông báo:", err.message); return null; }
+  }
+
+  async function openNotifications() {
+    const n = await refreshNotifications();
+    if (!n) { UI.showToast("Chưa đọc được thông báo. Thử lại sau ít phút.", "error"); return; }
+    UI.openDrawer("Thông báo", n.items.length ? `<div class="stack-sm">${n.items.map((x, i) => `<button type="button" class="search-hit ${x.unread ? "is-unread" : ""}" data-notif="${i}">
+        <span class="row-wrap">${x.priority ? UI.priorityBadge(x.priority) : ""}<strong>${UI.esc(x.text)}</strong>${x.unread ? '<span class="badge badge-info">Mới</span>' : ""}</span>
+        <span class="small">${UI.esc(UI.plain(x.detail))}</span><span class="xs muted">${UI.esc(UI.time(x.at))}</span></button>`).join("")}</div>`
+      : UI.emptyState("Chưa có thông báo", "Sự cố mới, việc được giao, phương án chờ duyệt và dự báo sẽ hiện ở đây."));
+    document.querySelectorAll("[data-notif]").forEach(b => b.addEventListener("click", () => {
+      const x = n.items[Number(b.dataset.notif)];
+      UI.closeDrawer();
+      if (x.monitor_id) navigate("monitor_config", { tab: "list", monitorId: x.monitor_id });
+      else if (x.incident_id) navigate("incident_detail", { incidentId: x.incident_id, tab: x.tab });
+      else navigate(x.page);
+    }));
+    if (n.unread) {
+      await API.post("/api/v2/notifications/seen", { last_id: n.items[0].id }).catch(err => console.warn("Chưa lưu được trạng thái đã đọc:", err.message));
+      refreshNotifications();
+    }
   }
 
   async function globalSearch(q) {
@@ -154,8 +168,15 @@
 
   // Trang con của Quản trị: đi thẳng từ menu trái thay vì qua hai tầng tab.
   const ADMIN_PAGES = [["ops", "Tình trạng hệ thống", "health"], ["om", "OpenMetadata", "database"], ["iam", "Người dùng và quyền", "gov"], ["assets", "Bảng và chủ sở hữu", "database"], ["detector", "Tham số phát hiện", "config"],
-    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "Cổng AI", "ai"], ["agents", "Tác tử xử lý sự cố", "ai"], ["audit", "Nhật ký", "search"]];
+    ["scheduler", "Lịch chạy", "work"], ["notify", "Thông báo", "bell"], ["ai_gateway", "AI Gateway", "ai"], ["agents", "Agent xử lý sự cố", "ai"], ["repairs", "Job sửa dữ liệu", "config"], ["audit", "Nhật ký", "search"]];
   const IAM_PAGES = ["units", "groups", "roles", "org_tree", "om_users", "om_roles", "om_policies", "why_access"];
+
+  // Người chỉ xem (ví dụ Quản lý) không thấy các trang chỉ có nút cấu hình; Job sửa dữ liệu chỉ dành cho quản trị viên
+  const adminPages = () => {
+    const may = p => (state.user?.permissions || []).includes(p);
+    const viewOnly = !["manage_governance", "manage_sync", "execute_plan", "configure_monitor"].some(may);
+    return ADMIN_PAGES.filter(([id]) => (!viewOnly || ["assets", "detector", "audit"].includes(id)) && (id !== "repairs" || may("manage_governance")));
+  };
 
   function renderNav() {
     const navEl = document.getElementById("sidebarNav");
@@ -168,7 +189,7 @@
     const plain = ids => ids.flatMap(items).map(n => button(n.label, n.icon, isOn(n.id), `data-nav-id="${UI.esc(n.id)}"`)).join("");
     navEl.innerHTML = group("Vận hành", plain(["my_workspace", "incident_center", "data_health"]))
       + group("Thiết lập giám sát", plain(["sources", "monitor_config"]))
-      + (items("governance").length ? `<details class="nav-group" ${state.currentView === "governance" || state.adminNavOpen ? "open" : ""}><summary class="nav-item" title="Quản trị">${UI.icon("gov")}<span class="nav-label">Quản trị</span></summary>` + ADMIN_PAGES.map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("") + "</details>" : "");
+      + (items("governance").length ? `<details class="nav-group" ${state.currentView === "governance" || state.adminNavOpen ? "open" : ""}><summary class="nav-item" title="Quản trị">${UI.icon("gov")}<span class="nav-label">Quản trị</span></summary>` + adminPages().map(([id, label, icon]) => button(label, icon, state.currentView === "governance" && tab === id, id === "ops" ? 'data-nav-id="governance"' : `data-gov-tab="${id}"`)).join("") + "</details>" : "");
     navEl.scrollTop = top;
     const adminNav = navEl.querySelector(".nav-group > summary");
     if (adminNav) adminNav.addEventListener("click", () => { state.adminNavOpen = !adminNav.parentElement.open; });
@@ -183,11 +204,14 @@
     }).join("");
   }
 
+  let replaceHash = true; // lần mở đầu tiên và khi bấm Back: sửa địa chỉ tại chỗ, không thêm mục lịch sử
   function updateHash(view, params) {
     let h = "#/" + view;
     if (view === "incident_detail" && params && params.incidentId) h = "#/incident/" + encodeURIComponent(params.incidentId);
     else if (view === "asset_detail" && params && params.fqn) h = "#/asset/" + encodeURIComponent(params.fqn);
-    if (window.location.hash !== h) history.replaceState(null, "", h);
+    else if (view === "governance" && params.tab && params.tab !== "ops") h = "#/governance/" + params.tab;
+    if (window.location.hash !== h) history[replaceHash || !window.location.hash ? "replaceState" : "pushState"](null, "", h);
+    replaceHash = false;
   }
 
   function parseInitialHash() {
@@ -198,6 +222,10 @@
     const src = qs.get("source") || "";
     if (h.startsWith("incident/")) return { view: "incident_detail", params: { incidentId: decodeURIComponent(h.slice(9)), source: src } };
     if (h.startsWith("asset/")) return { view: "asset_detail", params: { fqn: decodeURIComponent(h.slice(6)), source: src } };
+    if (h.startsWith("governance")) {
+      const tab = h.slice(11);
+      return { view: "governance", params: { tab: ADMIN_PAGES.some(p => p[0] === tab) || IAM_PAGES.includes(tab) ? tab : "ops", source: src } };
+    }
     if (h) return { view: h, params: { source: src } };
     return { view: "my_workspace", params: { source: src } };
   }
@@ -215,11 +243,18 @@
       params = {};
       UI.showToast("Trang này nằm ngoài quyền truy cập của bạn.", "error");
     }
+    const old_view = state.currentView;
     state.currentView = view;
     if (view === "my_workspace" || view === "incident_center") state.lastListView = view;
     if (params.incidentId) state.currentIncidentId = params.incidentId;
     if (params.fqn) state.currentAssetFqn = params.fqn;
-    if (view === "governance") state.govTab = params.tab || state.govTab;
+    if (view === "governance") {
+      const pages = adminPages().map(p => p[0]);
+      state.govTab = params.tab || state.govTab;
+      if (ADMIN_PAGES.some(p => p[0] === state.govTab) && !pages.includes(state.govTab)) state.govTab = pages[0];
+      params = { ...params, tab: state.govTab };
+    }
+    if (old_view !== view) UI.clearToasts();
     updateHash(view, params);
     renderNav();
     // Thay hẳn khung nội dung: màn hình cũ còn chờ máy chủ sẽ ghi vào khung đã gỡ, không đè lên trang mới.
@@ -243,7 +278,7 @@
       DataHealthView.render(main, state, navigate, params);
     } else if (view === "asset_detail") {
       renderBreadcrumb(["Sức khỏe dữ liệu", params.fqn || state.currentAssetFqn || "Tài sản"]);
-      DataHealthView.renderAsset(main, state, navigate, params.fqn || state.currentAssetFqn);
+      DataHealthView.renderAsset(main, state, navigate, params.fqn || state.currentAssetFqn, params.tab || "overview");
     } else if (view === "incident_center") {
       renderBreadcrumb(["Sự cố"]);
       IncidentView.renderCenter(main, state, navigate);
@@ -291,6 +326,7 @@
     const boot = await API.get("/api/v2/bootstrap");
     if (!boot.user || !boot.user.active) throw new Error("Tài khoản đã ngừng hoạt động.");
     state.user = boot.user;
+    UI.setTeams(boot.teams);
     state.incidentTab = "overview";
     state.govTab = "ops";
     state.aiPanelOpen = null;
@@ -299,12 +335,13 @@
     const notice = document.getElementById("accessNotice");
     notice.classList.toggle("is-hidden", !boot.access_notice);
     notice.innerHTML = boot.access_notice ? `<strong>${UI.esc(boot.access_notice.message)}</strong> ${UI.esc(boot.access_notice.next_step)}` : "";
-    if (boot.demo?.allow_demo_switch) sessionStorage.setItem("spm05_session", sessionId);
+    sessionStorage.setItem("spm05_session", sessionId); // DEC-75: giữ phiên khi F5, mất khi đóng tab hoặc đăng xuất
     document.getElementById("loginPage").classList.add("is-hidden");
     document.getElementById("accessForm").replaceChildren();
     document.getElementById("appShell").classList.remove("is-hidden");
     state.navigation = boot.navigation || [];
     state.identities = (boot.demo && boot.demo.identities) || [];
+    refreshNotifications();
 
     const avBtn = document.getElementById("btnUserAvatar");
     const avName = document.getElementById("avatarUserName");
@@ -314,15 +351,16 @@
       avBtn.textContent = (parts.length >= 2 ? (parts[0][0] + parts[parts.length - 1][0]) : parts[0].slice(0, 2)).toUpperCase();
     }
     if (avName && boot.user) avName.textContent = boot.user.display_name || boot.user.user_id;
-    if (avRole && boot.user) avRole.textContent = `${UI.roleVi(boot.user.role)} · ${(boot.user.domains || []).join(", ") || "Không"}`;
+    if (avRole && boot.user) avRole.textContent = `${UI.roleVi(boot.user.role)} · ${(boot.user.domains || []).map(d => d === "*" ? "Tất cả miền" : UI.unitVi(d)).join(", ") || "Chưa có miền"}`;
 
-    document.getElementById("demoBannerText").textContent = boot.demo?.allow_demo_switch ? "Bản thử nghiệm · Tài khoản mô phỏng" : "Đã đăng nhập qua hệ thống định danh";
+    document.getElementById("demoBannerText").textContent = boot.demo?.allow_demo_switch ? "Bản thử nghiệm · Tài khoản mô phỏng" : "";
+    document.getElementById("demoBanner").classList.toggle("is-hidden", !boot.demo?.allow_demo_switch);
     document.getElementById("userContextMeta").textContent = `${UI.roleVi(boot.user.role)} · ${boot.user.organization ? UI.unitVi(boot.user.organization.unit)+" / "+boot.user.organization.group : (boot.user.teams || []).join(", ")}`;
     const sysInfoEl = document.getElementById("systemBuildInfo");
     if (sysInfoEl && boot.system_info) {
       const si = boot.system_info;
       state.systemInfo = si;
-      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${(si.git_sha || "unknown") === "unknown" ? "chưa ghi nhận mã phiên bản" : (si.git_branch === "unknown" ? "" : si.git_branch + "@") + si.git_short_sha}`;
+      sysInfoEl.textContent = `${si.app_version || "SP-18.1"} · ${si.runtime_mode || "DEMO"} · ${(si.git_sha || "unknown") === "unknown" ? "chưa ghi nhận mã phiên bản" : si.git_short_sha}`;
       sysInfoEl.title = `Branch: ${si.git_branch || "unknown"} | Commit: ${si.git_sha || "unknown"} | Mode: ${si.runtime_mode || "DEMO"}`;
     }
 
@@ -353,6 +391,8 @@
     window.addEventListener("hashchange", function () {
       if (!state.user) return;
       const next = parseInitialHash();
+      replaceHash = true;
+      UI.closeModal(); UI.closeDrawer();
       navigate(next.view, next.params);
     });
     const sel = document.getElementById("identitySelect");

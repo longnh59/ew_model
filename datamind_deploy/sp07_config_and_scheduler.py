@@ -22,6 +22,8 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import ssl
+from statistics import median
 import sys
 import threading
 import time
@@ -128,6 +130,49 @@ def breach_confirmed(previous: list[bool], consecutive_n: int) -> bool:
     return len(previous) >= need and all(previous[:need])
 
 
+# DEC-83: tham số dự báo, chờ xác nhận Q-83. horizon = 0 thì tắt
+FORECAST_DEFAULTS = {"forecast_min_points": 5, "forecast_horizon": 3, "forecast_consistency": 0.8}
+FORECAST_WINDOW = 14  # bằng cửa sổ của Chạy thử và trang Sức khỏe dữ liệu
+# Các nhóm đo trạng thái lúc này (độ trễ, schema, job, sự cố upstream, cam kết), không đo lại được cho kỳ đã qua
+NO_HISTORY_DQ = ("DQ-01", "DQ-09", "DQ-10", "DQ-12", "DQ-16")
+
+
+def series_key(mon: dict[str, Any], cfg: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps([mon["asset_fqn"], mon.get("column_name"), cfg], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def alert_limit(dq: str, spec: dict[str, Any], ev: dict[str, Any]) -> tuple[str, float] | None:
+    """Mức cố định mà vượt qua là báo. So với lịch sử thì mức đổi theo từng kỳ nên không dự báo được."""
+    if dq == "DQ-02":
+        return ("low", float(spec["min_rows"])) if spec.get("min_rows") is not None else None
+    if dq == "DQ-03":
+        marks = [float(spec[k]) for k in ("warn_threshold", "fail_threshold") if spec.get(k) is not None]
+        return ("high", min(marks)) if marks else None
+    rng = ev.get("expected_range")
+    return ("high", float(rng[1])) if ev.get("method") == "RULE" and isinstance(rng, list) and len(rng) == 2 and rng[1] else None
+
+
+def forecast_breach(values: list[float], limit: tuple[str, float] | None, params: dict[str, Any]) -> dict[str, Any] | None:
+    """DEC-83: xu hướng Theil-Sen của các kỳ gần nhất có chạm mức báo trong vài kỳ tới không. values xếp cũ trước."""
+    cfg = {k: float(params.get(k, v)) for k, v in FORECAST_DEFAULTS.items()}
+    n, horizon = len(values), int(cfg["forecast_horizon"])
+    if not limit or horizon < 1 or n < int(cfg["forecast_min_points"]):
+        return None
+    side, mark = limit
+    sign = 1.0 if side == "high" else -1.0
+    slopes = [sign * (values[j] - values[i]) / (j - i) for i in range(n) for j in range(i + 1, n)]
+    slope = median(slopes)
+    if slope <= 0 or sum(x > 0 for x in slopes) / len(slopes) < cfg["forecast_consistency"]:
+        return None
+    # mức hiện tại lấy theo đường xu hướng để một kỳ nhiễu cuối cùng không quyết định kết quả
+    level = median(sign * v - slope * i for i, v in enumerate(values)) + slope * (n - 1)
+    ahead = max(1, math.floor((sign * mark - level) / slope) + 1)
+    if ahead > horizon:
+        return None
+    return {"periods_ahead": ahead, "limit": mark, "side": side, "points": n, "per_period": round(sign * slope, 8),
+            "projected": round(sign * (level + slope * ahead), 8)}
+
+
 def usable_as_history(dq: str, ev: dict[str, Any], value: Any, denom: Any, det_params: dict[str, Any]) -> bool:
     """Điểm được dùng làm mức tham chiếu. Lập lịch và chạy thử dùng chung để cho cùng kết quả (ISSUE-32)."""
     return (not is_breach(ev) and (ev.get("status") == "PASS" or bool(ev.get("cold_start")))
@@ -174,6 +219,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
     return {
         "openmetadata_connection": {
             "base_url": str(om_base_url or os.environ.get("OM_BASE_URL", "")).strip(),
+            "public_url": "",
             "om_version": str(om_version or os.environ.get("OM_VERSION", "1.5.0")).strip(),
             "token_env": "OM_BOT_TOKEN" if os.getenv("OM_BOT_TOKEN") or not os.getenv("OM_JWT_TOKEN") else "OM_JWT_TOKEN",
             "pilot_schema": "", "api_version": "v1", "auth_provider": "oidc",
@@ -185,6 +231,7 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "sync_interval_s": 300,
             "cache_ttl_s": 60,
             "incremental_sync": True,
+            "open_incident_from_tests": True,  # DEC-78, Q-79
             "max_retries": 2,
         },
         "iam_mapping": {
@@ -210,13 +257,14 @@ def default_config_sections(*, om_base_url: str = "", om_version: str = "1.5.0",
             "eta_slack_warn_min": 15,
             "min_sample_size": 30,
             "consecutive_n_default": 1,
+            **FORECAST_DEFAULTS,
         },
         "tier_sla": {
             "tier_1": {"sla_minutes": 30, "ack_minutes": 15, "resolve_minutes": 60, "escalation_team": "team_banking"},
             "tier_2": {"sla_minutes": 60, "ack_minutes": 30, "resolve_minutes": 180, "escalation_team": "team_finance"},
             "tier_3": {"sla_minutes": 240, "ack_minutes": 60, "resolve_minutes": 480, "escalation_team": "team_ecommerce"},
             "tier_4": {"sla_minutes": 1440, "ack_minutes": 240, "resolve_minutes": 1440, "escalation_team": "team_telecom"},
-            "policy_note": "Ngưỡng SLA tạm thời phục vụ cấu hình vận hành; chờ chốt chính thức theo DEC/Q.",
+            "policy_note": "Các số mặc định là tạm thời, chờ xác nhận.",
         },
         "scheduler_and_maintenance": {
             "enabled": True,
@@ -295,6 +343,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "sync_interval_s": sync_iv,
             "cache_ttl_s": ttl,
             "incremental_sync": bool(payload.get("incremental_sync", True)),
+            "open_incident_from_tests": bool(payload.get("open_incident_from_tests", True)),
             "max_retries": retries,
         }
 
@@ -341,6 +390,11 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             raise ValueError("min_sample_size phải trong 5..10000")
         if not (1 <= consec <= 10):
             raise ValueError("consecutive_n_default phải trong 1..10")
+        fc = {k: float(payload.get(k, v)) for k, v in FORECAST_DEFAULTS.items()}
+        if not (3 <= fc["forecast_min_points"] <= FORECAST_WINDOW) or not (0 <= fc["forecast_horizon"] <= 14):
+            raise ValueError(f"Dự báo cần từ 3 đến {FORECAST_WINDOW} kỳ đã đo và nhìn trước từ 0 đến 14 kỳ (0: tắt dự báo)")
+        if not (0.5 <= fc["forecast_consistency"] <= 1.0):
+            raise ValueError("Mức nhất quán của xu hướng phải trong 50% đến 100%")
         return {
             "mad_z_thresh": round(mad_z, 3),
             "cusum_k": round(ck, 3),
@@ -350,6 +404,9 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             "eta_slack_warn_min": eta_s,
             "min_sample_size": min_n,
             "consecutive_n_default": consec,
+            "forecast_min_points": int(fc["forecast_min_points"]),
+            "forecast_horizon": int(fc["forecast_horizon"]),
+            "forecast_consistency": round(fc["forecast_consistency"], 3),
         }
 
     if section == "tier_sla":
@@ -360,7 +417,7 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
             ack = int(cfg.get("ack_minutes", 30))
             res = int(cfg.get("resolve_minutes", 120))
             if sla <= 0 or ack <= 0 or res < ack:
-                raise ValueError(f"Cấu hình SLA không hợp lệ cho {tk}: yêu cầu sla>0, ack>0, resolve>=ack")
+                raise ValueError(f"Hạn xử lý của {tk.replace('tier_', 'mức ')} phải lớn hơn 0 phút.")
             clean[tk] = {
                 "sla_minutes": sla,
                 "ack_minutes": ack,
@@ -434,10 +491,13 @@ def validate_config_section(section: str, payload: dict[str, Any]) -> dict[str, 
         esc = int(payload.get("escalation_minutes", 30))
         if not (1 <= ma <= 10) or not (5 <= bo <= 3600) or not (5 <= esc <= 1440):
             raise ValueError("Tham số retry/escalation vượt giới hạn cho phép")
+        fb = str(payload["fallback_channel"] if "fallback_channel" in payload else "email").strip()
+        if fb == dr.OM_CHANNEL or (payload.get("primary_channel") == dr.OM_CHANNEL and not fb):
+            raise ValueError("Chọn kênh dự phòng khác OpenMetadata: dự báo, nhắc quá hạn và bảng chưa có trong OpenMetadata vẫn gửi qua kênh này.")
         return {
             "dry_run": bool(payload.get("dry_run", True)),
             "primary_channel": str(payload.get("primary_channel") or "oncall_chat").strip(),
-            "fallback_channel": str(payload["fallback_channel"] if "fallback_channel" in payload else "email").strip(),
+            "fallback_channel": fb,
             "webhook_url_env": str(payload.get("webhook_url_env") or "DQ_WEBHOOK_URL").strip(),
             "smtp_host": str(payload.get("smtp_host") or "").strip(),
             "max_attempts": ma,
@@ -513,6 +573,7 @@ class MultiDBConnector:
                 "default_port": inst.default_port,
                 "driver_modules": list(inst.driver_modules),
                 "driver_installed": installed,
+                "tls_modes": list(sp22_conn.TLS_MODES.get(dtype, ())),
                 "verification_status": "VERIFIED_LOCAL" if (dtype == "sqlite" and installed) else "UNVERIFIED",
                 "verification_note": (
                     "Kiểm chứng thực tế bằng truy vấn SQLite chỉ đọc cục bộ"
@@ -561,6 +622,11 @@ class MultiDBConnector:
             "row_limit": row_limit,
             "read_only": True,
         }
+        tls = str(body.get("tls") or "").strip()
+        if tls and tls not in sp22_conn.TLS_MODES.get(db_type, ()):
+            raise sp22_conn.FieldError("tls", "Loại cơ sở dữ liệu này không có mức mã hóa đã chọn.")
+        if tls:
+            cfg["tls"] = tls
         if cfg["password_env"] in sp22_conn.SYSTEM_SECRET_ENVS:
             raise sp22_conn.FieldError("password", "Biến môi trường này là bí mật của chính hệ thống, không dùng cho kết nối nguồn.")
         if db_type == "sqlite" and not cfg["path"]:
@@ -1056,6 +1122,7 @@ class MultiDBConnector:
         database = str(conn_cfg.get("database") or "")
         username = str(conn_cfg.get("username") or "")
         timeout_int = max(1, int(timeout_s))
+        tls = sp22_conn.tls_options(dtype, str(conn_cfg.get("tls") or ""))
         if dtype != "duckdb":
             sp22_conn.refuse_reserved_host(host, port)
 
@@ -1068,7 +1135,7 @@ class MultiDBConnector:
             if not dsn and conn_cfg.get("dsn_env"):
                 dsn = os.environ.get(str(conn_cfg["dsn_env"]), "")
             # Truyền từng tham số riêng: ghép chuỗi DSN thì mật khẩu có dấu cách/nháy bị hiểu thành tùy chọn kết nối
-            target = {} if dsn else {"host": host, "port": port or 5432, "dbname": database, "user": username, "password": password}
+            target = {} if dsn else {"host": host, "port": port or 5432, "dbname": database, "user": username, "password": password, **tls}
             try:
                 import psycopg  # type: ignore[import-not-found]
                 if dsn:
@@ -1091,8 +1158,11 @@ class MultiDBConnector:
             import pymysql  # type: ignore[import-not-found]
             con = pymysql.connect(
                 host=host, port=port or 3306, user=username, password=password, database=database,
-                connect_timeout=timeout_int, read_timeout=timeout_int, write_timeout=timeout_int, autocommit=True,
+                connect_timeout=timeout_int, read_timeout=timeout_int, write_timeout=timeout_int, autocommit=True, **tls,
             )
+            if tls and not isinstance(con._sock, ssl.SSLSocket):  # PyMySQL 1.x lặng lẽ bỏ mã hóa khi máy chủ không hỗ trợ
+                con.close()
+                raise ValueError("Máy chủ không hỗ trợ mã hóa")
             with closing(con.cursor()) as cur:
                 cur.execute("SET SESSION TRANSACTION READ ONLY")
             return con
@@ -1100,7 +1170,7 @@ class MultiDBConnector:
         if dtype == "sqlserver":
             import pyodbc  # type: ignore[import-not-found]
             quote = lambda v: "{" + str(v).replace("}", "}}") + "}"  # chặn ';' trong giá trị chèn thêm tùy chọn ODBC
-            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={quote(database)};UID={quote(username)};PWD={quote(password)};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate=yes"
+            cs = f"DRIVER={{ODBC Driver 18 for SQL Server}};SERVER={host},{port or 1433};DATABASE={quote(database)};UID={quote(username)};PWD={quote(password)};ApplicationIntent=ReadOnly;Encrypt=yes;TrustServerCertificate={'no' if conn_cfg.get('tls') == 'verify' else 'yes'}"
             con = pyodbc.connect(cs, timeout=timeout_int, readonly=True)
             con.timeout = timeout_int
             return con
@@ -1117,7 +1187,7 @@ class MultiDBConnector:
             import clickhouse_connect  # type: ignore[import-not-found]
             return clickhouse_connect.get_client(
                 host=host, port=port or 8123, username=username, password=password, database=database,
-                connect_timeout=timeout_int, send_receive_timeout=timeout_int, settings={"readonly": 1},
+                connect_timeout=timeout_int, send_receive_timeout=timeout_int, settings={"readonly": 1}, **tls,
             )
 
         raise ValueError(f"Dialect không được hỗ trợ: {db_type}")
@@ -1432,7 +1502,7 @@ class SP07ConfigCenterStore:
             raise sp22_conn.FieldError(
                 "password",
                 "Máy chủ chưa có khóa chủ để mã hóa mật khẩu nên không lưu. Quản trị hệ thống cần đặt EW_AI_VAULT_MASTER_KEY "
-                "hoặc EW_AI_VAULT_KEY_FILE cho cả tiến trình web và bộ lập lịch.",
+                "hoặc EW_AI_VAULT_KEY_FILE cho cả tiến trình web và scheduler.",
             ) from exc
 
     def secret_info(self) -> dict[str, dict[str, Any]]:
@@ -1519,17 +1589,21 @@ class SP07ConfigCenterStore:
                 (cid, cfg["name"], cfg["db_type"], json.dumps(cfg, ensure_ascii=False), status_val, ver_status, tested_at, last_err, actor_id, now),
             )
             if enc:
-                self.con.execute(
-                    "INSERT INTO sp22_db_connection_secret(conn_id, secret_version, crypto_backend, key_version, nonce_b64, ciphertext_b64, tag_b64, aad_hash, updated_by, updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conn_id) DO UPDATE SET secret_version=excluded.secret_version, "
-                    "crypto_backend=excluded.crypto_backend, key_version=excluded.key_version, nonce_b64=excluded.nonce_b64, "
-                    "ciphertext_b64=excluded.ciphertext_b64, tag_b64=excluded.tag_b64, aad_hash=excluded.aad_hash, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
-                    (cid, cfg["secret_version"], enc["crypto_backend"], enc["key_version"], enc["nonce_b64"], enc["ciphertext_b64"], enc["tag_b64"], enc["aad_hash"], actor_id, now),
-                )
+                self.store_secret(cid, cfg["secret_version"], enc, actor_id, now)
             elif not cfg.get("secret_version"):
                 self.con.execute("DELETE FROM sp22_db_connection_secret WHERE conn_id=?", (cid,))
             self.con.commit()
             return self.get_connection(cid)
+
+    def store_secret(self, ref: str, version: str, enc: dict[str, Any], actor_id: str, now: str) -> None:
+        """Lưu bản mã mật khẩu CSDL. Người gọi giữ khóa và commit. `ref` là mã kết nối hoặc `REPAIR:<mã job>` (tài khoản ghi của job sửa dữ liệu)."""
+        self.con.execute(
+            "INSERT INTO sp22_db_connection_secret(conn_id, secret_version, crypto_backend, key_version, nonce_b64, ciphertext_b64, tag_b64, aad_hash, updated_by, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(conn_id) DO UPDATE SET secret_version=excluded.secret_version, "
+            "crypto_backend=excluded.crypto_backend, key_version=excluded.key_version, nonce_b64=excluded.nonce_b64, "
+            "ciphertext_b64=excluded.ciphertext_b64, tag_b64=excluded.tag_b64, aad_hash=excluded.aad_hash, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (ref, version, enc["crypto_backend"], enc["key_version"], enc["nonce_b64"], enc["ciphertext_b64"], enc["tag_b64"], enc["aad_hash"], actor_id, now),
+        )
 
     def set_connection_enabled(self, conn_id: str, enabled: bool) -> dict[str, Any]:
         with self._lock:
@@ -1622,6 +1696,8 @@ class SP07MonitoringScheduler:
             if isinstance(self.service.transport, sp08_core.ProductionNotificationTransport)
             else sp08_core.ProductionNotificationTransport(dry_run=True)
         )
+        if getattr(self.service, "om_alerts", None):
+            outbox_transport.om_publish = self.service.om_alerts.publish
         self.outbox_worker = ops_worker.SP06SchedulerOutboxWorker(
             self.service.outbox,
             outbox_transport,
@@ -1681,6 +1757,9 @@ class SP07MonitoringScheduler:
 
     def drain_outbox_and_sync_incidents(self, *, max_batch: int = 20) -> dict[str, Any]:
         """F-89: Xả Outbox và đồng bộ trạng thái từng incident theo đúng delivery_id thực tế vừa xử lý."""
+        if hasattr(self.outbox_worker.transport, "dry_run"):  # tiến trình gửi nền khởi động ở chế độ mô phỏng; công tắc nằm ở cấu hình
+            with self.service._lock:
+                self.outbox_worker.transport.dry_run = bool(self.service.config_store.get_section("notification_escalation")["value"].get("dry_run", True))
         drain = self.outbox_worker.run_drain_cycle(max_batch=max_batch)
         synced: dict[str, str] = {}
         if drain.get("items"):
@@ -1821,6 +1900,8 @@ class SP07MonitoringScheduler:
         dq = sp12_col.resolve_dq_code(monitor)
         if observed_for:
             collected["observed_for"] = observed_for
+        # DEC-83: chỉ nối các kỳ đo cùng một cách thành một chuỗi; sửa cột hay ngưỡng thì bắt đầu chuỗi mới
+        collected["series_key"] = series_key(monitor, cfg)
         if dq in ("DQ-02", "DQ-03") and cfg.get("conn_id") and observed_for:
             # Config/source identity is hashed, never expose connection credentials.
             conn = self.service.config_store.get_connection(cfg["conn_id"])
@@ -1828,7 +1909,7 @@ class SP07MonitoringScheduler:
             conn_identity = {k: v for k, v in conn["config"].items() if k != "secret_version"} if conn else None
             fingerprint = hashlib.sha256(json.dumps(
                 [monitor["asset_fqn"], monitor.get("column_name"), cfg,
-                 conn_identity, det_params],
+                 conn_identity, {k: v for k, v in det_params.items() if k not in FORECAST_DEFAULTS}],  # đổi tham số dự báo không làm mất lịch sử nền
                 sort_keys=True, default=str).encode()).hexdigest()
             collected["baseline_fingerprint"] = fingerprint
             collected["baseline_eligible"] = eligible
@@ -1905,6 +1986,8 @@ class SP07MonitoringScheduler:
             )
             eff_obs = time_ctx["observed_for"]
             mode = str(mon.get("mode") or "SHADOW").upper()
+            if trigger_type == "history" and mode == "ACTIVE":
+                mode = "SHADOW"  # đo bù kỳ đã qua chỉ để có xu hướng, không mở sự cố cho lỗi cũ
             idem_key = f"{monitor_id}|{eff_obs}|{time_ctx['partition_date']}"
             run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
             started = exec_dt.isoformat(timespec="seconds")
@@ -2117,6 +2200,7 @@ class SP07MonitoringScheduler:
                 eval_status = "BREACH_UNCONFIRMED"
             incident_id = None
             notif_result = None
+            forecast, forecast_is_new = self._forecast_for_run(mon, eff_obs, evaluated, det_params, collected.get("series_key")) if eval_status == "PASS" else (None, False)
             lag_min = sp08_core.BusinessTimeResolver.compute_data_lag_minutes(write_dt, collected.get("watermark"))
 
             # F-83 & F-84: Xác nhận quyền ghi (worker_id, fencing_token, lease_expires_at > now) VÀ ghi NGUYÊN TỬ
@@ -2138,7 +2222,7 @@ class SP07MonitoringScheduler:
                 retry_meta: dict[str, Any] = {}
                 if r_stat in sp08_core.TERMINAL_BUSINESS_STATUSES or evaluated.get("cold_start"):
                     tx_con.execute("DELETE FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,))
-                elif r_stat in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA"):
+                elif r_stat in ("UNAVAILABLE", "TIMEOUT", "INSUFFICIENT_DATA") and trigger_type != "history":
                     prev_r = tx_con.execute("SELECT attempt_count FROM sp08_monitor_retry_state WHERE retry_key=?", (idem_key,)).fetchone()
                     att = (int(prev_r["attempt_count"]) if prev_r else 0) + 1
                     retry_cnt = max(0, att - 1)
@@ -2166,7 +2250,9 @@ class SP07MonitoringScheduler:
                         r_stat = "RETRY_EXHAUSTED"
 
                 # F-84: Ghi sự cố, bằng chứng gốc và audit NGUYÊN TỬ trong cùng transaction với sp07_scheduler_run!
-                if mode == "SHADOW":
+                if trigger_type == "history":
+                    pass  # fill_history ghi một dòng nhật ký cho cả đợt
+                elif mode == "SHADOW":
                     self._audit_in_tx(
                         tx_con, actor_id, "Scheduler", "shadow_monitor_run", "monitor", monitor_id, mon["domain"],
                         None, r_stat, f"Chạy SHADOW kỳ {eff_obs} (không mở sự cố): {evaluated['detail']}",
@@ -2190,10 +2276,28 @@ class SP07MonitoringScheduler:
                         "incident_id": f"OPS-RETRY-{monitor_id}",
                         "idempotency_key": f"retry-exhausted|{idem_key}",
                         "priority": "P2",
-                        "primary_channel": notif_cfg.get("primary_channel", "oncall_chat"),
-                        "fallback_channel": notif_cfg.get("fallback_channel", "email"),
+                        **dict(zip(("primary_channel", "fallback_channel"), dr.channels_for_other_messages(notif_cfg))),
                         "recipient": str(mon.get("team_id") or "team_ops"),
                         "message": f"[OPS-RETRY_EXHAUSTED] Monitor {monitor_id} ({mon['asset_fqn']}) kỳ {eff_obs} thất bại sau {retry_meta.get('attempt_count')} lần thử ({eval_status}).",
+                        "max_attempts": int(notif_cfg.get("max_attempts", 3)),
+                    }
+                elif forecast_is_new:
+                    when = f"trong {forecast['periods_ahead']} kỳ tới"
+                    self._audit_in_tx(
+                        tx_con, actor_id, "Scheduler", "scheduler_forecast_breach", "monitor", monitor_id, mon["domain"], "PASS", "FORECAST",
+                        f"{mon['name_vi']}: kỳ {eff_obs} vẫn đạt nhưng theo xu hướng {forecast['points']} kỳ gần nhất sẽ vượt ngưỡng {when}.",
+                        ts_iso=write_dt.isoformat(timespec="seconds"),
+                    )
+                    notif_cfg = self.service.config_store.get_section("notification_escalation")["value"]
+                    route = self._resolve_owner_routing(mon["asset_fqn"], mon["domain"], mon.get("owner_id"), mon.get("team_id"), asset_id=mon.get("asset_id"))
+                    outbox_task = {
+                        "kind": "forecast",
+                        "incident_id": f"FORECAST-{monitor_id}",
+                        "idempotency_key": f"forecast|{idem_key}",
+                        "priority": "P3",
+                        **dict(zip(("primary_channel", "fallback_channel"), dr.channels_for_other_messages(notif_cfg))),
+                        "recipient": str(route["assignee_id"] or route["team_id"]),
+                        "message": f"[DỰ BÁO] {mon['name_vi']} ({mon['asset_fqn']}): kỳ {eff_obs} vẫn đạt, theo xu hướng sẽ vượt ngưỡng {when}.",
                         "max_attempts": int(notif_cfg.get("max_attempts", 3)),
                     }
 
@@ -2205,6 +2309,7 @@ class SP07MonitoringScheduler:
                     "data_lag_minutes": lag_min,
                     "collected": {k: v for k, v in collected.items() if k != "verified_history"},
                     "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
+                    "forecast": forecast,
                     "retry_meta": retry_meta,
                     "notification_pending": bool(outbox_task and outbox_task.get("kind") == "incident"),
                     "notification": None,
@@ -2256,7 +2361,7 @@ class SP07MonitoringScheduler:
                             "drain": drain,
                         }
                     else:
-                        notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": "RETRY_EXHAUSTED"}
+                        notif_result = {"delivery_id": deliv["delivery_id"], "operational_alert": outbox_task["kind"].upper()}
 
             self.lease_mgr.record_worker_heartbeat(eff_worker, role="scheduler", status="IDLE", current_task=None, inc_processed=1)
             return {
@@ -2269,6 +2374,7 @@ class SP07MonitoringScheduler:
                 "status": run_status,
                 "eval_status": eval_status,
                 "incident_id": incident_id,
+                "forecast": forecast,
                 "retry_meta": retry_meta,
                 "collected": collected,
                 "evaluated": {k: v for k, v in evaluated.items() if k != "engine_raw"},
@@ -2279,6 +2385,36 @@ class SP07MonitoringScheduler:
                 self.lease_mgr.release_lease(lease_key, worker_id=eff_worker, fencing_token=fencing_token)
             except Exception:
                 pass
+
+    def _forecast_for_run(self, mon, observed_for, evaluated, det_params, key) -> tuple[dict[str, Any] | None, bool]:
+        """Dự báo cho kỳ vừa đo, kèm cờ lần đầu xuất hiện (chỉ báo một lần cho cả đợt tăng, và không báo khi đang theo dõi thử)."""
+        limit = alert_limit(sp12_col.resolve_dq_code(mon), mon["config"].get("rule_spec") or {}, evaluated)
+        value = evaluated.get("observed_value")
+        if not limit or not isinstance(value, (int, float)):
+            return None, False
+        with self.service._lock:
+            rows = self.service.con.execute(
+                "SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND observed_for<=? AND finished_at IS NOT NULL "
+                "ORDER BY observed_for DESC, finished_at DESC, run_id DESC LIMIT 100", (mon["monitor_id"], observed_for)).fetchall()
+        points, known, seen = [], None, set()
+        for r in rows:
+            det = json.loads(r["details_json"] or "{}")
+            ev = det.get("evaluated") or {}
+            if (det.get("collected") or {}).get("series_key") != key:
+                continue
+            if known is None and is_breach(ev) is not None:
+                known = bool(det.get("forecast")) and det.get("mode") == "ACTIVE"  # đo bù và theo dõi thử chưa báo cho ai
+            if r["observed_for"] == observed_for or r["observed_for"] in seen:
+                continue
+            seen.add(r["observed_for"])
+            if is_breach(ev):
+                break  # xu hướng chỉ tính từ sau lần vượt ngưỡng gần nhất
+            if isinstance(ev.get("observed_value"), (int, float)) and is_breach(ev) is False:
+                points.append(float(ev["observed_value"]))
+            if len(points) >= FORECAST_WINDOW - 1:
+                break
+        fc = forecast_breach(points[::-1] + [float(value)], limit, det_params)
+        return fc, bool(fc) and not known and str(mon.get("mode")).upper() == "ACTIVE"
 
     def _breach_is_confirmed(self, monitor_id: str, observed_for: str, consecutive_n: int) -> bool:
         """Đủ N kỳ vi phạm liên tiếp? Kỳ hiện tại là 1; N-1 kỳ đã đánh giá gần nhất trước đó đều phải vi phạm."""
@@ -2340,8 +2476,8 @@ class SP07MonitoringScheduler:
         if mon.get("asset_id"):
             existing = con.execute(
                 "SELECT incident_id, version, priority, severity, sla_minutes_left, sla_deadline_at, escalation_history_json, occurrences_json "
-                "FROM spm05_incident WHERE monitor_id=? AND asset_id=? AND incident_status != 'RESOLVED' LIMIT 1",
-                (mon["monitor_id"], str(mon["asset_id"])),
+                "FROM spm05_incident WHERE monitor_id=? AND (asset_id=? OR asset_id=(SELECT asset_id FROM spm05_monitor WHERE monitor_id=?)) AND incident_status != 'RESOLVED' LIMIT 1",
+                (mon["monitor_id"], str(mon["asset_id"]), mon["monitor_id"]),  # khóa bảng có thể vừa được chuyển trong lúc đang đo
             ).fetchone()
         else:
             existing = con.execute(
@@ -2468,11 +2604,13 @@ class SP07MonitoringScheduler:
             "threshold_text": evaluated["threshold_text"],
             "baseline": evaluated.get("baseline"),
             "baseline_fingerprint": collected.get("baseline_fingerprint"),
+            "series_key": collected.get("series_key"),
             "baseline_snapshot": {"fingerprint": collected.get("baseline_fingerprint"),
                                   "points": evaluated.get("baseline_snapshot", [])} if evaluated.get("baseline") else None,
             "source": collected.get("source"),
             "dialect": collected.get("dialect", "sqlite"),
             "conn_id": (mon.get("config") or {}).get("conn_id"),
+            "schema_name": (mon.get("config") or {}).get("schema_name") or "",
             "table_name": (mon.get("config") or {}).get("table_name") or mon["asset_fqn"].split(".")[-1],
             "column_name": mon.get("column_name") or (mon.get("config") or {}).get("column_name") or "",
             "watermark": collected.get("watermark", ""),
@@ -2483,16 +2621,23 @@ class SP07MonitoringScheduler:
             "query_sql": collected.get("query_sql"),
             "detail": evaluated["detail"],
         }
+        prev = con.execute("SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND observed_for<? AND finished_at IS NOT NULL "
+                           "ORDER BY observed_for DESC, finished_at DESC, run_id DESC LIMIT 1", (mon["monitor_id"], observed_for)).fetchone()
+        prev_det = json.loads(prev["details_json"] or "{}") if prev else {}
+        foreseen = prev_det.get("forecast") if prev_det.get("mode") == "ACTIVE" else None
+        if foreseen:
+            orig_ev["forecast"] = {**foreseen, "observed_for": prev["observed_for"]}
         # Tìm downstream từ lineage thật / fixture
+        boards = getattr(self.service.iam, "dashboards_by_fqn", None) or {}
         dns = []
         if mon["asset_fqn"] in self.service.fixture["assets"]:
             down_fqns, _ = self.service.lineage.traverse_downstream(mon["asset_fqn"])
             for dfqn in down_fqns or []:
                 da = self.service.fixture["assets"].get(dfqn) or {}
-                dns.append({"fqn": dfqn, "name": da.get("name") or dfqn.split(".")[-1], "type": da.get("type", "table"), "domain": da.get("domain", mon["domain"]), "status": "AT_RISK"})
+                dns.append({"fqn": dfqn, "name": da.get("name") or dfqn.split(".")[-1], "type": (boards.get(dfqn) or da).get("type", "table"), "domain": da.get("domain", mon["domain"]), "status": "AT_RISK"})
         elif hasattr(self.service.iam, "lineage_by_fqn") and mon["asset_fqn"] in self.service.iam.lineage_by_fqn:
             for dfqn in self.service.iam.lineage_by_fqn[mon["asset_fqn"]].get("downstream") or []:
-                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": "table", "domain": mon["domain"], "status": "AT_RISK"})
+                dns.append({"fqn": dfqn, "name": dfqn.split(".")[-1], "type": (boards.get(dfqn) or {}).get("type", "table"), "domain": mon["domain"], "status": "AT_RISK"})
 
         root_causes = [
             {
@@ -2522,16 +2667,16 @@ class SP07MonitoringScheduler:
             ") VALUES(" + ",".join(["?"] * 54) + ")",
             (
                 inc_id,
-                f"[Tự động] {mon['name_vi']} trên {mon['asset_fqn'].split('.')[-1]}",
-                f"Scheduler thu thập thực tế kỳ {observed_for}: {evaluated['detail']}" + (f" · {routing['warning']}" if routing["warning"] else ""),
+                mon["name_vi"] if mon["asset_fqn"].split(".")[-1] in mon["name_vi"] else f"{mon['name_vi']} · {mon['asset_fqn'].split('.')[-1]}",
+                (sp12_col.plain_incident_text(mon["dq_code"], evaluated["observed_value"], evaluated.get("expected_range"), str(observed_for), evaluated.get("limit_text") or "") or (evaluated["detail"] if evaluated["method"] == "OPENMETADATA_TEST" else f"Kỳ {observed_for}: {evaluated['detail']}")) + (f" · {routing['warning']}" if routing["warning"] else ""),
                 mon["asset_fqn"], mon["asset_fqn"].split(".")[-1], mon["domain"],
                 mon["dq_code"], mon["dq_code"], mon["monitor_id"], (mon.get("config") or {}).get("metric", "null_rate"),
                 prio, sev, int(mon.get("tier") or 2),
                 "NEW", "ASSIGNED" if routing["assignee_id"] else "UNASSIGNED", "NONE", "PENDING_OUTBOX", "NOT_STARTED", "PENDING",
                 1, None, routing["owner_id"], routing["team_id"], routing["assignee_id"], routing["assignee_type"],
-                evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), 0.0,
+                evaluated["observed_value"], json.dumps(evaluated.get("expected_range")), None,  # SP24-F15: chưa tính mức lệch thì để trống, không ghi 0%
                 evaluated["threshold_text"], evaluated["denominator"],
-                evaluated["method"], "EARLY_DETECTION", "HIGH", "ENGINE_GENERATED",
+                evaluated["method"], "EARLY_DETECTION" if foreseen else "DETECTIVE", "HIGH", "ENGINE_GENERATED",
                 now, deadline, sla_min, 0, "still_failing",
                 json.dumps(orig_ev, ensure_ascii=False), None,
                 json.dumps(dns, ensure_ascii=False), "[]",
@@ -2630,6 +2775,32 @@ class SP07MonitoringScheduler:
             for p in periods
         ]
         return {"monitor_id": monitor_id, "cadence": eff_cad, "periods_count": len(periods), "periods": periods, "results": results}
+
+    def fill_history(self, monitor_id: str, *, actor_id: str) -> dict[str, Any]:
+        """Đo bù các kỳ chưa có số để giám sát mới có ngay mức so sánh và xu hướng. Không mở sự cố, không gửi thông báo."""
+        with self.service._lock:
+            row = self.service.con.execute("SELECT * FROM spm05_monitor WHERE monitor_id=?", (monitor_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Không tìm thấy monitor '{monitor_id}'")
+            mon = dict(row)
+            cfg = json.loads(mon["config_json"] or "{}")
+            sched = self.service.config_store.get_section("scheduler_and_maintenance")["value"]
+            series = series_key(mon, cfg)
+            done = {r["observed_for"] for r in self.service.con.execute(
+                "SELECT observed_for, details_json FROM sp07_scheduler_run WHERE monitor_id=? AND finished_at IS NOT NULL ORDER BY observed_for DESC LIMIT 200", (monitor_id,)).fetchall()
+                if (json.loads(r["details_json"] or "{}").get("collected") or {}).get("series_key") == series}
+        if sp12_col.resolve_dq_code({**mon, "config": cfg}) in NO_HISTORY_DQ or (cfg.get("cadence") or sched.get("default_cadence") or "D-1") != "D-1" or not cfg.get("conn_id"):
+            return {"monitor_id": monitor_id, "periods": [], "results": [], "reason": "Dấu hiệu này đo trạng thái hiện tại nên không có số của các kỳ đã qua."}
+        # kỳ đang đến hạn để lịch chạy đo, nếu không thì lỗi của kỳ này sẽ không mở sự cố
+        due = sp08_core.BusinessTimeResolver.resolve_period(self.clock.now(), cadence="D-1", expected_arrival_hm=cfg.get("expected_arrival_hm") or sched.get("expected_arrival_hm") or "06:00")["observed_for"]
+        end = datetime.strptime(due[:10], "%Y-%m-%d").date()
+        periods = [p for p in ((end - timedelta(days=i)).isoformat() for i in range(FORECAST_WINDOW - 1, 0, -1)) if p not in done]
+        results = [self.run_single_monitor(monitor_id, trigger_type="history", observed_for=p, force_rerun=True, actor_id=actor_id) for p in periods]
+        ok = sum(1 for x in results if (x.get("evaluated") or {}).get("observed_value") is not None)
+        with self.service._lock:
+            self.service._audit(actor_id, "Scheduler", "monitor_history_filled", "monitor", monitor_id, mon["domain"], None, str(ok), f"Đo bù {ok}/{len(periods)} kỳ đã qua, không mở sự cố")
+            self.service.con.commit()
+        return {"monitor_id": monitor_id, "periods": periods, "measured": ok, "results": [{"observed_for": x.get("observed_for"), "status": x.get("status")} for x in results]}
 
     def run_cycle(self, *, trigger_type: str = "manual", observed_for: str | None = None, monitor_ids: list[str] | None = None, force_rerun: bool = False, actor_id: str = "sp08_scheduler", now_dt: datetime | None = None) -> dict[str, Any]:
         """Chạy 1 chu kỳ thu thập dưới khóa toàn cục (chống chạy trùng BUSY_409 — R-20)."""

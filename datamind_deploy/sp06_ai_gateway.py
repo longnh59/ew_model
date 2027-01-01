@@ -40,6 +40,11 @@ def _om_major_minor(om_version: str) -> tuple[int, int]:
     return (int(m.group(1)), int(m.group(2)))
 
 
+def om_ui_base(om_base_url: str | None) -> str:
+    """OM_BASE_URL có thể là địa chỉ API, còn liên kết phải mở được trang giao diện."""
+    return re.sub(r"/api(/v\d+)?$", "", str(om_base_url or "").strip().rstrip("/"))
+
+
 def build_om_deep_links(
     *,
     asset_fqn: str,
@@ -49,7 +54,7 @@ def build_om_deep_links(
     ew_base_url: str = "http://127.0.0.1:8766",
 ) -> dict[str, Any]:
     """Sinh deep link hai chiều EW <-> OpenMetadata theo phiên bản OpenMetadata."""
-    raw_om = (om_base_url if om_base_url is not None else os.environ.get("OM_BASE_URL", "")).strip().rstrip("/")
+    raw_om = om_ui_base(om_base_url if om_base_url is not None else os.environ.get("OM_BASE_URL", ""))
     configured = bool(raw_om)
     eff_om = raw_om or "https://openmetadata.internal.example"
     eff_ew = str(ew_base_url or "http://127.0.0.1:8766").rstrip("/")

@@ -105,7 +105,7 @@ DOWNSTREAM_LABEL_TEXT = "chưa đủ dữ liệu"
 
 
 def get_downstream_label_status(eng, table_name):
-    """POL-01 (Q-57, Q-44.7, UC-43.O1–O4, SM-05.T5): Gắn nhãn 'chưa đủ dữ liệu' cho bảng/báo cáo phía sau khi có P1 mở; không chặn publish."""
+    """POL-01 (Q-57, Q-44.7, UC-43.O1–O4, SM-05.T5): Gắn nhãn 'chưa đủ dữ liệu' cho bảng/báo cáo downstream khi có P1 mở; không chặn publish."""
     scope = str(eng.d.get("p1_label_downstream") or "all").strip()
     targets = [table_name] + (eng.upstream(table_name) if table_name in eng.tables else [])
     placeholders = ",".join("?" * len(targets))

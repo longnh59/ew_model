@@ -89,7 +89,8 @@ Nguyên tắc:
 - R-27. Đặc tả tài sản dữ liệu:
   - bản gốc nằm ở OpenMetadata (DEC-SPEC-01);
   - engine chỉ giữ bản sao chỉ đọc;
-  - engine chỉ ghi ngược lên OpenMetadata sau khi steward bấm áp dụng (DEC-SPEC-02).
+  - engine chỉ ghi ngược lên OpenMetadata sau khi steward bấm áp dụng (DEC-SPEC-02);
+  - ngoại lệ DEC-85: kết quả đo ghi thành test case khi quản trị viên chọn OpenMetadata làm kênh thông báo.
 
 ### 3.8. Cấu hình và tham số
 - R-28. Không tự đặt ngưỡng, KPI hoặc thời hạn. Tham số mới phải:

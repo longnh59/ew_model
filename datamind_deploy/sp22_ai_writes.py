@@ -1,7 +1,7 @@
-"""SP-22: AI đề nghị ghi phương án — hệ thống chỉ ghi sau khi chính người dùng đó cho phép (DEC-65); tác tử xử lý sự cố cấu hình được (DEC-66).
+"""SP-22: AI đề nghị ghi phương án — hệ thống chỉ ghi sau khi chính người dùng đó cho phép (DEC-65); agent xử lý sự cố cấu hình được (DEC-66).
 
 Luồng: AI trả khối `ew-write` -> kiểm tra -> yêu cầu ghi PENDING -> người dùng Cho phép/Từ chối -> ghi bằng quyền của người dùng, có audit.
-AI không duyệt phương án, không chạy phương án, không ghi vào CSDL nguồn.
+AI không duyệt và không chạy phương án. Muốn sửa dữ liệu, AI chỉ chọn được job quản trị viên đã đăng ký cho đúng bảng của sự cố (DEC-71).
 """
 from __future__ import annotations
 
@@ -56,12 +56,12 @@ def default_agents() -> dict[str, Any]:
         },
         {
             "agent_id": "lap-phuong-an", "name": "Lập phương án sửa lỗi", "enabled": True,
-            "instructions": "Soạn phương án sửa lỗi đủ các bước, điều kiện dừng và cách quay lui. Mỗi bước nêu kết quả cần đạt. Ưu tiên sửa ở nơi phát sinh lỗi.",
-            "allowed_tools": [t for t, v in sp18_mod.ALLOWED_PLAN_TOOLS.items() if v["enabled_by_default"]], "allowed_writes": list(WRITE_ACTIONS),
+            "instructions": "Soạn phương án sửa lỗi đủ các bước, điều kiện dừng và cách quay lui. Mỗi bước nêu kết quả cần đạt. Ưu tiên sửa ở nơi phát sinh lỗi. Có job sửa dữ liệu phù hợp thì dùng job đó, ngay sau bước sửa phải có bước đo lại đúng kỳ.",
+            "allowed_tools": list(sp18_mod.ALLOWED_PLAN_TOOLS), "allowed_writes": list(WRITE_ACTIONS),
         },
         {
             "agent_id": "kiem-chung", "name": "Kiểm chứng phục hồi", "enabled": True,
-            "instructions": "Kiểm tra dữ liệu đã phục hồi chưa: đo lại đúng kỳ xảy ra sự cố, xác minh các bảng và báo cáo phía sau. Chưa đủ bằng chứng thì nói rõ là chưa phục hồi.",
+            "instructions": "Kiểm tra dữ liệu đã phục hồi chưa: đo lại đúng kỳ xảy ra sự cố, xác minh các bảng và báo cáo downstream. Chưa đủ bằng chứng thì nói rõ là chưa phục hồi.",
             "allowed_tools": ["remeasure_monitor_period", "verify_downstream_impact"], "allowed_writes": ["update_plan"],
         },
     ]}
@@ -70,25 +70,25 @@ def default_agents() -> dict[str, Any]:
 def validate_agents(payload: dict[str, Any]) -> dict[str, Any]:
     raw = payload.get("agents")
     if not isinstance(raw, list) or len(raw) > 20:  # giới hạn kỹ thuật của một danh sách chọn, không phải ngưỡng nghiệp vụ
-        raise ValueError("Danh sách tác tử phải có từ 0 đến 20 mục.")
+        raise ValueError("Danh sách agent phải có từ 0 đến 20 mục.")
     out, seen = [], set()
     for a in raw:
         if not isinstance(a, dict):
-            raise ValueError("Mỗi tác tử phải là một đối tượng.")
+            raise ValueError("Mỗi agent phải là một đối tượng.")
         aid, name, ins = str(a.get("agent_id") or "").strip(), str(a.get("name") or "").strip(), str(a.get("instructions") or "").strip()
         if not _AGENT_ID_RE.match(aid):
-            raise ValueError("Mã tác tử dài 3-40 ký tự, chỉ gồm chữ thường không dấu, số, '-' và '_'.")
+            raise ValueError("Mã agent dài 3-40 ký tự, chỉ gồm chữ thường không dấu, số, '-' và '_'.")
         if aid in seen:
-            raise ValueError(f"Mã tác tử '{aid}' bị trùng.")
+            raise ValueError(f"Mã agent '{aid}' bị trùng.")
         if not name or len(name) > 80:
-            raise ValueError(f"Tác tử '{aid}' cần có tên, tối đa 80 ký tự.")
+            raise ValueError(f"Agent '{aid}' cần có tên, tối đa 80 ký tự.")
         if not ins or len(ins) > 4000:
-            raise ValueError(f"Tác tử '{name}' cần có hướng dẫn công việc, tối đa 4000 ký tự.")
+            raise ValueError(f"Agent '{name}' cần có hướng dẫn công việc, tối đa 4000 ký tự.")
         ai_adv.scan_for_sensitive_data({"instructions": ins})
         tools, writes = list(a.get("allowed_tools") or []), list(a.get("allowed_writes") or [])
         bad = [t for t in tools if t not in sp18_mod.ALLOWED_PLAN_TOOLS] + [w for w in writes if w not in WRITE_ACTIONS]
         if bad:
-            raise ValueError(f"Tác tử '{name}' có quyền không hợp lệ: {', '.join(map(str, bad))}")
+            raise ValueError(f"Agent '{name}' có quyền không hợp lệ: {', '.join(map(str, bad))}")
         seen.add(aid)
         out.append({"agent_id": aid, "name": name, "instructions": ins, "enabled": bool(a.get("enabled", True)),
                     "allowed_tools": tools, "allowed_writes": writes})
@@ -102,7 +102,7 @@ class AIWriteRequests:
         self._lock = svc._lock
         svc.store.execute_ddl(SP22_SCHEMA_SQL)
 
-    # ---- Tác tử
+    # ---- Agent
     def agents(self, *, enabled_only: bool = True) -> list[dict[str, Any]]:
         items = self.svc.config_store.get_section("remediation_agents")["value"]["agents"]
         return [a for a in items if a["enabled"] or not enabled_only]
@@ -116,13 +116,16 @@ class AIWriteRequests:
             {"tool_code": t, "label": sp18_mod.ALLOWED_PLAN_TOOLS[t]["label_vi"], "params": list(sp18_mod.ALLOWED_PLAN_TOOLS[t]["allowed_params"])}
             for t in agent["allowed_tools"]
         ]
+        jobs = self._repair_options(incident_id) if "rerun_isolated_registered_job" in agent["allowed_tools"] else []
         txt = f"\n\nVAI TRÒ CỦA BẠN: {agent['name']}\n{agent['instructions']}\n"
         if not can_write or not agent["allowed_writes"]:
             return txt + "Bạn không được đề nghị ghi trong vai trò này.\n"
         plans = [self._plan_for_prompt(p) for p in self._plans_of(incident_id) if p["state"] in AI_EDITABLE_STATES]
         return txt + (
             "\nQUYỀN GHI (có người dùng cho phép): bạn được đề nghị ghi phương án. Hệ thống hỏi người dùng rồi mới ghi, nên không nói là đã ghi xong.\n"
-            "Khi người dùng muốn tạo, sửa hoặc gửi duyệt phương án, viết phần giải thích ngắn rồi kết thúc bằng ĐÚNG MỘT khối sau, nội dung là JSON hợp lệ:\n"
+            "Khi người dùng muốn tạo, sửa hoặc gửi duyệt phương án, bỏ quy tắc 5 phần: viết tối đa 5 câu nêu nguyên nhân có khả năng nhất và cách sửa, "
+            "rồi kết thúc bằng ĐÚNG MỘT khối sau, nội dung là JSON hợp lệ, mỗi trường tối đa 2 câu, "
+            "trong câu chữ gọi job bằng name_vi, không ghi mã job hay mã bằng chứng; riêng params.job_code phải là đúng mã job:\n"
             "```ew-write\n"
             '{"action": "create_plan", "title": "...", "summary": "...", "hypothesis": "...", "steps": [{"label": "...", "tool_code": "...", "params": {}, "expected_output": "..."}], '
             '"success_criteria": "...", "stop_conditions": "...", "rollback_plan": "..."}\n'
@@ -130,8 +133,16 @@ class AIWriteRequests:
             f"action được dùng: {', '.join(agent['allowed_writes'])}. update_plan và submit_plan phải có plan_id; update_plan chỉ gửi các trường cần đổi.\n"
             "Bước làm tay thì để tool_code là \"manual_review\" và params rỗng. Không đưa câu lệnh SQL ghi vào bước nào.\n"
             f"Công cụ được dùng trong steps: {json.dumps(tools, ensure_ascii=False)}\n"
+            "create_plan phải điền đủ stop_conditions và rollback_plan, nếu thiếu thì không gửi duyệt được.\n"
+            + (f"Job sửa dữ liệu dùng được cho bảng này (tool_code rerun_isolated_registered_job, params chỉ có job_code): {json.dumps(jobs, ensure_ascii=False)}\n"
+               "Mỗi job tự sao lưu kỳ dữ liệu trước khi thay và hoàn tác được trên trang sự cố. Chỉ chọn job hợp với nguyên nhân. Tối đa 5 bước. Không thêm bước làm tay để xin duyệt, xác nhận đã duyệt hoặc đóng sự cố vì hệ thống đã có quy trình đó. Đặt một bước đo lại ngay trước job: kỳ đã đạt thì hệ thống tự bỏ qua job, còn lỗi thì chạy job.\n" if jobs else
+               "Bảng này chưa có job sửa dữ liệu nào: không dùng rerun_isolated_registered_job, bước sửa để người làm tay.\n") +
             f"Phương án đang có của sự cố: {json.dumps(plans, ensure_ascii=False)}\n"
         )
+
+    def _repair_options(self, incident_id: str) -> list[dict[str, Any]]:
+        row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (incident_id,)).fetchone()
+        return self.svc.repair_jobs.for_incident(self.svc._row_to_incident(row)) if row else []
 
     @staticmethod
     def _plan_for_prompt(p: dict[str, Any]) -> dict[str, Any]:
@@ -171,7 +182,7 @@ class AIWriteRequests:
             (rid, inc["incident_id"], inc["domain"], user["user_id"], agent["agent_id"], message_id, action, plan_id, base_version, body, digest, now),
         )
         self.svc._audit(user["user_id"], user["role"], "ai_write_requested", "ai_write_request", rid, inc["domain"], None, "PENDING",
-                        f"Tác tử '{agent['name']}' đề nghị: {WRITE_ACTIONS[action]} (chưa ghi, chờ người dùng cho phép)")
+                        f"Agent '{agent['name']}' đề nghị: {WRITE_ACTIONS[action]} (chưa ghi, chờ người dùng cho phép)")
         return clean, self._public(self._row(rid)), ""
 
     def _validate(self, data: Any, inc: dict[str, Any], agent: dict[str, Any]) -> tuple[str, str | None, int | None, dict[str, Any]]:
@@ -179,7 +190,7 @@ class AIWriteRequests:
             raise ValueError("nội dung phải là một đối tượng JSON")
         action = str(data.get("action") or "")
         if action not in agent["allowed_writes"]:
-            raise ValueError(f"tác tử '{agent['name']}' không được phép '{WRITE_ACTIONS.get(action, action)}'")
+            raise ValueError(f"agent '{agent['name']}' không được phép '{WRITE_ACTIONS.get(action, action)}'")
         payload: dict[str, Any] = {}
         for k in PLAN_TEXT_FIELDS:
             if k in data and action != "submit_plan":
@@ -192,7 +203,7 @@ class AIWriteRequests:
             steps = sp18_mod.normalize_steps(data["steps"])
             outside = sorted({s["tool_code"] for s in steps} - set(agent["allowed_tools"]) - {"manual_review"})
             if outside:
-                raise ValueError(f"tác tử '{agent['name']}' không được dùng công cụ {', '.join(outside)}")
+                raise ValueError(f"agent '{agent['name']}' không được dùng công cụ {', '.join(outside)}")
             ev = inc.get("original_evidence") or {}
             for i, s in enumerate(steps, start=1):
                 s["step_id"] = f"S{i}"
@@ -201,6 +212,14 @@ class AIWriteRequests:
                     s["params"] = {"conn_id": str(ev.get("conn_id") or ""), "table_name": str(ev.get("table_name") or inc["asset_name"])}
                 elif s["tool_code"] == "remeasure_monitor_period":
                     s["params"] = {"observed_for": str(ev.get("observed_for") or ev.get("partition_date") or "")}
+                elif s["tool_code"] == "rerun_isolated_registered_job":
+                    code = str(s["params"].get("job_code") or "")
+                    jobs = self.svc.repair_jobs.for_incident(inc)
+                    named = [j["job_code"] for j in jobs if j["name_vi"] == code]  # mô hình hay ghi tên thay cho mã; khớp đúng một job thì ý định đã rõ, người dùng vẫn đọc lại trước khi gửi
+                    code = named[0] if len(named) == 1 else code
+                    if code not in {j["job_code"] for j in jobs}:
+                        raise ValueError(f"job sửa dữ liệu '{code}' không có hoặc không dành cho bảng này")
+                    s["params"] = {"job_code": code, "partition_date": str(ev.get("observed_for") or ev.get("partition_date") or "")}
             payload["steps"] = steps
         try:
             ai_adv.scan_for_sensitive_data(payload)
@@ -279,7 +298,7 @@ class AIWriteRequests:
                 return {"status_code": 409, "error_code": "WRITE_REQUEST_CHANGED", "error": "Nội dung bạn xem không khớp yêu cầu đang chờ. Hãy tải lại."}
             agent = self.agent(row["agent_id"])
             if decision == "approve" and (not agent or row["action"] not in agent["allowed_writes"]):
-                return {"status_code": 409, "error_code": "AGENT_WRITE_REVOKED", "error": "Tác tử này đã bị tắt hoặc không còn được đề nghị thao tác này."}
+                return {"status_code": 409, "error_code": "AGENT_WRITE_REVOKED", "error": "Agent này đã bị tắt hoặc không còn được đề nghị thao tác này."}
             if decision == "approve" and self._incident_closed(row["incident_id"]):
                 return {"status_code": 409, "error_code": "WRITE_REQUEST_EXPIRED", "error": "Sự cố đã đóng nên đề nghị ghi này hết hiệu lực."}
             now = sp18_mod._now_iso()
@@ -301,7 +320,12 @@ class AIWriteRequests:
                 raise
             self._finish(row, user, res)
             ok = res["status_code"] in (200, 201)
-            return {"status_code": 200 if ok else res["status_code"], "request": self._public(self._row(request_id)), "plan_id": res.get("plan_id") or row["plan_id"],
+            sent: dict[str, Any] = {}
+            if ok and body.get("submit") and row["action"] != "submit_plan" and "submit_plan" in agent["allowed_writes"]:
+                # Một lần bấm "Cho phép và gửi duyệt": gửi đúng phiên bản vừa ghi. Chưa gửi được thì phương án vẫn ở dạng nháp và lý do được trả về
+                r = self.svc.transition_action_plan(session_id, res.get("plan_id") or row["plan_id"], "submit", expected_version=(res.get("plan") or {}).get("version"))
+                sent = {"submitted": r["status_code"] == 200, "submit_error": r.get("error") if r["status_code"] != 200 else None}
+            return {**sent, "status_code": 200 if ok else res["status_code"], "request": self._public(self._row(request_id)), "plan_id": res.get("plan_id") or row["plan_id"],
                     **({} if ok else {"error": res.get("error"), "error_code": res.get("error_code")})}
 
     def _apply(self, session_id: str, row: dict[str, Any]) -> dict[str, Any]:

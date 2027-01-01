@@ -23,36 +23,38 @@ from typing import Any, Callable
 import uuid
 
 from sp10_recovery_verifier import RecoveryState, verify_incident_recovery
+import sp12_dq_collectors as sp12_col
+import sp22_connections as sp22_conn
 
 TZ_VN = timezone(timedelta(hours=7))
 
 # Danh sách công cụ cố định (allowlist) — cấm LLM đăng ký thêm tool hoặc chạy SQL/shell tùy ý!
 ALLOWED_PLAN_TOOLS: dict[str, dict[str, Any]] = {
     "check_registered_source": {
-        "label_vi": "Kiểm tra kết nối & bảng vật lý nguồn đã đăng ký (Chỉ đọc)",
+        "label_vi": "Kiểm tra kết nối và bảng nguồn",
         "category": "diagnostic",
         "mutates_source": False,
         "enabled_by_default": True,
         "allowed_params": ("conn_id", "table_name"),
     },
     "remeasure_monitor_period": {
-        "label_vi": "Đo lại monitor đúng kỳ phát sinh sự cố (Chỉ đọc)",
+        "label_vi": "Đo lại đúng kỳ xảy ra sự cố",
         "category": "verification",
         "mutates_source": False,
         "enabled_by_default": True,
         "allowed_params": ("observed_for",),
     },
     "verify_downstream_impact": {
-        "label_vi": "Xác minh trạng thái từng downstream theo lineage (Chỉ đọc)",
+        "label_vi": "Kiểm tra các bảng downstream",
         "category": "verification",
         "mutates_source": False,
         "enabled_by_default": True,
         "allowed_params": ("include_resolved",),
     },
     "rerun_isolated_registered_job": {
-        "label_vi": "Chạy lại job đã đăng ký trên môi trường cô lập (Tắt mặc định)",
+        "label_vi": "Sửa dữ liệu bằng job quản trị viên đã đăng ký",
         "category": "isolated_remediation",
-        "mutates_source": False,
+        "mutates_source": True,
         "mutates_isolated_target": True,
         "enabled_by_default": False,
         "allowed_params": ("job_code", "partition_date"),
@@ -133,7 +135,8 @@ CREATE TABLE IF NOT EXISTS sp18_execution_run (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    om_verified_until TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_sp18_run_plan ON sp18_execution_run(plan_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_sp18_run_status ON sp18_execution_run(status, lease_expires_at);
@@ -159,6 +162,10 @@ SP18_PG_SCHEMA_SQL = SP18_SCHEMA_SQL.replace(
     "enabled INTEGER NOT NULL DEFAULT 0",
     "enabled BOOLEAN NOT NULL DEFAULT FALSE",
 )
+
+
+REPAIR_TOOL = "rerun_isolated_registered_job"
+DONE_STEP = {"EXECUTED", "MANUAL_CONFIRMED", "SKIPPED"}  # SKIPPED: đo lại đã đạt nên không cần sửa
 
 
 def _now_dt() -> datetime:
@@ -394,6 +401,11 @@ class SP18PlanAndExecutorService:
             else:
                 self.con.execute("ALTER TABLE sp18_plan_revision ADD COLUMN IF NOT EXISTS approved_at TEXT")
                 self.con.execute("ALTER TABLE sp18_plan_revision ADD COLUMN IF NOT EXISTS verified_evidence_id TEXT")
+            # SP24-F11: hạn dùng kết quả hỏi quyền OpenMetadata của phiên đã tạo lượt chạy
+            if self._is_pg:
+                self.con.execute("ALTER TABLE sp18_execution_run ADD COLUMN IF NOT EXISTS om_verified_until TEXT")
+            elif "om_verified_until" not in {r[1] for r in self.con.execute("PRAGMA table_info(sp18_execution_run)").fetchall()}:
+                self.con.execute("ALTER TABLE sp18_execution_run ADD COLUMN om_verified_until TEXT")
             self.con.commit()
 
     def list_allowed_tools(self) -> list[dict[str, Any]]:
@@ -425,6 +437,23 @@ class SP18PlanAndExecutorService:
             )
             self.con.commit()
 
+    def _resolve_job(self, step: dict[str, Any], plan: dict[str, Any], inc: dict[str, Any]) -> tuple[Any, Any, str]:
+        """Trả (chạy thật, xem trước, lý do chặn). Bộ xử lý trong tiến trình được ưu tiên; còn lại là job sửa dữ liệu khai báo trên giao diện (DEC-71)."""
+        params, ev = step.get("params") or {}, inc.get("original_evidence") or {}
+        jcode = str(params.get("job_code") or "")
+        if jcode in self.isolated_job_handlers:
+            jrow = self.con.execute("SELECT enabled FROM sp18_isolated_job_registry WHERE job_code=?", (jcode,)).fetchone()
+            if jrow and bool(jrow["enabled"]):
+                return self.isolated_job_handlers[jcode], None, ""
+            return None, None, f"BLOCKED: Job cô lập '{jcode}' đang tắt mặc định hoặc chưa có adapter được cấp quyền."
+        period = str(params.get("partition_date") or ev.get("observed_for") or "")
+        try:
+            job = self.svc.repair_jobs.resolve(jcode, inc["incident_id"], period, plan.get("approved_at"))
+        except ValueError as exc:
+            return None, None, f"BLOCKED: {exc}"
+        return (lambda c: self.svc.repair_jobs.execute(job, period, dedup_key=f"{c['job_dedup_key']}:{c['run_id']}", incident_id=inc["incident_id"], run_id=c["run_id"]),
+                lambda: self.svc.repair_jobs.preview(job, period), "")
+
     def _row_to_rev(self, row: Any) -> dict[str, Any]:
         d = dict(row)
         d["scope"] = json.loads(d.pop("scope_json") or "{}")
@@ -439,6 +468,15 @@ class SP18PlanAndExecutorService:
         d["steps_result"] = json.loads(d.pop("steps_result_json") or "[]")
         d["evidence"] = json.loads(d.pop("evidence_json") or "{}")
         return d
+
+    def latest_run(self, plan_id: str) -> dict[str, Any] | None:
+        """Lần chạy gần nhất, chỉ phần cần để hiện tiến độ và kết quả từng bước trên thẻ phương án."""
+        r = self.con.execute("SELECT * FROM sp18_execution_run WHERE plan_id=? ORDER BY created_at DESC LIMIT 1", (plan_id,)).fetchone()
+        if not r:
+            return None
+        d = self._row_to_run(r)
+        steps = [{k: s.get(k) for k in ("step_id", "tool_code", "label", "status", "detail")} for s in d["steps_result"]]
+        return {**{k: d.get(k) for k in ("run_id", "status", "mode", "plan_version", "started_at", "finished_at", "error_clean")}, "blocked_reason": d["evidence"].get("blocked_reason"), "steps": steps}
 
     def get_revision(self, plan_id: str, version: int) -> dict[str, Any] | None:
         """F-96: Đọc chính xác revision theo `(plan_id, version)` — KHÔNG dùng latest thay cho version đã duyệt."""
@@ -570,6 +608,7 @@ class SP18PlanAndExecutorService:
         *,
         asset_id: str | None = None,
         asset_fqn: str | None = None,
+        om_verified: bool = False,
     ) -> tuple[bool, dict[str, Any] | None, str]:
         """F-96 & SP-21.6: Kiểm tra lại quyền SỐNG của actor qua PDP (chặn user bị thu hồi/hết quyền/mất nhóm)."""
         import om_spm05_iam as iam_mod
@@ -588,7 +627,7 @@ class SP18PlanAndExecutorService:
         sp21 = getattr(self.svc, "sp21", None)
         if sp21 is not None:
             pdp_res = sp21.pdp.evaluate(
-                {**u, "permissions": sorted(perms)},
+                {**u, "permissions": sorted(perms), "om_permissions_verified": om_verified or bool(u.get("om_permissions_verified"))},
                 asset_id=asset_id,
                 domain=domain,
                 asset_type="table",
@@ -597,6 +636,22 @@ class SP18PlanAndExecutorService:
             if not pdp_res["allowed"]:
                 return False, None, f"PDP từ chối '{required_perm}' ({pdp_res['reason_code']}): {pdp_res['reason_vi']}"
         return True, {**u, "permissions": sorted(perms)}, "OK"
+
+    @staticmethod
+    def _run_om_verified(run_row: dict[str, Any]) -> bool:
+        until = parse_iso_ts(run_row.get("om_verified_until"))
+        return until is not None and datetime.now(timezone.utc) < until
+
+    def _renew_run_verification(self, run_data: dict[str, Any], user: dict[str, Any]) -> dict[str, Any] | None:
+        """Lượt chạy chờ người qua đêm: người tạo lượt chạy đăng nhập lại thì gia hạn; người khác thì giữ nguyên trạng thái và báo rõ, không chuyển BLOCKED."""
+        if not self.svc.production_mode or self._run_om_verified(run_data):
+            return None
+        if user["user_id"] == run_data["actor_id"] and user.get("om_permissions_verified"):
+            run_data["om_verified_until"] = user.get("om_verified_until")
+            self.con.execute("UPDATE sp18_execution_run SET om_verified_until=? WHERE run_id=?", (run_data["om_verified_until"], run_data["run_id"]))
+            return None
+        return {"status_code": 409, "error_code": "OM_REVERIFY_REQUIRED", "run": run_data,
+                "error": f"Phiên đã tạo lượt chạy này hết hạn. {run_data['actor_id']} cần đăng nhập lại và tự xác nhận bước này."}
 
     def _validate_run_authorization_and_approval(
         self,
@@ -645,12 +700,15 @@ class SP18PlanAndExecutorService:
             return False, None, None, None, f"BLOCKED: Sự cố '{run_row['incident_id']}' đã {inc['incident_status']}."
 
         req_perm = "simulate_plan" if run_row["mode"] == "DRY_RUN" else "execute_plan"
+        # SP24-F11: bộ chạy nền không có phiên đăng nhập. Lượt chạy chỉ được tạo khi phiên đã xác minh quyền xem bảng (enqueue_execution),
+        # nên dùng lại kết quả đó đến khi phiên ấy hết hạn; vai trò, miền, thu hồi vẫn kiểm theo lần đồng bộ mới nhất
         ok_perm, actor_user, perm_msg = self._check_actor_live_permission(
             str(run_row["actor_id"]),
             req_perm,
             str(run_row["domain"]),
             asset_id=inc.get("asset_id"),
             asset_fqn=inc.get("asset_fqn"),
+            om_verified=self._run_om_verified(run_row),
         )
         if not ok_perm:
             return False, None, None, None, f"BLOCKED (F-96 IAM): {perm_msg}"
@@ -706,16 +764,16 @@ class SP18PlanAndExecutorService:
                 src_req_id = str(mrow["request_id"] or "") if mrow["request_id"] else None
             elif source_kind == "organization_gateway":
                 if not gw_session_key:
-                    return {"status_code": 400, "error": "Phản hồi cổng AI tổ chức thiếu mã tham chiếu (session_key) ổn định — không thể chuyển đổi an toàn."}
+                    return {"status_code": 400, "error": "Phản hồi AI Gateway tổ chức thiếu mã tham chiếu (session_key) ổn định — không thể chuyển đổi an toàn."}
                 srow = self.con.execute("SELECT * FROM spm05_ai_session WHERE session_key=?", (gw_session_key,)).fetchone()
                 if not srow:
-                    return {"status_code": 404, "error": f"Không tìm thấy phiên cổng AI '{gw_session_key}'."}
+                    return {"status_code": 404, "error": f"Không tìm thấy phiên AI Gateway '{gw_session_key}'."}
                 if str(srow["actor_id"]) != user["user_id"] or str(srow["incident_id"]) != incident_id:
-                    return {"status_code": 403, "error": "Phiên cổng AI không thuộc tài khoản hoặc sự cố hiện tại."}
+                    return {"status_code": 403, "error": "Phiên AI Gateway không thuộc tài khoản hoặc sự cố hiện tại."}
                 resp_obj = json.loads(srow["response_json"] or "{}")
                 ai_content = str(resp_obj.get("content") or "").strip()
                 if not ai_content:
-                    return {"status_code": 400, "error": "Phiên cổng AI không có nội dung hợp lệ."}
+                    return {"status_code": 400, "error": "Phiên AI Gateway không có nội dung hợp lệ."}
                 src_msg_id, src_provider, src_model = gw_session_key, "organization_gateway", str(srow["mode"] or "INTERNAL_AI_GATEWAY")
             else:
                 return {"status_code": 400, "error": f"Nguồn phản hồi AI không hợp lệ: {source_kind}"}
@@ -883,6 +941,11 @@ class SP18PlanAndExecutorService:
             inc_row = self.con.execute("SELECT * FROM spm05_incident WHERE incident_id=?", (cur["incident_id"],)).fetchone()
             if not inc_row or inc_row["incident_status"] in ("RESOLVED", "CLOSED"):
                 return {"status_code": 400, "error": "Sự cố không tồn tại hoặc đã đóng — từ chối thực thi."}
+            sp21 = getattr(self.svc, "sp21", None)
+            if sp21 is not None:
+                dec = sp21.pdp.evaluate(user, asset_id=inc_row["asset_id"], domain=cur["domain"], asset_type="table", action=req_perm)
+                if not dec["allowed"]:
+                    return {"status_code": 403, "error_code": dec["reason_code"], "error": dec["reason_vi"]}
             if cur["state"] not in ("APPROVED", "SIMULATED"):
                 return {"status_code": 400, "error": f"Chỉ được thực thi kế hoạch đã phê duyệt (APPROVED/SIMULATED); hiện tại '{cur['state']}'."}
             if expected_version is not None and int(expected_version) != int(cur["version"]):
@@ -904,11 +967,11 @@ class SP18PlanAndExecutorService:
                 "INSERT INTO sp18_execution_run("
                 "run_id, plan_id, plan_version, approved_hash, incident_id, domain, mode, status, actor_id, trace_id, "
                 "idempotency_key, worker_id, fencing_token, lease_expires_at, attempt_count, max_retries, cancel_requested, "
-                "external_job_id, steps_result_json, evidence_json, error_clean, created_at, started_at, finished_at, updated_at"
-                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,0,1,?,NULL,'[]','{}',NULL,?,NULL,NULL,?)",
+                "external_job_id, steps_result_json, evidence_json, error_clean, created_at, started_at, finished_at, updated_at, om_verified_until"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,0,1,?,NULL,'[]','{}',NULL,?,NULL,NULL,?,?)",
                 (
                     run_id, plan_id, int(cur["version"]), cur["canonical_hash"], cur["incident_id"], cur["domain"],
-                    mode_u, "QUEUED", user["user_id"], trace_id, idem, None, cancel_val, now, now,
+                    mode_u, "QUEUED", user["user_id"], trace_id, idem, None, cancel_val, now, now, user.get("om_verified_until"),
                 ),
             )
             self.svc._audit(user["user_id"], user["role"], f"sp18_run_enqueue_{mode_u.lower()}", "plan_run", run_id, cur["domain"], None, "QUEUED", f"Xếp hàng {mode_u} cho {plan_id} v{cur['version']} (trace={trace_id})")
@@ -974,7 +1037,7 @@ class SP18PlanAndExecutorService:
 
     @staticmethod
     def _progress_meta(mode: str, steps_res: list[dict[str, Any]], expected_step_count: int) -> dict[str, Any]:
-        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
+        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else DONE_STEP
         total = max(int(expected_step_count or 0), len(steps_res))
         completed = sum(1 for s in steps_res if str(s.get("status") or "") in done_set)
         pending = sum(1 for s in steps_res if str(s.get("status") or "") in ("PENDING", "AWAITING_MANUAL_CONFIRMATION"))
@@ -1004,7 +1067,7 @@ class SP18PlanAndExecutorService:
         mode = run_data["mode"]
         orig_ev = inc.get("original_evidence") or {}
         err_msg: str | None = None
-        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else {"EXECUTED", "MANUAL_CONFIRMED"}
+        done_set = {"PRECHECK_OK"} if mode == "DRY_RUN" else DONE_STEP
 
         # Đảm bảo steps_result luôn có đủ toàn bộ các bước theo kế hoạch
         if len(results) < len(plan["steps"]):
@@ -1046,23 +1109,32 @@ class SP18PlanAndExecutorService:
                     break
                 inc = inc_fresh or inc
                 orig_ev = inc.get("original_evidence") or {}
+                # Mỗi bước có trọn 60 giây: bước trước chậm không được làm bước sau mất chỗ sau khi dữ liệu đã đổi
+                self.con.execute("UPDATE sp18_execution_run SET lease_expires_at=? WHERE run_id=? AND worker_id=? AND fencing_token=?",
+                                 ((datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat(timespec="microseconds"), run_id, worker_id, int(fencing_token)))
+                self.con.commit()
 
             step_ext_job_id: str | None = None
             t_code = str(step.get("tool_code") or "manual_review")
             params = step.get("params") or {}
             st_start = _now_iso()
+            # Bước sửa dữ liệu còn ở phía sau: đo trước khi sửa là để xác nhận lỗi, không phải để nghiệm thu
+            repairs_ahead = [r for r, s in zip(results[idx + 1:], plan["steps"][idx + 1:]) if s.get("tool_code") == REPAIR_TOOL and r.get("status") not in DONE_STEP]
             st_res.update({"step_id": sid, "step_index": idx, "tool_code": t_code, "label": str(step.get("label") or ""), "started_at": st_start})
 
             if mode == "DRY_RUN":
                 if t_code == "rerun_isolated_registered_job":
                     jcode = str(params.get("job_code") or "")
-                    jrow = self.con.execute("SELECT * FROM sp18_isolated_job_registry WHERE job_code=?", (jcode,)).fetchone()
-                    st_res["status"] = "PRECHECK_OK" if (jrow and bool(jrow["enabled"]) and jcode in self.isolated_job_handlers) else "BLOCKED"
-                    st_res["detail"] = (
-                        f"Job cô lập '{jcode}' đã đăng ký và sẵn sàng (dry-run không ghi dữ liệu)."
-                        if st_res["status"] == "PRECHECK_OK"
-                        else f"BLOCKED: Job cô lập '{jcode or 'chưa khai báo'}' chưa được bật hoặc chưa có adapter."
-                    )
+                    _handler, preview, why = self._resolve_job(step, plan, inc)
+                    st_res.update({"status": "BLOCKED" if why else "PRECHECK_OK", "job_code": jcode,
+                                   "detail": why or f"Job cô lập '{jcode}' đã đăng ký và sẵn sàng (dry-run không ghi dữ liệu)."})
+                    if preview:
+                        try:
+                            pv = preview()
+                            st_res.update({"detail": pv["detail"], "evidence": {k: pv[k] for k in ("rows_before", "rows_after")}})
+                        except Exception as exc:
+                            why = str(exc) if isinstance(exc, ValueError) else f"Không xem trước được: {sp22_conn.explain_failure(exc)[1]}"
+                            st_res.update({"status": "BLOCKED", "detail": why})
                     if st_res["status"] == "BLOCKED":
                         err_msg = st_res["detail"]
                         st_res["finished_at"] = _now_iso()
@@ -1079,11 +1151,28 @@ class SP18PlanAndExecutorService:
                 if t_code == "check_registered_source":
                     cid = str(params.get("conn_id") or orig_ev.get("conn_id") or "").strip()
                     tbl = str(params.get("table_name") or orig_ev.get("table_name") or "").strip()
-                    if not cid or not self.svc.config_store.get_connection(cid):
+                    src_cid = str(orig_ev.get("conn_id") or "")
+                    conn = self.svc.config_store.get_connection(cid) if cid else None
+                    if src_cid and cid != src_cid:
+                        st_res["status"] = "FAILED"
+                        st_res["detail"] = f"Kết nối '{cid}' không phải nguồn của sự cố ('{src_cid}')."
+                    elif conn and str(conn.get("status") or "").upper() == "DISABLED":
+                        st_res["status"] = "FAILED"
+                        st_res["detail"] = f"Kết nối '{cid}' đang tắt; quản trị viên cần bật lại trước khi kiểm tra nguồn."
+                    elif not conn:
                         st_res["status"] = "UNVERIFIED"
                         st_res["detail"] = f"Chưa đăng ký hoặc không tìm thấy kết nối '{cid or 'rỗng'}' để kiểm tra nguồn thật."
                     else:
-                        tr = self.svc.config_store.test_saved_connection(cid, live_access=False)
+                        # SP24-F13: đây là lượt thực thi đã được duyệt và bước đo lại cũng mở kết nối thật; trước đây chỉ xem cấu hình nên CSDL máy chủ luôn "chưa xác minh"
+                        disc: dict[str, Any] = {}
+                        try:
+                            tr = self.svc.config_store.test_saved_connection(cid, live_access=True)
+                            if tr.get("ok") and tbl:
+                                disc = self.svc.config_store.discover_saved_connection(cid, live_access=True, search=tbl, limit=50)
+                                if disc.get("error"):
+                                    tr = {**tr, "ok": False, "error": disc["error"]}
+                        except ValueError as exc:  # thiếu mật khẩu, kho khóa hoặc kết nối vừa bị tắt: ghi vào bước, không để lượt chạy kẹt ở RUNNING
+                            tr = {"ok": False, "error": str(exc)}
                         if tr.get("mode") == "missing_driver":
                             st_res["status"] = "UNVERIFIED"
                             st_res["detail"] = str(tr.get("error") or "Thiếu driver kết nối nguồn.")
@@ -1091,13 +1180,12 @@ class SP18PlanAndExecutorService:
                             st_res["status"] = "UNVERIFIED"
                             st_res["detail"] = "CSDL máy chủ mới kiểm tra cấu hình — chưa xác minh truy cập thật."
                         elif tr.get("ok"):
-                            tbl_ok = True
-                            if tbl:
-                                disc = self.svc.config_store.discover_saved_connection(cid, search=tbl, limit=10)
-                                tbl_ok = any(t.get("table") == tbl for t in (disc.get("tables") or []))
+                            # Chỉ so tên bảng thì bảng cùng tên ở schema khác sẽ bị nhận nhầm
+                            schema = str(orig_ev.get("schema_name") or "")
+                            tbl_ok = not tbl or any(t.get("table") == tbl and (not schema or t.get("schema") == schema) for t in (disc.get("tables") or []))
                             st_res["status"] = "EXECUTED" if tbl_ok else "FAILED"
                             st_res["detail"] = (
-                                f"Truy cập thật '{cid}' thành công và xác nhận bảng '{tbl or 'tất cả'}' tồn tại."
+                                f"Kết nối được và bảng {tbl} đọc được." if tbl else "Kết nối được."
                                 if tbl_ok else f"Kết nối '{cid}' mở được nhưng không tìm thấy bảng '{tbl}'."
                             )
                         else:
@@ -1135,18 +1223,25 @@ class SP18PlanAndExecutorService:
                     if ev_id:
                         evidence_ids.append(ev_id)
                     r_stat = str(rem_ev.get("status") or rem_ev.get("stat_status") or "UNKNOWN").upper()
+                    val = rem_ev.get("observed_value")
+                    measured = sp12_col.plain_value(inc["dq_code"], val) if isinstance(val, (int, float)) else "không có số đo"
                     if rem_resp.get("status_code") == 503 or r_stat == "UNAVAILABLE":
                         st_res["status"] = "FAILED"
                         st_res["detail"] = str(rem_resp.get("error") or "Nguồn mất kết nối khi đo lại.")
                     elif r_stat == "PASS":
                         st_res["status"] = "EXECUTED"
-                        st_res["detail"] = f"Đo lại thật kỳ '{actual_obs}' đạt PASS (evidence={ev_id}, value={rem_ev.get('observed_value')})."
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: {measured}, đã đạt."
+                        for r in repairs_ahead:
+                            r.update({"status": "SKIPPED", "finished_at": _now_iso(), "detail": f"Không sửa vì kỳ {actual_obs} đo lại đã đạt."})
+                    elif repairs_ahead and r_stat in ("WARN", "FAIL", "INSUFFICIENT_DATA"):
+                        st_res["status"] = "EXECUTED"
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: {measured}, vẫn còn lỗi. Chuyển sang bước sửa."
                     elif r_stat in ("INSUFFICIENT_DATA", "SKIP", "UNKNOWN"):
                         st_res["status"] = "UNVERIFIED"
-                        st_res["detail"] = f"Đo lại kỳ '{actual_obs}' trả {r_stat} (evidence={ev_id})."
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: chưa đủ dữ liệu để kết luận."
                     else:
                         st_res["status"] = "FAILED"
-                        st_res["detail"] = f"Đo lại thật kỳ '{actual_obs}' vẫn {r_stat} (evidence={ev_id}, value={rem_ev.get('observed_value')})."
+                        st_res["detail"] = f"Đo lại kỳ {actual_obs}: {measured}, vẫn chưa đạt."
                     st_res["evidence"] = {
                         "evidence_id": ev_id,
                         "incident_id": rem_ev.get("incident_id") or inc["incident_id"],
@@ -1176,21 +1271,21 @@ class SP18PlanAndExecutorService:
                     unver = [d["fqn"] for d in dns if d["fqn"] not in ver_set]
                     if open_dn_incs:
                         st_res["status"] = "FAILED"
-                        st_res["detail"] = f"Phát hiện {len(open_dn_incs)} sự cố mở trên bảng downstream."
+                        st_res["detail"] = f"Còn {len(open_dn_incs)} sự cố đang mở ở bảng downstream."
                     elif unver:
                         st_res["status"] = "UNVERIFIED"
-                        st_res["detail"] = f"Còn {len(unver)}/{len(dns)} downstream chưa xác minh phục hồi."
+                        st_res["detail"] = f"Còn {len(unver)}/{len(dns)} bảng downstream chưa được xác nhận là đã phục hồi."
                     else:
                         st_res["status"] = "EXECUTED"
-                        st_res["detail"] = f"Đã xác minh đủ {len(dns)} downstream, không có sự cố mở."
+                        st_res["detail"] = f"Đã kiểm tra {len(dns)} bảng và báo cáo downstream, không có sự cố mở." if dns else "Không có bảng hay báo cáo nào phía sau."
                     st_res["evidence"] = {"downstream_count": len(dns), "unverified_downstreams": unver, "open_downstream_incidents": open_dn_incs}
 
                 elif t_code == "rerun_isolated_registered_job":
                     jcode = str(params.get("job_code") or "")
-                    jrow = self.con.execute("SELECT * FROM sp18_isolated_job_registry WHERE job_code=?", (jcode,)).fetchone()
-                    if not jrow or not bool(jrow["enabled"]) or jcode not in self.isolated_job_handlers:
+                    handler, _preview, why = self._resolve_job(step, plan, inc)
+                    if handler is None:
                         st_res["status"] = "BLOCKED"
-                        st_res["detail"] = f"BLOCKED: Job cô lập '{jcode}' đang tắt mặc định hoặc chưa có adapter được cấp quyền."
+                        st_res["detail"] = why
                         err_msg = st_res["detail"]
                         st_res["finished_at"] = _now_iso()
                         break
@@ -1207,7 +1302,7 @@ class SP18PlanAndExecutorService:
                     st_res["external_job_id"] = None
                     st_res["external_job_id_verified"] = False
                     try:
-                        jres = self.isolated_job_handlers[jcode]({
+                        jres = handler({
                             "run_id": run_id, "trace_id": run_data["trace_id"], "job_dedup_key": dedup_key,
                             "partition_date": params.get("partition_date") or orig_ev.get("observed_for") or "",
                             "asset_fqn": inc["asset_fqn"],
@@ -1287,6 +1382,9 @@ class SP18PlanAndExecutorService:
                     break
 
             st_res["finished_at"] = _now_iso()
+            if st_res["status"] == "FAILED" and repairs_ahead:
+                err_msg = st_res["detail"] + " Dừng trước bước sửa, dữ liệu chưa bị thay đổi."
+                break
             # F-99 & F-106: Checkpoint ngay sau mỗi bước xong; chỉ gắn step_ext_job_id của chính bước vừa chạy
             with self._lock:
                 pm = self._progress_meta(mode, results, len(plan["steps"]))
@@ -1325,7 +1423,7 @@ class SP18PlanAndExecutorService:
         }
         evidence_summary = {
             "mode": mode,
-            "source_mutated": False,
+            "source_mutated": any(r.get("tool_code") == "rerun_isolated_registered_job" and (r.get("evidence") or {}).get("repair_id") and r.get("status") == "EXECUTED" for r in results),
             "step_count": len(results),
             **pm,
             "executed_at": after_snapshot["captured_at"],
@@ -1417,7 +1515,7 @@ class SP18PlanAndExecutorService:
             return "UNVERIFIED"
         if mode == "DRY_RUN" and s_set <= {"PRECHECK_OK"}:
             return "COMPLETED"
-        if mode == "REAL_EXECUTION" and s_set <= {"EXECUTED", "MANUAL_CONFIRMED"}:
+        if mode == "REAL_EXECUTION" and s_set <= DONE_STEP:
             return "COMPLETED"
         return "UNVERIFIED"
 
@@ -1519,6 +1617,9 @@ class SP18PlanAndExecutorService:
                 self.con.commit()
                 return {"status_code": 409, "error_code": "MANUAL_STEP_NOT_AWAITING", "error": f"Bước '{req_step_id}' không ở trạng thái chờ xác nhận thủ công (hiện tại: '{t_stat}').", "run": run_data}
 
+            stale = self._renew_run_verification(run_data, auth["user"])
+            if stale:
+                return stale
             ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(run_data)
             now_dt = _now_dt()
             now = now_dt.isoformat(timespec="microseconds")
@@ -1677,6 +1778,9 @@ class SP18PlanAndExecutorService:
                 self.con.commit()
                 return {"status_code": 409, "reconciled": False, "error_code": "RECONCILE_STATE_CONFLICT", "error": f"Chỉ được đối soát run đang ở NEEDS_RECONCILE (hiện tại: '{run_data['status']}').", "run": run_data}
 
+            stale = self._renew_run_verification(run_data, auth["user"])
+            if stale:
+                return stale
             ok_guard, plan, inc, actor_user, guard_msg = self._validate_run_authorization_and_approval(run_data)
             now_dt = _now_dt()
             now = now_dt.isoformat(timespec="microseconds")
@@ -1770,7 +1874,8 @@ class SP18PlanAndExecutorService:
                     "error_code": "MISSING_EXTERNAL_JOB_ID", "step_id": target_step_id, "job_code": jcode, "run": run_data,
                     "error": f"Chưa có external_job_id đã xác minh cho bước '{target_step_id}' ({jcode}) — giữ nguyên NEEDS_RECONCILE, không dùng ID của bước khác hoặc tự chạy lại.",
                 }
-            if jcode not in self.isolated_job_reconcilers:
+            reconciler = self.isolated_job_reconcilers.get(jcode) or (self.svc.repair_jobs.reconcile if ext_id.startswith("SDL-") else None)
+            if reconciler is None:
                 self.svc._audit(auth["user"]["user_id"], auth["user"]["role"], "sp18_run_reconcile_unavailable", "plan_run", run_id, run_data["domain"], "NEEDS_RECONCILE", "NEEDS_RECONCILE", f"Thiếu reconciler cho step={target_step_id} job={jcode}")
                 self.con.commit()
                 return {
@@ -1795,7 +1900,7 @@ class SP18PlanAndExecutorService:
 
         # Gọi reconciler ngoài lock để tránh giữ khóa DB lâu
         try:
-            chk = self.isolated_job_reconcilers[jcode](ext_id) or {}
+            chk = reconciler(ext_id) or {}
         except Exception as exc:
             chk = {"completed": False, "failed": False, "detail": f"Lỗi khi đối soát ({type(exc).__name__}): {str(exc)[:180]}"}
 

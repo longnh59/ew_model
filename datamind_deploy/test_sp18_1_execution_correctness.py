@@ -252,7 +252,7 @@ class TestSP181ExecutionCorrectness(unittest.TestCase):
             "rollback_plan": "Restore snapshot",
             "submit_for_approval": True,
         })
-        self.svc.transition_action_plan("sess-own-bank", pj["plan_id"], "approve", reason="Approved isolated rebuild")
+        self.svc.transition_action_plan("sess-own-bank", pj["plan_id"], "approve", expected_version=1, reason="Approved isolated rebuild")
         ex_j = self.svc.execute_action_plan("sess-ops-core", pj["plan_id"], {"confirm_execution": True})
         self.assertEqual(ex_j["run"]["status"], "COMPLETED", ex_j["run"])
         self.assertEqual(job_state["execution_count"], 1)
@@ -282,7 +282,7 @@ class TestSP181ExecutionCorrectness(unittest.TestCase):
             "rollback_plan": "Rollback",
             "submit_for_approval": True,
         })
-        self.svc.transition_action_plan("sess-own-bank", p_unreg["plan_id"], "approve", reason="OK")
+        self.svc.transition_action_plan("sess-own-bank", p_unreg["plan_id"], "approve", expected_version=1, reason="OK")
         dry_unreg = self.svc.transition_action_plan("sess-ops-core", p_unreg["plan_id"], "simulate")
         self.assertEqual(dry_unreg["status_code"], 400)
         self.assertEqual(dry_unreg["run"]["status"], "UNVERIFIED")

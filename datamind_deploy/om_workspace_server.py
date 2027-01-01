@@ -320,6 +320,11 @@ def _v2_monitors_preview(svc, _m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_monitors_suggest(svc, _m, _body, headers, query):
+    r = svc.monitor_suggestions(_extract_session_id(headers, query), (query.get("asset_fqn") or [""])[0])
+    return r.get("status_code", 200), r
+
+
 def _v2_monitors_save(svc, _m, body, headers, query):
     r = svc.save_monitor(_extract_session_id(headers, query), body)
     return r.get("status_code", 200), r
@@ -504,6 +509,21 @@ def _v2_sources_mapping_rollback(svc, m, body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_local_table(svc, _m, body, headers, query):
+    r = svc.register_local_table(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_notifications(svc, _m, _body, headers, query):
+    r = svc.get_notifications(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_notifications_seen(svc, _m, body, headers, query):
+    r = svc.mark_notifications_seen(_extract_session_id(headers, query), body.get("last_id"))
+    return r.get("status_code", 200), r
+
+
 def _v2_scheduler_status(svc, _m, _body, headers, query):
     r = svc.get_scheduler_status(_extract_session_id(headers, query))
     return r.get("status_code", 200), r
@@ -536,6 +556,16 @@ def _v2_ai_gateway_test(svc, _m, _body, headers, query):
 
 def _v2_notification_test(svc, _m, body, headers, query):
     r = svc.send_test_notification(_extract_session_id(headers, query), body)
+    return r.get("status_code", 200), r
+
+
+def _v2_om_alerts(svc, _m, _body, headers, query):
+    r = svc.om_alerts_overview(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_om_alert_create(svc, _m, body, headers, query):
+    r = svc.create_om_alert(_extract_session_id(headers, query), body)
     return r.get("status_code", 200), r
 
 
@@ -575,6 +605,7 @@ def _v2_monitor_backfill(svc, m, body, headers, query):
         start_date=str(body.get("start_date") or ""),
         end_date=str(body.get("end_date") or ""),
         cadence=body.get("cadence"),
+        history_only=bool(body.get("history_only")),
     )
     return r.get("status_code", 200), r
 
@@ -600,6 +631,16 @@ def _v2_host_decision(svc, m, body, headers, query):
 
 def _v2_ai_providers_get(svc, _m, _body, headers, query):
     r = svc.get_ai_providers(_extract_session_id(headers, query))
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_provider_save(svc, m, body, headers, query):
+    r = svc.personal_ai.save_custom_provider(_extract_session_id(headers, query), m.groupdict().get("pid") or "", body)
+    return r.get("status_code", 200), r
+
+
+def _v2_ai_provider_delete(svc, m, _body, headers, query):
+    r = svc.personal_ai.delete_custom_provider(_extract_session_id(headers, query), m.group("pid"))
     return r.get("status_code", 200), r
 
 
@@ -724,7 +765,37 @@ def _v2_auth_logout(svc, _m, _body, headers, query):
     return r.get("status_code", 200), r
 
 
+def _v2_repair_list(svc, _m, _body, headers, query):
+    r = svc.repair_jobs.list(_extract_session_id(headers, query))
+    return r["status_code"], r
+
+
+def _v2_repair_save(svc, _m, body, headers, query):
+    r = svc.repair_jobs.save(_extract_session_id(headers, query), body)
+    return r["status_code"], r
+
+
+def _v2_repair_probe(svc, _m, body, headers, query):
+    r = svc.repair_jobs.probe(_extract_session_id(headers, query), body)
+    return r["status_code"], r
+
+
+def _v2_repair_state(svc, m, body, headers, query):
+    r = svc.repair_jobs.set_state(_extract_session_id(headers, query), m.group("id"), str(body.get("action") or ""))
+    return r["status_code"], r
+
+
+def _v2_repair_rollback(svc, m, body, headers, query):
+    r = svc.repair_jobs.rollback(_extract_session_id(headers, query), m.group("id"), check_only=bool((body or {}).get("check_only")))
+    return r["status_code"], r
+
+
 ROUTES_V2 = (
+    ("GET", re.compile(r"^/api/v2/repair-jobs$"), _v2_repair_list),
+    ("POST", re.compile(r"^/api/v2/repair-jobs$"), _v2_repair_save),
+    ("POST", re.compile(r"^/api/v2/repair-jobs/probe$"), _v2_repair_probe),
+    ("POST", re.compile(r"^/api/v2/repair-jobs/(?P<id>[A-Za-z0-9_-]+)/state$"), _v2_repair_state),
+    ("POST", re.compile(r"^/api/v2/repair-runs/(?P<id>[A-Za-z0-9_-]+)/rollback$"), _v2_repair_rollback),
     ("POST", re.compile(r"^/api/v2/auth/login$"), _v2_auth_login),
     ("POST", re.compile(r"^/api/v2/auth/logout$"), _v2_auth_logout),
     ("GET", re.compile(r"^/api/v2/explore/assets$"), _v2_explore_assets),
@@ -733,6 +804,9 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/governance/om-contract-sync$"), _v2_governance_om_contract_sync),
     ("GET", re.compile(r"^/api/v2/bootstrap$"), _v2_bootstrap),
     ("GET", re.compile(r"^/api/v2/my-workspace$"), _v2_my_workspace),
+    ("GET", re.compile(r"^/api/v2/notifications$"), _v2_notifications),
+    ("POST", re.compile(r"^/api/v2/notifications/seen$"), _v2_notifications_seen),
+    ("POST", re.compile(r"^/api/v2/sources/local-tables$"), _v2_local_table),
     ("GET", re.compile(r"^/api/v2/data-health$"), _v2_data_health),
     ("GET", re.compile(r"^/api/v2/assets/(?P<fqn>.+)$"), _v2_asset_detail),
     ("GET", re.compile(r"^/api/v2/incidents$"), _v2_incidents_list),
@@ -758,6 +832,7 @@ ROUTES_V2 = (
     ("GET", re.compile(r"^/api/v2/ai/hub$"), _v2_ai_hub),
     ("POST", re.compile(r"^/api/v2/ai/sessions/(?P<id>[A-Za-z0-9_-]+)/feedback$"), _v2_ai_feedback),
     ("GET", re.compile(r"^/api/v2/monitors$"), _v2_monitors_list),
+    ("GET", re.compile(r"^/api/v2/monitors/suggestions$"), _v2_monitors_suggest),
     ("POST", re.compile(r"^/api/v2/monitors/preview$"), _v2_monitors_preview),
     ("POST", re.compile(r"^/api/v2/monitors$"), _v2_monitors_save),
     ("POST", re.compile(r"^/api/v2/monitors/(?P<id>[A-Za-z0-9_-]+)/action$"), _v2_monitor_action),
@@ -793,6 +868,8 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/scheduler/run$"), _v2_scheduler_run),
     ("POST", re.compile(r"^/api/v2/config/ai-gateway/test$"), _v2_ai_gateway_test),
     ("POST", re.compile(r"^/api/v2/config/notifications/test$"), _v2_notification_test),
+    ("GET", re.compile(r"^/api/v2/config/om-alerts$"), _v2_om_alerts),
+    ("POST", re.compile(r"^/api/v2/config/om-alerts$"), _v2_om_alert_create),
     ("GET", re.compile(r"^/api/v2/operations/status$"), _v2_ops_status),
     ("POST", re.compile(r"^/api/v2/operations/sla-check$"), _v2_ops_sla_check),
     ("POST", re.compile(r"^/api/v2/operations/digest$"), _v2_ops_digest),
@@ -802,6 +879,9 @@ ROUTES_V2 = (
     ("POST", re.compile(r"^/api/v2/me/ai-host-requests$"), _v2_host_request),
     ("POST", re.compile(r"^/api/v2/ai/host-requests/(?P<rid>[0-9a-f]{32})/decision$"), _v2_host_decision),
     ("GET", re.compile(r"^/api/v2/ai/providers$"), _v2_ai_providers_get),
+    ("POST", re.compile(r"^/api/v2/ai/providers$"), _v2_ai_provider_save),
+    ("PATCH", re.compile(r"^/api/v2/ai/providers/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_save),
+    ("DELETE", re.compile(r"^/api/v2/ai/providers/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_delete),
     ("POST", re.compile(r"^/api/v2/ai/provider-policies/(?P<pid>[A-Za-z0-9_-]+)$"), _v2_ai_provider_policy_update),
     ("GET", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_list),
     ("POST", re.compile(r"^/api/v2/me/ai-connections$"), _v2_my_ai_conns_create),

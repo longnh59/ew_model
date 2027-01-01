@@ -13,12 +13,18 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
+import urllib.error
 from typing import Any
 
 import om_spm05_iam as spm05_iam
 import openmetadata_adapter as om_adapter
+
+log = logging.getLogger(__name__)
+SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast", "performance_schema", "mysql", "sys", "system"})
 
 
 # Ánh xạ tên Role OpenMetadata -> vai trò EW (Q-26 vẫn chờ phê duyệt chính thức; không tự nâng quyền).
@@ -47,6 +53,9 @@ def _dedupe_str_list(items: list[str]) -> list[str]:
             seen.add(s)
             out.append(s)
     return out
+
+
+TABLE_FIELDS = "owners,tags,columns,extension,tableConstraints,database,service"
 
 
 def _extract_domains(entity: dict[str, Any]) -> list[str]:
@@ -194,6 +203,19 @@ class StdlibOIDCVerifier:
         return claims
 
 
+def _last_run(st: Any) -> dict[str, Any] | None:
+    """Lần chạy gần nhất của một job: đạt hay lỗi, lúc nào, dừng ở bước nào."""
+    if not isinstance(st, dict) or not st.get("executionStatus"):
+        return None
+    at = st.get("endTime") or st.get("startTime") or st.get("timestamp")
+    failed = sorted((t for t in st.get("taskStatus") or [] if t.get("executionStatus") == "Failed"), key=lambda t: t.get("startTime") or 0)
+    return {
+        "status": {"Successful": "PASS", "Failed": "FAIL", "Pending": "RUNNING"}.get(st["executionStatus"], "UNKNOWN"),
+        "at": datetime.fromtimestamp(at / 1000, timezone(timedelta(hours=7))).isoformat(timespec="seconds") if at else None,
+        "failed_task": str(failed[0].get("name") or "") if failed else "",
+    }
+
+
 def _normalize_owners(item: dict[str, Any]) -> list[dict[str, str]]:
     """Chuẩn hóa multi-owner (OM 1.5+ owners[]) và legacy single owner (OM <=1.4 owner)."""
     raw_list = item.get("owners")
@@ -292,6 +314,18 @@ class OpenMetadataRestIamCatalog:
         _, _, primary = self._collect_role_bindings(om_user, {})
         return primary
 
+    @staticmethod
+    def _fetch_with_domains(fetch, fields: str, **kw) -> list[dict[str, Any]]:
+        """OpenMetadata chỉ trả miền khi được yêu cầu; tên trường khác nhau giữa các bản, xin sai thì trả 400."""
+        for extra in (",domains", ",domain"):
+            try:
+                return fetch(fields=fields + extra, **kw)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 400:
+                    raise
+                exc.close()
+        return fetch(fields=fields, **kw)
+
     def sync_all(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
         """Đồng bộ toàn bộ thực thể IAM & Catalog từ OpenMetadata REST API (không fallback fixture khi production_mode=True)."""
         if self.adapter is None:
@@ -305,9 +339,9 @@ class OpenMetadataRestIamCatalog:
 
         raw_domains = self.adapter.fetch_domains(page_size=page_size)
         raw_roles = self.adapter.fetch_roles(page_size=page_size)
-        raw_teams = self.adapter.fetch_teams(page_size=page_size)
+        raw_teams = self._fetch_with_domains(self.adapter.fetch_teams, "users,defaultRoles,owns,parents", page_size=page_size)
         raw_users = self.adapter.fetch_users(page_size=page_size)
-        raw_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size)
+        raw_tables = self._fetch_with_domains(self.adapter.fetch_tables_raw, TABLE_FIELDS, database_schema=database_schema, page_size=page_size)
 
         new_domains: dict[str, dict[str, Any]] = {}
         for d in raw_domains:
@@ -318,7 +352,7 @@ class OpenMetadataRestIamCatalog:
                 "id": did,
                 "om_id": str(d.get("id") or did),
                 "name": str(d.get("displayName") or d.get("name") or did),
-                "fqn": str(d.get("fullyQualifiedName") or did),
+                "fqn": str(d.get("fullyQualifiedName") or d.get("name") or did),
                 "owners": _normalize_owners(d),
             }
 
@@ -410,76 +444,23 @@ class OpenMetadataRestIamCatalog:
 
         new_tables: dict[str, dict[str, Any]] = {}
         new_lineage: dict[str, dict[str, Any]] = {}
+        lineage_errors: list[str] = []
         for tbl in raw_tables:
             fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
             if not fqn:
                 continue
-            owners = _normalize_owners(tbl)
-            dom_list = _extract_domains(tbl)
-            dom_name = dom_list[0] if dom_list else ""
-            tier = self.adapter._extract_tier(tbl.get("tags"))
-            active_owners = []
-            inactive_owners = []
-            for o in owners:
-                if o["type"].lower() == "team":
-                    if o["name"] in new_teams:
-                        active_owners.append(o["name"])
-                else:
-                    matched_uid = new_lookup.get(o["name"].lower()) or new_lookup.get(o["id"].lower())
-                    if matched_uid and new_users[matched_uid]["active"]:
-                        active_owners.append(matched_uid)
-                    else:
-                        inactive_owners.append(o["name"])
-            owner_status = (
-                "MISSING_OWNER" if not owners
-                else ("INACTIVE_OWNER_ONLY" if not active_owners
-                      else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
-            )
-            new_tables[fqn] = {
-                "asset_id": str(tbl.get("id") or fqn),
-                "fqn": fqn,
-                "name": str(tbl.get("name") or fqn.split(".")[-1]),
-                "domain": dom_name,
-                "domains": dom_list,
-                "tier": tier if tier is not None else 3,
-                "owners": owners,
-                "active_owners": active_owners,
-                "inactive_owners": inactive_owners,
-                "owner_status": owner_status,
-                "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
-                "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
-                "source": "OPENMETADATA_REST",
-            }
-            if include_lineage:
+            new_tables[fqn] = self._table_record(tbl, fqn, new_teams, new_users, new_lookup)
+            if include_lineage and not SYSTEM_SCHEMAS & set(fqn.lower().split(".")[2:3]):
                 try:
                     new_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
-                except Exception:
-                    new_lineage[fqn] = {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
+                except Exception as exc:  # DEC-79: đọc lỗi thì giữ bản trước, không coi là bảng không có lineage
+                    lineage_errors.append(f"{fqn}: {type(exc).__name__}")
+                    new_lineage[fqn] = self.lineage_by_fqn.get(fqn) or {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []}
             elif fqn in self.lineage_by_fqn:  # bỏ qua lineage là không đọc lại, không phải xóa
                 new_lineage[fqn] = self.lineage_by_fqn[fqn]
 
         # SP-07: Đồng bộ pipelines và dashboards từ OpenMetadata (chịu lỗi 404 nếu OM cũ/mock tối giản chưa bật endpoint)
-        new_pipelines: dict[str, dict[str, Any]] = {}
-        try:
-            raw_pipes = self.adapter.fetch_pipelines(page_size=page_size)
-        except Exception:
-            raw_pipes = []
-        for p in raw_pipes or []:
-            pfqn = str(p.get("fullyQualifiedName") or p.get("name") or "").strip()
-            if not pfqn:
-                continue
-            pdoms = _extract_domains(p)
-            new_pipelines[pfqn] = {
-                "asset_id": str(p.get("id") or pfqn),
-                "fqn": pfqn,
-                "name": str(p.get("name") or pfqn.split(".")[-1]),
-                "type": "pipeline",
-                "domain": pdoms[0] if pdoms else "",
-                "domains": pdoms,
-                "owners": _normalize_owners(p),
-                "lifecycle_status": "DELETED_IN_OM" if bool(p.get("deleted", False)) else "ACTIVE",
-                "source": "OPENMETADATA_REST",
-            }
+        new_pipelines = self._read_pipelines(page_size)
 
         new_dashboards: dict[str, dict[str, Any]] = {}
         try:
@@ -516,10 +497,15 @@ class OpenMetadataRestIamCatalog:
         self.last_sync_cursor_ms = int(self.last_synced_at * 1000)
         self.last_sync_mode = "full"
         self.sync_count += 1
+        if include_lineage:
+            self.lineage_read_at = time.time()
+        if lineage_errors:
+            log.warning("Không đọc được lineage của %d bảng, giữ bản trước: %s", len(lineage_errors), "; ".join(lineage_errors[:5]))
 
         return {
             "om_version": self.om_version,
             "sync_mode": "full",
+            "lineage_errors": len(lineage_errors),
             "domains": len(self.domains_by_id),
             "roles": len(self.roles_by_name),
             "teams": len(self.teams_by_id),
@@ -535,6 +521,75 @@ class OpenMetadataRestIamCatalog:
             },
         }
 
+    def _read_pipelines(self, page_size: int) -> dict[str, dict[str, Any]]:
+        """Job kèm lần chạy gần nhất (DEC-86). Trạng thái chạy không làm đổi `updatedAt` của job nên lần nào cũng đọc đủ."""
+        try:
+            raw = self.adapter.fetch_pipelines(page_size=page_size)
+        except Exception as exc:  # OpenMetadata cũ chưa bật endpoint này
+            log.warning("Không đọc được danh sách job, giữ bản trước: %s", exc)
+            return self.pipelines_by_fqn
+        out: dict[str, dict[str, Any]] = {}
+        for p in raw or []:
+            pfqn = str(p.get("fullyQualifiedName") or p.get("name") or "").strip()
+            if not pfqn:
+                continue
+            pdoms = _extract_domains(p)
+            out[pfqn] = {
+                "asset_id": str(p.get("id") or pfqn),
+                "fqn": pfqn,
+                "name": str(p.get("name") or pfqn.split(".")[-1]),
+                "type": "pipeline",
+                "domain": pdoms[0] if pdoms else "",
+                "domains": pdoms,
+                "owners": _normalize_owners(p),
+                "lifecycle_status": "DELETED_IN_OM" if bool(p.get("deleted", False)) else "ACTIVE",
+                "source": "OPENMETADATA_REST",
+                "last_run": _last_run(p.get("pipelineStatus")),
+            }
+        return out
+
+    def _table_record(self, tbl, fqn, teams, users, lookup) -> dict[str, Any]:
+        """Một bảng OpenMetadata theo cấu trúc EW dùng; đồng bộ đầy đủ và tăng dần cùng đi qua đây."""
+        owners = _normalize_owners(tbl)
+        dom_list = _extract_domains(tbl)
+        tier = self.adapter._extract_tier(tbl.get("tags"))
+        active_owners, inactive_owners = [], []
+        for o in owners:
+            if o["type"].lower() == "team":
+                if o["name"] in teams:
+                    active_owners.append(o["name"])
+            else:
+                uid = lookup.get(o["name"].lower()) or lookup.get(o["id"].lower())
+                if uid and users[uid]["active"]:
+                    active_owners.append(uid)
+                else:
+                    inactive_owners.append(o["name"])
+        tag_names = lambda obj: [str(t.get("tagFQN") or t.get("name") or "") for t in (obj.get("tags") or []) if isinstance(t, dict)]
+        cols = [c for c in (tbl.get("columns") or []) if isinstance(c, dict)]
+        keys = {c for k in (tbl.get("tableConstraints") or []) if isinstance(k, dict) and k.get("constraintType") == "PRIMARY_KEY" for c in (k.get("columns") or [])}
+        return {
+            "asset_id": str(tbl.get("id") or fqn),
+            "fqn": fqn,
+            "name": str(tbl.get("name") or fqn.split(".")[-1]),
+            "domain": dom_list[0] if dom_list else "",
+            "domains": dom_list,
+            "tier": tier if tier is not None else 3,
+            "tier_known": tier is not None,
+            "description": str(tbl.get("description") or ""),
+            "tags": [t for t in tag_names(tbl) if t and not t.startswith("Tier.")],
+            "owners": owners,
+            "active_owners": active_owners,
+            "inactive_owners": inactive_owners,
+            "owner_status": ("MISSING_OWNER" if not owners else "INACTIVE_OWNER_ONLY" if not active_owners
+                             else "MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"),
+            "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
+            "columns": [c.get("name", "") for c in cols],
+            "column_details": [{"name": str(c.get("name") or ""), "type": str(c.get("dataTypeDisplay") or c.get("dataType") or "").lower(),
+                                "description": str(c.get("description") or ""), "tags": tag_names(c),
+                                "is_key": c.get("name") in keys or c.get("constraint") == "PRIMARY_KEY"} for c in cols],
+            "source": "OPENMETADATA_REST",
+        }
+
     def sync_incremental(self, *, database_schema: str | None = None, page_size: int = 100, include_lineage: bool = True) -> dict[str, Any]:
         """SP-07: Đồng bộ tăng dần theo cursor updatedAfter, giữ nguyên thực thể chưa đổi và cập nhật thay đổi mới."""
         if self.last_sync_cursor_ms is None or not self.tables_by_fqn:
@@ -542,7 +597,7 @@ class OpenMetadataRestIamCatalog:
         if self.adapter is None:
             raise RuntimeError("Thiếu OpenMetadataAdapter — không thể đồng bộ tăng dần")
         cursor = self.last_sync_cursor_ms
-        delta_tables = self.adapter.fetch_tables_raw(database_schema=database_schema, page_size=page_size, updated_after=cursor)
+        delta_tables = self._fetch_with_domains(self.adapter.fetch_tables_raw, TABLE_FIELDS, database_schema=database_schema, page_size=page_size, updated_after=cursor)
         next_tables = dict(self.tables_by_fqn)
         next_lineage = dict(self.lineage_by_fqn)
         updated_fqns = []
@@ -550,50 +605,18 @@ class OpenMetadataRestIamCatalog:
             fqn = str(tbl.get("fullyQualifiedName") or tbl.get("name") or "").strip()
             if not fqn:
                 continue
-            owners = _normalize_owners(tbl)
-            dom_list = _extract_domains(tbl)
-            dom_name = dom_list[0] if dom_list else ""
-            tier = self.adapter._extract_tier(tbl.get("tags"))
-            active_owners, inactive_owners = [], []
-            for o in owners:
-                if o["type"].lower() == "team":
-                    if o["name"] in self.teams_by_id:
-                        active_owners.append(o["name"])
-                else:
-                    matched_uid = self.users_by_lookup.get(o["name"].lower()) or self.users_by_lookup.get(o["id"].lower())
-                    if matched_uid and self.users_by_id[matched_uid]["active"]:
-                        active_owners.append(matched_uid)
-                    else:
-                        inactive_owners.append(o["name"])
-            owner_status = (
-                "MISSING_OWNER" if not owners
-                else ("INACTIVE_OWNER_ONLY" if not active_owners
-                      else ("MULTI_OWNER_ACTIVE" if len(active_owners) > 1 else "ACTIVE_OWNER"))
-            )
-            next_tables[fqn] = {
-                "asset_id": str(tbl.get("id") or fqn),
-                "fqn": fqn,
-                "name": str(tbl.get("name") or fqn.split(".")[-1]),
-                "domain": dom_name,
-                "domains": dom_list,
-                "tier": tier if tier is not None else 3,
-                "owners": owners,
-                "active_owners": active_owners,
-                "inactive_owners": inactive_owners,
-                "owner_status": owner_status,
-                "lifecycle_status": "DELETED_IN_OM" if bool(tbl.get("deleted", False)) else "ACTIVE",
-                "columns": [c.get("name", "") for c in (tbl.get("columns") or []) if isinstance(c, dict)],
-                "source": "OPENMETADATA_REST",
-            }
+            next_tables[fqn] = self._table_record(tbl, fqn, self.teams_by_id, self.users_by_id, self.users_by_lookup)
             updated_fqns.append(fqn)
-            if include_lineage:
+            if include_lineage and not SYSTEM_SCHEMAS & set(fqn.lower().split(".")[2:3]):
                 try:
                     next_lineage[fqn] = self.adapter.fetch_lineage(fqn, upstream_depth=3, downstream_depth=3)
-                except Exception:
+                except Exception as exc:
+                    log.warning("Không đọc được lineage của %s, giữ bản trước: %s", fqn, type(exc).__name__)
                     next_lineage.setdefault(fqn, {"entity_fqn": fqn, "upstream": [], "downstream": [], "edges": [], "nodes": []})
 
         self.tables_by_fqn = next_tables
         self.lineage_by_fqn = next_lineage
+        self.pipelines_by_fqn = self._read_pipelines(page_size)
 
         self.last_synced_at = time.time()
         self.last_sync_cursor_ms = int(self.last_synced_at * 1000)
@@ -720,6 +743,8 @@ class OpenMetadataRestIamCatalog:
         out = {**user, "oidc_jti": claims.get("jti"), "oidc_sub": claims.get("sub"), "om_view_access": view}
         if view == "allow":
             out["om_permissions_verified"] = True
+            if claims.get("exp"):
+                out["om_verified_until"] = datetime.fromtimestamp(float(claims["exp"]), timezone.utc).isoformat()
         return out, 200, "OK"
 
     def domain_in_scope(self, user: dict[str, Any] | None, domain: str | None) -> bool:

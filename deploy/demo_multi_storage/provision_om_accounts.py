@@ -181,11 +181,11 @@ def provision() -> dict[str, Any]:
             errors.append(f"domain {dom['name']}: {err}")
 
     # 2. Discover Policies & Ensure Roles
-    policy_ids: dict[str, str] = {}
+    policy_names: set[str] = set()
     pol_resp = client.safe_get("/policies?limit=100") or {}
     for p in pol_resp.get("data") or []:
-        if p.get("name") and p.get("id"):
-            policy_ids[str(p["name"])] = str(p["id"])
+        if p.get("name"):
+            policy_names.add(str(p["name"]))
 
     role_ids: dict[str, str] = {}
     roles_resp = client.safe_get("/roles?limit=100") or {}
@@ -197,13 +197,8 @@ def provision() -> dict[str, Any]:
         rname = acc["om_role"]
         if rname in role_ids:
             continue
-        pol_id = (
-            policy_ids.get(acc["policy_hint"])
-            or policy_ids.get("DataStewardPolicy")
-            or policy_ids.get("DataConsumerPolicy")
-            or policy_ids.get("OrganizationPolicy")
-        )
-        pol_list = [pol_id] if pol_id else []
+        # CreateRole.policies của OpenMetadata nhận TÊN chính sách, không nhận id
+        pol_list = [p for p in (acc["policy_hint"], "DataStewardPolicy", "DataConsumerPolicy", "OrganizationPolicy") if p in policy_names][:1]
         ok, robj, err = client.safe_put(
             "/roles",
             {
@@ -248,16 +243,18 @@ def provision() -> dict[str, Any]:
         if existing and existing.get("id"):
             uid = str(existing["id"])
             patch_ops = [
-                {"op": "replace", "path": "/roles", "value": [{"id": rid, "type": "role"} for rid in rids]},
-                {"op": "replace", "path": "/teams", "value": [{"id": tid, "type": "team"} for tid in tids]},
-                {"op": "replace", "path": "/domains", "value": [{"id": domain_ids[d], "type": "domain"} for d in acc["domains"] if d in domain_ids]},
+                # "add" đặt được cả khi trường chưa có; "replace" làm hỏng cả lần sửa nếu tài khoản chưa có vai trò
+                {"op": "add", "path": "/roles", "value": [{"id": rid, "type": "role"} for rid in rids]},
+                {"op": "add", "path": "/teams", "value": [{"id": tid, "type": "team"} for tid in tids]},
+                {"op": "add", "path": "/domains", "value": [{"id": domain_ids[d], "type": "domain"} for d in acc["domains"] if d in domain_ids]},
             ]
             try:
                 client.req("PATCH", f"/users/{uid}", patch_ops, content_type="application/json-patch+json")
                 status = "ALREADY_EXISTS_UPDATED"
             except urllib.error.HTTPError as exc:
+                errors.append(f"user {acc['email']}: HTTP {exc.code}: {exc.read().decode('utf-8', errors='replace')[:260]}")
                 exc.close()
-                status = "ALREADY_EXISTS"
+                status = f"ERROR_{exc.code}"
             results.append({"email": acc["email"], "name": acc["name"], "om_role": acc["om_role"], "ew_role": acc["ew_role"], "status": status})
             continue
 

@@ -136,6 +136,10 @@ class TestSP17OmSourceImport(unittest.TestCase):
             },
             {
                 "data": [
+                    {  # bảng hệ thống do bộ thu thập kéo về: không hiện, không tính vào tổng
+                        "id": "ent-sys-001", "name": "columns", "fullyQualifiedName": "svc_pg_a.core_db.information_schema.columns",
+                        "service": {"name": "svc_pg_a", "type": "Postgres"}, "database": {"name": "core_db"}, "databaseSchema": {"name": "information_schema"}, "columns": [],
+                    },
                     {
                         "id": "ent-tel-001",
                         "name": "cdr_daily",

@@ -243,7 +243,12 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
 
         p_de.locator("#btnTabNewPlan").click()
         p_de.locator("#planTitle").fill("PW SP18.2 Resume Plan")
-        p_de.locator("#planSteps").fill("Chờ xác nhận thủ công bước 1\nremeasure_monitor_period | Đo lại chất lượng dữ liệu")
+        # Biểu mẫu điền sẵn hai bước: việc làm tay rồi đo lại
+        steps_de = p_de.locator("#planSteps [data-step]")
+        assert [steps_de.nth(i).locator("[data-step-kind]").input_value() for i in range(steps_de.count())] == ["manual_review", "remeasure_monitor_period"]
+        p_de.locator("#btnSavePlan").click()  # bước chưa có mô tả thì chưa lưu và chỉ rõ chỗ thiếu
+        p_de.locator('[data-err="steps"]').get_by_text("Ghi việc cần làm").wait_for()
+        steps_de.nth(0).locator("[data-step-label]").fill("Chờ xác nhận thủ công bước 1")
         p_de.locator("#planRollback").fill("Giữ nguyên dữ liệu nguồn")
         p_de.locator("#btnSavePlan").click()
 
@@ -269,9 +274,9 @@ def check_sp17_sp18_playwright(browser, base, tmp, svc):
         p_de.reload()
         _open_ai_tab(p_de)
         p_de.locator(f'[data-plan-card="{plan_id}"] [data-plan-edit]').click()
-        p_de.locator("#edPlanSteps").fill("manual_review | Chờ xác nhận thủ công bước 1\nremeasure_monitor_period | Đo lại chất lượng dữ liệu")
-        p_de.locator("#edPlanStop").fill("Dừng nếu nguồn mất kết nối hoặc lệch ngưỡng")
-        p_de.locator("#btnEdSubmitApprove").click()
+        p_de.locator("#planSteps [data-step]").nth(1).wait_for()
+        p_de.locator("#planStop").fill("Dừng nếu nguồn mất kết nối hoặc lệch ngưỡng")
+        p_de.locator("#btnSubmitPlan").click()
         p_de.locator(f'[data-plan-card="{plan_id}"][data-plan-version="2"][data-plan-state="PENDING_APPROVAL"]').wait_for()
 
         # Owner phê duyệt v2
@@ -670,11 +675,11 @@ def check_sp21_playwright(browser, base, svc):
             p_f104.locator('[data-asset-tab="quality"]').click()
             p_f104.locator('[data-asset-tab="quality"].active').wait_for()
             q_txt = p_f104.locator("#mainView").inner_text()
-            assert "0" in q_txt and "Số monitor đang gắn trên tài sản" in q_txt, q_txt
+            assert "Giám sát (0)" in q_txt and "Bảng này chưa có giám sát" in q_txt, q_txt
             p_f104.locator('[data-asset-tab="incidents"]').click()
             p_f104.locator('[data-asset-tab="incidents"].active').wait_for()
             inc_body = p_f104.locator("#mainView").inner_text()
-            assert "Chưa có sự cố nào" in inc_body, inc_body
+            assert "Bảng này chưa có sự cố nào" in inc_body, inc_body
             print("SP21.1 Playwright PASS: non-admin 403 explain + reused-FQN table B isolated (0 incidents, 0 monitors)")
         finally:
             p_f104.close()

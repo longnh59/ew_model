@@ -137,15 +137,45 @@ class TestSP15(unittest.TestCase):
             self.assertTrue(self.call(self.preview, dict(self.body, endpoint_url="http://localhost:4000/v1"))[1]["valid"])
             self.assertFalse(self.call(self.preview, dict(self.body, provider_id="openai_compatible"))[1]["valid"])
             another = dict(self.body, endpoint_url="https://other.example.test/v1")
-            own = self.call(self.req, another, admin)[1]["request_id"]
-            self.assertEqual(self.call(f"/api/v2/ai/host-requests/{own}/decision", yes, admin)[0], 403)
+            # DEC-82: quản trị viên tự thêm tên miền có hiệu lực ngay, không cần người khác duyệt
+            mine = dict(self.body, endpoint_url="https://mine.example.test/v1")
+            self.assertEqual(self.call(self.req, mine, admin)[1]["status"], "APPROVED")
+            self.assertTrue(self.call(self.preview, mine)[1]["valid"])
             items = self.call("/api/v2/ai/providers", None, method="GET")[1]["host_requests"]
             self.assertEqual([x["request_id"] for x in items], [rid])
             self.assertNotIn("/v1", json.dumps(items))
+            # thêm thẳng vào chính sách thì yêu cầu đang chờ cho tên miền đó được đóng
+            wait = self.call(self.req, dict(self.body, endpoint_url="https://direct.example.test/v1"))[1]["request_id"]
+            hosts = next(p for p in self.call("/api/v2/ai/providers", None, admin, "GET")[1]["providers"] if p["provider_id"] == "litellm")["policy"]["allowed_hosts_csv"]
+            self.call("/api/v2/ai/provider-policies/litellm", {"allowed_hosts_csv": hosts + ",direct.example.test"}, admin)
+            state = {x["request_id"]: x["status"] for x in self.call("/api/v2/ai/providers", None, admin, "GET")[1]["host_requests"]}
+            self.assertEqual(state[wait], "APPROVED")
             other = self.call(self.req, another)[1]["request_id"]
             self.assertEqual(self.call(f"/api/v2/ai/host-requests/{other}/decision", {"status":"REJECTED"}, admin)[0], 200)
             self.assertFalse(self.call(self.preview, another)[1]["valid"])
             network.assert_not_called()
+
+    def test_custom_provider_add_edit_delete(self):
+        admin, path = "sess-admin-sys", "/api/v2/ai/providers"
+        new = {"display_name": "AI nội bộ", "protocol": "openai_chat", "endpoint_url": "https://ai.example.test/v1/chat/completions", "requires_api_key": False}
+        self.assertEqual(self.call(path, new)[0], 403)
+        for bad in ({"endpoint_url": "http://169.254.169.254/v1"}, {"endpoint_url": "http://ai.example.test/v1"}, {"display_name": "OpenAI"}, {"protocol": "x"}):
+            self.assertEqual(self.call(path, {**new, **bad}, admin)[0], 400, bad)
+        code, r = self.call(path, new, admin)
+        self.assertEqual(code, 201, r)
+        pid = r["provider_id"]
+        code, conn = self.call("/api/v2/me/ai-connections", {"name": "c", "provider_id": pid, "endpoint_url": "https://ai.example.test/v1"})
+        self.assertEqual(code, 201, conn)
+        use = {"provider_id": pid, "endpoint_url": "https://ai.example.test/v1"}
+        self.assertEqual(self.call(f"{path}/{pid}", {**new, "endpoint_url": "https://ai2.example.test/v1"}, admin, "PATCH")[0], 200)
+        self.assertFalse(self.call(self.preview, use)[1]["valid"])
+        self.assertTrue(self.call(self.preview, {**use, "endpoint_url": "https://ai2.example.test/v1"})[1]["valid"])
+        self.assertEqual(self.call(f"{path}/{pid}", {}, method="DELETE")[0], 403)
+        self.assertEqual(self.call(f"{path}/openai", {}, admin, "DELETE")[0], 404)
+        self.assertEqual(self.call(f"{path}/{pid}", {}, admin, "DELETE")[1]["disabled_connections"], 1)
+        mine = self.call("/api/v2/me/ai-connections", None, method="GET")[1]["connections"]
+        self.assertEqual([c["enabled"] for c in mine if c["provider_id"] == pid], [False])
+        self.assertNotIn(pid, [p["provider_id"] for p in self.call(path, None, admin, "GET")[1]["providers"]])
 
     def test_reject_credentials_and_invalid_urls(self):
         for url in ("https://x.example.test/v1?key=secret", "https://secret@x.example.test", "https://[",

@@ -703,30 +703,16 @@ Sau khi tunnel chạy, mở trực tiếp các URL sau trên trình duyệt máy
 
 ---
 
-## Phần 8 — Hướng dẫn toàn trình thao tác trên giao diện EW Model
+## Phần 8 — Thao tác trên giao diện EW Model
 
-> Kịch bản dưới đây giả định bạn vừa reset sạch EW (Phần 6) và muốn tự thực hiện toàn bộ quy trình **từ trắng đến khi có đủ kết nối, bảng, monitor và sự cố**.
+Các bước từ kết nối cơ sở dữ liệu đến khi sửa xong dữ liệu và đóng sự cố nằm trong [Hướng dẫn trình diễn toàn luồng](../docs/HUONG_DAN_DEMO_TOAN_LUONG.md). Phần này giữ thông số của các nguồn mẫu.
 
-### Bước 1 — Đăng nhập
+### 8.1. Thông số 4 kết nối mẫu
 
-1. Mở `https://127.0.0.1:8743`.
-2. Đăng nhập bằng tài khoản `admin@open-metadata.org` (để cấu hình nguồn & đồng bộ toàn bộ) hoặc `steward.fin@datamind.local` / `de.bank@datamind.local` (để trải nghiệm phân quyền theo vai trò và Domain).
-
-### Bước 2 — Đồng bộ danh mục & tổ chức từ OpenMetadata
-
-1. Vào mục **Quản trị / Cấu hình -> OpenMetadata Sync** (hoặc nút đồng bộ OpenMetadata trên màn hình Nguồn dữ liệu / Quản trị).
-2. Bấm **Đồng bộ từ OpenMetadata** (`POST /api/v2/openmetadata/sync`).
-3. Xác nhận hệ thống kéo về đủ Domains (`Banking`, `Ecommerce`, `Digital`, `Finance`), Teams, Users, Roles, bảng và Lineage từ OM `2.1.2`.
-
-### Bước 3 — Khai báo & Kiểm tra 4 kết nối DB chỉ đọc
-
-Vào **Nguồn dữ liệu -> Thêm kết nối chỉ đọc**. **Phải làm bước này trước khi nhập bảng từ OpenMetadata.**
-
-Nhập chính xác từng nguồn theo bảng sau (dùng **tên biến môi trường mật khẩu**, tuyệt đối không nhập mật khẩu thô):
+Nhập tại **Kết nối dữ liệu > Thêm kết nối**. Người khai báo nhập mật khẩu trực tiếp trên form; hệ thống mã hóa khi lưu.
 
 | Trường | PostgreSQL | MySQL | ClickHouse | SQLite |
 |---|---|---|---|---|
-| `conn_id` | `demo_bank_pg` | `demo_ecom_mysql` | `demo_telemetry_ch` | `demo_finance_sqlite` |
 | **Tên hiển thị** | `Demo Bank DWH (PostgreSQL 16)` | `Demo Ecommerce OLTP (MySQL 8.4)` | `Demo Telemetry OLAP (ClickHouse 24.8)` | `Demo Finance Lake (SQLite Read-Only)` |
 | **Hệ CSDL (`db_type`)** | `postgresql` | `mysql_singlestore` | `clickhouse` | `sqlite` |
 | **Host** | `demo_bank_pg` | `demo_ecom_mysql` | `demo_telemetry_ch` | — |
@@ -735,29 +721,9 @@ Nhập chính xác từng nguồn theo bảng sau (dùng **tên biến môi trư
 | **Schema mặc định** | `raw` | `ecom_oltp` | `analytics_olap` | `main` |
 | **File Path** | — | — | — | `/var/lib/ew_model/demo_sqlite/demo_finance_lake.db` |
 | **Username** | `dwh_ro` | `ecom_ro` | `ch_ro` | — |
-| **Biến env mật khẩu** | `DEMO_PG_RO_PASS` | `DEMO_MYSQL_RO_PASS` | `DEMO_CH_RO_PASS` | — |
-| **Chế độ** | `Read-only = true` | `Read-only = true` | `Read-only = true` | `Read-only = true` |
+| **Mật khẩu nằm ở biến** (`.env.demo`) | `DEMO_PG_RO_PASS` | `DEMO_MYSQL_RO_PASS` | `DEMO_CH_RO_PASS` | — |
 
-Với mỗi kết nối sau khi bấm **Lưu**, bấm **Test Connection** để xác nhận kết quả live thật trả **`VERIFIED_REMOTE`** (`Truy vấn chỉ đọc thật (SELECT 1) ... thành công.`).
-
-### Bước 4 — Nhập bảng từ OpenMetadata (**Chọn từ OpenMetadata**)
-
-Giao diện có cơ chế an toàn **2 bước** (SP-17), do đó nút **"Xác nhận nhập"** **sẽ bị khóa** cho đến khi bạn làm đúng thứ tự sau:
-
-1. Ở khung **Chọn từ OpenMetadata**, chọn **Kết nối EW đích** (dropdown phía trên bảng, ví dụ `demo_bank_pg`).
-   - *Nếu chưa có kết nối nào (`Kết nối đã khai báo (0)`), nút **"Xem trước thay đổi & xung đột"** sẽ luôn bị khóa.*
-2. Bấm **Tải danh sách từ OM**.
-3. **Chỉ tick các bảng nghiệp vụ** (`raw.*`, `stg.*`, `core.*`, `mart.*`, `ecom_oltp.*`, `ecom_mart.*`, `analytics_olap.*`).
-   - *Không tick các bảng hệ thống `information_schema.*` do Airflow metadata ingestion kéo về.*
-   - Mẹo: gõ `raw_`, `core.`, `mart.` vào ô tìm kiếm để lọc nhanh.
-4. Bấm **"Xem trước thay đổi & xung đột"**.
-5. Khi bản xem trước hiển thị **không có xung đột chặn** (`has_blocking_conflicts = false`), nút **"Xác nhận nhập"** sẽ tự bật sáng -> bấm **"Xác nhận nhập"** để hoàn tất ánh xạ bảng sang EW.
-
-Lặp lại tương tự cho `demo_ecom_mysql` và `demo_telemetry_ch`.
-
-### Bước 5 — Tạo & Chạy Monitor DQ
-
-#### Cách A — Tạo nhanh toàn bộ 10 starter monitors bằng script (khuyến nghị khi test lại nhanh)
+### 8.2. Tạo nhanh 10 giám sát mẫu bằng script
 
 ```bash
 cd /opt/ew_model/deploy/demo_multi_storage
@@ -769,8 +735,6 @@ docker compose --env-file .env.demo --profile tools run --rm \
   -e DQ_OIDC_HS256_SECRET="${DQ_OIDC_HS256_SECRET}" \
   demo_seeder python /app/sync_to_ew.py
 ```
-
-#### Cách B — Tạo thủ công trên giao diện EW (**Monitors -> Tạo Monitor**)
 
 Danh sách 10 monitor mẫu chuẩn (khớp `deploy/demo_multi_storage/catalog_spec.py`) phủ đủ 4 hệ lưu trữ có thể truy vấn trực tiếp:
 
@@ -786,15 +750,6 @@ Danh sách 10 monitor mẫu chuẩn (khớp `deploy/demo_multi_storage/catalog_s
 | `MON-DEMO-CH-NULL` | `DQ03-T01` | `demo_telemetry_ch` | `analytics_olap.raw_app_events` | `user_id` | `null_rate` | `max_allowed = 0.02` | 1 |
 | `MON-DEMO-CH-VAL` | `DQ05-T01` | `demo_telemetry_ch` | `analytics_olap.raw_sms_otp_delivery` | `otp_delivery_ms` | `rule_fail_rate` | `{"rule_type": "range", "min_value": 0}`, `max_allowed = 0.0` | 1 |
 | `MON-DEMO-SQ-RECON` | `DQ11-T01` | `demo_finance_sqlite` | `main.nostro_recon_daily` | `source_amount` | `source_total` | `{"target_table": "gl_daily_settlement", "source_amount_col": "source_amount", "target_amount_col": "settled_amount"}` | 1 |
-
-Sau khi tạo xong mỗi monitor, bấm **Chạy kiểm tra** với `observed_for` = ngày hôm nay (giờ Việt Nam, GMT+7).
-
-### Bước 6 — Trải nghiệm vòng đời xử lý sự cố
-
-1. **Sự cố (Incidents):** Kiểm tra các cảnh báo mới phát sinh (volume drop, NULL spike, duplicate, negative amount, segment drop, lỗi đối soát).
-2. **Lineage & Tác động:** Mở chi tiết sự cố để xem ảnh hưởng ngược/xuôi tới bảng đích `mart.rpt_executive_revenue_daily` và `mart.rpt_sbv_regulatory_summary`.
-3. **Chẩn đoán AI:** Vào **Cài đặt AI cá nhân** để cấu hình kết nối LLM riêng của bạn (nếu muốn dùng AI thật; khi chưa cấu hình, hệ thống không gọi mạng ngoài).
-4. **Phương án xử lý & Phê duyệt:** Tạo phương án -> duyệt revision -> thực thi -> chạy **Đo lại (Remeasure)** -> xác nhận đạt bằng chứng trước khi đóng sự cố.
 
 ---
 
@@ -866,3 +821,11 @@ rm -rf /opt/ew_model/demo_sqlite
 ```
 
 *(Lưu ý: thao tác này xóa vĩnh viễn dữ liệu demo đã seed; chạy lại `bash deploy/demo_multi_storage/run_demo_setup.sh` để dựng lại từ đầu.)*
+
+---
+
+## Phần 10 — Nghiệm thu SP-24
+
+- Nâng bản có sao lưu và kiểm khôi phục: `deploy/demo_multi_storage/sp24_upgrade.sh`, xem [quyết định phát hành](../docs/SP24_RELEASE_DECISION.md).
+- Bộ dữ liệu có lineage và lỗi mẫu cho 32 mẫu cảnh báo: [SP-26](../docs/SP26_BO_DU_LIEU_VA_LINEAGE.md).
+- Chạy nghiệm thu: `deploy/demo_multi_storage/sp24.sh`, xem mục 4 của [báo cáo kiểm thử](../docs/SP24_KIEM_THU_TICH_HOP_DEV.md).

@@ -11,6 +11,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.parse
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -81,6 +83,13 @@ class TestDetection(unittest.TestCase):
         self.assertEqual(_volume_status({"2026-12-01": 5}, "2026-12-01", {"min_rows": 100}), "FAIL")
         self.assertEqual(_volume_status({"2026-12-01": 500}, "2026-12-01", {"min_rows": 100}), "PASS")
         self.assertEqual(_volume_status({"2026-12-01": 5}, "2026-12-01"), "INSUFFICIENT_DATA")
+
+    def test_incident_text_is_plain_and_names_the_breached_limit(self):
+        limit = col._static_threshold_status("DQ-02", {"min_rows": 1300}, 199.0)[1]
+        self.assertEqual(col.plain_incident_text("DQ-02", 199.0, None, "2026-12-29", limit), "Kỳ 2026-12-29 có 199 dòng. Ngưỡng đã đặt: ít nhất 1.300 dòng.")
+        self.assertEqual(col._static_threshold_status("DQ-03", {"warn_threshold": 0.01, "fail_threshold": 0.05}, 0.2), ("FAIL", "Ngưỡng đã đặt: cảnh báo khi trên 1%, sự cố khi trên 5%"))
+        self.assertEqual(col.plain_incident_text("DQ-04", 0.0251, [0.0, 0.005], "K"), "Kỳ K có 2,51% dòng trùng khóa. Mức chấp nhận được: không quá 0,5%.")
+        self.assertEqual(col.plain_incident_text("DQ-02", None, None, "K", limit), "")
 
     def test_threshold_input_is_checked(self):
         for spec in ({"warn_threshold": 0.5, "fail_threshold": 0.1}, {"warn_threshold": 5}, {"fail_threshold": -1}, {"fail_threshold": "abc"}, {"fail_threshold": float("nan")}):
@@ -167,6 +176,94 @@ class TestScheduler(_Base):
         self.svc.save_monitor(ADMIN, self.monitor())
         self.assertEqual(self.svc.set_db_connection_state(ADMIN, "CONN-T", "disable")["status_code"], 200)
         self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")["status"], "SKIPPED_DISABLED")
+
+
+class TestSp24Findings(_Base):
+    def test_duplicates_are_a_rate_and_blank_limits_mean_what_the_form_shows(self):
+        """1 dòng trùng trong 101 dòng: trước đây đo ra 1.0 (100%) và lượt đo thật dùng ngưỡng 0 dù form ghi 0,5%."""
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("UPDATE don_hang SET ma='N' || rowid WHERE ma IS NULL")
+            c.execute("INSERT INTO don_hang SELECT * FROM don_hang WHERE observed_for='2026-12-20' LIMIT 1")
+        self.assertEqual(self.svc.save_monitor(ADMIN, self.monitor("DQ-04"))["status_code"], 201)
+        ev = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-20")["evaluated"]
+        self.assertAlmostEqual(ev["observed_value"], 1 / 101, places=5)
+        self.assertEqual((ev["status"], ev["threshold_text"]), ("FAIL", "RULE (DQ-04) warn>0.0, fail>0.005"), ev)
+        self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-19")["evaluated"]["status"], "PASS")
+
+    def test_run_is_limited_to_own_domains(self):
+        # SP24-F06: kỹ sư Banking không chạy và không đọc được kết quả giám sát miền khác
+        rows = self.svc.con.execute("SELECT monitor_id, domain FROM spm05_monitor").fetchall()
+        other = next(r["monitor_id"] for r in rows if r["domain"] == "ecommerce")
+        own = next(r["monitor_id"] for r in rows if r["domain"] == "banking")
+        self.assertEqual(self.svc.run_single_monitor(DE, other)["status_code"], 403)
+        self.assertEqual(self.svc.run_scheduler_cycle(DE, monitor_ids=[own, other])["status_code"], 403)
+        self.assertEqual(self.svc.run_single_monitor(DE, own)["status_code"], 200)
+
+    def test_owner_list_is_scoped_before_the_cut(self):
+        # SP24-F14: 60 bảng miền khác đứng trước không được che bảng trong phạm vi
+        own = self.svc.fixture["assets"].pop(FQN)
+        for i in range(70):
+            self.svc.fixture["assets"][f"x.{i}"] = {"fqn": f"x.{i}", "domain": "telecom", "owners": []}
+        self.svc.fixture["assets"][FQN] = own
+        with patch.object(self.svc.iam, "domain_in_scope", lambda u, d: d == "banking"):
+            cc = self.svc.get_config_center(ADMIN)
+        self.assertIn(FQN, [a["fqn"] for a in cc["assets_ownership"]])
+        self.assertEqual(cc["assets_ownership_total"], sum(a["domain"] == "banking" for a in self.svc.fixture["assets"].values()))
+
+    def test_verified_session_can_execute_in_production(self):
+        # SP24-F11: bộ chạy nền không có phiên nên trước đây chặn mọi phương án ở production
+        inc = self.svc.con.execute("SELECT incident_id FROM spm05_incident WHERE domain='banking' AND incident_status NOT IN ('RESOLVED','CLOSED')").fetchone()[0]
+        pid = self.svc.create_action_plan(DE, inc, {"title": "Thử", "rollback_plan": "Không đổi dữ liệu", "submit_for_approval": True,
+                                             "steps": [{"tool_code": "check_registered_source", "params": {"conn_id": "CONN-T"}, "label": "Nguồn"},
+                                                       {"tool_code": "manual_review", "label": "Xem lại"}]})["plan_id"]
+        self.assertEqual(self.svc.transition_action_plan(ADMIN, pid, "approve", reason="ok", expected_version=1)["status_code"], 200)
+        run = lambda: self.svc.sp18_plans.enqueue_execution(ADMIN, pid, mode="REAL_EXECUTION", confirm_execution=True)
+        self.svc.production_mode = True
+        self.assertEqual(run()["error_code"], "UNVERIFIED_OM_USER_PERMISSIONS")
+        real = self.svc.iam.authorize
+
+        def verified(*a, **k):
+            r = real(*a, **k)
+            return {**r, "user": {**r["user"], "om_permissions_verified": True, "om_verified_until": until}} if r["allowed"] else r
+        until = (datetime.now(VN) + timedelta(hours=1)).isoformat()
+        gone = self.svc.config_store.get_connection("CONN-T")
+        with patch.object(self.svc.iam, "authorize", verified), \
+             patch.object(self.svc.config_store, "get_connection", return_value={**gone, "status": "DISABLED"}), \
+             patch.object(self.svc.config_store, "test_saved_connection") as src:
+            off = run()["run"]
+        self.assertEqual(off["steps_result"][0]["status"], "FAILED")  # kết nối đã tắt: không mở, không kẹt ở RUNNING
+        self.assertFalse(src.called)
+        with patch.object(self.svc.iam, "authorize", verified), \
+             patch.object(self.svc.config_store, "test_saved_connection", return_value={"ok": True, "mode": "live_access_verified"}) as src:
+            got = run()["run"]
+        self.assertTrue(src.call_args.kwargs["live_access"])  # SP24-F13: chỉ xem cấu hình thì CSDL máy chủ luôn "chưa xác minh"
+        self.assertEqual(got["status"], "WAITING_MANUAL", got)
+        row = dict(self.svc.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (got["run_id"],)).fetchone())
+        self.assertTrue(self.svc.sp18_plans._validate_run_authorization_and_approval(row)[0])
+        # Phiên tạo lượt chạy hết hạn: tiến trình nền dừng; người khác xác nhận thì giữ nguyên trạng thái; người tạo đăng nhập lại thì chạy tiếp
+        self.svc.con.execute("UPDATE sp18_execution_run SET om_verified_until=? WHERE run_id=?", ((datetime.now(VN) - timedelta(minutes=1)).isoformat(), got["run_id"]))
+        row = dict(self.svc.con.execute("SELECT * FROM sp18_execution_run WHERE run_id=?", (got["run_id"],)).fetchone())
+        self.assertFalse(self.svc.sp18_plans._validate_run_authorization_and_approval(row)[0])
+        confirm = lambda: self.svc.sp18_plans.confirm_manual_step(ADMIN, got["run_id"], step_id=got["steps_result"][1]["step_id"], note="đã xem")
+        with patch.object(self.svc.iam, "authorize", lambda *a, **k: (lambda r: {**r, "user": {**r["user"], "user_id": "nguoi_khac"}})(verified(*a, **k))):
+            self.assertEqual(confirm()["error_code"], "OM_REVERIFY_REQUIRED")
+        with patch.object(self.svc.iam, "authorize", verified):
+            self.assertEqual(confirm()["run"]["status"], "COMPLETED")
+
+    def test_collectors_read_empty_partition(self):
+        # SP24-F07, F08: đo qua SQL thật trên phân vùng rỗng
+        with closing(sqlite3.connect(":memory:")) as con:
+            con.execute("CREATE TABLE t(k TEXT, observed_for TEXT, updated_at TEXT)")
+            con.execute("INSERT INTO t VALUES('a','2026-12-20','2026-12-20 20:00:00')")
+            for code, metric, day, spec, want in (("DQ-02", "row_count", "2026-12-21", {"min_rows": 100}, "FAIL"),
+                                                  ("DQ-02", "row_count", "2026-12-21", {}, "INSUFFICIENT_DATA"),
+                                                  ("DQ-03", "missing_partitions", "2026-12-21", {}, "FAIL"),
+                                                  ("DQ-03", "missing_partitions", "2026-12-20", {}, "PASS")):
+                got = col.collect_and_compute_dq_on_connection(con, dialect="sqlite", conn_id="C", dq_code=code, table="t", column="k", metric=metric, observed_for=day, rule_spec=spec)
+                ev = col.evaluate_dq_via_real_engine(
+                    monitor={"monitor_id": "M", "asset_fqn": "a.t", "alert_code": code, "dq_code": code, "config": {"metric": metric, "rule_spec": spec}},
+                    collected={**got, "observed_for": day}, det_params=DET)
+                self.assertEqual(ev["status"], want)
 
 
 class TestOwnerAndScope(_Base):
@@ -314,6 +411,19 @@ class TestConnectionSecret(_Base):
         self.svc.upsert_db_connection(ADMIN, {**self.PG, "password": "moi"})
         self.assertEqual(self.svc.config_store.get_connection("CONN-PG")["verification_status"], "UNVERIFIED")
 
+    def test_tls_level_reaches_the_driver_and_lowering_it_needs_the_password(self):
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, {**self.PG, "tls": "khong-co"})["field"], "tls")
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, {**self.PG, "tls": "verify", "password": SECRET})["status_code"], 201)
+        self.assertEqual(self.svc.upsert_db_connection(ADMIN, self.PG)["field"], "password")  # hạ mức mã hóa thì mật khẩu đã lưu không tự gửi đi
+        cfg = self.svc.config_store.get_connection("CONN-PG")["config"]
+        self.assertEqual(sp22_conn.tls_options("postgresql", cfg["tls"])["sslmode"], "verify-full")
+        self.assertEqual(sp22_conn.tls_options("postgresql", ""), {})
+        self.assertEqual([sp22_conn.tls_options("mysql_singlestore", m)["ssl"].check_hostname for m in ("require", "verify")], [False, True])
+        self.assertEqual([sp22_conn.tls_options("clickhouse", m)["verify"] for m in ("require", "verify")], [False, True])
+        for msg, want in (("certificate verify failed: Hostname mismatch", "tls"), ("server does not support SSL, but SSL was required", "tls"),
+                          ('no pg_hba.conf entry for host "h", user "u", database "d", no encryption', "tls"), ('no pg_hba.conf entry for host "h", SSL encryption', "host")):
+            self.assertEqual(sp22_conn.explain_failure(msg)[0], want, msg)
+
     def test_without_master_key_nothing_is_saved(self):
         with patch.dict(os.environ, {k: "" for k in ("EW_AI_VAULT_MASTER_KEY", "EW_AI_VAULT_KEY_FILE")}):
             self.svc.config_store.vault = llm_mod.CredentialVault(state_dir=None, production_mode=True)
@@ -381,7 +491,7 @@ class _FakeOM(om_adapter.OpenMetadataAdapter):
             "domains": [{"id": "d1", "name": "banking"}], "roles": [{"id": "r1", "name": "Admin"}],
             "teams": [{"id": "g1", "name": "doi_a", "teamType": "Group"}],
             "users": [{"id": n, "name": n, "email": f"{n}@x.test", "isActive": True, "teams": [{"id": "g1", "name": "doi_a"}], "roles": []} for n in ("an", "binh")],
-            "tables": [table(1), table(2)], "pipelines": [], "dashboards": []}
+            "tables": [table(1), table(2)], "pipelines": [], "dashboards": [], "dataQuality/testCases": []}
 
     def _req(self, method, path, *a, **kw):
         if self.down:
@@ -392,7 +502,10 @@ class _FakeOM(om_adapter.OpenMetadataAdapter):
         if name.startswith("lineage"):
             self.lineage_calls += 1
             return {"entity": {"id": "t1", "fullyQualifiedName": "s.d.main.b1"}, "nodes": [], "upstreamEdges": [], "downstreamEdges": []}
-        return {"data": json.loads(json.dumps(self.data[name])), "paging": {}}
+        # OpenMetadata thật bỏ các trường quan hệ nếu không được yêu cầu qua `fields`
+        asked = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("fields", [""])[0].split(",")
+        hidden = {"teams", "roles", "domains", "owners", "tags", "columns", "parents", "defaultRoles", "policies"} - set(asked)
+        return {"data": [{k: v for k, v in row.items() if k not in hidden} for row in json.loads(json.dumps(self.data[name]))], "paging": {}}
 
 
 class TestOmRefresh(unittest.TestCase):
@@ -420,6 +533,46 @@ class TestOmRefresh(unittest.TestCase):
         self.assertNotIn("binh", self.svc.iam.users_by_id)
         self.assertTrue(self.svc.sp21.org.get_user_lifecycle("binh", om_instance="default")["deleted"])
         self.assertEqual(self.svc.sp21.catalog.get_asset_by_id("default:table:t2")["catalog_status"], "DELETED_IN_OM")
+
+    def test_snapshot_and_catalog_keep_relations_that_real_om_hides(self):
+        self.om.data["teams"][0].update(defaultRoles=[{"id": "r1", "name": "Admin"}], domains=[{"id": "d1", "name": "banking"}])
+        self.svc.refresh_openmetadata()
+        self.assertEqual(self.svc.sp21.org.get_user_effective_teams("an", om_instance="default"), ["g1"])
+        self.assertIn("Admin", self.svc.sp21.org.get_user_effective_roles("an", om_instance="default"))
+        self.assertEqual(self.svc.fixture["assets"]["s.d.main.b1"]["domain"], "banking")
+
+    def test_one_table_is_one_asset_and_old_rows_follow(self):
+        self.svc.con.execute("INSERT INTO spm05_monitor(monitor_id,alert_code,dq_code,name_vi,asset_fqn,domain,detector,mode,tier,config_json,version,history_json,created_by,updated_at,asset_id) "
+                             "VALUES('MON-CU','DQ03-T01','DQ-03','Cũ','s.d.main.b1','','X','SHADOW',3,'{}',1,'[]','t','2026-12-01','t1')")
+        self.svc.refresh_openmetadata()
+        ids = {a["asset_id"] for a in self.svc.fixture["assets"].values()}
+        self.assertEqual(ids, {a["asset_id"] for a in self.svc.sp21.catalog.list_assets()})
+        row = self.svc.con.execute("SELECT asset_id, domain FROM spm05_monitor WHERE monitor_id='MON-CU'").fetchone()
+        self.assertEqual((row["asset_id"], row["domain"]), ("default:table:t1", "banking"))
+
+    def test_old_om_rejecting_domains_field_still_syncs(self):
+        real = self.om._req
+        def v1(method, path, *a, **kw):
+            if path.startswith("/tables") and "domains" in urllib.parse.unquote(path):
+                raise urllib.error.HTTPError(path, 400, "Invalid field name", {}, None)
+            return real(method, path, *a, **kw)
+        with patch.object(self.om, "_req", v1):
+            self.assertEqual(self.svc.iam.sync_all(include_lineage=False)["tables"], 2)
+
+    def test_permission_lookup_matches_the_real_session(self):
+        self.om.data["users"][0]["isAdmin"] = True
+        self.om.data["users"][1]["roles"] = [{"id": "r1", "name": "DataEngineer"}]
+        self.om.data["users"][1]["domains"] = [{"id": "d1", "name": "banking"}]
+        self.svc.refresh_openmetadata()
+        self.svc.production_mode = True
+        self.addCleanup(setattr, self.svc, "production_mode", False)
+        me = {**self.svc.iam.users_by_id["an"], "om_permissions_verified": True}
+        ask = lambda uid: self.svc.sp21.pdp.explain_access(me, target_user_id=uid, asset_id="default:table:t1", context={"now_ms": self.clock.now_ms()})
+        self.assertEqual((ask("an")["allowed"], ask("an")["verification_mode"]), (True, "OM_SESSION"))
+        self.assertTrue(ask("binh")["allowed"])
+        self.assertIn("đăng nhập", ask("binh")["reason_vi"])
+        self.svc.iam.revoked_user_ids.add("binh")
+        self.assertFalse(ask("binh")["allowed"])
 
     def test_incremental_sync_is_not_taken_as_a_full_copy(self):
         self.svc.refresh_openmetadata()
@@ -498,6 +651,18 @@ class TestAIWrites(_Base):
 
     def decide(self, req, decision="approve", session=DE, **kw):
         return self.svc.ai_writes.decide(session, req["request_id"], {"decision": decision, "payload_hash": req["payload_hash"], **kw})
+
+    def test_a_reply_cut_by_the_token_limit_says_so(self):
+        """DEC-76: khối đề nghị ghi bị cắt thì phải nói nguyên nhân thật, không báo JSON hỏng."""
+        for obj in ({"choices": [{"finish_reason": "length"}]}, {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}, {"stop_reason": "max_tokens"},
+                    {"candidates": [{"finishReason": "MAX_TOKENS"}]}, {"done_reason": "length"}):
+            self.assertTrue(llm_mod._was_cut(obj), obj)
+        for obj in ({"choices": [{"finish_reason": "stop"}]}, {"choices": []}, {"delta": None}, {}):
+            self.assertFalse(llm_mod._was_cut(obj), obj)
+        with patch.object(llm_mod, "call_provider_chat", return_value={"content": 'Đề nghị\n```ew-write\n{"action": "create', "cut": True, "usage": {}, "latency_ms": 1.0, "request_id": "r"}):
+            msg = self.svc.send_incident_ai_chat(DE, self.inc, prompt_text="Lập phương án", agent_id="lap-phuong-an")["message"]
+        self.assertIn("bị cắt giữa chừng", msg["content"])
+        self.assertEqual((msg["write_error"], msg["write_request"]), ("", None))
 
     def test_nothing_is_written_until_the_user_allows_it(self):
         n = self.plans()
@@ -679,6 +844,142 @@ class BlankValueSqlTests(unittest.TestCase):
         for db, cast in (("postgresql", 'CAST("amount" AS TEXT) = \'\''), ("mysql_singlestore", "CAST(`amount` AS CHAR) = ''"), ("sqlite", "\"amount\" = ''")):
             sql, _ = col.build_pushdown_sql_preview(db_type=db, dq_code="DQ-03", table="t", column="amount")
             self.assertIn(cast, sql, db)
+
+
+class TestForecastAndFlow(_Base):
+    """DEC-83, DEC-84: dự báo, đo bù lịch sử, thông báo theo vai, sự cố lan theo lineage, bảng khai báo tại đây."""
+
+    def fill(self, rates):
+        """rates: số dòng thiếu mã trên 100 dòng, kỳ cuối là kỳ đến hạn 2026-12-21."""
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("DELETE FROM don_hang")
+            for i, bad in enumerate(reversed(rates)):
+                d = (date(2026, 12, 21) - timedelta(days=i)).isoformat()
+                c.executemany("INSERT INTO don_hang VALUES(?,?,?)", [(d, None if j < bad else f"M{j}", d + "T20:00:00+07:00") for j in range(100)])
+
+    def test_forecast_needs_a_steady_trend_towards_a_fixed_limit(self):
+        f = lambda xs, lim=("high", 10.0), **p: (sp07_mod.forecast_breach([float(x) for x in xs], lim, p) or {}).get("periods_ahead")
+        self.assertEqual(f([1, 3, 5, 7, 9]), 1)
+        self.assertEqual(f([1, 2, 3, 4, 5, 6, 7, 8]), 3)          # 9, 10 vẫn đạt, 11 mới vượt
+        self.assertIsNone(f([1, 2, 3, 4, 5]))                      # còn xa hơn 3 kỳ
+        self.assertEqual(f([1, 2, 3, 4, 5], forecast_horizon=6), 6)
+        self.assertIsNone(f([1, 3, 5, 7, 9], forecast_horizon=0))  # tắt
+        self.assertIsNone(f([5, 7, 9]))                            # chưa đủ kỳ
+        self.assertIsNone(f([9, 2, 8, 1, 9, 3, 9]))                # lên xuống thất thường
+        self.assertIsNone(f([9, 9, 9, 9, 9]))
+        self.assertIsNone(f([1, 3, 5, 7, 9], None))
+        self.assertEqual(f([900, 700, 500, 300], ("low", 200.0), forecast_min_points=4), 1)
+        self.assertEqual(sp07_mod.alert_limit("DQ-03", {"warn_threshold": 0.05, "fail_threshold": 0.1}, {}), ("high", 0.05))
+        self.assertIsNone(sp07_mod.alert_limit("DQ-03", {}, {"method": "MAD", "expected_range": [0, 1]}))
+        with self.assertRaises(ValueError):
+            self.svc.config_store.update_section("detector_parameters", {**self.svc.config_store.get_section("detector_parameters")["value"], "forecast_horizon": 99}, actor_id="t", reason="t")
+
+    def test_history_then_forecast_then_early_detected_incident(self):
+        self.map_table()
+        self.fill([1, 1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(self.svc.save_monitor(ADMIN, self.monitor(mode="ACTIVE", rule_spec={"fail_threshold": 0.085}))["status_code"], 201)
+        h = self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)
+        self.assertEqual((h["status_code"], h["measured"], h["periods"][-1]), (200, 7, "2026-12-20"))  # kỳ đến hạn để lịch chạy đo
+        self.assertEqual(self.svc.con.execute("SELECT COUNT(*) FROM spm05_incident WHERE monitor_id='MON-T'").fetchone()[0], 0)
+        self.assertEqual(self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)["periods"], [])  # kỳ đã đo thì không đo lại
+
+        r = self.svc.scheduler.run_cycle()["results"]
+        run = next(x for x in r if x["monitor_id"] == "MON-T")
+        self.assertEqual((run["status"], run["forecast"]["periods_ahead"]), ("PASS", 2))
+        sent = lambda: self.svc.con.execute("SELECT COUNT(*) FROM spm05_audit WHERE action='scheduler_forecast_breach'").fetchone()[0]
+        self.assertEqual(sent(), 1)
+        self.svc.scheduler.run_single_monitor("MON-T", force_rerun=True)
+        self.assertEqual(sent(), 1)  # một đợt tăng chỉ báo một lần
+        self.assertEqual([x["monitor_id"] for x in self.svc.get_my_workspace(ADMIN)["forecasts"]], ["MON-T"])
+        self.assertEqual([x["kind"] for x in self.svc.get_notifications(ADMIN)["items"] if x.get("monitor_id") == "MON-T"], ["forecast"])
+        self.assertEqual([x["kind"] for x in self.svc.get_notifications(DE)["items"] if x.get("monitor_id") == "MON-T"], ["forecast"])  # người phụ trách theo OpenMetadata
+        self.assertEqual(len(next(m for m in self.svc.get_asset_detail(ADMIN, FQN)["monitors"] if m["monitor_id"] == "MON-T")["trend"]), 8)
+
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.executemany("INSERT INTO don_hang VALUES(?,?,?)", [("2026-12-22", None if j < 20 else "M", "2026-12-22T20:00:00+07:00") for j in range(100)])
+        bad = self.svc.scheduler.run_single_monitor("MON-T", observed_for="2026-12-22", force_rerun=True)
+        d = self.svc.get_incident_detail(ADMIN, bad["incident_id"])
+        self.assertEqual((d["incident"]["detection_type"], d["incident"]["original_evidence"]["forecast"]["observed_for"]), ("EARLY_DETECTION", "2026-12-21"))
+        self.assertEqual(len(d["chart_points"]), 9)
+
+    def test_changing_the_threshold_starts_a_new_series(self):
+        self.map_table()
+        self.fill([1, 1, 2, 3, 4, 5, 6, 7])
+        self.svc.save_monitor(ADMIN, self.monitor(mode="SHADOW", rule_spec={"fail_threshold": 0.5}))
+        self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)
+        self.svc.save_monitor(ADMIN, self.monitor(mode="SHADOW", rule_spec={"fail_threshold": 0.085}))
+        self.assertIsNone(self.svc.scheduler.run_single_monitor("MON-T", force_rerun=True)["forecast"])
+        self.assertEqual(self.svc.run_monitor_backfill(ADMIN, "MON-T", history_only=True)["measured"], 7)
+        self.assertEqual(self.svc.scheduler.run_single_monitor("MON-T", force_rerun=True)["forecast"]["periods_ahead"], 2)
+        self.assertEqual(self.svc.con.execute("SELECT COUNT(*) FROM spm05_audit WHERE action='scheduler_forecast_breach'").fetchone()[0], 0)  # theo dõi thử thì không báo
+
+    def test_incident_reaches_the_right_people_and_points_upstream(self):
+        up, down = "dwh.banking.raw_banking_t02", None
+        for f in self.svc.lineage.traverse_downstream(up)[0]:
+            if self.svc.fixture["assets"].get(f, {}).get("domain") == "banking" and self.svc.fixture["assets"][f].get("type", "table") == "table":
+                down = f
+                break
+        self.map_table(up)
+        self.svc.save_monitor(ADMIN, self.monitor(monitor_id="MON-UP", mode="ACTIVE", rule_spec={"fail_threshold": 0.01}))
+        self.svc.save_monitor(ADMIN, self.monitor(monitor_id="MON-DOWN", asset_fqn=down, mode="ACTIVE", rule_spec={"fail_threshold": 0.01}))
+        a, b = (self.svc.scheduler.run_single_monitor(m, force_rerun=True)["incident_id"] for m in ("MON-UP", "MON-DOWN"))
+        rows = {i["incident_id"]: i for i in self.svc.list_incidents(ADMIN)["incidents"]}
+        self.assertEqual((rows[a]["is_root"], rows[b]["is_root"]), (True, False))
+        self.assertIn(a, rows[b]["caused_by"])
+        rel = {x["incident_id"]: (x["relation"], x["same_period"]) for x in self.svc.get_incident_detail(ADMIN, b)["related_incidents"]}
+        self.assertEqual(rel[a], ("upstream", True))
+
+        mine = lambda s, inc: [x["text"] for x in self.svc.get_notifications(s)["items"] if x.get("incident_id") == inc]
+        uid = self.svc.iam.resolve_session(DE)["user_id"]
+        self.svc.claim_or_assign_incident(ADMIN, a, assignee_id=uid)
+        self.assertTrue(any("giao cho bạn" in t for t in mine(DE, a)), mine(DE, a))
+        self.assertEqual(mine("sess-de-tel", a), [])  # ngoài miền thì không biết
+        plan = self.svc.create_action_plan(DE, a, {"title": "Sửa nguồn", "steps": ["Kiểm tra nguồn"], "risk_level": "Thấp", "rollback_plan": "Không cần", "action_type": "manual_action", "submit_for_approval": True})
+        self.assertIn(plan["status_code"], (200, 201), plan)
+        self.assertTrue(any("chờ bạn duyệt" in t for t in mine("sess-own-bank", a)), mine("sess-own-bank", a))
+        self.assertFalse(any("duyệt" in t for t in mine("sess-ops-core", a)))
+        self.assertEqual(self.svc.transition_action_plan("sess-own-bank", plan["plan_id"], "approve", expected_version=1, reason="OK")["status_code"], 200)
+        self.assertTrue(any("đã duyệt phương án" in t for t in mine(DE, a)))
+        self.assertIn("Phương án đã duyệt, chờ bạn chạy", mine("sess-ops-core", a))
+        self.assertFalse(any("chờ bạn duyệt" in t for t in mine("sess-own-bank", a)))  # đã xử lý thì không nhắc nữa
+        n = self.svc.get_notifications(DE)
+        self.assertGreater(n["unread"], 0)
+        self.assertEqual(self.svc.mark_notifications_seen(DE, n["items"][0]["id"])["status_code"], 200)
+        self.assertEqual(self.svc.get_notifications(DE)["unread"], 0)
+        self.assertEqual(self.svc.mark_notifications_seen(DE, "x")["status_code"], 400)
+
+    def test_table_missing_from_om_can_be_declared_here_and_removed(self):
+        body = {"conn_id": "CONN-T", "table_name": "don_hang", "domain": "banking", "owner_id": "usr_de_bank", "tier": 1, "description": "Đơn hàng"}
+        reg = self.svc.register_local_table
+        for sess in ("sess-st-fin", "sess-mgr-exec"):
+            self.assertEqual(reg(sess, body)["status_code"], 403, sess)
+        self.assertEqual(reg(DE, {**body, "domain": "telecom"})["status_code"], 403)  # ngoài miền của mình
+        opts = lambda s: self.svc.get_monitor_config_data(s)["register_options"]
+        self.assertEqual({x["id"] for x in opts(DE)["domains"]}, {"banking", "finance"})
+        self.assertIsNone(opts("sess-st-fin"))
+        for bad in ({"domain": "khong_co"}, {"owner_id": "ai_do"}, {"owner_id": ""}, {"table_name": "a;b"}, {"table_name": "khong_co"}, {"tier": 9}, {"conn_id": "x"}):
+            self.assertEqual(reg(ADMIN, {**body, **bad})["status_code"], 400, bad)
+        r = reg(DE, body)
+        self.assertEqual(r["status_code"], 201, r)
+        fqn = r["asset"]["fqn"]
+        self.assertEqual(reg(ADMIN, body)["error_code"], "TABLE_ALREADY_LINKED")
+        self.assertEqual(self.svc.save_monitor(DE, self.monitor(asset_fqn=fqn, asset_id=r["asset"]["asset_id"], mode="SHADOW", rule_spec={"fail_threshold": 0.01}))["status_code"], 201)
+        d = self.svc.get_asset_detail(DE, fqn)
+        self.assertEqual((d["asset"]["source"], d["asset"]["tier"], d["linked"], [c["name"] for c in d["asset"]["column_details"]]), ("EW_LOCAL", 1, True, ["observed_for", "ma", "updated_at"]))
+        self.assertEqual(self.svc.get_asset_detail("sess-de-tel", fqn)["status_code"], 403)
+        self.assertEqual(self.svc.rollback_om_mapping(ADMIN, r["asset"]["mapping_id"])["status_code"], 200)
+        self.assertNotIn(fqn, self.svc.fixture["assets"])
+        for name in ("don_hang", "DON_HANG"):  # miền khác không kéo được bảng về mình, kể cả sau khi gỡ hoặc đổi chữ hoa
+            hop = reg("sess-de-tel", {**body, "table_name": name, "domain": "telecom", "owner_id": "usr_de_tel"})
+            self.assertEqual((hop["error_code"], fqn in hop["error"]), ("TABLE_IN_OTHER_DOMAIN", False), hop)
+        self.assertEqual(reg(ADMIN, body)["asset"]["asset_id"], r["asset"]["asset_id"])  # khai báo lại vẫn khớp giám sát cũ
+        self.svc.fixture["assets"]["kho.db.main.don_hang2"] = {"fqn": "kho.db.main.don_hang2", "domain": "banking"}
+        with closing(sqlite3.connect(self.src)) as c, c:
+            c.execute("CREATE TABLE don_hang2 (observed_for TEXT)")
+        self.assertEqual(reg(ADMIN, {**body, "table_name": "don_hang2"})["error_code"], "OM_TABLE_EXISTS")
+        hop = reg("sess-de-tel", {**body, "table_name": "don_hang2", "domain": "telecom", "confirmed_not_in_om": True})
+        self.assertEqual((hop["error_code"], "kho.db" in hop["error"]), ("OM_TABLE_EXISTS", False), hop)  # kỹ sư không tự xác nhận thay quản trị viên
+        self.assertEqual(reg(ADMIN, {**body, "table_name": "don_hang2", "confirmed_not_in_om": True})["status_code"], 201)
 
 
 if __name__ == "__main__":

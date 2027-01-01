@@ -1,6 +1,7 @@
 .git
 **/.env
 **/.env.*
+**/.demo_accounts.txt
 **/*.db*
 **/*.sqlite*
 **/*.key

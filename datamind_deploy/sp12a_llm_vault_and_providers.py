@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS ai_host_request (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ai_host_pending ON ai_host_request(owner_user_id, provider_id, hostname)
     WHERE status='PENDING';
+CREATE TABLE IF NOT EXISTS ai_custom_provider (
+    provider_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, protocol TEXT NOT NULL,
+    endpoint_url TEXT NOT NULL, requires_api_key INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ai_credential_reference (
     credential_ref_id TEXT PRIMARY KEY,
     owner_user_id TEXT NOT NULL,
@@ -439,8 +444,8 @@ class CredentialVault:
 # 3. SỔ ĐĂNG KÝ 11 NHÀ CUNG CẤP CHÍNH + 4 MỞ RỘNG (Agent 3)
 # ==============================================================================
 SELF_HOSTED_NOTE_VI = (
-    "Lưu ý self-hosted: Endpoint được gọi trực tiếp từ backend EW Server, KHÔNG phải từ trình duyệt của bạn. "
-    "Địa chỉ localhost / 127.0.0.1 chỉ trỏ tới chính máy chủ chạy EW (chỉ hoạt động nếu dịch vụ LLM cài cùng máy chủ đó)."
+    "Máy chủ của hệ thống gọi tới địa chỉ này, không phải trình duyệt của bạn. "
+    "localhost và 127.0.0.1 là chính máy chủ đó."
 )
 
 PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
@@ -662,7 +667,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "is_self_hosted": True,
         "self_hosted_note_vi": SELF_HOSTED_NOTE_VI,
         "status": "SUPPORTED",
-        "cost_notice_vi": "Gọi cổng AI Gateway nội bộ doanh nghiệp theo allowlist quản trị.",
+        "cost_notice_vi": "Gọi AI Gateway nội bộ doanh nghiệp theo allowlist quản trị.",
     },
     # 4 extension mở rộng có sẵn khung đặc tả (chưa bật mặc định cho tới khi triển khai signer chuyên biệt)
     "azure_openai": {
@@ -746,6 +751,24 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "cost_notice_vi": "Theo biểu phí Mistral AI.",
     },
 }
+
+
+# giao thức -> nhà cung cấp có sẵn lấy làm khuôn cho nhà cung cấp thêm tay
+CUSTOM_TEMPLATES = {"openai_chat": "openai_compatible", "anthropic_messages": "anthropic", "gemini_rest": "gemini", "ollama_chat": "ollama"}
+
+
+def set_custom_providers(rows: list[dict[str, Any]]) -> None:
+    """DEC-82: nạp lại nhà cung cấp quản trị viên thêm tay từ CSDL vào danh mục."""
+    # ponytail: danh mục nằm trong tiến trình web duy nhất (R-21); nhiều tiến trình thì phải đọc lại theo từng yêu cầu
+    for pid in [k for k, v in PROVIDER_REGISTRY.items() if v.get("custom")]:
+        del PROVIDER_REGISTRY[pid]
+    for r in rows:
+        host = urllib.parse.urlsplit(r["endpoint_url"]).hostname or ""
+        PROVIDER_REGISTRY[r["provider_id"]] = {
+            **PROVIDER_REGISTRY[CUSTOM_TEMPLATES[r["protocol"]]], "provider_id": r["provider_id"], "display_name": r["display_name"], "category": "enterprise",
+            "default_endpoint": r["endpoint_url"], "default_allowed_hosts": [host], "allow_custom_endpoint_default": False,
+            "requires_api_key": bool(r["requires_api_key"]), "is_self_hosted": False, "self_hosted_note_vi": "", "cost_notice_vi": "", "custom": True,
+        }
 
 
 def list_providers() -> list[dict[str, Any]]:
@@ -1152,6 +1175,14 @@ def _build_chat_request(
     return req, proto, len(encoded)
 
 
+def _was_cut(obj: dict[str, Any]) -> bool:
+    """Nhà cung cấp báo câu trả lời dừng vì chạm giới hạn token, không phải vì đã viết xong."""
+    first = lambda v: v[0] if isinstance(v, list) and v and isinstance(v[0], dict) else {}
+    reasons = (obj.get("done_reason"), obj.get("stop_reason"), (obj.get("delta") or {}).get("stop_reason") if isinstance(obj.get("delta"), dict) else None,
+               first(obj.get("choices")).get("finish_reason"), first(obj.get("candidates")).get("finishReason"))
+    return any(r in ("length", "max_tokens", "MAX_TOKENS") for r in reasons)
+
+
 def call_provider_chat(
     *,
     provider_id: str,
@@ -1192,6 +1223,7 @@ def call_provider_chat(
         raise LLMProviderError("INVALID_RESPONSE", "Nhà cung cấp trả JSON không hợp lệ", http_status=502, request_id=req_id, latency_ms=lat) from exc
 
     content = ""
+    cut = _was_cut(data)
     usage: dict[str, Any] = {}
     if proto == "gemini_rest":
         cands = data.get("candidates") or []
@@ -1245,6 +1277,7 @@ def call_provider_chat(
         "provider_id": provider_id,
         "model_id": model_id,
         "usage": usage,
+        "cut": cut,
         "latency_ms": lat,
         "request_id": req_id,
         "completed_at": _now_iso(),
@@ -1275,6 +1308,7 @@ def stream_provider_chat(
     secrets_list = [api_key] if api_key else []
     t0 = time.monotonic()
     full_chunks: list[str] = []
+    cut = False
     usage: dict[str, Any] = {}
     req_id: str | None = None
     try:
@@ -1291,6 +1325,7 @@ def stream_provider_chat(
                     full_chunks.append(txt)
                     yield {"event": "delta", "delta": txt}
                 usage = parsed_json.get("usage") or {}
+                cut = _was_cut(parsed_json)
             else:
                 for raw_line in resp:
                     if cancel_check and cancel_check():
@@ -1301,6 +1336,7 @@ def stream_provider_chat(
                         continue
                     if proto == "ollama_chat":
                         obj = json.loads(line)
+                        cut = cut or _was_cut(obj)
                         delta = str((obj.get("message") or {}).get("content") or obj.get("response") or "")
                         if delta:
                             full_chunks.append(delta)
@@ -1321,6 +1357,7 @@ def stream_provider_chat(
                         obj = json.loads(payload_str)
                     except json.JSONDecodeError:
                         continue
+                    cut = cut or _was_cut(obj)
                     delta = ""
                     if proto == "gemini_rest":
                         cands = obj.get("candidates") or []
@@ -1359,6 +1396,7 @@ def stream_provider_chat(
         "event": "done",
         "content": full_text,
         "usage": usage,
+        "cut": cut,
         "latency_ms": lat,
         "request_id": req_id,
         "completed_at": _now_iso(),
